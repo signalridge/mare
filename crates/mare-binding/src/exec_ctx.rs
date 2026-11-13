@@ -197,6 +197,15 @@ pub fn checked_process_path(lua: &Lua, op: &str, target: &str) -> mlua::Result<P
     Ok(path)
 }
 
+/// Anchor a native path to the process cwd while a tool context is active.
+pub fn process_path(lua: &Lua, target: &str) -> mlua::Result<PathBuf> {
+    let path = PathBuf::from(target);
+    if active(lua)?.is_none() || path.is_absolute() {
+        return Ok(path);
+    }
+    Ok(std::env::current_dir().map_err(rt_err)?.join(path))
+}
+
 /// Like [`check`] with a context captured earlier (use across `.await`: after a suspension
 /// the "current thread" is no longer the caller).
 pub fn check_with(lua: &Lua, a: &Active, op: &str, target: &str) -> mlua::Result<()> {

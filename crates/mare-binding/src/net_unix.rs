@@ -198,12 +198,17 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     unix.set(
         "connect",
         lua.create_async_function(|lua, (path, opts): (String, Option<Table>)| {
-            let pre = crate::exec_ctx::check(&lua, "network", &format!("unix:{path}"));
+            let pre = (|| {
+                let path = crate::exec_ctx::process_path(&lua, &path)?;
+                crate::exec_ctx::check(&lua, "network", &format!("unix:{}", path.display()))?;
+                Ok::<_, mlua::Error>(path)
+            })();
             async move {
-                if let Err(e) = pre {
-                    return fail(&lua, e.to_string());
-                }
-                match connect(&path, timeout_of(&opts, DEFAULT_TIMEOUT_MS)).await {
+                let path = match pre {
+                    Ok(p) => p,
+                    Err(e) => return fail(&lua, e.to_string()),
+                };
+                match connect(&path.to_string_lossy(), timeout_of(&opts, DEFAULT_TIMEOUT_MS)).await {
                     Ok(c) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(c)?)])),
                     Err(e) => fail(&lua, e),
                 }
@@ -215,15 +220,20 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     unix.set(
         "request",
         lua.create_async_function(|lua, (path, line, opts): (String, mlua::LuaString, Option<Table>)| {
-            let pre = crate::exec_ctx::check(&lua, "network", &format!("unix:{path}"));
+            let pre = (|| {
+                let path = crate::exec_ctx::process_path(&lua, &path)?;
+                crate::exec_ctx::check(&lua, "network", &format!("unix:{}", path.display()))?;
+                Ok::<_, mlua::Error>(path)
+            })();
             async move {
-                if let Err(e) = pre {
-                    return fail(&lua, e.to_string());
-                }
+                let path = match pre {
+                    Ok(p) => p,
+                    Err(e) => return fail(&lua, e.to_string()),
+                };
                 let d = timeout_of(&opts, DEFAULT_TIMEOUT_MS);
                 let line = line.to_str()?.to_string();
                 let r = tokio::time::timeout(d, async {
-                    let c = connect(&path, d).await?;
+                    let c = connect(&path.to_string_lossy(), d).await?;
                     c.write_line(&line, d).await?;
                     c.read_line(d).await
                 })
@@ -241,15 +251,15 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     unix.set(
         "listen",
         lua.create_function(|lua, (path, handler, opts): (String, mlua::Function, Option<Table>)| {
-            if let Err(e) = crate::exec_ctx::check(lua, "network", &format!("unix:{path}")) {
-                return fail(lua, e.to_string());
-            }
             // Binding can create parents and replace an existing file. Authorize the exact
             // process-cwd path before the platform layer touches it.
             let path = match crate::exec_ctx::checked_process_path(lua, "write", &path) {
                 Ok(p) => p,
                 Err(e) => return fail(lua, e.to_string()),
             };
+            if let Err(e) = crate::exec_ctx::check(lua, "network", &format!("unix:{}", path.display())) {
+                return fail(lua, e.to_string());
+            }
             let mode = opts.as_ref().and_then(|t| t.get::<Option<u32>>("mode").ok().flatten()).unwrap_or(0o600);
             match listen(lua, &path.to_string_lossy(), handler, mode) {
                 Ok(s) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(s)?)])),

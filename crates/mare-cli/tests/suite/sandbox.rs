@@ -159,6 +159,39 @@ async fn writes_outside_the_workspace_are_structured_denials() {
 
 #[tokio::test]
 #[cfg(unix)]
+async fn unix_socket_checks_the_process_cwd_it_connects_to() {
+    local(async {
+        let env = TestEnv::new().await;
+        let process_cwd = std::env::current_dir().unwrap();
+        let dir = tempfile::Builder::new().prefix("mare-s8-sock-").tempdir_in(&process_cwd).unwrap();
+        let socket = dir.path().join("listener.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let rel = socket.strip_prefix(&process_cwd).unwrap().to_string_lossy().to_string();
+        let h = host(&env).await;
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        global(&h, "REL", rel);
+        let (connect_denied, request_denied): (bool, bool) = eval(
+            &h,
+            r#"
+            return mare.exec.run({ cwd = CWD, sandbox = {
+                level = "read-only", network = false, unix_sockets = { CWD .. "/" .. REL }
+            } }, function()
+                local a, ae = mare.net.unix.connect(REL, {timeout_ms = 30})
+                local b, be = mare.net.unix.request(REL, "test", {timeout_ms = 30})
+                return a == nil and tostring(ae):find("sandbox", 1, true) ~= nil,
+                       b == nil and tostring(be):find("sandbox", 1, true) ~= nil
+            end)
+        "#,
+        )
+        .await;
+        assert!(connect_denied && request_denied);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+#[cfg(unix)]
 async fn deny_read_store_uses_the_process_cwd_it_opens() {
     local(async {
         let env = TestEnv::new().await;
