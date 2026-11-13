@@ -530,13 +530,17 @@ fn a_terminal_gone_without_sighup_still_exits() {
     struct ChildOwner(std::process::Child);
     impl Drop for ChildOwner {
         fn drop(&mut self) {
-            if !matches!(self.0.try_wait(), Ok(Some(_))) {
-                if let Err(error) = self.0.kill() {
-                    eprintln!("raw PTY fixture kill: {error}");
-                }
-                if let Err(error) = self.0.wait() {
-                    eprintln!("raw PTY fixture reap: {error}");
-                }
+            use mare_binding::platform::{Process, ProcessBackend, Signal};
+
+            // setsid made this fixture's process group. Descendants can retain that group
+            // after its leader exits or is reaped, so always signal it (like ChildGroup).
+            if let Err(error) = <Process as ProcessBackend>::signal_tree(self.0.id(), Signal::Kill)
+                && error.raw_os_error() != Some(libc::ESRCH)
+            {
+                eprintln!("raw PTY fixture kill group: {error}");
+            }
+            if let Err(error) = self.0.wait() {
+                eprintln!("raw PTY fixture reap: {error}");
             }
         }
     }
