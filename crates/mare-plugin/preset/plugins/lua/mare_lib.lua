@@ -8,6 +8,78 @@
 
 local M = {}
 
+-- Internal parser state: selected fields are lazy byte buffers. Parser state is opaque;
+-- final provider messages must be materialized before returning them to callers.
+local stream_fields = setmetatable({}, { __mode = "k" })
+
+function M._stream_record(record, keys)
+	local fields = {}
+	for _, key in ipairs(keys) do
+		fields[key] = { value = record[key] }
+		record[key] = nil
+	end
+	stream_fields[record] = fields
+	return setmetatable(record, {
+		__index = function(_, key)
+			local field = fields[key]
+			if field then
+				if field.buffer and field.value == nil then
+					field.value = field.buffer:snapshot()
+				end
+				return field.value
+			end
+		end,
+		__newindex = function(t, key, value)
+			local field = fields[key]
+			if field then
+				field.value, field.buffer = value, nil
+			else
+				rawset(t, key, value)
+			end
+		end,
+	})
+end
+
+function M._stream_append(record, key, delta, empty_if_nil)
+	local field = stream_fields[record][key]
+	local value = field.value
+	if field.buffer then
+		if type(delta) == "string" then
+			field.buffer:append(delta)
+			field.value = nil
+			return
+		end
+		value = value or field.buffer:snapshot()
+	end
+	if empty_if_nil then
+		value = value or ""
+	end
+	if type(value) == "string" and type(delta) == "string" then
+		local buffer = mare._stream_buffer()
+		buffer:append(value)
+		buffer:append(delta)
+		field.buffer, field.value = buffer, nil
+	else
+		-- Preserve Lua concatenation errors and numeric coercion on malformed input.
+		field.value, field.buffer = value .. delta, nil
+	end
+end
+
+function M._stream_materialize(record)
+	local fields = stream_fields[record]
+	if not fields then
+		return record
+	end
+	local out = {}
+	for key, value in pairs(record) do
+		out[key] = value
+	end
+	for key in pairs(fields) do
+		out[key] = record[key]
+	end
+	return out
+end
+
 --- Tool-call arguments as a table. A parse failure is never silently `{}` (SPEC §3.6): the
 --- call keeps `parse_error` + `raw_arguments` and the agent returns the error to the model.
 function M.parse_args(raw)

@@ -49,6 +49,7 @@
 
 --- Input to llm:stream. The selected model and resolved effort are filled in before the
 --- request reaches a provider. Providers return the final message; the sink receives deltas.
+--- Built-in provider parser state is opaque implementation detail, not a public Lua table API.
 ---@class mare.LlmRequest
 ---@field model? mare.Model
 ---@field system? string

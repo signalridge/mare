@@ -406,6 +406,7 @@ end
 
 --- Streaming state machine: feed SSE events, get the final assistant message.
 function M.new_parser(sink)
+	local stream = require("mare_lib")
 	local P = { content = {}, tools = {}, usage = nil, stop = "stop", text_idx = {}, error = nil }
 
 	function P.feed(ev)
@@ -422,7 +423,10 @@ function M.new_parser(sink)
 		if t == "response.output_item.added" then
 			local item = d.item or {}
 			if item.type == "function_call" or item.type == "custom_tool_call" then
-				P.tools[item.id or item.call_id] = { id = item.call_id, name = item.name, args = "" }
+				P.tools[item.id or item.call_id] = stream._stream_record(
+					{ id = item.call_id, name = item.name, args = "" },
+					{ "args" }
+				)
 				sink({ type = "tool_call_start", id = item.call_id, name = item.name })
 			end
 		elseif t == "response.output_text.delta" then
@@ -436,7 +440,7 @@ function M.new_parser(sink)
 		elseif t == "response.function_call_arguments.delta" or t == "response.custom_tool_call_input.delta" then
 			local tc = P.tools[d.item_id]
 			if tc then
-				tc.args = tc.args .. (d.delta or "")
+				stream._stream_append(tc, "args", d.delta or "")
 				sink({ type = "tool_call_delta", id = tc.id, delta = d.delta })
 			end
 		elseif t == "response.output_item.done" then

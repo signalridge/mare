@@ -174,6 +174,7 @@ local ERROR_KINDS = {
 --- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `error` event into the
 --- error raised (the provider passes llm:stream_error, the same mapping as HTTP errors).
 function M.new_parser(sink, on_error)
+	local stream = require("mare_lib")
 	local P = {
 		blocks = {},
 		usage = { input = 0, output = 0, cache_read = 0, cache_write = 0 },
@@ -220,7 +221,7 @@ function M.new_parser(sink, on_error)
 				-- server-side tool blocks: kept raw for replay
 				b = { type = "provider_raw", provider = "anthropic", raw = cb, json = "" }
 			end
-			P.blocks[(d.index or 0) + 1] = b
+			P.blocks[(d.index or 0) + 1] = b and stream._stream_record(b, { "text", "signature", "json" })
 		elseif t == "content_block_delta" then
 			local b = P.blocks[(d.index or 0) + 1]
 			local delta = d.delta or {}
@@ -228,16 +229,16 @@ function M.new_parser(sink, on_error)
 				malformed("delta before its content_block_start")
 			end
 			if delta.type == "text_delta" then
-				b.text = b.text .. delta.text
+				stream._stream_append(b, "text", delta.text)
 				sink({ type = "text_delta", delta = delta.text })
 			elseif delta.type == "thinking_delta" then
-				b.text = b.text .. delta.thinking
+				stream._stream_append(b, "text", delta.thinking)
 				sink({ type = "thinking_delta", delta = delta.thinking })
 			elseif delta.type == "signature_delta" then
-				b.signature = (b.signature or "") .. delta.signature
+				stream._stream_append(b, "signature", delta.signature, true)
 			elseif delta.type == "input_json_delta" then
 				b.input_delta = true
-				b.json = (b.json or "") .. delta.partial_json
+				stream._stream_append(b, "json", delta.partial_json, true)
 				if b.type == "tool_call" then
 					sink({ type = "tool_call_delta", id = b.id, delta = delta.partial_json })
 				end
@@ -312,7 +313,7 @@ function M.new_parser(sink, on_error)
 		table.sort(keys)
 		local content = {}
 		for _, k in ipairs(keys) do
-			content[#content + 1] = P.blocks[k]
+			content[#content + 1] = stream._stream_materialize(P.blocks[k])
 		end
 		local msg = { role = "assistant", content = content, usage = P.usage, stop_reason = P.stop or "stop" }
 		if P.stop == "filtered" then

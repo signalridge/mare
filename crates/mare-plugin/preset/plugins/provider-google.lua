@@ -115,6 +115,7 @@ local call_counter = 0
 --- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into the
 --- error raised at the end (the provider passes llm:stream_error so code / status count).
 function M.new_parser(sink, on_error)
+	local stream = require("mare_lib")
 	local P = { content = {}, usage = nil, finish = nil, ids = {} }
 
 	local function last_of(kind)
@@ -122,7 +123,7 @@ function M.new_parser(sink, on_error)
 		if b and b.type == kind then
 			return b
 		end
-		b = kind == "thinking" and { type = "thinking", text = "" } or { type = "text", text = "" }
+		b = stream._stream_record({ type = kind, text = "" }, { "text" })
 		P.content[#P.content + 1] = b
 		return b
 	end
@@ -177,7 +178,7 @@ function M.new_parser(sink, on_error)
 				elseif part.text ~= nil then
 					local kind = part.thought and "thinking" or "text"
 					local b = last_of(kind)
-					b.text = b.text .. part.text
+					stream._stream_append(b, "text", part.text)
 					if part.thoughtSignature then
 						b.signature = part.thoughtSignature
 					end
@@ -221,7 +222,9 @@ function M.new_parser(sink, on_error)
 			error({ message = "Google: stream closed before finishReason", kind = "stream_closed" })
 		end
 		local has_tool = false
+		local content = {}
 		for _, b in ipairs(P.content) do
+			content[#content + 1] = stream._stream_materialize(b)
 			if b.type == "tool_call" then
 				has_tool = true
 			end
@@ -231,7 +234,7 @@ function M.new_parser(sink, on_error)
 		local stop = P.finish == "MAX_TOKENS" and "length"
 			or (FILTERED[P.finish] and "filtered")
 			or (has_tool and "tool_use" or "stop")
-		return { role = "assistant", content = P.content, usage = P.usage or {}, stop_reason = stop }
+		return { role = "assistant", content = content, usage = P.usage or {}, stop_reason = stop }
 	end
 
 	return P

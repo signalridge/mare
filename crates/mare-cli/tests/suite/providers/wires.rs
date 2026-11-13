@@ -247,7 +247,7 @@ async fn an_inflight_request_uses_the_wire_that_selected_its_parameters() {
 /// Parser state is reachable through each built-in's M.new_parser. Exercise raw table operations
 /// while a stream is active, including the effect of a caller replacing an accumulated field.
 #[tokio::test]
-async fn parser_state_remains_a_native_lua_table_during_streaming() {
+async fn parser_state_is_opaque_during_streaming() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().no_session().build().await;
@@ -267,13 +267,19 @@ local function feed(p, d) p.feed({data = mare.json.encode(d)}) end
 local function check(t, key, after)
   local found = false
   for k in next, t do if k == key then found = true end end
-  local before = rawget(t, key)
-  rawset(t, key, "replaced")
+  assert(rawget(t, key) == nil and not found and t[key] == "a")
+  t[key] = "replaced"
   after()
-  local replaced = rawget(t, key)
+  assert(t[key] == "replacedz")
+  t[key] = nil
+  assert(not pcall(after))
+  t[key] = "backing"
+  rawset(t, key, "shadow")
+  assert(rawget(t, key) == "shadow")
   rawset(t, key, nil)
-  local ok = pcall(after)
-  return tostring(before) .. "/" .. tostring(found) .. "/" .. tostring(replaced) .. "/" .. tostring(ok)
+  assert(t[key] == "backing")
+  after()
+  return t[key]
 end
 local a = ANTHROPIC.new_parser(function() end)
 feed(a, {type="content_block_start", index=0, content_block={type="text", text=""}})
@@ -299,11 +305,90 @@ return table.concat({ar, rr, cr, gr}, "|")
 "#,
         )
         .await;
-        assert_eq!(
-            checks,
-            "a/true/replacedz/false|a/true/replacedz/false|a/true/replacedz/false|a/true/replacedz/false"
-        );
+        assert_eq!(checks, "backingz|backingz|backingz|backingz");
         h.shutdown().await;
     })
     .await
+}
+
+#[tokio::test]
+async fn buffered_provider_parsers_preserve_events_and_final_messages() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        for (name, global_name) in [
+            ("provider-anthropic", "ANTHROPIC"),
+            ("provider-openai", "RESPONSES"),
+            ("provider-openai-compat", "COMPAT"),
+            ("provider-google", "GOOGLE"),
+        ] {
+            let def = h.kernel.def(name).unwrap();
+            global(&h, global_name, def.table.get::<mlua::Table>("M").unwrap());
+        }
+        let result: bool = eval(&h, r#"
+local function feed(p, d) p.feed({data = mare.json.encode(d)}) end
+local function sink(events) return function(e) events[#events+1] = e end end
+local function check(events, expected)
+  assert(mare.json.encode(events) == mare.json.encode(expected))
+end
+local aev = {}
+local a = ANTHROPIC.new_parser(sink(aev))
+feed(a, {type="content_block_start", index=0, content_block={type="thinking", thinking="start", signature="s"}})
+feed(a, {type="content_block_delta", index=0, delta={type="thinking_delta", thinking="é"}})
+feed(a, {type="content_block_delta", index=0, delta={type="signature_delta", signature="ig"}})
+feed(a, {type="content_block_start", index=1, content_block={type="tool_use", id="id", name="f", input={}}})
+feed(a, {type="content_block_delta", index=1, delta={type="input_json_delta", partial_json='{"x":'}})
+feed(a, {type="content_block_delta", index=1, delta={type="input_json_delta", partial_json='"yes"}'}})
+feed(a, {type="content_block_stop", index=1})
+feed(a, {type="message_delta", delta={stop_reason="tool_use"}, usage={output_tokens=3}})
+feed(a, {type="message_stop"})
+local am = a.finish()
+assert(am.content[1].text == "starté" and am.content[1].signature == "sig")
+assert(am.content[2].arguments.x == "yes" and am.content[2].json == nil and am.stop_reason == "tool_use" and am.usage.output == 3)
+assert(mare.json.decode(mare.json.encode(am)).content[1].text == "starté")
+check(aev, {{type="thinking_delta", delta="é"}, {type="tool_call_start", id="id", name="f"},
+ {type="tool_call_delta", id="id", delta='{"x":'}, {type="tool_call_delta", id="id", delta='"yes"}'}})
+local rev = {}
+local r = RESPONSES.new_parser(sink(rev))
+feed(r, {type="response.output_item.added", item={type="function_call", id="item", call_id="id", name="f"}})
+feed(r, {type="response.function_call_arguments.delta", item_id="item", delta='{"x":'})
+feed(r, {type="response.function_call_arguments.delta", item_id="item", delta='"yes"}'})
+feed(r, {type="response.output_item.done", item={type="function_call", call_id="id", name="f", arguments='{"x":"yes"}'}})
+feed(r, {type="response.completed", response={usage={input_tokens=2, output_tokens=3}}})
+local rm = r.finish()
+assert(rm.content[1].arguments.x == "yes" and rm.stop_reason == "tool_use" and rm.usage.output == 3)
+check(rev, {{type="tool_call_start", id="id", name="f"}, {type="tool_call_delta", id="id", delta='{"x":'}, {type="tool_call_delta", id="id", delta='"yes"}'}})
+-- A synchronous sink can observe and reenter the current parser after an append.
+local observed, nested, reentrant = {}, false, nil
+reentrant = COMPAT.new_parser(function(e)
+  observed[#observed + 1] = reentrant.text
+  if not nested then
+    nested = true
+    feed(reentrant, {choices={{delta={content="nested"}}}})
+  end
+end)
+feed(reentrant, {choices={{delta={content="first"}, finish_reason="stop"}}})
+assert(observed[1] == "first" and observed[2] == "firstnested")
+assert(reentrant.finish_message().content[1].text == "firstnested")
+local cev = {}
+local c = COMPAT.new_parser(sink(cev))
+feed(c, {choices={{delta={content="a", reasoning_content="é", tool_calls={{index=0, id="id", ["function"]={arguments='{"x":'}}}}}}})
+feed(c, {choices={{delta={content="b", tool_calls={{index=0, ["function"]={name="f", arguments='"yes"}'}}}}, finish_reason="tool_calls"}}})
+local cm = c.finish_message()
+assert(cm.content[1].text == "é" and cm.content[2].text == "ab" and cm.content[3].arguments.x == "yes" and cm.stop_reason == "tool_use")
+check(cev, {{type="thinking_delta", delta="é"}, {type="text_delta", delta="a"}, {type="text_delta", delta="b"},
+ {type="tool_call_start", id="id", name="f"}, {type="tool_call_delta", id="id", delta='{"x":'}, {type="tool_call_delta", id="id", delta='"yes"}'}})
+local gev = {}
+local g = GOOGLE.new_parser(sink(gev))
+feed(g, {candidates={{content={parts={{text="a"}, {text="é"}, {thought=true, text="think", thoughtSignature="sig"}, {functionCall={id="id", name="f", args={x="yes"}}}}}, finishReason="STOP"}}, usageMetadata={candidatesTokenCount=3}})
+local gm = g.finish_message()
+assert(gm.content[1].text == "aé" and gm.content[2].text == "think" and gm.content[2].signature == "sig")
+assert(gm.content[3].arguments.x == "yes" and gm.stop_reason == "tool_use" and gm.usage.output == 3)
+assert(mare.json.decode(mare.json.encode(gm)).content[1].text == "aé")
+check(gev, {{type="text_delta", delta="a"}, {type="text_delta", delta="é"}, {type="thinking_delta", delta="think"}, {type="tool_call_start", id="id", name="f"}})
+return true
+"#).await;
+        assert!(result);
+        h.shutdown().await;
+    }).await
 }
