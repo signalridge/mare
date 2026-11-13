@@ -253,7 +253,9 @@ mod fork_snapshot_tests {
     fn write(path: &Path, id: &str, value: &str) {
         let bytes = format!("{{\"type\":\"session\",\"version\":2,\"id\":\"{id}\"}}\n{{\"value\":\"{value}\"}}\n");
         std::fs::write(path, bytes).unwrap();
-        let file = File::open(path).unwrap();
+        // Windows requires a write-capable handle for FlushFileBuffers; a read-only
+        // handle happens to work with fsync on Unix, which hid this fixture bug there.
+        let file = OpenOptions::new().read(true).write(true).open(path).unwrap();
         file.sync_data().unwrap();
         crate::lock::write_committed_prefix(path, &file, file.metadata().unwrap().len()).unwrap();
     }
@@ -270,7 +272,7 @@ mod fork_snapshot_tests {
             *h.borrow_mut() = Some(Box::new(move |attempt| {
                 if attempt == 0 {
                     std::fs::rename(&replacement, &p).unwrap();
-                    let file = File::open(&p).unwrap();
+                    let file = OpenOptions::new().read(true).write(true).open(&p).unwrap();
                     file.sync_data().unwrap();
                     crate::lock::write_committed_prefix(&p, &file, file.metadata().unwrap().len()).unwrap();
                 }
@@ -351,7 +353,7 @@ mod fork_snapshot_tests {
         FORK_READ_HOOK.with(|h| {
             *h.borrow_mut() = Some(Box::new(move |attempt| {
                 writeln!(OpenOptions::new().append(true).open(&p).unwrap(), "{{\"attempt\":{attempt}}}").unwrap();
-                let file = OpenOptions::new().read(true).open(&p).unwrap();
+                let file = OpenOptions::new().read(true).write(true).open(&p).unwrap();
                 file.sync_data().unwrap();
                 crate::lock::write_committed_prefix(&p, &file, file.metadata().unwrap().len()).unwrap();
             }))

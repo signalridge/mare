@@ -943,8 +943,12 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         )
         .await;
         let bad_path = bad.to_string_lossy();
+        let normalized = |path: &str| path.replace('\\', "/");
         assert!(items.contains("valid"), "the supported session remains listed: {items}");
-        assert!(items.contains(bad_path.as_ref()), "the full unsupported path stays visible: {items}");
+        assert!(
+            normalized(&items).contains(&normalized(bad_path.as_ref())),
+            "the full unsupported path stays visible: {items} (expected {bad_path})"
+        );
         assert!(items.contains("Version unsupported") && items.contains("/delete <path>"), "{items}");
         assert!(disabled, "the picker marked the unsupported path unselectable");
         assert!(calls >= 2, "returning the disabled item must reopen the picker: {calls}");

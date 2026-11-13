@@ -65,9 +65,10 @@ async fn resume_picker_keeps_unsupported_sessions_visible_but_unselectable() {
             .join(mare_store::cwd_slug(&t._env.cwd))
             .join("2026-01-03T00-00-00_future.jsonl");
         let bad_path = bad.to_string_lossy().into_owned();
+        let normalized = |path: &str| path.replace('\\', "/");
         let path_is_visible = |screen: &str| {
             let left = screen.lines().filter_map(|line| line.split('│').nth(1)).map(str::trim).collect::<String>();
-            left.contains(&bad_path)
+            normalized(&left).contains(&normalized(&bad_path))
         };
 
         t.submit("/resume").await;
