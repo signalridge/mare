@@ -78,6 +78,116 @@ async fn the_picker_lists_the_project_and_shows_the_git_branch() {
     .await
 }
 
+/// An ID collision removes the old row but returns no row from its file update. The open
+/// picker's reconcile watcher still has to observe that removal and refresh its items.
+#[cfg(unix)]
+#[tokio::test]
+async fn open_picker_refreshes_when_reconcile_removes_a_duplicate_id_row() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.home.path().join("state/sessions").join(mare_store::cwd_slug(&env.cwd));
+        let changed = dir.join("2026-01-01T00-00-00_old.jsonl");
+        let canonical = dir.join("2026-01-02T00-00-00_canonical.jsonl");
+        write_lines(
+            &changed,
+            &[
+                json!({ "type": "session", "version": 2, "id": "old-id", "cwd": env.cwd }),
+                msg("old-msg", None, "user", "old preview"),
+            ],
+        );
+        write_lines(
+            &canonical,
+            &[
+                json!({ "type": "session", "version": 2, "id": "new-id", "cwd": env.cwd }),
+                msg("new-msg", None, "user", "canonical preview"),
+            ],
+        );
+
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        exec(&h, "mare.store.index_reconcile()").await;
+        exec(
+            &h,
+            r#"
+            RECONCILE_TX, RECONCILE_RX = mare.task.channel()
+            RELEASE_TX, RELEASE_RX = mare.task.channel()
+            local index_reconcile = mare.store.index_reconcile
+            local first_reconcile = true
+            mare.store.index_reconcile = function(...)
+              if first_reconcile then
+                first_reconcile = false
+                RECONCILE_STARTED = true
+                RECONCILE_TX:send(true)
+                RELEASE_RX:recv()
+              end
+              return index_reconcile(...)
+            end
+            mare.ui.connected = function() return true end
+            mare.ui.select = function(o)
+              local function ids(items)
+                local out = {}
+                for _, item in ipairs(items or {}) do
+                  if item.id then out[#out + 1] = item.id end
+                end
+                return table.concat(out, "\n")
+              end
+              INITIAL_IDS = ids(o.tabs[1].items)
+              local update_tx, update_rx = mare.task.channel()
+              local handle = {
+                update = function(_, spec)
+                  local items = spec.tabs and spec.tabs[1].items or spec.items
+                  UPDATED_IDS = ids(items)
+                  update_tx:send(true)
+                end,
+              }
+              o.on_open(handle)
+              SELECT_WAITING = true
+              update_rx:recv()
+              return nil
+            end
+            "#,
+        )
+        .await;
+
+        let picker_host = h.clone();
+        let picker = tokio::task::spawn_local(async move { exec(&picker_host, "CM:run(nil, '/resume')").await });
+        // Wait for the refresher's actual call into the store before replacing the source, so the
+        // watcher must account for the new row removal in its returned updated/removed counts.
+        wait_until(5, "the picker reconcile to start", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return RECONCILE_STARTED and SELECT_WAITING").await }
+        })
+        .await;
+
+        let replacement = changed.with_extension("replacement");
+        write_lines(
+            &replacement,
+            &[
+                json!({ "type": "session", "version": 2, "id": "new-id", "cwd": env.cwd }),
+                msg("new-msg", None, "user", "duplicate preview"),
+            ],
+        );
+        std::fs::rename(&replacement, &changed).unwrap();
+        exec(&h, "RELEASE_TX:send(true)").await;
+
+        wait_until(5, "the open picker to drop the replaced ID", || {
+            let h = h.clone();
+            async move { eval::<Option<String>>(&h, "return UPDATED_IDS").await.is_some() }
+        })
+        .await;
+        let (initial, updated): (String, String) = eval(&h, "return INITIAL_IDS, UPDATED_IDS").await;
+        assert!(initial.lines().any(|id| id == "old-id"), "initial list: {initial}");
+        assert!(!updated.lines().any(|id| id == "old-id"), "refreshed list: {updated}");
+        assert!(updated.lines().any(|id| id == "new-id"), "refreshed list: {updated}");
+
+        picker.await.unwrap();
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// SE bugs 3, 8, 9: /tree shows every node (answers too, so a label on one is visible) but not
 /// `!` shell entries or notifications; its filters cycle; /fork lists other branches too.
 #[tokio::test]

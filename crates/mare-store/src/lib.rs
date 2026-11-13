@@ -64,7 +64,7 @@ pub const UNSUPPORTED_VERSION: &str = "unsupported session format version";
 /// Error marker for resuming a session whose file no longer exists (never re-created empty).
 pub const NOT_FOUND: &str = "session file not found";
 
-/// Tests that fork child processes and tests that assert on flock state must not overlap: a
+/// Tests that fork child processes and tests that may escalate an index flock must not overlap: a
 /// forked child holds copies of every fd (close-on-exec only closes them at exec).
 #[cfg(test)]
 pub(crate) static FORK_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());

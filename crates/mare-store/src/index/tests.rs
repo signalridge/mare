@@ -157,6 +157,7 @@ fn rebuilding_preserves_existing_sequence_and_exact_checkpoints() {
 /// A corrupt database is set aside and rebuilt from the session files.
 #[test]
 fn an_unusable_database_is_set_aside_and_rebuilt() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let a = root.join("--w--/a.jsonl");
@@ -342,7 +343,8 @@ fn replacing_a_path_with_an_existing_id_removes_its_old_row() {
     let replacement = old_path.with_extension("replacement");
     append(&replacement, &[header("new-id", "/w"), user("1", "duplicate", 3)]);
     std::fs::rename(&replacement, &old_path).unwrap();
-    reconcile(&s).unwrap();
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!((reconciled.updated, reconciled.removed), (0, 1));
 
     let rows = all(&s.lock().unwrap());
     assert_eq!(ids(&rows), ["new-id"]);
@@ -351,11 +353,35 @@ fn replacing_a_path_with_an_existing_id_removes_its_old_row() {
 
     // A second physical copy of an already-indexed ID also stays out of the unique-ID index.
     append(&old_path, &[header("new-id", "/w"), user("1", "duplicate", 3)]);
-    reconcile(&s).unwrap();
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!((reconciled.updated, reconciled.removed), (0, 0));
     let rows = all(&s.lock().unwrap());
     assert_eq!(ids(&rows), ["new-id"]);
     assert_eq!(rows[0].path, norm(&canonical_path));
     assert_eq!(s.lock().unwrap().count().unwrap(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn list_checked_reloads_after_a_duplicate_id_removes_the_requested_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let changed = root.join("--w--/changed.jsonl");
+    let canonical = root.join("--w--/canonical.jsonl");
+    append(&changed, &[header("old-id", "/w"), user("1", "old", 1)]);
+    append(&canonical, &[header("new-id", "/w"), user("1", "canonical", 2)]);
+    let mut index = Index::open(&root).unwrap();
+    index.ensure_built().unwrap();
+
+    let replacement = changed.with_extension("replacement");
+    append(&replacement, &[header("new-id", "/w"), user("1", "duplicate", 3)]);
+    std::fs::rename(&replacement, &changed).unwrap();
+
+    let query = Query { kinds: Kinds::Any, id: Some("old-id".into()), ..Default::default() };
+    let (rows, total) = index.list_checked(&query).unwrap();
+    assert!(rows.is_empty(), "list_checked must rerun the query after the update deletes its old row");
+    assert_eq!(total, 0);
+    assert_eq!(ids(&all(&index)), ["new-id"]);
 }
 
 #[cfg(unix)]
@@ -379,7 +405,7 @@ fn duplicate_resolution_checks_the_other_paths_current_header() {
     std::fs::rename(&prior_replacement, &prior_duplicate).unwrap();
 
     let reconciled = reconcile(&s).unwrap();
-    assert_eq!(reconciled.updated, 2);
+    assert_eq!((reconciled.updated, reconciled.removed), (2, 1));
     let rows = all(&s.lock().unwrap());
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().any(|row| row.id == "new-id" && row.path == norm(&changed)));
@@ -415,6 +441,7 @@ fn rebuilding_does_not_transfer_a_checkpoint_or_writer_metadata_to_a_new_id() {
 
 #[test]
 fn a_schema_v3_index_is_rebuilt_with_physical_file_identity() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let session = root.join("--w--/session.jsonl");
@@ -480,6 +507,26 @@ fn reconcile_does_not_read_unchanged_session_contents() {
     assert_eq!(reconciled.updated, 0);
     assert_eq!(reconciled.failed, 0);
     assert_eq!(scan::read_from_opens(), 0, "the unchanged reconcile path must stay stat-only");
+}
+
+#[cfg(unix)]
+#[test]
+fn initial_ready_build_retries_if_a_source_is_replaced_before_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("old-id", "/old"), user("1", "old", 1)]);
+    let replacement = path.with_extension("replacement");
+    append(&replacement, &[header("new-id", "/new"), user("1", "new", 2)]);
+    let source = path.clone();
+    after_next_build_scan(move || std::fs::rename(&replacement, &source).unwrap());
+
+    // `ready` is the same lazy build path used by app/session index reads.
+    let s = ready(&root).unwrap();
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(ids(&rows), ["new-id"]);
+    assert_eq!(rows[0].cwd, "/new");
+    assert_eq!(rows[0].message_count, 1);
 }
 
 const ROWS_PER_WRITER: usize = 25;
@@ -580,6 +627,7 @@ fn bench_500_sessions() {
 /// aside and rebuilt from the files, with one notice naming the reason.
 #[test]
 fn a_schema_bump_rebuilds_the_index_with_one_notice() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     append(&root.join("--w--/a.jsonl"), &[header("a", "/w"), user("1", "x", 1)]);
@@ -637,6 +685,7 @@ fn project_scope_includes_subdirectories_of_the_repository() {
 
 #[test]
 fn unknown_schema_is_discarded_and_rebuilt_from_sessions_without_backup() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     for version in [0, 1, 99] {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -715,6 +764,10 @@ fn listing_checks_a_stale_page_before_reconcile() {
 
 #[test]
 fn a_live_index_guard_prevents_replacing_an_unsupported_schema() {
+    // This test reopens an exclusive lock immediately after dropping the live connection. A
+    // concurrent fork can briefly inherit the shared-lock descriptor between fork and exec, so
+    // coordinate with the subprocess tests instead of serializing the whole test binary.
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let session = root.join("--w--/s.jsonl");
@@ -735,6 +788,7 @@ fn a_live_index_guard_prevents_replacing_an_unsupported_schema() {
 
 #[test]
 fn schema_version_committed_in_wal_is_detected() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let live = dir.path().join("live");
     let snapshot = dir.path().join("snapshot");
@@ -757,6 +811,7 @@ fn schema_version_committed_in_wal_is_detected() {
 #[cfg(unix)]
 #[test]
 fn inaccessible_index_directory_reports_error_and_preserves_session() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

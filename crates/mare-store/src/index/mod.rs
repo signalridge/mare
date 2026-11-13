@@ -40,6 +40,25 @@ pub const DB_NAME: &str = "index.sqlite";
 pub const SCHEMA_VERSION: i64 = 4;
 const SOURCE_CHECK_TRIES: usize = 2;
 
+#[cfg(test)]
+thread_local! {
+    static AFTER_BUILD_SCAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn after_next_build_scan(hook: impl FnOnce() + 'static) {
+    AFTER_BUILD_SCAN.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+fn build_scan_complete() {
+    AFTER_BUILD_SCAN.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
+}
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
@@ -401,6 +420,21 @@ pub struct Index {
     unsupported: BTreeSet<String>,
 }
 
+/// What an index catch-up changed, separately from its public row-returning result. A duplicate
+/// source may remove the path's old row and return no row, which still requires readers to refresh.
+#[derive(Debug, Default)]
+struct UpdateOutcome {
+    row: Option<Row>,
+    updated: usize,
+    removed: usize,
+}
+
+impl UpdateOutcome {
+    fn changed(&self) -> bool {
+        self.updated > 0 || self.removed > 0
+    }
+}
+
 impl Index {
     /// Open the index of the sessions under `root` (`root/index.sqlite`); an unusable file is set
     /// aside and a new one created. Does not build it: see [`Index::ensure_built`].
@@ -509,50 +543,65 @@ impl Index {
     }
 
     fn build(&mut self, initial: bool) -> Result<usize> {
-        // parse outside the write lock (the slow part); ids seen twice keep the newest file
-        let mut seen = HashSet::new();
-        let mut rows = Vec::new();
-        let mut unsupported = BTreeSet::new();
-        for path in session_files(&self.root) {
-            match scan::parse_full(&path) {
-                Ok(Some(row)) if seen.insert(row.id.clone()) => rows.push(row),
-                Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
-                    unsupported.insert(path.to_string_lossy().into_owned());
-                }
-                _ => {}
-            }
-        }
-        self.unsupported = unsupported;
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if initial && Self::built(&tx)? {
-            return Ok(0); // another process built it meanwhile
-        }
-        let known: Vec<Row> = {
-            let mut st = tx.prepare(&format!("SELECT {COLS} FROM sessions ORDER BY seq"))?;
-            st.query_map([], row_of)?.collect::<rusqlite::Result<_>>()?
-        };
-        assign_seq(&mut rows, &known);
-        let known: HashMap<String, Row> = known.into_iter().map(|r| (r.path.clone(), r)).collect();
-        for r in &mut rows {
-            if let Some(k) = known.get(&r.path).filter(|k| k.id == r.id) {
-                if !k.cwd.is_empty() {
-                    r.cwd = k.cwd.clone();
-                    r.project_root = k.project_root.clone();
-                }
-                r.git_branch = k.git_branch.clone();
-                if k.indexed_dev == r.indexed_dev && k.indexed_ino == r.indexed_ino {
-                    (r.verified_len, r.verified_mtime) = (k.verified_len, k.verified_mtime);
+        for _ in 0..SOURCE_CHECK_TRIES {
+            // Parse outside the write lock (the slow part); ids seen twice keep the newest file.
+            let mut seen = HashSet::new();
+            let mut rows = Vec::new();
+            let mut unsupported = BTreeSet::new();
+            for path in session_files(&self.root) {
+                match scan::parse_full(&path) {
+                    Ok(Some(row)) if seen.insert(row.id.clone()) => rows.push(row),
+                    Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
+                        unsupported.insert(path.to_string_lossy().into_owned());
+                    }
+                    _ => {}
                 }
             }
+            #[cfg(test)]
+            build_scan_complete();
+
+            let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if initial && Self::built(&tx)? {
+                self.unsupported = unsupported;
+                return Ok(0); // another process built it meanwhile
+            }
+            let known: Vec<Row> = {
+                let mut st = tx.prepare(&format!("SELECT {COLS} FROM sessions ORDER BY seq"))?;
+                st.query_map([], row_of)?.collect::<rusqlite::Result<_>>()?
+            };
+            assign_seq(&mut rows, &known);
+            let known: HashMap<String, Row> = known.into_iter().map(|r| (r.path.clone(), r)).collect();
+            for r in &mut rows {
+                if let Some(k) = known.get(&r.path).filter(|k| k.id == r.id) {
+                    if !k.cwd.is_empty() {
+                        r.cwd = k.cwd.clone();
+                        r.project_root = k.project_root.clone();
+                    }
+                    r.git_branch = k.git_branch.clone();
+                    if k.indexed_dev == r.indexed_dev && k.indexed_ino == r.indexed_ino {
+                        (r.verified_len, r.verified_mtime) = (k.verified_len, k.verified_mtime);
+                    }
+                }
+            }
+            tx.execute("DELETE FROM sessions", [])?;
+            for r in &rows {
+                write_row(&tx, r)?;
+            }
+            kv_set(&tx, "seq", rows.len() as i64)?;
+            kv_set(&tx, "built", now_ms())?;
+            // The scan and SQLite commit cannot be one filesystem transaction. Recheck every
+            // candidate after writing the derived rows but before commit; a replacement during
+            // scanning or the SQLite write rolls this transaction back and retries. A replacement
+            // after this final check is caught by each row's stored file identity on read/reconcile.
+            if !rows.iter().all(|r| scan::source_matches(Path::new(&r.path), r).is_ok_and(|same| same)) {
+                drop(tx);
+                continue;
+            }
+            tx.commit()?;
+            self.unsupported = unsupported;
+            return Ok(rows.len());
         }
-        tx.execute("DELETE FROM sessions", [])?;
-        for r in &rows {
-            write_row(&tx, r)?;
-        }
-        kv_set(&tx, "seq", rows.len() as i64)?;
-        kv_set(&tx, "built", now_ms())?;
-        tx.commit()?;
-        Ok(rows.len())
+        anyhow::bail!("session files changed repeatedly while the index was built; try again")
     }
 
     /// Bring the row of one session file up to date with the file (a catch-up from its
@@ -561,13 +610,17 @@ impl Index {
     /// (`seq`) when it is new or gained messages. A file that is gone loses its row. Returns the
     /// row, or `None` when there is no session to index.
     pub fn update(&mut self, path: &Path, cwd: Option<&str>) -> Result<Option<Row>> {
+        Ok(self.update_with_change(path, cwd)?.row)
+    }
+
+    fn update_with_change(&mut self, path: &Path, cwd: Option<&str>) -> Result<UpdateOutcome> {
         let key = norm(path);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let old = by_path(&tx, &key)?;
         if !path.exists() {
-            tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
+            let removed = tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
             tx.commit()?;
-            return Ok(None);
+            return Ok(UpdateOutcome { removed, ..Default::default() });
         }
         let mut scanned = None;
         for _ in 0..SOURCE_CHECK_TRIES {
@@ -576,9 +629,9 @@ impl Index {
                     scan::Progress::Grew(n) => (r, n),
                     scan::Progress::NeedFull => {
                         let Some(mut r) = scan::parse_full(path)? else {
-                            tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
+                            let removed = tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
                             tx.commit()?;
-                            return Ok(None);
+                            return Ok(UpdateOutcome { removed, ..Default::default() });
                         };
                         let o = old.as_ref().expect("old row");
                         if r.id == o.id {
@@ -594,7 +647,7 @@ impl Index {
                 },
                 None => match scan::parse_full(path)? {
                     Some(r) => (r, 1),
-                    None => return Ok(None),
+                    None => return Ok(UpdateOutcome::default()),
                 },
             };
             if scan::source_matches(path, &candidate.0)? {
@@ -617,6 +670,7 @@ impl Index {
         let other: Option<String> = tx
             .query_row("SELECT path FROM sessions WHERE id = ?1 AND path <> ?2", params![row.id, key], |r| r.get(0))
             .optional()?;
+        let mut removed = 0;
         if let Some(o) = other {
             let other_path = Path::new(&o);
             let other_has_id = match scan::session_id(other_path) {
@@ -642,11 +696,11 @@ impl Index {
                         path.display()
                     );
                 }
-                tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
+                let removed = tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
                 tx.commit()?;
-                return Ok(None);
+                return Ok(UpdateOutcome { removed, ..Default::default() });
             }
-            tx.execute("DELETE FROM sessions WHERE path = ?1", [&o])?;
+            removed += tx.execute("DELETE FROM sessions WHERE path = ?1", [&o])?;
         }
         if old.is_none() || id_changed || gained > 0 {
             row.seq = next_seq(&tx)?;
@@ -654,24 +708,32 @@ impl Index {
         if !scan::source_matches(path, &row)? {
             anyhow::bail!("session file {} changed before its index row was committed; try again", path.display());
         }
+        let mut outcome = UpdateOutcome { row: None, updated: 0, removed };
         if old.as_ref() != Some(&row) {
             write_row(&tx, &row)?;
+            outcome.updated = 1;
         }
         tx.commit()?;
-        Ok(Some(row))
+        outcome.row = Some(row);
+        Ok(outcome)
     }
 
     /// Drop a session's row (its file was deleted), with its sub-agents' rows.
     pub fn remove(&mut self, id: Option<&str>, path: Option<&Path>) -> Result<()> {
+        self.remove_with_change(id, path).map(|_| ())
+    }
+
+    fn remove_with_change(&mut self, id: Option<&str>, path: Option<&Path>) -> Result<usize> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut removed = 0;
         if let Some(p) = path {
-            tx.execute("DELETE FROM sessions WHERE path = ?1", [norm(p)])?;
+            removed += tx.execute("DELETE FROM sessions WHERE path = ?1", [norm(p)])?;
         }
         if let Some(id) = id {
-            tx.execute("DELETE FROM sessions WHERE id = ?1 OR (kind = 'agent' AND parent_id = ?1)", [id])?;
+            removed += tx.execute("DELETE FROM sessions WHERE id = ?1 OR (kind = 'agent' AND parent_id = ?1)", [id])?;
         }
         tx.commit()?;
-        Ok(())
+        Ok(removed)
     }
 
     /// The resume checkpoint recorded for a session file.
@@ -730,11 +792,10 @@ impl Index {
                 }) {
                     continue;
                 }
-                match self.update(path, None) {
-                    Ok(Some(_)) => changed = true,
-                    Ok(None) if !path.exists() => changed = true,
+                match self.update_with_change(path, None) {
+                    Ok(outcome) => changed |= outcome.changed(),
                     Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
-                        self.remove(None, Some(path))?;
+                        self.remove_with_change(None, Some(path))?;
                         self.unsupported.insert(row.path.clone());
                         changed = true;
                     }
@@ -796,7 +857,7 @@ pub struct Reconciled {
     pub files: usize,
     /// rows caught up or added
     pub updated: usize,
-    /// rows whose file is gone
+    /// indexed rows removed because their source vanished, became unsupported, or lost an ID collision
     pub removed: usize,
     /// files that could not be indexed (unreadable, no header)
     pub failed: usize,
@@ -827,15 +888,16 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
         }) {
             continue;
         }
-        let result = { lock().update(&f, None) };
+        let result = { lock().update_with_change(&f, None) };
         match result {
-            Ok(Some(_)) => out.updated += 1,
-            Ok(None) => {}
+            Ok(outcome) => {
+                out.updated += outcome.updated;
+                out.removed += outcome.removed;
+            }
             Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
                 unsupported.insert(f.to_string_lossy().into_owned());
                 if marks.contains_key(&key) {
-                    lock().remove(None, Some(&f))?;
-                    out.removed += 1;
+                    out.removed += lock().remove_with_change(None, Some(&f))?;
                 }
             }
             Err(_) => out.failed += 1,
@@ -843,8 +905,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     }
     for path in marks.keys() {
         if !on_disk.contains(path) && !Path::new(path).exists() {
-            lock().remove(None, Some(Path::new(path)))?;
-            out.removed += 1;
+            out.removed += lock().remove_with_change(None, Some(Path::new(path)))?;
         }
     }
     let mut ix = lock();
