@@ -454,3 +454,23 @@ async fn nested_policy_categories_are_all_required_and_invalid_arrays_deny() {
     })
     .await
 }
+
+#[tokio::test]
+async fn explicit_cli_never_overrides_saved_ask_on_resume() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text":"ready"}])).build().await;
+        expose(&h);
+        h.prompt("start", json!({})).await.unwrap();
+        exec(&h, "C:inject('approvals'):set('ask')").await;
+        h.shutdown().await;
+        let h = env.host().faux(json!([])).args(json!({"continue":true,"approval_policy":"never"})).build().await;
+        expose(&h);
+        exec(&h, SETUP).await;
+        let (policy, denied): (String, bool) = eval(&h, "return Q:policy(),RUN().refused == true").await;
+        assert_eq!(policy, "never");
+        assert!(denied);
+        h.shutdown().await;
+    })
+    .await
+}

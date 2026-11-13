@@ -53,7 +53,7 @@ return {
 		local function restore()
 			local records = ctx.session and ctx.session:records("approval/policy") or {}
 			local last = records[#records]
-			policy = validate(last and last.policy or default)
+			policy = validate((mare.args and mare.args.approval_policy) or (last and last.policy) or default)
 			changed()
 		end
 		local function set(value)
