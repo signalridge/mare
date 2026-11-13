@@ -272,6 +272,21 @@ return {
 		ctx:on("permission/changed", function(ev)
 			mode = type(ev) == "table" and (ev.preset or ev.mode) or ev
 			partial = type(ev) == "table" and ev.partial == true
+			-- An earlier listener may have revoked a session gap while this event was
+			-- dispatched; its payload was computed before that revocation.
+			local permissions = ctx:inject("permissions")
+			if permissions and permissions._is_partial then
+				local ok, current = pcall(function()
+					return permissions:_is_partial()
+				end)
+				if ok then
+					partial = current == true
+				end
+			end
+			ctx.ui:invalidate("left")
+		end)
+		ctx:on("permission/gap-changed", function(ev)
+			partial = type(ev) == "table" and ev.partial == true
 			ctx.ui:invalidate("left")
 		end)
 		if not ctx.permissions then
