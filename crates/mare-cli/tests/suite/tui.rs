@@ -292,10 +292,12 @@ fn mask_tmp(l: &str) -> String {
 fn mask_configured_tmp(line: &str) -> String {
     let temp = std::env::temp_dir();
     let mut roots = vec![temp.to_string_lossy().into_owned()];
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
-        && let Ok(relative) = temp.strip_prefix(home)
-    {
-        roots.push(format!("~{}{}", std::path::MAIN_SEPARATOR, relative.display()));
+    for variable in ["HOME", "USERPROFILE"] {
+        if let Some(home) = std::env::var_os(variable).map(std::path::PathBuf::from)
+            && let Ok(relative) = temp.strip_prefix(home)
+        {
+            roots.push(format!("~{}{}", std::path::MAIN_SEPARATOR, relative.display()));
+        }
     }
     roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
 
@@ -328,11 +330,13 @@ fn snapshots_mask_the_configured_temporary_directory() {
     let path = std::env::temp_dir().join("random-temp-child");
     let raw = format!("cwd {} ─╮", path.display());
     assert_eq!(mask_tmp(&raw), "cwd <tmp> ─╮");
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
-        && let Ok(relative) = path.strip_prefix(home)
-    {
-        let abbreviated = format!("cwd ~{}{} ─╮", std::path::MAIN_SEPARATOR, relative.display());
-        assert_eq!(mask_tmp(&abbreviated), "cwd <tmp> ─╮");
+    for variable in ["HOME", "USERPROFILE"] {
+        if let Some(home) = std::env::var_os(variable).map(std::path::PathBuf::from)
+            && let Ok(relative) = path.strip_prefix(home)
+        {
+            let abbreviated = format!("cwd ~{}{} ─╮", std::path::MAIN_SEPARATOR, relative.display());
+            assert_eq!(mask_tmp(&abbreviated), "cwd <tmp> ─╮");
+        }
     }
 }
 
