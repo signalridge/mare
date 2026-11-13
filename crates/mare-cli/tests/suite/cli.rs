@@ -344,6 +344,15 @@ fn version_is_long_and_completion_scripts_are_generated() {
     let out = Command::new(mare_bin()).arg("--version").output().unwrap();
     let v = String::from_utf8_lossy(&out.stdout);
     assert!(v.contains("commit:") && v.contains("target:"), "{v}");
+    let head = Command::new("git")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .args(["rev-parse", "--short=12", "HEAD"])
+        .output()
+        .unwrap();
+    if head.status.success() {
+        let expected = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        assert!(v.contains(&format!("commit: {expected}")), "the binary must report its source revision: {v}");
+    }
     let out = Command::new(mare_bin()).args(["completion", "bash"]).output().unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("_mare"), "bash completion");
