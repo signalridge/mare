@@ -77,6 +77,13 @@ impl Pty {
             .filter(|(k, _)| !matches!(k.to_str(), Some("MARE_HOME" | "TERM" | "MARE_NO_TERM_PROBE")))
             .collect();
         env.push(("MARE_HOME".into(), home.path().into()));
+        // The parent owns temp resources even when the child is forcibly killed.
+        let tmp = home.path().join("tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            env.retain(|(key, _)| key != name);
+            env.push((name.into(), tmp.as_os_str().into()));
+        }
         env.push(("TERM".into(), "xterm-256color".into()));
         // no startup probe: nothing answers it in a bare pty (it would just wait out its deadline)
         env.push(("MARE_NO_TERM_PROBE".into(), "1".into()));
@@ -243,6 +250,38 @@ impl Pty {
                 panic!("mare did not exit; output tail: {:?}", tail(&self.text(), 600));
             }
             std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Pty {
+    fn drop(&mut self) {
+        // Stop the child before joining the reader or deleting its cwd and private temp.
+        if self.exited.is_none() {
+            if let Some(term) = &mut self.term {
+                if let Err(error) = term.kill() {
+                    eprintln!("PTY fixture kill {}: {error}", self.pid);
+                }
+            } else {
+                mare_binding::platform::signal_tree(Some(self.pid), mare_binding::platform::Signal::Kill);
+            }
+        }
+        self.hang_up();
+        #[cfg(unix)]
+        if self.exited.is_none() {
+            let mut status = 0;
+            // SAFETY: this fixture owns the child and terminal teardown does not reap it.
+            unsafe { libc::waitpid(self.pid as libc::pid_t, &mut status, 0) };
+        }
+        for dir in [&self.home, &self._work] {
+            if let Err(error) = std::fs::remove_dir_all(dir.path()) {
+                let message = format!("PTY fixture cleanup {}: {error}", dir.path().display());
+                if std::thread::panicking() {
+                    eprintln!("{message}");
+                } else {
+                    panic!("{message}");
+                }
+            }
         }
     }
 }
