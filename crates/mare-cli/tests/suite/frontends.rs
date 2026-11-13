@@ -868,21 +868,24 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
         writeln!(input, "{msg}").unwrap();
         input.flush().unwrap();
     };
-    let next = || rx.recv_timeout(Duration::from_secs(10)).expect("RPC response timed out");
+    let next = |stage: &str| {
+        rx.recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|error| panic!("RPC response timed out while waiting for {stage}: {error:?}"))
+    };
     send(
         &mut input,
         json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}, "approvalTimeoutMs":40}}),
     );
-    while next()["id"] != 1 {}
+    while next("initialize response")["id"] != 1 {}
     send(&mut input, json!({"jsonrpc":"2.0", "id":2, "method":"prompt", "params":{"text":"go"}}));
     let ask = loop {
-        let m = next();
+        let m = next("approval.request");
         if m["method"] == "approval.request" {
             break m;
         }
     };
     let cancel = loop {
-        let m = next();
+        let m = next("$/cancelRequest");
         if m["method"] == "$/cancelRequest" {
             break m;
         }
@@ -890,7 +893,7 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
     assert_eq!(cancel["params"]["id"], ask["id"]);
     send(&mut input, json!({"jsonrpc":"2.0", "id":ask["id"], "result":{"decision":"allow"}}));
     loop {
-        let m = next();
+        let m = next("agent/end after late approval response");
         if m["method"] == "event" && m["params"]["type"] == "agent/end" {
             break;
         }
