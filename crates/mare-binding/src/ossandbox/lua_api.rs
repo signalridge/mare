@@ -274,14 +274,22 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
     let c5 = cwd_of.clone();
     t.set(
         "within",
-        lua.create_function(move |_, (path, roots): (String, Vec<String>)| {
+        lua.create_function(move |_, (path, roots, opts): (String, Vec<String>, Option<Table>)| {
             let cwd = c5(None);
             let p = expand(&path, &cwd);
             if dangling_link(&p) {
                 return Ok(false);
             }
             let p = resolve(&p);
-            Ok(roots.iter().any(|r| p.starts_with(resolve(&expand(r, &cwd)))))
+            let stable = opts.map(|t| t.get::<Option<bool>>("stable_roots")).transpose()?.flatten().unwrap_or(false);
+            Ok(roots.iter().any(|r| {
+                let root = expand(r, &cwd);
+                if stable {
+                    super::validate_read_grant(&root).is_ok_and(|root| p.starts_with(root))
+                } else {
+                    p.starts_with(resolve(&root))
+                }
+            }))
         })?,
     )?;
     t.set("marker", lua.create_function(|_, level: String| Ok(Level::parse(&level)?.marker()))?)?;

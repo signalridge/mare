@@ -21,6 +21,7 @@ return function(D)
 				"permission/request",
 				"permission/result",
 				"permission/auto",
+				"permission/grant",
 			}) do
 				for _, r in ipairs(ctx.session:records(kind) or {}) do
 					recs[#recs + 1] = { kind = kind, data = r }
@@ -29,13 +30,15 @@ return function(D)
 		end
 		for _, r in ipairs(recs) do
 			local d = r.data
+			local ok, profile = pcall(D.escalation.inc_text, d.permissions or {})
+			local detail = ok and profile ~= "" and ("  " .. mare.text.sanitize(profile)) or ""
 			if r.kind == "permission/preset" then
 				lines[#lines + 1] = ui.Line({ ui.Span("preset → " .. tostring(d.preset)):hl("MareAccent") })
 			elseif r.kind == "permission/request" then
 				lines[#lines + 1] = ui.Line({
 					ui.Span("request "):hl("MareDim"),
 					ui.Span(tostring(d.command or d.tool)),
-					ui.Span(d.scope and ("  " .. d.scope) or ""):hl("MareMuted"),
+					ui.Span((d.scope and ("  " .. tostring(d.scope)) or "") .. detail):hl("MareMuted"),
 					ui.Span(d.result and ("  " .. d.result) or ""):hl("MareWarning"),
 				})
 			elseif r.kind == "permission/auto" then
@@ -43,13 +46,20 @@ return function(D)
 					ui.Span("auto    "):hl("MareDim"),
 					ui.Span(tostring(d.command or d.tool)),
 					ui.Span("  allowed: " .. tostring(d.basis)):hl("MareSuccess"),
-					ui.Span(d.scope and ("  " .. d.scope) or ""):hl("MareMuted"),
+					ui.Span((d.scope and ("  " .. tostring(d.scope)) or "") .. detail):hl("MareMuted"),
+				})
+			elseif r.kind == "permission/grant" then
+				lines[#lines + 1] = ui.Line({
+					ui.Span("grant   "):hl("MareDim"),
+					ui.Span(tostring(d.tool)),
+					ui.Span("  " .. tostring(d.scope or "call") .. detail):hl("MareSuccess"),
 				})
 			else
 				lines[#lines + 1] = ui.Line({
 					ui.Span("result  "):hl("MareDim"),
 					ui.Span(tostring(d.command or d.tool)),
 					ui.Span("  " .. tostring(d.decision)):hl(d.decision == "deny" and "MareError" or "MareSuccess"),
+					ui.Span((d.scope and ("  " .. tostring(d.scope)) or "") .. detail):hl("MareMuted"),
 				})
 			end
 		end
@@ -131,6 +141,34 @@ return function(D)
 	-- service
 	---------------------------------------------------------------------------
 	ctx:provide("permissions", {
+		grants = function()
+			return D.request.stores()
+		end,
+		request = function(_, _, profile, opts)
+			opts = opts or {}
+			assert(ctx.tools, "permission requests require the tools service")
+			return ctx.tools:execute({
+				id = opts.id or ("permissions-" .. mare.crypto.random_hex(16)),
+				name = "request_permissions",
+				arguments = {
+					additional_permissions = profile,
+					justification = opts.justification,
+					scope = opts.scope,
+				},
+			}, { cancel = opts.cancel, approve = opts.approve, on_state = opts.on_state })
+		end,
+		_grants = function()
+			return D.request.stores()
+		end,
+		_commit = function(_, _, call)
+			return D.commit_permissions(call)
+		end,
+		_request = function(_, _, call, expected)
+			return D.describe_permissions(call, expected)
+		end,
+		_resolve = function(_, _, call, constraints, scope, expected)
+			return D.resolve_permissions(call, constraints, scope, expected)
+		end,
 		_policy_revision = function()
 			return D.policy_revision()
 		end,

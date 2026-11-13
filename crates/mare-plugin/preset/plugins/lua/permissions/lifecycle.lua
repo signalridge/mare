@@ -60,6 +60,10 @@ return function(D)
 		if P.applying then
 			return
 		end
+		-- A new host baseline revokes transient capabilities even when its level is unchanged.
+		P.session_cache = {}
+		P.approved = { session = {}, turn = {} }
+		P.streak = { key = nil, n = 0 }
 		local pol = ev and ev.policy
 		local level = pol and pol.level or "danger-full-access"
 		if P.preset ~= "custom" and LEVEL[P.preset] ~= level then

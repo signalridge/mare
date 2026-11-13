@@ -6,7 +6,7 @@
 // context ([`crate::exec_ctx`]). `None` = no sandbox (mare without a permissions plugin
 // behaves like `yolo`). Calls in flight keep the policy they started with.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use mlua::Lua;
@@ -25,6 +25,8 @@ struct PolicySnapshot {
     ceiling: Option<Policy>,
     /// calls the parent's approval path approved above the ceiling (newest last, bounded)
     lifts: Vec<Lift>,
+    permission_reads: Vec<PathBuf>,
+    read_receipts: Vec<(String, String, Vec<PathBuf>)>,
 }
 
 /// it was approved under, not clipped to the inherited ceiling — the same escalation the main
@@ -35,6 +37,7 @@ struct Lift {
     call_id: Option<String>,
     key: String,
     policy: Option<Policy>,
+    permission_scope: bool,
 }
 
 const MAX_LIFTS: usize = 64;
@@ -63,6 +66,9 @@ pub fn set_inherited_ceiling(lua: &Lua, policy: Option<Policy>) {
         let mut g = state.0.write().unwrap_or_else(|e| e.into_inner());
         g.current = policy.clone();
         g.ceiling = policy;
+        g.lifts.clear();
+        g.permission_reads.clear();
+        g.read_receipts.clear();
         g.generation = g.generation.wrapping_add(1);
     }
 }
@@ -78,10 +84,59 @@ pub fn lift_ceiling(lua: &Lua, call_id: Option<&str>, key: &str, policy: Option<
         }
         let call_id = call_id.map(str::to_string);
         g.lifts.retain(|l| !(l.key == key && l.call_id == call_id));
-        g.lifts.push(Lift { call_id, key: key.to_string(), policy });
+        g.lifts.push(Lift { call_id, key: key.to_string(), policy, permission_scope: false });
         if g.lifts.len() > MAX_LIFTS {
             g.lifts.remove(0);
         }
+    }
+}
+
+/// Read increments approved through the parent host, separate from legacy command lifts.
+/// Lua contexts cannot turn a legacy write/network approval into a read grant.
+pub fn set_permission_reads(lua: &Lua, paths: Vec<PathBuf>) {
+    if let Some(state) = lua.app_data_ref::<PolicyState>() {
+        state.0.write().unwrap_or_else(|e| e.into_inner()).permission_reads = paths;
+    }
+}
+
+/// Single-call read receipts permit the approved call itself before it commits scope grants.
+pub fn stage_permission_reads(lua: &Lua, id: &str, key: &str, paths: Vec<PathBuf>) {
+    if let Some(state) = lua.app_data_ref::<PolicyState>() {
+        let mut state = state.0.write().unwrap_or_else(|e| e.into_inner());
+        state.read_receipts.retain(|(call, hash, _)| call != id || hash != key);
+        state.read_receipts.push((id.to_string(), key.to_string(), paths));
+        if state.read_receipts.len() > MAX_LIFTS {
+            state.read_receipts.remove(0);
+        }
+    }
+}
+pub fn take_permission_reads(lua: &Lua, id: Option<&str>, key: Option<&str>) -> Vec<PathBuf> {
+    let Some(state) = lua.app_data_ref::<PolicyState>() else { return vec![] };
+    let mut state = state.0.write().unwrap_or_else(|e| e.into_inner());
+    let mut paths = state.permission_reads.clone();
+    if let Some(index) =
+        state.read_receipts.iter().position(|(call, hash, _)| Some(call.as_str()) == id && Some(hash.as_str()) == key)
+    {
+        paths.extend(state.read_receipts.remove(index).2);
+    }
+    paths
+}
+
+/// Scope-based child lifts are rebuilt for each call and revoked at scope boundaries.
+pub fn lift_permission_ceiling(lua: &Lua, call_id: &str, key: &str, policy: Policy) {
+    lift_ceiling(lua, Some(call_id), key, Some(policy));
+    if let Some(state) = lua.app_data_ref::<PolicyState>() {
+        if let Some(last) = state.0.write().unwrap_or_else(|e| e.into_inner()).lifts.last_mut() {
+            last.permission_scope = true;
+        }
+    }
+}
+
+pub fn revoke_permission_lifts(lua: &Lua) {
+    if let Some(state) = lua.app_data_ref::<PolicyState>() {
+        let mut state = state.0.write().unwrap_or_else(|e| e.into_inner());
+        state.lifts.retain(|lift| !lift.permission_scope);
+        state.read_receipts.clear();
     }
 }
 

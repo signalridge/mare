@@ -58,4 +58,10 @@ function M.prompt_section(ctx, def) end
 ---@type {llm: integer, mcp: integer, context: integer}
 M.READY_PRIORITY = {}
 
+--- Canonical call/metadata binding for a frozen policy evaluation (not an authorization token).
+---@param call table
+---@param info? table
+---@return string
+function M.policy_binding(call, info) end
+
 return M

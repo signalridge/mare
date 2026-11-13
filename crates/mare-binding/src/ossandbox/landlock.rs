@@ -3,8 +3,7 @@
 use std::path::PathBuf;
 
 use super::Policy;
-use super::level::Level;
-use super::roots::{passthrough_dirs, temp_roots};
+use super::roots::passthrough_dirs;
 
 #[cfg(target_os = "linux")]
 pub(super) fn landlock_abi() -> Option<i64> {
@@ -23,11 +22,7 @@ impl Policy {
     /// workspace-write).
     pub fn landlock_grants(&self) -> crate::read_mask::LandlockGrants {
         let mut rw: Vec<PathBuf> = vec!["/dev/null".into()];
-        if self.level == Level::WorkspaceWrite {
-            // the same temp roots every other backend grants (/tmp, temp_dir, $TMPDIR)
-            rw.extend(temp_roots());
-            rw.extend(self.workspace_roots());
-        }
+        rw.extend(self.writable.iter().cloned());
         rw.extend(passthrough_dirs());
         crate::read_mask::landlock_grants(self, rw)
     }

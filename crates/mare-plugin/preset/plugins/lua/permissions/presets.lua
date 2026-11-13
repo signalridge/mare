@@ -166,7 +166,7 @@ return function(D)
 		})
 	end
 	local function base_spec()
-		return spec_for(P.preset == "custom" and "auto" or P.preset)
+		return sandbox_current() or false
 	end
 
 	local function apply_sandbox(spec)

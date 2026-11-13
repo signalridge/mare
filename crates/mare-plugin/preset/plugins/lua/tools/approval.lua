@@ -100,6 +100,8 @@ return function(D)
 					decision = v.grant or "allow",
 					amendment = v.amendment,
 					sandbox_constraints = v.sandboxes,
+					permission_constraints = v.permission_constraints,
+					scope = v.scope,
 					source = "policy",
 				}
 			end
@@ -112,8 +114,15 @@ return function(D)
 		if mare.ui.connected() then
 			local what = info.unconfined and " (runs outside the local sandbox)" or ""
 			-- the answer keys are on the items (the hint bar keeps Ctrl+C / Esc in view)
-			local items = { "Allow once (y)", "Allow for this session (a)" }
-			local choices = { "allow", "allow_session" }
+			local scoped = info.permission_request or verdict.permission_scope ~= nil
+			local session_allowed = not scoped or verdict.permission_scope == "session"
+			local items = { scoped and "Allow requested access for this turn (y)" or "Allow once (y)" }
+			local choices = { "allow" }
+			if session_allowed then
+				items[#items + 1] = scoped and "Allow requested access for this session (a)"
+					or "Allow for this session (a)"
+				choices[#choices + 1] = "allow_session"
+			end
 			if verdict.amendment then
 				items[#items + 1] = "Allow and remember (A): " .. tostring(verdict.amendment.description or "this rule")
 				choices[#choices + 1] = "allow_amend"
@@ -139,10 +148,13 @@ return function(D)
 			-- call and the turn goes on, Ctrl+C denies and stops the turn (Claude Code; Codex)
 			local keys = {
 				{ key = "ctrl+c", label = "deny and stop" },
-				{ key = "y", label = "allow once" },
-				{ key = "a", label = "this session" },
+				{ key = "y", label = scoped and "this turn" or "allow once" },
 			}
-			local by_key = { y = "allow", a = "allow_session", n = "deny", ["ctrl+c"] = "abort" }
+			local by_key = { y = "allow", n = "deny", ["ctrl+c"] = "abort" }
+			if session_allowed then
+				keys[#keys + 1] = { key = "a", label = "this session" }
+				by_key.a = "allow_session"
+			end
 			if verdict.amendment then
 				keys[#keys + 1] = {
 					key = "A",

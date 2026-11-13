@@ -67,6 +67,9 @@ impl Kernel {
         // Every sandbox vote is a restriction; an explicit grant is a separate baseline.
         let sandboxes = lua.create_table()?;
         let mut sandbox_grant: Option<Value> = None;
+        let mut permission_constraints = Vec::new();
+        let mut permission_scope = None;
+        let mut permission_once = false;
         let reasons = lua.create_table()?;
         let losers = self.slot_losers(event);
         for (id, f, plugin) in self.listeners(event) {
@@ -122,6 +125,35 @@ impl Kernel {
                     other => Ok(other),
                 }
             };
+            permission_once |= (vote.permissions.is_some() || !vote.permission_constraints.is_empty())
+                && vote.scope.is_none()
+                && vote.grant == "allow";
+            if !vote.permission_constraints.is_empty() && event != "tool/approval" {
+                decision = "deny";
+                reason = Some("permission_constraints is only allowed in tool/approval votes".into());
+                break;
+            }
+            for profile in vote.permission_constraints {
+                permission_constraints.push(freeze(profile)?);
+            }
+            if let Some(profile) = vote.permissions {
+                if event != "tool/approval" {
+                    decision = "deny";
+                    reason = Some("permissions is only allowed in tool/approval votes".into());
+                    break;
+                }
+                permission_constraints.push(freeze(profile)?);
+            }
+            if let Some(scope) = vote.scope {
+                if event != "tool/approval" {
+                    decision = "deny";
+                    reason = Some("scope is only allowed in tool/approval votes".into());
+                    break;
+                }
+                if permission_scope != Some("turn") {
+                    permission_scope = Some(scope);
+                }
+            }
             if let Some(sb) = vote.sandbox {
                 sandboxes.push(freeze(sb)?)?;
             }
@@ -185,9 +217,9 @@ impl Kernel {
         }
         // Approval is an affirmative grant, unlike ordinary policy's lack of objection.
         // Empty dispatches and abstaining observers must never authorize network access.
-        if event == "net/approval" && decision == "allow" && !explicitly_approved {
+        if (event == "net/approval" || event == "tool/approval") && decision == "allow" && !explicitly_approved {
             decision = "deny";
-            reason = Some("network access requires explicit approval".into());
+            reason = Some("access requires explicit approval".into());
             unavailable = true;
         }
         if decision == "ask" && event == "permission/verdict" {
@@ -210,6 +242,10 @@ impl Kernel {
             }
             d => {
                 out.set("sandboxes", sandboxes.clone())?;
+                if !permission_constraints.is_empty() {
+                    out.set("permission_constraints", lua.create_sequence_from(permission_constraints)?)?;
+                }
+                out.set("scope", if permission_once { None } else { permission_scope })?;
                 out.set("sandbox_grant", sandbox_grant.clone())?;
                 // Compatibility for observers of a single proposal; consumers must use the list.
                 if sandboxes.raw_len() == 0 {
@@ -218,8 +254,9 @@ impl Kernel {
                     out.set("sandbox", sandboxes.raw_get::<Value>(1)?)?;
                 }
                 if d == "allow" {
-                    out.set("grant", grant)?;
-                    out.set("amendment", amendment)?;
+                    let transient = permission_once || permission_scope == Some("turn");
+                    out.set("grant", if transient { "allow" } else { grant })?;
+                    out.set("amendment", if transient { Value::Nil } else { amendment })?;
                 } else {
                     out.set("amendment", ask_amendment)?;
                 }
@@ -291,6 +328,9 @@ struct Vote {
     sandbox: Option<Value>,
     sandbox_constraints: Vec<Value>,
     sandbox_grant: Option<Value>,
+    permission_constraints: Vec<Value>,
+    permissions: Option<Value>,
+    scope: Option<&'static str>,
 }
 
 impl Vote {
@@ -307,6 +347,9 @@ impl Vote {
             sandbox: None,
             sandbox_constraints: vec![],
             sandbox_grant: None,
+            permission_constraints: vec![],
+            permissions: None,
+            scope: None,
         }
     }
     fn deny(reason: String) -> Self {
@@ -383,6 +426,34 @@ fn parse_vote(v: &Value) -> Result<Vote, String> {
                             other => return Err(format!("unknown grant `{other}`")),
                         }
                     }
+                    ("permissions", Value::Table(profile)) if vote.decision == "allow" => {
+                        validate_permissions(&profile)?;
+                        vote.permissions = Some(Value::Table(profile));
+                    }
+                    ("permission_constraints", Value::Table(profiles)) if vote.decision == "allow" => {
+                        let len = profiles.raw_len();
+                        for pair in profiles.clone().pairs::<Value, Value>() {
+                            let (key, profile) = pair.map_err(|e| e.to_string())?;
+                            if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= len) {
+                                return Err("permission_constraints must be a dense list".into());
+                            }
+                            let Value::Table(ref table) = profile else {
+                                return Err("permission constraint must be an object".into());
+                            };
+                            validate_permissions(table)?;
+                            vote.permission_constraints.push(profile);
+                        }
+                        if vote.permission_constraints.len() != len {
+                            return Err("permission_constraints must not contain holes".into());
+                        }
+                    }
+                    ("scope", Value::String(scope)) if vote.decision == "allow" => {
+                        vote.scope = Some(match &*scope.to_string_lossy() {
+                            "turn" => "turn",
+                            "session" => "session",
+                            _ => return Err("scope must be turn or session".into()),
+                        });
+                    }
                     ("abort", Value::Boolean(b)) if vote.decision == "deny" => vote.abort = b,
                     ("unavailable", Value::Boolean(b)) if vote.decision == "deny" => vote.unavailable = b,
                     ("amendment", a @ Value::Table(_)) => vote.amendment = Some(a),
@@ -421,4 +492,33 @@ fn parse_vote(v: &Value) -> Result<Vote, String> {
         }
         other => Err(format!("a {} is not a vote", other.type_name())),
     }
+}
+
+/// A structured permission answer is a constraint on the frozen request, never an escalation.
+fn validate_permissions(profile: &Table) -> Result<(), String> {
+    for pair in profile.clone().pairs::<String, Value>() {
+        let (kind, value) = pair.map_err(|e| e.to_string())?;
+        if !matches!(kind.as_str(), "read" | "write" | "network") {
+            return Err(format!("unknown permission dimension `{kind}`"));
+        }
+        if kind == "network" && matches!(value, Value::Boolean(_)) {
+            continue;
+        }
+        let Value::Table(list) = value else {
+            return Err(format!("{kind} must be a list"));
+        };
+        let len = list.raw_len();
+        for pair in list.clone().pairs::<Value, Value>() {
+            let (key, value) = pair.map_err(|e| e.to_string())?;
+            if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= len)
+                || !matches!(value, Value::String(ref s) if !s.to_string_lossy().trim().is_empty())
+            {
+                return Err(format!("{kind} must be a dense list of nonempty strings"));
+            }
+        }
+        if list.clone().sequence_values::<String>().count() != len {
+            return Err(format!("{kind} must not contain holes"));
+        }
+    }
+    Ok(())
 }

@@ -43,7 +43,9 @@ impl Policy {
             a.extend(["--bind".into(), s.clone(), s]);
         };
         if self.level == Level::WorkspaceWrite {
-            a.extend(["--tmpfs".into(), "/tmp".into()]);
+            if !self.exclude_slash_tmp {
+                a.extend(["--tmpfs".into(), "/tmp".into()]);
+            }
             for r in self.workspace_roots() {
                 bind(&mut a, &r);
             }

@@ -98,7 +98,7 @@ class Client:
         elif method == "approval.request":
             self.approvals.append(msg["params"])
             decision = self.on_approval(msg["params"]) if self.on_approval else "deny"
-            self.send({"id": msg["id"], "result": {"decision": decision}})
+            self.send({"id": msg["id"], "result": decision if isinstance(decision, dict) else {"decision": decision}})
         elif method in ("ui.select", "ui.input", "ui.confirm"):
             self.send({"id": msg["id"], "result": {}})
         return None
@@ -450,6 +450,28 @@ def main():
         first = c.approvals[0]
         assert first["kind"] == "tool" and first["tool"] == "bash" and first["cwd"] == subdir, first
         assert first["reason"] == "needs approval", first
+        assert c.call("shutdown")["ok"]
+        c.p.stdin.close()
+        assert c.p.wait(timeout=20) == 0
+        # Structured permission grants use the same callback, including a partial response.
+        grant_dir = os.path.join(work, "grant")
+        os.mkdir(grant_dir)
+        with open(script, "w") as f:
+            json.dump([
+                {"tool_calls": [{"name": "request_permissions", "arguments": {
+                    "additional_permissions": {"write": [grant_dir], "network": True},
+                    "justification": "write the report", "scope": "session"}}]},
+                {"tool_calls": [{"name": "write", "arguments": {"path": os.path.join(grant_dir, "report"), "content": "ok"}}]},
+                {"text": "done"},
+            ], f)
+        c = Client([mare, "--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"], env, work)
+        c.call("initialize", {"protocolVersion": "1.3", "capabilities": {"approvals": True}})
+        c.on_approval = lambda p: {"decision": "allow", "permissions": {"write": [grant_dir]}, "scope": "session"}
+        c.call("prompt", {"text": "write report", "wait": True})
+        assert len(c.approvals) == 1, c.approvals
+        assert c.approvals[0]["requestedPermissions"]["network"] is True, c.approvals
+        assert c.approvals[0]["scope"] == "session", c.approvals
+        assert open(os.path.join(grant_dir, "report")).read() == "ok"
         assert c.call("shutdown")["ok"]
         c.p.stdin.close()
         assert c.p.wait(timeout=20) == 0

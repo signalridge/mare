@@ -15,7 +15,11 @@ return function(D)
 	---------------------------------------------------------------------------
 	local S = mare.proc.sandbox
 	local function inc_empty(inc)
-		return not inc or (not inc.all and inc.network == nil and not (inc.write and #inc.write > 0))
+		if not inc then
+			return true
+		end
+		local network = inc.network == true or (type(inc.network) == "table" and #inc.network > 0)
+		return not inc.all and not network and not (inc.write and #inc.write > 0) and not (inc.read and #inc.read > 0)
 	end
 	local function hosts_cover(hosts, h)
 		if type(hosts) ~= "table" or #hosts == 0 then
@@ -34,7 +38,7 @@ return function(D)
 		if a.all or b.all then
 			return { all = true }
 		end
-		local out = { write = {} }
+		local out = { write = {}, read = {} }
 		if a.network == true or b.network == true then
 			out.network = true
 		elseif a.network or b.network then
@@ -50,6 +54,11 @@ return function(D)
 				table.insert(out.write, w)
 			end
 		end
+		for _, x in ipairs({ a.read or {}, b.read or {} }) do
+			for _, r in ipairs(x) do
+				table.insert(out.read, r)
+			end
+		end
 		return out
 	end
 	--- the part of `req` not already inside `store` (nil when fully covered)
@@ -61,7 +70,7 @@ return function(D)
 		if store.all then
 			return nil
 		end
-		local out = { write = {} }
+		local out = { write = {}, read = {} }
 		if req.network == true and store.network ~= true then
 			out.network = true
 		elseif type(req.network) == "table" and store.network ~= true then
@@ -76,8 +85,13 @@ return function(D)
 			end
 		end
 		for _, w in ipairs(req.write or {}) do
-			if not S.within(w, store.write or {}) then
+			if not S.within(w, store.write or {}, { stable_roots = true }) then
 				table.insert(out.write, w)
+			end
+		end
+		for _, r in ipairs(req.read or {}) do
+			if not S.within(r, store.read or {}, { stable_roots = true }) then
+				table.insert(out.read, r)
 			end
 		end
 		return not inc_empty(out) and out or nil
@@ -91,7 +105,7 @@ return function(D)
 		if req.all then
 			return appr.all and req or inc_narrow({ network = true, write = { mare.cwd } }, appr)
 		end
-		local out = { write = {} }
+		local out = { write = {}, read = {} }
 		if appr.all then
 			return copy(req)
 		end
@@ -107,12 +121,24 @@ return function(D)
 						keep[#keep + 1] = h
 					end
 				end
+				for _, h in ipairs(appr.network) do
+					if hosts_cover(req.network, h) then
+						keep[#keep + 1] = h
+					end
+				end
 				out.network = #keep > 0 and keep or nil
 			end
 		end
-		for _, w in ipairs(req.write or {}) do
-			if S.within(w, appr.write or {}) then
-				table.insert(out.write, w)
+		for _, kind in ipairs({ "read", "write" }) do
+			for _, path in ipairs(req[kind] or {}) do
+				if S.within(path, appr[kind] or {}, { stable_roots = true }) then
+					table.insert(out[kind], path)
+				end
+				for _, allowed in ipairs(appr[kind] or {}) do
+					if S.within(allowed, { path }, { stable_roots = true }) then
+						table.insert(out[kind], allowed)
+					end
+				end
 			end
 		end
 		return out
@@ -140,12 +166,20 @@ return function(D)
 				return false
 			end
 		end
+		for _, r in ipairs(inc.read or {}) do
+			if S.check("read", r, base) ~= true then
+				return false
+			end
+		end
 		return true
 	end
 	--- base + increment → the call's spec ("danger-full-access" spelled out for `all`)
 	local function apply_inc(base, inc)
 		if inc.all then
 			return "danger-full-access"
+		end
+		if base == false then
+			return nil
 		end
 		local s = copy(base)
 		if s.network == nil then
@@ -155,6 +189,7 @@ return function(D)
 			if s.level == "read-only" then
 				-- only the requested paths become writable (not the workspace)
 				s.level = "workspace-write"
+				s.exclude_tmpdir_env_var, s.exclude_slash_tmp = true, true
 				s.writable = nil
 				s.write = copy(inc.write)
 			else
@@ -162,6 +197,12 @@ return function(D)
 				for _, w in ipairs(inc.write) do
 					table.insert(s.writable, w)
 				end
+			end
+		end
+		if inc.read and #inc.read > 0 then
+			s.readable = s.readable or {}
+			for _, r in ipairs(inc.read) do
+				table.insert(s.readable, r)
 			end
 		end
 		if inc.network == true then
@@ -244,6 +285,9 @@ return function(D)
 		elseif type(inc.network) == "table" then
 			parts[#parts + 1] = "network:" .. table.concat(inc.network, ",")
 		end
+		for _, r in ipairs(inc.read or {}) do
+			parts[#parts + 1] = "read:" .. r
+		end
 		for _, w in ipairs(inc.write or {}) do
 			parts[#parts + 1] = "write:" .. w
 		end
@@ -272,6 +316,9 @@ return function(D)
 	end
 
 	return {
+		inc_empty = inc_empty,
+		apply_inc = apply_inc,
+		base_covers = base_covers,
 		inc_union = inc_union,
 		inc_remainder = inc_remainder,
 		inc_narrow = inc_narrow,

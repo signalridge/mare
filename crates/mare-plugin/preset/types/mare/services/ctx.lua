@@ -24,6 +24,9 @@
 ---@field category? string with ask: independent approval policy category (default tool)
 ---@field reason? string
 ---@field grant? "allow"|"allow_session"|"allow_amend" with allow: the approval decision (SPEC §3.6)
+---@field permissions? mare.PermissionProfile with allow in tool/approval: constrain the frozen request; empty object grants nothing
+---@field permission_constraints? mare.PermissionProfile[] additional intersected grant constraints (tool/approval only)
+---@field scope? "turn"|"session" with allow in tool/approval: maximum grant lifetime
 ---@field abort? boolean with deny: also end the turn
 ---@field unavailable? boolean with deny: nobody could answer (recorded as `unavailable`)
 ---@field amendment? table a rule the permissions plugin may persist (opaque to the core)
@@ -144,9 +147,10 @@ function Ctx:problems() end
 ---@class mare.ToolDef
 ---@field description string|fun(model: table, mode: string): string
 ---@field parameters table|fun(model: table, mode: string): table JSON schema
----@field execute async fun(args: table, tctx: {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string}): table|string
+---@field execute async fun(args: table, tctx: {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string, permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}): table|string
 ---@field readonly? boolean no side effects: consecutive read-only calls run in parallel
 ---@field side_effect? "read"|"write"|"external" SPEC §3.6 (default: "read" when readonly, else "external"); write = local files only, external = anything beyond them (shell, network, git push)
+---@field permission_request? boolean generic structured permission-request tool; arguments.additional_permissions + justification + scope use the ordinary policy pipeline
 ---@field idempotent? boolean safe to run twice (default: true only for read); a side-effecting non-idempotent call that crashed mid-way resumes as outcome_unknown, never replayed
 ---@field unconfined? boolean runs outside this process (MCP, RPC host): the local sandbox can't confine it; the permissions layer requires approval under safe/auto
 ---@field snippet? string one line for the system prompt's tool list

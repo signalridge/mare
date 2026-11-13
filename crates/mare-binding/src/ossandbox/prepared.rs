@@ -270,9 +270,14 @@ impl Prepared {
         };
         let win = matches!(backend, Backend::WinAcl | Backend::WinUser);
         let win_sids = if win && policy.level == Level::WorkspaceWrite {
-            let temp = crate::winsandbox::session_temp_dir()
-                .map_err(|e| rt_err(format!("{}{e}", crate::winsandbox::RUNNER_SIGNATURE)))?;
-            crate::winsandbox::prepare_grants(&policy.workspace_roots(), &temp).map_err(|e| {
+            let grants = if policy.exclude_tmpdir_env_var {
+                crate::winsandbox::prepare_root_grants(&policy.workspace_roots())
+            } else {
+                let temp = crate::winsandbox::session_temp_dir()
+                    .map_err(|e| rt_err(format!("{}{e}", crate::winsandbox::RUNNER_SIGNATURE)))?;
+                crate::winsandbox::prepare_grants(&policy.workspace_roots(), &temp)
+            };
+            grants.map_err(|e| {
                 rt_err(format!("{}granting the writable roots: {e}", crate::winsandbox::RUNNER_SIGNATURE))
             })?
         } else {
@@ -286,6 +291,7 @@ impl Prepared {
             let mut writable = if policy.level == Level::WorkspaceWrite { policy.workspace_roots() } else { vec![] };
             // a root containing %TEMP% already covers the private temp directory (SPEC §3.6)
             if policy.level == Level::WorkspaceWrite
+                && !policy.exclude_tmpdir_env_var
                 && let Ok(t) = crate::winsandbox::session_temp_dir()
                 && crate::winsandbox::session_temp_grant(&writable) == Ok(crate::winsandbox::TempGrant::Isolated)
             {
@@ -531,8 +537,7 @@ impl Prepared {
                 let mut argv = vec![cmd.to_string()];
                 argv.extend(args.iter().cloned());
                 let ra = crate::winsandbox::RunnerArgs {
-                    mode: if self.policy.level == Level::WorkspaceWrite { "workspace-write" } else { "read-only" }
-                        .into(),
+                    mode: if self.win_sids.is_empty() { "read-only" } else { "workspace-write" }.into(),
                     sids: self.win_sids.clone(),
                     cwd: self.cwd.clone(),
                     argv,

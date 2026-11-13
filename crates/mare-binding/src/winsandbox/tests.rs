@@ -165,3 +165,18 @@ fn the_confined_desktop_is_private_and_in_the_runners_window_station() {
     let name = String::from_utf16_lossy(&name[..name.len() - 1]);
     assert!(name.starts_with(&format!("{station}\\mare-sandbox-")), "{name} (window station {station})");
 }
+
+#[test]
+fn explicit_root_grants_do_not_materialize_an_implicit_temp_capability() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().join("root");
+    let temp = fixture.path().join("private-temp");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&temp).unwrap();
+    let roots = vec![crate::realpath::resolve(&root)];
+    let exact = prepare_root_grants(&roots).unwrap();
+    assert_eq!(exact, vec![workspace_write_sid(&roots[0])]);
+    assert!(!exact.contains(&temp_write_sid(&temp)));
+    let with_temp = prepare_grants(&roots, &temp).unwrap();
+    assert!(with_temp.contains(&temp_write_sid(&temp)));
+}

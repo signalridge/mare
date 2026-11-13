@@ -89,7 +89,41 @@ fn resolve(lua: &Lua, ctx: Table) -> mlua::Result<Option<Active>> {
     };
     // the session's denied reads hold whatever was approved: an escalation stays sandboxed
     // (Codex `sandboxing.rs:247-252`; [`crate::deny_read`])
-    let policy = crate::deny_read::keep(lua, policy);
+    let mut read_grants = match exec_ctx::field(&ctx, "read_grants") {
+        Value::Nil => vec![],
+        Value::Table(paths) => paths
+            .sequence_values::<String>()
+            .map(|p| {
+                p.and_then(|p| {
+                    crate::ossandbox::validate_read_grant(&crate::realpath::expand(&p, &cwd)).map_err(rt_err)
+                })
+            })
+            .collect::<mlua::Result<Vec<_>>>()?,
+        _ => return Err(rt_err("read_grants must be a list of paths")),
+    };
+    if crate::ossandbox::ceiling(lua).is_some() {
+        let id = ctx.get::<Option<String>>("call_id")?;
+        let key = ctx.get::<Option<String>>("approval_key")?;
+        let approved: Vec<_> = crate::ossandbox::take_permission_reads(lua, id.as_deref(), key.as_deref())
+            .iter()
+            .filter_map(|path| crate::ossandbox::validate_read_grant(path).ok())
+            .collect();
+        read_grants = read_grants
+            .iter()
+            .flat_map(|requested| {
+                approved.iter().filter_map(move |allowed| {
+                    if requested.starts_with(allowed) {
+                        Some(requested.clone())
+                    } else if allowed.starts_with(requested) {
+                        Some(allowed.clone())
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+    }
+    let policy = crate::deny_read::keep_with_read_grants(lua, policy, &read_grants);
     Ok(policy.map(|policy| Active { ctx, policy, cwd }))
 }
 

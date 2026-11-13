@@ -32,17 +32,21 @@ pub fn temp_write_sid(dir: &Path) -> String {
     format!("S-1-4-{a}-{b}-1")
 }
 
-/// Grant the roots of a workspace-write policy (parent side) and return the capability SIDs the
-/// runner restricts to: one per workspace root (standing grant) plus, unless a root contains
-/// %TEMP% ([`TempGrant::Shared`]), the private temp directory's own.
-pub fn prepare_grants(roots: &[PathBuf], temp: &Path) -> Result<Vec<String>, String> {
-    let how = temp_grant(roots, &dunce_canonical(&std::env::temp_dir()), temp)?;
+/// Materialize only the explicitly writable roots; do not add a private temporary grant.
+pub(crate) fn prepare_root_grants(roots: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut sids = vec![];
-    for r in roots {
-        let sid = workspace_write_sid(r);
-        grant_once(r, &sid)?;
+    for root in roots {
+        let sid = workspace_write_sid(root);
+        grant_once(root, &sid)?;
         sids.push(sid);
     }
+    Ok(sids)
+}
+
+/// Materialize workspace roots and the permitted private temp capability (dsh's session grant).
+pub fn prepare_grants(roots: &[PathBuf], temp: &Path) -> Result<Vec<String>, String> {
+    let how = temp_grant(roots, &dunce_canonical(&std::env::temp_dir()), temp)?;
+    let mut sids = prepare_root_grants(roots)?;
     match how {
         TempGrant::Isolated => {
             let sid = temp_write_sid(temp);

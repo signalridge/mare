@@ -34,6 +34,18 @@ pub fn validate_root(raw: &Path) -> Result<PathBuf, String> {
     Ok(physical)
 }
 
+/// A scoped read grant is already normalized when approved. A changed symlink must not
+/// redirect that stored grant to a different target on a later tool call.
+pub fn validate_read_grant(raw: &Path) -> Result<PathBuf, String> {
+    let physical = crate::realpath::resolve(raw);
+    if !raw.is_absolute() || linked_component(raw, &physical).is_some() {
+        return Err(format!(
+            "{SANDBOX_INVALID_ROOT}: read grant {raw:?} is no longer its approved physical path; request permission again"
+        ));
+    }
+    Ok(physical)
+}
+
 /// Whether an absolute extra writable root is definitely absent below a valid physical parent.
 /// Errors other than ENOENT, and missing paths below symlinked / non-directory ancestors, are
 /// left for `validate_root` to reject.
@@ -90,26 +102,39 @@ fn linked_component(raw: &Path, physical: &Path) -> Option<String> {
     }
 }
 
-pub(super) fn temp_roots() -> Vec<PathBuf> {
-    // Windows: not the shared %TEMP% (granting it would hand every session the others' files) but
-    // this process's private temp directory, which the runner points TEMP/TMP at
+pub(super) fn temp_roots(exclude_env: bool, exclude_slash_tmp: bool) -> Vec<PathBuf> {
     if cfg!(windows) {
-        return crate::winsandbox::session_temp_dir().into_iter().collect();
+        return if exclude_env { vec![] } else { crate::winsandbox::session_temp_dir().into_iter().collect() };
     }
-    let mut v: Vec<PathBuf> = vec!["/tmp".into(), std::env::temp_dir()];
-    if let Ok(t) = std::env::var("TMPDIR") {
-        v.push(t.into());
+    let slash_tmp = dunce::canonicalize("/tmp").ok();
+    let mut roots = vec![];
+    if !exclude_slash_tmp {
+        roots.push(PathBuf::from("/tmp"));
     }
-    // macOS: this user's temp dir only, never all of /private/var/folders (other apps' caches;
-    // Codex protocol/src/permissions.rs grants TMPDIR and /tmp)
-    #[cfg(target_os = "macos")]
-    if let Some(t) = darwin_user_temp_dir() {
-        v.push(t);
+    if !exclude_env {
+        // A real environment entry is independent of the /tmp default, even if both
+        // spell the same path. An absent TMPDIR must not re-add /tmp via std's fallback.
+        if let Some(value) = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()) {
+            let path = PathBuf::from(value);
+            if path.is_absolute() {
+                roots.push(path);
+            }
+        }
+        let standard = std::env::temp_dir();
+        if standard.is_absolute() && dunce::canonicalize(&standard).ok() != slash_tmp {
+            roots.push(standard);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(user_temp) = darwin_user_temp_dir() {
+            if dunce::canonicalize(&user_temp).ok() != slash_tmp {
+                roots.push(user_temp);
+            }
+        }
     }
-    let mut out: Vec<PathBuf> = v.into_iter().filter_map(|p| dunce::canonicalize(p).ok()).collect();
-    out.sort();
-    out.dedup();
-    out
+    let mut roots: Vec<_> = roots.into_iter().filter_map(|path| dunce::canonicalize(path).ok()).collect();
+    roots.sort();
+    roots.dedup();
+    roots
 }
 
 /// `confstr(_CS_DARWIN_USER_TEMP_DIR)`: the per-user temp dir under /var/folders.

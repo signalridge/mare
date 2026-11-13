@@ -24,10 +24,12 @@
 --   args + the tool/before verdict: answers an "ask" with allow | allow_session | allow_amend
 --   (+ amendment) | deny | abort; without listeners the TUI asks, headless denies; an RPC host
 --   with capabilities.approvals answers via approval.request),
--- tool/approval-result {call, info, decision, outcome?, amendment?, source = "policy"|"user"|"none"|"rule",
+-- tool/approval-result {call, info, decision, outcome?, amendment?, permissions?, permission_constraints?, scope?, source = "policy"|"user"|"none"|"rule",
 --   rule_token? (a sub-agent's remembered rule: see mare.agent.take_rule)}
 --   (what was decided — the permissions plugin caches allow_session / persists amendments;
 --   source "error" = a sub-agent's dialog answered outside the choices below),
+-- tool/authorized {call, permissions?, scope?}: internal observation after durable execution admission;
+--   grants are committed from a private receipt, never by this event.
 -- agent/approval-dialog (bail {call, info, verdict, rule?}: a sub-agent's approval request for the
 --   user, one at a time, only with a UI and no tool/approval listener; call.origin names the
 --   sub-agent; `rule` is a copy of the rule "remember" stores (the child's description removed).

@@ -198,8 +198,21 @@ function AgentService:notify(text, opts) end
 
 --- The built-in permissions plugin (SPEC §5.9). Presets read-only / auto / full-access; "custom"
 --- when the session's sandbox matches no preset. Emits `permission/changed {preset, label, partial?}` (`partial = true`, label "PARTIAL": the sandbox restricts the network but the backend can not and that was accepted — Windows default tier without `mare sandbox setup`).
+---@class mare.PermissionProfile
+---@field read? string[] exact readable paths
+---@field write? string[] existing physical writable directories; never implicitly widened to parents
+---@field network? boolean|string[]
+
 ---@class mare.PermissionsService
 local PermissionsService = {}
+--- Request structured permissions through the ordinary tool policy/approval/execution chain.
+---@param profile mare.PermissionProfile
+---@param opts {justification: string, scope?: "turn"|"session", id?: string, cancel?: mare.Token, approve?: function, on_state?: function}
+---@return table result, table? frozen_call
+function PermissionsService:request(profile, opts) end
+--- Detached snapshot of this turn's and session's grants.
+---@return mare.PermissionProfile
+function PermissionsService:grants() end
 ---@return "off"|"read-only"|"auto"|"full-access"|"custom" sandbox preset ("off" when the host policy is unavailable)
 function PermissionsService:preset() end
 --- Switch preset (`confirm` asks before the first switch to full access).

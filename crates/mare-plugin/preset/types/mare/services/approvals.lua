@@ -5,6 +5,9 @@
 ---@field reason? string
 ---@field source? string
 ---@field outcome? "timeout"|"cancelled"
+---@field permissions? mare.PermissionProfile user/RPC answer subset, never a wider grant
+---@field permission_constraints? mare.PermissionProfile[] intersected approval votes
+---@field scope? "turn"|"session" user/RPC grant lifetime; request remains an upper bound
 ---@class mare.ApprovalsService
 local ApprovalsService = {}
 ---@return mare.ApprovalPolicy

@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocolVersion": "1.7",
+  "protocolVersion": "1.8",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -1768,12 +1768,91 @@
           },
           "proposedAmendment": {
             "description": "a rule the policy proposes for `allowAmend` (opaque to core)"
+          },
+          "requestedPermissions": {
+            "description": "Explicit permission increment requested by this tool call (read/write paths, network hosts).",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PermissionProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "scope": {
+            "description": "Requested maximum lifetime, when this is a structured permission request.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PermissionGrantScope"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "kind",
           "cwd"
-        ]
+        ],
+        "$defs": {
+          "PermissionProfile": {
+            "description": "Additional rights requested or granted by a scoped permission tool. Paths are native\nabsolute paths in callbacks; write roots must be existing physical directories.",
+            "type": "object",
+            "properties": {
+              "read": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "write": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "network": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PermissionNetwork"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "PermissionNetwork": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "PermissionGrantScope": {
+            "type": "string",
+            "enum": [
+              "turn",
+              "session"
+            ]
+          }
+        }
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1782,6 +1861,14 @@
         "properties": {
           "decision": {
             "$ref": "#/$defs/ApprovalDecision"
+          },
+          "permissions": {
+            "description": "Optional structured subset of the requested read/write/network increment.",
+            "$ref": "#/$defs/PermissionProfile"
+          },
+          "scope": {
+            "description": "Lifetime of the grant: turn or session (the request remains an upper bound).",
+            "$ref": "#/$defs/PermissionGrantScope"
           },
           "amendment": {
             "description": "with `allowAmend`: the rule to persist (opaque to core)"
@@ -1794,6 +1881,7 @@
             ]
           }
         },
+        "additionalProperties": false,
         "required": [
           "decision"
         ],
@@ -1807,6 +1895,61 @@
               "allow_amend",
               "deny",
               "abort"
+            ]
+          },
+          "PermissionProfile": {
+            "description": "Additional rights requested or granted by a scoped permission tool. Paths are native\nabsolute paths in callbacks; write roots must be existing physical directories.",
+            "type": "object",
+            "properties": {
+              "read": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "write": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "network": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PermissionNetwork"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "PermissionNetwork": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ]
+          },
+          "PermissionGrantScope": {
+            "type": "string",
+            "enum": [
+              "turn",
+              "session"
             ]
           }
         }
@@ -2090,6 +2233,8 @@
       "jobs/changed",
       "status/changed",
       "permission/changed",
+      "approval/changed",
+      "approval/review-result",
       "session/changed",
       "model/changed",
       "usage/changed"

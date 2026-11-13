@@ -16,12 +16,44 @@ return function(D)
 			if not p then
 				return nil
 			end
+			local base, extra = p, D.request.stores()
+			if not D.escalation.inc_empty(extra) then
+				local spec = D.escalation.apply_inc(base, extra)
+				if base.restrict_read then
+					spec.reads_pinned = true
+					spec.readable = D.copy(base.readable or {})
+					if not base.reads_pinned then
+						for _, path in ipairs(base.roots or {}) do
+							table.insert(spec.readable, path)
+						end
+					end
+					for _, path in ipairs(extra.read or {}) do
+						table.insert(spec.readable, path)
+					end
+				end
+				p = mare.proc.sandbox.policy(spec)
+			end
 			-- what the current preset already allows, item by item (SPEC §5.9 parts 2.5 and three):
 			-- the model must not request what it already has (e.g. network under auto)
 			local lines = {}
 			lines[#lines + 1] = "Sandbox: " .. p.level .. " (permission preset: " .. tostring(P.preset) .. ")"
 			lines[#lines + 1] = "Already allowed without asking:"
-			lines[#lines + 1] = "- reading files"
+			local restricted_reads = p.restrict_read or #(p.deny_read or {}) > 0
+			if p.restrict_read then
+				local roots = D.copy(p.readable or {})
+				if not p.reads_pinned then
+					for _, path in ipairs(p.roots or {}) do
+						table.insert(roots, path)
+					end
+				end
+				lines[#lines + 1] = #roots > 0
+						and ("- reading system paths and configured roots: " .. table.concat(roots, ", "))
+					or "- reading system paths only"
+			elseif #(p.deny_read or {}) > 0 then
+				lines[#lines + 1] = "- reading files, except configured deny_read paths"
+			else
+				lines[#lines + 1] = "- reading files"
+			end
 			if p.level == "danger-full-access" then
 				lines[#lines + 1] = "- writing anywhere"
 			elseif p.level == "workspace-write" then
@@ -41,6 +73,12 @@ return function(D)
 			elseif p.level == "workspace-write" then
 				lines[#lines + 1] = "- writing outside the directories above"
 			end
+			if p.restrict_read then
+				lines[#lines + 1] = "- reading outside the allowed read roots"
+			end
+			if #(p.deny_read or {}) > 0 then
+				lines[#lines + 1] = "- reading deny_read paths: " .. table.concat(p.deny_read, ", ")
+			end
 			if net == false or net == nil then
 				lines[#lines + 1] = "- network access (blocked)"
 			elseif type(net) == "table" and net.default ~= "allow" then
@@ -50,13 +88,18 @@ return function(D)
 				lines[#lines] = nil
 			end
 			-- SPEC §5.9 part three: deny first, then request (dsh bash-sandbox; Codex on_request.md)
+			lines[#lines + 1] =
+				"Approved additional rights are included above and expire at their returned turn/session scope."
 			lines[#lines + 1] = "Commands run inside this sandbox. Never request what is already allowed above "
-				.. "(for example network access when it is open). Reading files, and writing inside the "
-				.. "writable directories, never need extra permission: just run the command. Don't request "
+				.. "(for example network access when it is open). "
+				.. (restricted_reads and "Read restrictions above remain in force. Writing inside the writable directories never needs extra permission. " or "Reading files, and writing inside the writable directories, never need extra permission: just run the command. ")
+				.. "Don't request "
 				.. "permissions in advance. Only after the sandbox denies a command the task needs, retry that "
 				.. "exact command with sandbox_permissions set to the narrowest scope the denial names "
 				.. '(network:<host> or write:<path>; "all" only if nothing narrower works) and a '
-				.. "justification. Don't give up on a necessary change because of the sandbox."
+				.. "justification. After an access denial, request_permissions can request the required read/write/network rights "
+				.. "for this turn or session. It may grant a subset: use only the returned additional rights. It cannot override deny_read "
+				.. "or a denied tool call. Don't give up on a necessary change because of the sandbox."
 			return table.concat(lines, "\n")
 		end,
 	})

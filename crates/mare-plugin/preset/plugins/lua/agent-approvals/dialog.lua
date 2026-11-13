@@ -90,14 +90,23 @@ function M.ask(ev)
 	if #what > 120 then
 		what = what:sub(1, 119) .. "…"
 	end
-	local items = { "Allow once (y)", "Allow for this session (a)" }
-	local choices = { "allow", "allow_session" }
+	local scoped = (info and info.permission_request) or (verdict and verdict.permission_scope ~= nil)
+	local session_allowed = not scoped or (verdict and verdict.permission_scope == "session")
+	local items = { scoped and "Allow requested access for this turn (y)" or "Allow once (y)" }
+	local choices = { "allow" }
+	if session_allowed then
+		items[#items + 1] = scoped and "Allow requested access for this session (a)" or "Allow for this session (a)"
+		choices[#choices + 1] = "allow_session"
+	end
 	local keys = {
 		{ key = "ctrl+c", label = "deny and stop" },
-		{ key = "y", label = "allow once" },
-		{ key = "a", label = "this session" },
+		{ key = "y", label = scoped and "this turn" or "allow once" },
 	}
-	local by_key = { y = "allow", a = "allow_session", n = "deny" }
+	local by_key = { y = "allow", n = "deny" }
+	if session_allowed then
+		keys[#keys + 1] = { key = "a", label = "this session" }
+		by_key.a = "allow_session"
+	end
 	-- the proposed rule as its own fields say (never the child's description)
 	if rule then
 		items[#items + 1] = "Allow and remember (A): " .. rule

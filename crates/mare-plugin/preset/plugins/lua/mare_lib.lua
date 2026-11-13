@@ -137,6 +137,26 @@ function M.retry_after_from_text(message)
 	return nil
 end
 
+--- Canonical binding of a policy-facing call to its execution declaration. This is data,
+--- never an approval token: the caller retains its own authoritative expected binding.
+function M.policy_binding(call, info)
+	info = info or {}
+	return mare.crypto.sha256(mare.json.encode_strict({
+		id = call.id,
+		name = call.name,
+		cwd = call.cwd,
+		arguments = call.arguments,
+		snapshot = call.snapshot,
+		approval_key = call.approval_key,
+		info = {
+			side_effect = info.side_effect,
+			idempotent = info.idempotent,
+			unconfined = info.unconfined,
+			permission_request = info.permission_request == true,
+		},
+	}))
+end
+
 --- Recursive copy of a table (non-tables are returned as they are).
 function M.copy_deep(t)
 	if type(t) ~= "table" then

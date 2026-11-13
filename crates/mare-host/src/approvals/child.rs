@@ -173,6 +173,8 @@ impl Host {
                     "child_approval_id": ticket,
                     "decision": decision,
                     "amendment": vote.get("amendment"),
+                    "permission_constraints": vote.get("permission_constraints"),
+                    "scope": vote.get("scope"),
                     "rule_token": rule_token,
                     "source": source,
                     "reason": vote.get("reason"),
@@ -266,7 +268,7 @@ impl Host {
                 // nobody decided: not an approval
                 out = serde_json::json!({ "decision": "deny", "reason": "nobody approved the request" });
             }
-            for k in ["grant", "reason"] {
+            for k in ["grant", "reason", "scope"] {
                 if let Some(x) = v.get::<Option<String>>(k)? {
                     out[k] = x.into();
                 }
@@ -275,6 +277,11 @@ impl Host {
                 if v.get::<Option<bool>>(k)?.unwrap_or(false) {
                     out[k] = true.into();
                 }
+            }
+            if let Value::Table(constraints) = v.get::<Value>("permission_constraints")? {
+                // Child policy votes accept one profile; retain all constraints by forwarding
+                // their intersection in the child approval adapter below.
+                out["permission_constraints"] = mare_shared::lua::lua_to_json(lua, Value::Table(constraints))?;
             }
             if let Value::Table(constraints) = v.get::<Value>("sandboxes")? {
                 out["sandbox_constraints"] = mare_shared::lua::lua_to_json(lua, Value::Table(constraints))?;

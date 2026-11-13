@@ -22,7 +22,7 @@ use serde_json::Value;
 pub mod headless;
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "1.7";
+pub const PROTOCOL_VERSION: &str = "1.8";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -792,6 +792,41 @@ impl ApprovalDecision {
     }
 }
 
+/// Additional rights requested or granted by a scoped permission tool. Paths are native
+/// absolute paths in callbacks; write roots must be existing physical directories.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<PermissionNetwork>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum PermissionNetwork {
+    Enabled(bool),
+    Hosts(Vec<String>),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionGrantScope {
+    Turn,
+    Session,
+}
+impl PermissionGrantScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Turn => "turn",
+            Self::Session => "session",
+        }
+    }
+}
+
 /// `approval.request` (mare → host): a tool call or a network host needs approval.
 /// No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -830,12 +865,36 @@ pub struct ApprovalRequestParams {
     /// a rule the policy proposes for `allowAmend` (opaque to core)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed_amendment: Option<Value>,
+    /// Explicit permission increment requested by this tool call (read/write paths, network hosts).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_permissions: Option<PermissionProfile>,
+    /// Requested maximum lifetime, when this is a structured permission request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<PermissionGrantScope>,
+}
+
+// Omission keeps legacy full-approval behavior; an explicit null must not accidentally
+// become an omitted partial grant and authorize the complete request.
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ApprovalRequestResult {
     pub decision: ApprovalDecision,
+    /// Optional structured subset of the requested read/write/network increment.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    #[schemars(with = "PermissionProfile")]
+    pub permissions: Option<PermissionProfile>,
+    /// Lifetime of the grant: turn or session (the request remains an upper bound).
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_present")]
+    #[schemars(with = "PermissionGrantScope")]
+    pub scope: Option<PermissionGrantScope>,
     /// with `allowAmend`: the rule to persist (opaque to core)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amendment: Option<Value>,
@@ -1009,5 +1068,24 @@ mod tests {
         let p: PromptParams = serde_json::from_value(m.params.unwrap()).unwrap();
         assert_eq!(p.text, "hi");
         assert!(compatible("1.4") && !compatible("2.0"));
+    }
+    #[test]
+    fn partial_permission_answers_are_typed_and_explicit_null_is_not_full_approval() {
+        let full: ApprovalRequestResult = serde_json::from_value(serde_json::json!({"decision":"allow"})).unwrap();
+        assert!(full.permissions.is_none());
+        let empty: ApprovalRequestResult =
+            serde_json::from_value(serde_json::json!({"decision":"allow", "permissions":{}, "scope":"turn"})).unwrap();
+        assert!(empty.permissions.is_some());
+        assert_eq!(empty.scope.unwrap().as_str(), "turn");
+        for bad in [
+            serde_json::json!({"decision":"allow", "permissions":null}),
+            serde_json::json!({"decision":"allow", "scope":null}),
+            serde_json::json!({"decision":"allow", "permissions":{"write":"all"}}),
+            serde_json::json!({"decision":"allow", "permissions":{"all":true}}),
+            serde_json::json!({"decision":"allow", "scope":"forever"}),
+            serde_json::json!({"decision":"allow", "permission":{}}),
+        ] {
+            assert!(serde_json::from_value::<ApprovalRequestResult>(bad.clone()).is_err(), "{bad}");
+        }
     }
 }

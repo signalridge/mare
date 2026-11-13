@@ -22,7 +22,8 @@ return function(D)
 		-- other plugins (org policy…) vote on the verdict: a policy event, so they can only
 		-- tighten it (allow → ask → deny); an error, timeout or invalid vote counts as deny
 		-- (SPEC §3.2: security-relevant extension points never use waterfall/bail)
-		local extra = ctx:policy("permission/verdict", { call = call, info = info, preset = P.preset, verdict = v })
+		local extra =
+			ctx:policy("permission/verdict", { call = call, info = info, preset = P.preset, verdict = copy(v) })
 		if extra.decision == "deny" then
 			v = { decision = "deny", reason = extra.reason or extra.block, abort = extra.abort }
 			record("result", {
@@ -38,14 +39,18 @@ return function(D)
 			v.reason = v.reason and (v.reason .. " · " .. reason) or reason
 			v.key = v.key or (call.name .. "|=" .. tostring(call.arguments and call.arguments.command or ""))
 		end
-		if v.key then
+		if v.key or v.request or v.permissions then
 			pending[call] = v
+		end
+		local categories = copy(v.categories or {})
+		for _, category in ipairs(extra.categories or {}) do
+			categories[#categories + 1] = category
 		end
 		-- the kernel validates votes strictly (SPEC §3.2): only the vote fields go out
 		return {
 			decision = v.decision,
 			category = v.decision == "ask" and v.category or nil,
-			categories = v.decision == "ask" and extra.decision == "ask" and extra.categories or nil,
+			categories = v.decision == "ask" and categories or nil,
 			reason = v.reason,
 			abort = v.decision == "deny" and v.abort or nil,
 			sandbox_grant = v.decision ~= "deny" and v.sandbox or nil,
@@ -57,29 +62,107 @@ return function(D)
 	-- Switching independent policy/reviewer revokes remembered transient approvals.
 	-- Explicit persisted rules remain user configuration, rather than cached decisions.
 	ctx:on("approval/changed", function()
+		D.bump_policy_revision()
 		P.session_cache = {}
 		P.approved = { session = {}, turn = {} }
 		P.streak = { key = nil, n = 0 }
 	end)
+	-- Only the pipeline can commit a structured grant, after snapshot/cancellation checks.
+	D.describe_permissions = function(call, expected)
+		local v = pending[call]
+		if not v or not v.permissions then
+			return nil
+		end
+		assert(expected and v.binding == expected, "frozen permission request changed during policy evaluation")
+		return D.request.clean(copy(v.request or v.increment or v.permissions)), v.scope
+	end
+	D.resolve_permissions = function(call, constraints, scope, expected)
+		local v = pending[call]
+		if not v or not (v.request or v.permissions) then
+			return nil
+		end
+		if v.permissions then
+			assert(expected and v.binding == expected, "frozen permission request changed during policy evaluation")
+		end
+		local granted, sandbox, lifetime = D.request.resolve(v, constraints, scope)
+		v.resolved_permissions, v.resolved_scope = copy(granted), lifetime
+		v.resolved_revision, v.resolved_generation = D.policy_revision(), mare.proc.sandbox.generation()
+		return granted, sandbox, lifetime
+	end
+	D.commit_permissions = function(call)
+		local v = pending[call]
+		if not v or not v.permissions or not v.resolved_permissions then
+			return
+		end
+		if v.resolved_revision ~= D.policy_revision() or v.resolved_generation ~= mare.proc.sandbox.generation() then
+			v.resolved_permissions = nil
+			return false
+		end
+		local granted = D.request.clean(inc_narrow(v.increment or v.permissions, v.resolved_permissions))
+		local scope = v.resolved_scope
+		if scope then
+			local fresh = D.escalation.inc_remainder(granted, P.approved[scope])
+			if fresh then
+				P.approved[scope] = inc_union(P.approved[scope], fresh)
+			end
+		end
+		v.committed_permissions, v.committed_scope = granted, scope
+		v.resolved_permissions = nil -- a receipt commits only once
+		return true
+	end
+
+	local function invalidate_context()
+		local context = ctx:inject("context")
+		if context then
+			context:invalidate()
+		end
+	end
+	-- Audit after both Lua and host scope stores committed without yielding.
+	ctx:on("tool/authorized", function(ev)
+		local v = pending[ev.call]
+		if not v or not v.committed_permissions then
+			return
+		end
+		local granted, scope = v.committed_permissions, v.committed_scope
+		v.committed_permissions = nil
+		record("grant", { tool = ev.call.name, permissions = granted, scope = scope })
+		invalidate_context()
+	end)
+
 	-- approvals for "this turn" end with the turn
 	ctx:on("agent/end", function()
+		D.bump_policy_revision()
 		P.approved.turn = {}
+		invalidate_context()
 	end)
 
 	ctx:on("tool/approval-result", function(ev)
 		local call, d = ev.call, ev.decision
 		local v = call and pending[call]
+		local approved_permissions = v and v.resolved_permissions or ev.permissions
 		record("result", {
 			tool = call and call.name,
 			command = call and call.arguments and call.arguments.command,
 			decision = d,
 			source = ev.source,
+			permissions = ev.permissions,
+			scope = ev.scope,
 		})
 		if not (d == "allow" or d == "allow_session" or d == "allow_amend") then
 			P.streak = { key = nil, n = 0 }
 			return
 		end
-		if v and (d == "allow_session" or d == "allow_amend") then
+		if
+			v
+			and not v.permissions
+			and (d == "allow_session" or d == "allow_amend")
+			and ev.scope ~= "turn"
+			and (
+				not v.request
+				or not approved_permissions
+				or not D.escalation.inc_remainder(v.request, approved_permissions)
+			)
+		then
 			P.session_cache[v.key] = true
 			if v.original_key then
 				P.session_cache[v.original_key] = true
@@ -89,12 +172,16 @@ return function(D)
 		-- intersected with the request first; "allow" alone covers this call only
 		-- `all` (unsandboxed) is never stored: it would turn one approved command into a
 		-- full-access session; repeating that exact command is covered by the session key
-		if v and v.request and not v.request.all then
-			local granted = inc_narrow(v.request, ev.permissions)
-			if d == "allow_session" or d == "allow_amend" then
+		if v and not v.permissions and v.request and not v.request.all then
+			local granted = inc_narrow(v.request, approved_permissions)
+			local scope = ev.scope or ((d == "allow_session" or d == "allow_amend") and "session" or nil)
+			if scope == "session" then
 				P.approved.session = inc_union(P.approved.session, granted)
-			elseif ev.scope == "turn" then
+			elseif scope == "turn" then
 				P.approved.turn = inc_union(P.approved.turn, granted)
+			end
+			if scope then
+				invalidate_context()
 			end
 		end
 		-- "always allow" (Codex `core/src/exec_policy.rs:437-484`): a remembered rule goes into
@@ -106,7 +193,7 @@ return function(D)
 		-- approved amendment as proposed); a rule arriving any other way is not saved. A
 		-- session-scoped rule stays with the agent whose call it was, like "allow for this
 		-- session" (SPEC §5.9 part six).
-		if d == "allow_amend" and type(ev.amendment) == "table" then
+		if not (v and v.permissions) and d == "allow_amend" and type(ev.amendment) == "table" then
 			local rule = copy(ev.amendment)
 			rule.description = nil
 			local own = not (call and call.origin)
@@ -158,7 +245,13 @@ return function(D)
 		if type(evidence) == "table" and #evidence > 0 then
 			local d = evidence[1]
 			local scope
-			if d.host or d.sandbox_denied == "network" then
+			if d.path and d.sandbox_denied == "read" then
+				hint = ("[sandbox: read of %s denied under %s mode. Request extra read access with request_permissions, additional_permissions = %s, and a justification. This does not override deny_read. The call may have partly run — check the actual state first.]"):format(
+					d.path,
+					LEVEL[P.preset] or "custom",
+					mare.json.encode({ read = { d.path } })
+				)
+			elseif d.host or d.sandbox_denied == "network" then
 				scope = d.host and ("network:" .. d.host) or "network"
 			elseif d.path then
 				-- the parent directory, `/` or `\` separated (Windows paths)

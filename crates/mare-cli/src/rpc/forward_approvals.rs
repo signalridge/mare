@@ -55,12 +55,40 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                     // (call, info, verdict)
                     let (call, info, verdict) = (&a[0], &a[1], &a[2]);
                     let args = call.get("arguments").cloned().unwrap_or(J::Null);
+                    let profile = verdict
+                        .get("requested_permissions")
+                        .filter(|v| !v.is_null())
+                        .or_else(|| args.get("additional_permissions"));
+                    let requested_permissions = match profile {
+                        Some(value) => match serde_json::from_value::<proto::PermissionProfile>(value.clone()) {
+                            Ok(profile) => Some(profile),
+                            Err(e) => return vote("deny", Some(format!("invalid permission request: {e}")), None),
+                        },
+                        None => None,
+                    };
+                    let scope = if requested_permissions.is_some() {
+                        match s(verdict, "permission_scope").or_else(|| s(&args, "scope")) {
+                            Some(scope) => {
+                                match serde_json::from_value::<proto::PermissionGrantScope>(J::String(scope)) {
+                                    Ok(scope) => Some(scope),
+                                    Err(e) => {
+                                        return vote("deny", Some(format!("invalid permission scope: {e}")), None);
+                                    }
+                                }
+                            }
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
                     proto::ApprovalRequestParams {
                         kind: kind.into(),
                         call_id: s(call, "id"),
                         tool: s(call, "name"),
                         command: s(&args, "command"),
                         diff: s(&args, "patch").or_else(|| s(&args, "input")).or_else(|| s(&args, "diff")),
+                        requested_permissions,
+                        scope,
                         arguments: args,
                         cwd: s(call, "cwd").unwrap_or_else(|| conn.host.cwd.to_string_lossy().into()),
                         reason: s(verdict, "reason"),
@@ -102,7 +130,24 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                     return unavailable("RPC host: no answer to approval.request");
                 };
                 match serde_json::from_value::<proto::ApprovalRequestResult>(v) {
-                    Ok(r) => vote(r.decision.as_str(), r.reason, r.amendment),
+                    Ok(r) => {
+                        let result = vote(r.decision.as_str(), r.reason, r.amendment)?;
+                        if let Value::Table(ref t) = result {
+                            if let Some(permissions) = r.permissions {
+                                t.set(
+                                    "permissions",
+                                    json_to_lua(
+                                        &lua,
+                                        &serde_json::to_value(permissions).map_err(mlua::Error::external)?,
+                                    )?,
+                                )?;
+                            }
+                            if let Some(scope) = r.scope {
+                                t.set("scope", scope.as_str())?;
+                            }
+                        }
+                        Ok(result)
+                    }
                     Err(e) => vote("deny", Some(format!("RPC host: invalid approval answer: {e}")), None),
                 }
             }

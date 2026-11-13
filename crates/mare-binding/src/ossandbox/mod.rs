@@ -64,6 +64,7 @@ mod prexec;
 pub mod read_mask;
 mod report;
 mod roots;
+pub use roots::validate_read_grant;
 mod seatbelt;
 mod session;
 mod spec;
@@ -104,8 +105,9 @@ pub use report::{capability_summary, net_proxy_line, temp_isolation_note};
 pub use roots::validate_root;
 pub(crate) use roots::{SYSTEM_READ_ROOTS, passthrough_dirs};
 pub use session::{
-    ceiling, check_current, current, enforce_ceiling, generation, lift_ceiling, lifted, set_current,
-    set_inherited_ceiling,
+    ceiling, check_current, current, enforce_ceiling, generation, lift_ceiling, lift_permission_ceiling, lifted,
+    revoke_permission_lifts, set_current, set_inherited_ceiling, set_permission_reads, stage_permission_reads,
+    take_permission_reads,
 };
 pub use spec::PolicyUd;
 
@@ -138,6 +140,10 @@ pub struct Policy {
     pub extra: Vec<PathBuf>,
     /// whether the workspace root is part of the writable set (legacy `write = {...}` replaces it)
     pub root_writable: bool,
+    /// Exclude environment/platform temporary areas from workspace-write defaults (Codex).
+    pub exclude_tmpdir_env_var: bool,
+    /// Exclude the default Unix /tmp write root. Explicit roots remain explicit grants.
+    pub exclude_slash_tmp: bool,
     /// every canonical writable root (root + extra + temp areas); empty under read-only
     pub writable: Vec<PathBuf>,
     pub readable: Vec<PathBuf>,

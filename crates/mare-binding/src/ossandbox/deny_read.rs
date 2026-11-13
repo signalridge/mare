@@ -33,7 +33,16 @@ use crate::ossandbox::{Backend, Cap, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVA
 /// A tool call's effective policy with the session's denied reads kept (called last by
 /// [`crate::exec_ctx::active`]). `None` in and out = unconfined.
 pub fn keep(lua: &Lua, effective: Option<Policy>) -> Option<Policy> {
-    let session = crate::ossandbox::enforce_ceiling(lua, crate::ossandbox::current(lua));
+    keep_with_read_grants(lua, effective, &[])
+}
+
+/// Explicit structured read grants add readable roots; literal deny_read entries still win.
+/// Callers must pass only the approved intersection of the frozen permission request.
+pub fn keep_with_read_grants(lua: &Lua, effective: Option<Policy>, reads: &[std::path::PathBuf]) -> Option<Policy> {
+    let mut session = crate::ossandbox::enforce_ceiling(lua, crate::ossandbox::current(lua));
+    if let Some(ref mut policy) = session {
+        policy.readable.extend(reads.iter().cloned());
+    }
     let acl = session.is_some()
         && crate::ossandbox::backend() == Backend::WinUser
         && crate::winsandbox_user::user_deny_read_active();

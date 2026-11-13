@@ -102,6 +102,18 @@ return function(D)
 					.. (rule.justification and (": " .. rule.justification) or ""),
 			}
 		end
+		local structured = D.request.vote(call, info)
+		if structured then
+			if rule and rule.decision == "prompt" and structured.decision ~= "deny" then
+				structured.decision = "ask"
+				structured.categories = { "rules" }
+				structured.reason = (structured.reason and (structured.reason .. " · ") or "")
+					.. "a rule asks before this call"
+			end
+			if structured.decision == "deny" then
+				return structured
+			end
+		end
 		-- dangerous commands: after forbidden rules (deny wins), before the preset — full-access still asks
 		local danger = SHELL_TOOLS[call.name] and type(args.command) == "string" and dangerous_match(call, args.command)
 		if danger and not exact_allow(sv) then
@@ -112,7 +124,16 @@ return function(D)
 				danger
 			)
 			local st = segments_text(sv)
-			return { decision = "ask", reason = st and (reason .. " · " .. st) or reason }
+			reason = st and (reason .. " · " .. st) or reason
+			if structured then
+				structured.decision = "ask"
+				structured.reason = (structured.reason and (structured.reason .. " · ") or "") .. reason
+				return structured
+			end
+			return { decision = "ask", reason = reason }
+		end
+		if structured then
+			return structured
 		end
 		-- `like` decides only the approval behaviour; the sandbox is always the preset's own
 		-- effective policy (the session's current one) — never switched off by a vote
@@ -133,7 +154,9 @@ return function(D)
 
 		-- escalation request (sandbox_permissions + justification travel together)
 		local scope, why = args.sandbox_permissions, args.justification
-		local sandbox, needs, request = nil, false, nil
+		local granted = D.request.stores()
+		local sandbox = not E.inc_empty(granted) and E.apply_inc(base_spec(), granted) or nil
+		local needs, request = false, nil
 		local reused_scope = nil -- a request fully inside an approved scope (logged below)
 		if scope ~= nil or why ~= nil then
 			local function refuse(reason)
@@ -194,6 +217,7 @@ return function(D)
 		local net_note = preset == "read-only"
 			and SHELL_TOOLS[call.name]
 			and is_network_partial()
+			and not (sandbox and sandbox.network == true)
 			and "network is not controlled; this command may access the network"
 		local function ask(reason, category)
 			if net_note then
@@ -259,7 +283,10 @@ return function(D)
 		-- else (network, reads) widens with it. Decided before the rule and session checks, so
 		-- a repeat covered by "allow for this session" / a remembered rule runs the same way
 		-- as the call that was approved (instead of hitting the read-only sandbox)
-		if sandbox == nil and preset == "read-only" and info.side_effect == "write" then
+		local granted_write = sandbox
+			and type(args.path) == "string"
+			and mare.proc.sandbox.check("write", mare.fs.resolve(args.path), sandbox) == true
+		if not granted_write and preset == "read-only" and info.side_effect == "write" then
 			local base = base_spec()
 			sandbox = base and writes_widened(base) or nil
 		end
@@ -294,7 +321,7 @@ return function(D)
 		if needs or net_note then
 			return ask()
 		end
-		if preset == "read-only" and info.side_effect == "write" then
+		if not granted_write and preset == "read-only" and info.side_effect == "write" then
 			return ask() -- with the workspace writable for this call (above)
 		end
 		if reused_scope then

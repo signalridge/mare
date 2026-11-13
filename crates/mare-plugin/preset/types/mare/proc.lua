@@ -127,6 +127,8 @@ function Process:kill(sig) end
 ---@class mare.SandboxPolicy
 ---@field level? mare.SandboxLevel default "workspace-write"
 ---@field cwd? string workspace root (default: the call's cwd)
+---@field exclude_tmpdir_env_var? boolean workspace-write: omit default environment/platform temp roots (default false)
+---@field exclude_slash_tmp? boolean workspace-write: omit default Unix /tmp root (default false)
 ---@field writable? string[] extra writable dirs (absolute, `~` expanded)
 ---@field write? string[] replace the workspace root with these writable dirs
 ---@field roots? string[] (normalized output) every effective writable root
@@ -221,8 +223,9 @@ function mare.proc.sandbox.intersect(a, b, cwd) end
 --- Whether `path` (resolved; a dangling symlink counts as outside) lies under one of `roots`.
 ---@param path string
 ---@param roots string[]
+---@param opts? {stable_roots?: boolean} reject stored roots redirected by a symlink/junction
 ---@return boolean
-function mare.proc.sandbox.within(path, roots) end
+function mare.proc.sandbox.within(path, roots, opts) end
 --- Judge a one-call escalation (`sandbox_permissions` + `justification`): repeating the current
 --- level passes; only strictly wider levels are valid and they need the user's approval.
 ---@param current? mare.SandboxLevel default: the current policy's level

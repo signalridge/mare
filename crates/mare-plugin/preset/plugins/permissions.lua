@@ -1,5 +1,5 @@
--- permissions: sandbox + approval presets (SPEC §5.9). A builtin Lua plugin — the Rust core has
--- no permission logic; this only uses public primitives: the kernel `policy` dispatch
+-- permissions: sandbox + approval presets (SPEC §5.9). A builtin Lua plugin. Rust validates and
+-- enforces policy; permission preferences live here. This uses public primitives: the kernel `policy` dispatch
 -- (tool/before votes; the agent asks on `ask` and reports `tool/approval-result`), the sandbox
 -- primitives (mare.proc.sandbox, session:set_sandbox_mode), ui.select / ui.confirm / ui.notify
 -- and session records. Disable or replace it in init.lua; without it mare runs with full access.
@@ -186,6 +186,7 @@ return {
 		}
 		D.presets = require("permissions.presets")(D)
 		D.escalation = require("permissions.escalation")(D)
+		D.request = require("permissions.request")(D)
 		D.argv = require("permissions.argv")(D)
 		D.rules = require("permissions.rules")(D)
 		D.vote = require("permissions.vote")(D)

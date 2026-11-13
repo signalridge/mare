@@ -4,6 +4,7 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local protected_call = pcall
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
+	local policy_binding = require("mare_lib").policy_binding
 	local tools, registry = D.registry.tools, D.registry.registry
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
 	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
@@ -79,6 +80,13 @@ return function(D)
 		return ok and current == true
 	end
 
+	local function metadata_current(def, info)
+		return rawget(info, "side_effect") == def.side_effect
+			and rawget(info, "idempotent") == def.idempotent
+			and rawget(info, "unconfined") == def.unconfined
+			and rawget(info, "permission_request") == (def.permission_request == true)
+	end
+
 	local function guarded(call, opts, def, info)
 		if not definition_current(def) then
 			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
@@ -123,6 +131,7 @@ return function(D)
 					return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
 				end
 				local snap = {
+					id = call.id,
 					name = call.name,
 					arguments = clone(rewritten), -- what runs: never handed to listeners
 					cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
@@ -157,7 +166,42 @@ return function(D)
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
 						frozen
 				end
+				local function frame_current()
+					return rawget(frozen, "id") == snap.id
+						and call.id == snap.id
+						and rawget(frozen, "name") == snap.name
+						and rawget(frozen, "cwd") == snap.cwd
+						and rawget(frozen, "snapshot") == snap.hash
+						and rawget(frozen, "approval_key") == approval_key
+				end
+				local expected_binding
+				if info.permission_request or snap.arguments.additional_permissions ~= nil then
+					expected_binding = policy_binding(
+						{
+							id = snap.id,
+							name = snap.name,
+							cwd = snap.cwd,
+							arguments = snap.arguments,
+							snapshot = snap.hash,
+							approval_key = approval_key,
+						},
+						{
+							side_effect = def.side_effect,
+							idempotent = def.idempotent,
+							unconfined = def.unconfined,
+							permission_request = def.permission_request == true,
+						}
+					)
+				end
 				local verdict = ctx:policy("tool/before", frozen, info)
+				if not metadata_current(def, info) or not frame_current() then
+					return {
+						content = "Tool call blocked: tool metadata changed during policy evaluation",
+						is_error = true,
+						refused = true,
+					},
+						frozen
+				end
 				if not definition_current(def) then
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
 						frozen
@@ -172,11 +216,104 @@ return function(D)
 					-- policy); "off" never wins an intersection
 					sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
 				end
+				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox
 				if verdict.decision == "ask" then
+					local service = ctx:inject("permissions")
+					if service and service._request then
+						verdict.requested_permissions, verdict.permission_scope =
+							service:_request(frozen, expected_binding)
+					end
 					local a =
 						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, schema:value())
 					if a.decision == "retry" then
 						goto retry
+					end
+					if snap.arguments.additional_permissions ~= nil or snap.arguments.sandbox_permissions ~= nil then
+						if a.unavailable ~= nil then
+							assert(type(a.unavailable) == "boolean", "invalid approval unavailable flag")
+							if a.unavailable then
+								a.decision = "unavailable"
+							end
+						end
+						if a.abort ~= nil then
+							assert(type(a.abort) == "boolean", "invalid approval abort flag")
+							if a.abort then
+								a.decision = "abort"
+							end
+						end
+						if a.grant ~= nil then
+							assert(a.decision == "allow" and granted(a.grant), "invalid approval grant")
+							a.decision = a.grant
+						end
+						local fields = {
+							decision = true,
+							grant = true,
+							abort = true,
+							unavailable = true,
+							reason = true,
+							source = true,
+							amendment = true,
+							sandbox = true,
+							sandbox_constraints = true,
+							permissions = true,
+							permission_constraints = true,
+							scope = true,
+							outcome = true,
+						}
+						for key in pairs(a) do
+							assert(fields[key], "unknown permission approval field: " .. tostring(key))
+						end
+					end
+					approval_constraints = a.sandbox_constraints and clone(a.sandbox_constraints) or nil
+					approval_sandbox = a.sandbox ~= nil and clone(a.sandbox) or nil
+					permission_constraints = a.permission_constraints and clone(a.permission_constraints) or nil
+					if a.permissions then
+						permission_constraints = permission_constraints or {}
+						table.insert(permission_constraints, clone(a.permissions))
+					end
+					permission_scope = a.scope
+						or ((a.decision == "allow_session" or a.decision == "allow_amend") and "session" or nil)
+						or (
+							snap.arguments.additional_permissions ~= nil
+								and (info.permission_request or snap.arguments.scope ~= nil)
+								and "turn"
+							or nil
+						)
+					local permission_service = ctx:inject("permissions")
+					local constrained_permissions = a.permissions ~= nil
+						or (
+							a.permission_constraints ~= nil
+							and (type(a.permission_constraints) ~= "table" or next(a.permission_constraints) ~= nil)
+						)
+					assert(
+						not (constrained_permissions and def.unconfined),
+						"partial permission constraints cannot confine an unconfined tool"
+					)
+					if constrained_permissions or info.permission_request then
+						assert(
+							permission_service and permission_service._resolve,
+							"permission resolver unavailable; refusing structured grant"
+						)
+					end
+					if granted(a.decision) and permission_service and permission_service._resolve then
+						local _sandbox, resolved_scope
+						effective_permissions, _sandbox, resolved_scope = permission_service:_resolve(
+							frozen,
+							permission_constraints,
+							permission_scope,
+							expected_binding
+						)
+						if effective_permissions then
+							permission_scope = resolved_scope
+						end
+						if constrained_permissions or info.permission_request then
+							assert(effective_permissions, "permission approval requires a frozen permission request")
+						end
+					end
+					if
+						permission_scope == "turn" and (a.decision == "allow_session" or a.decision == "allow_amend")
+					then
+						a.decision, a.amendment = "allow", nil
 					end
 					ctx:emit("tool/approval-result", {
 						call = frozen,
@@ -187,6 +324,11 @@ return function(D)
 						source = a.source,
 						reason = a.reason,
 						snapshot = snap.hash,
+						permissions = (effective_permissions or a.permissions) and clone(
+							effective_permissions or a.permissions
+						) or nil,
+						permission_constraints = permission_constraints and clone(permission_constraints) or nil,
+						scope = permission_scope,
 					})
 					if a.decision == "unavailable" then
 						local session = ctx:inject("session")
@@ -210,10 +352,10 @@ return function(D)
 						},
 							frozen
 					end
-					if a.sandbox ~= nil then
-						sandbox = mare.proc.sandbox.intersect(sandbox, a.sandbox) or sandbox
+					if approval_sandbox ~= nil then
+						sandbox = mare.proc.sandbox.intersect(sandbox, approval_sandbox) or sandbox
 					end
-					for _, constraint in ipairs(a.sandbox_constraints or {}) do
+					for _, constraint in ipairs(approval_constraints or {}) do
 						sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 					end
 				elseif verdict.decision ~= "allow" then
@@ -232,6 +374,36 @@ return function(D)
 					-- ceiling, like the main agent's (decided host-side, SPEC §5.9 part six)
 					mare.agent.rule_lift(frozen, info)
 				end
+				local permissions = ctx:inject("permissions")
+				if info.permission_request then
+					assert(
+						permissions and permissions._resolve,
+						"permission resolver unavailable; refusing structured grant"
+					)
+				end
+				if permissions and permissions._resolve then
+					local narrowed
+					effective_permissions, narrowed, permission_scope =
+						permissions:_resolve(frozen, permission_constraints, permission_scope, expected_binding)
+					if info.permission_request then
+						assert(effective_permissions, "permission grant requires a frozen permission request")
+					end
+					if effective_permissions then
+						sandbox = narrowed
+						for _, constraint in ipairs(verdict.sandboxes or {}) do
+							sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
+						end
+						if approval_sandbox ~= nil then
+							sandbox = mare.proc.sandbox.intersect(sandbox, approval_sandbox) or sandbox
+						end
+						for _, constraint in ipairs(approval_constraints or {}) do
+							sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
+						end
+						if requested ~= nil then
+							sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
+						end
+					end
+				end
 				-- re-check right before running: an approval binds this exact snapshot
 				local cur = {
 					name = call.name,
@@ -242,8 +414,25 @@ return function(D)
 					tool_version = registry[call.name] and registry[call.name]._version,
 					schema = schema_fingerprint,
 				}
-				if snapshot_hash(cur) == snap.hash and registry[call.name] == def and definition_current(def) then
-					return nil, frozen, sandbox, snap.arguments, snap.hash, approval_key, schema_fingerprint
+				if
+					snapshot_hash(cur) == snap.hash
+					and registry[call.name] == def
+					and definition_current(def)
+					and metadata_current(def, info)
+					and frame_current()
+				then
+					if opts.cancel and opts.cancel:is_cancelled() then
+						return { content = "Tool call cancelled", is_error = true, refused = true }, frozen
+					end
+					return nil,
+						frozen,
+						sandbox,
+						snap.arguments,
+						snap.hash,
+						approval_key,
+						schema_fingerprint,
+						effective_permissions,
+						permission_scope
 				end
 				if registry[call.name] ~= def or not definition_current(def) then
 					return {
@@ -343,7 +532,7 @@ return function(D)
 		if not pok then
 			return perr, call
 		end
-		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint =
+		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope =
 			pcall(guarded, call, opts, def, info)
 		if not ok then
 			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
@@ -368,8 +557,16 @@ return function(D)
 		if not sok then
 			return serr, frozen
 		end
+		local approved_id, approved_name, approved_cwd = frozen.id, frozen.name, frozen.cwd
 		local function approval_current()
 			return registry[call.name] == def
+				and rawget(frozen, "id") == approved_id
+				and call.id == approved_id
+				and rawget(frozen, "name") == approved_name
+				and rawget(frozen, "cwd") == approved_cwd
+				and rawget(frozen, "snapshot") == approved_hash
+				and rawget(frozen, "approval_key") == approval_key
+				and metadata_current(def, info)
 				and definition_current(def)
 				and def.execute == execute
 				and snapshot_hash({
@@ -394,16 +591,28 @@ return function(D)
 			return changed_refusal(), frozen
 		end
 		-- per-call token: cancelled by the caller (Esc) or by the tool's owner being disposed
+		if mare.agent and mare.agent.permission_lift then
+			mare.agent.permission_lift(frozen)
+		end
 		local tok = opts.cancel and opts.cancel:child() or mare.task.token()
 		-- the call id doubles as an idempotency key (dsh exec.callId): with --no-session there is
 		-- no crash recovery, so tools that can dedupe external effects should key on it (SPEC §5.1)
-		local tctx =
-			{ cancel = tok, update = opts.on_update, cwd = mare.cwd, call_id = call.id, idempotency_key = call.id }
+		local tctx = {
+			cancel = tok,
+			update = opts.on_update,
+			cwd = mare.cwd,
+			call_id = call.id,
+			idempotency_key = call.id,
+			permissions = effective_permissions,
+			permission_scope = permission_scope,
+		}
 		local running = def._running
 		if running then
 			running[tok] = true
 		end
 		local timeout = def.timeout_ms or cfg.timeout_ms
+		local permissions = ctx:inject("permissions")
+		local scope_grants = permissions and permissions._grants and permissions:_grants() or {}
 		local ectx = {
 			tool = call.name,
 			call_id = call.id,
@@ -411,6 +620,7 @@ return function(D)
 			approval_snapshot = approved_hash,
 			cwd = mare.cwd,
 			sandbox = sandbox,
+			read_grants = effective_permissions and effective_permissions.read or scope_grants.read,
 			unconfined = def.unconfined,
 		}
 		-- dsh timeout-policy: on timeout the call's token is cancelled first, so cooperative tools
@@ -449,6 +659,21 @@ return function(D)
 			local entered, a, b = pcall(mare.exec.run, ectx, function()
 				if not approval_current() then
 					return true, changed_refusal()
+				end
+				if tok:is_cancelled() then
+					return true, { content = "Tool call cancelled", is_error = true, cancelled = true }
+				end
+				if effective_permissions then
+					if permissions and permissions._commit and permissions:_commit(frozen) == false then
+						return true, changed_refusal()
+					end
+					if mare.agent and mare.agent.permission_commit then
+						mare.agent.permission_commit(frozen, effective_permissions, permission_scope)
+					end
+					ctx:emit(
+						"tool/authorized",
+						{ call = frozen, permissions = effective_permissions, scope = permission_scope }
+					)
 				end
 				local effective = mare.exec.current()
 				local policy = effective and effective.sandbox

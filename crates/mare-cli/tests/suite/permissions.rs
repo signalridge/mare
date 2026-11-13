@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 mod approval_policy;
 mod presets;
 mod protected_paths;
+mod request;
 mod rules;
 mod scopes;
 mod shell;

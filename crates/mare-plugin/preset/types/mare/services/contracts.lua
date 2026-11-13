@@ -131,7 +131,7 @@ return {
 	["mcp"] = { required = { "status" }, optional = {} },
 	["permissions"] = {
 		required = { "preset", "set", "presets", "rules", "check", "rule_verdict", "describe", "add_rules" },
-		optional = {},
+		optional = { "request", "grants" },
 	},
 	["pkg"] = { required = { "news" }, optional = {} },
 	["review"] = { required = { "run", "viewer" }, optional = {} },

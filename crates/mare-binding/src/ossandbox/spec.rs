@@ -61,6 +61,8 @@ impl Policy {
         let s = |v: &[PathBuf]| v.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>();
         t.set("level", self.level.as_str())?;
         t.set("cwd", self.root.to_string_lossy().into_owned())?;
+        t.set("exclude_tmpdir_env_var", self.exclude_tmpdir_env_var)?;
+        t.set("exclude_slash_tmp", self.exclude_slash_tmp)?;
         if self.root_writable {
             t.set("writable", s(&self.extra))?;
         } else {

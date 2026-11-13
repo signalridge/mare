@@ -21,6 +21,13 @@ impl Policy {
                 None => vec![],
             })
         };
+        let exclude = |name: &str| -> mlua::Result<bool> {
+            match t.map(|t| t.get::<Value>(name)).transpose()?.unwrap_or(Value::Nil) {
+                Value::Nil => Ok(false),
+                Value::Boolean(value) => Ok(value),
+                _ => Err(rt_err(format!("sandbox.{name}: expected boolean"))),
+            }
+        };
         // legacy `write = {...}` replaces the workspace root as the root set; `writable` adds to it
         let legacy: Option<Vec<String>> = match t {
             Some(t) => t.get("write")?,
@@ -45,6 +52,8 @@ impl Policy {
             root: resolve(cwd),
             extra,
             root_writable: legacy.is_none(),
+            exclude_tmpdir_env_var: exclude("exclude_tmpdir_env_var")?,
+            exclude_slash_tmp: exclude("exclude_slash_tmp")?,
             writable: vec![],
             readable: dedup(list("readable")?.iter().map(|p| resolve(&expand(p, cwd))).collect()),
             deny_read: list("deny_read")?
@@ -118,7 +127,7 @@ impl Policy {
             return vec![];
         }
         let mut w = self.workspace_roots();
-        w.extend(temp_roots());
+        w.extend(temp_roots(self.exclude_tmpdir_env_var, self.exclude_slash_tmp));
         dedup(w)
     }
 
@@ -172,6 +181,8 @@ impl Policy {
         p.level = level;
         p.network = network;
         p.profile = profile;
+        p.exclude_tmpdir_env_var = self.exclude_tmpdir_env_var || o.exclude_tmpdir_env_var;
+        p.exclude_slash_tmp = self.exclude_slash_tmp || o.exclude_slash_tmp;
         for d in &o.deny_read {
             if !p.deny_read.contains(d) {
                 p.deny_read.push(d.clone());
@@ -200,7 +211,23 @@ impl Policy {
             }
         }
         if level == Level::WorkspaceWrite {
-            let roots = within(&self.workspace_roots(), &o.workspace_roots());
+            let mut roots = within(&self.workspace_roots(), &o.workspace_roots());
+            if p.exclude_tmpdir_env_var || p.exclude_slash_tmp {
+                // One side may allow a default temp root while the other permits only an
+                // explicit descendant. Keep that descendant, never resurrect the parent.
+                let effective = within(&self.writable, &o.writable);
+                let implicit = temp_roots(p.exclude_tmpdir_env_var, p.exclude_slash_tmp);
+                roots.extend(effective.iter().filter(|r| !implicit.contains(r)).cloned());
+                // Preserve explicit workspace-root provenance (and its metadata protection)
+                // whenever the complete root remains inside the effective intersection.
+                roots.extend(
+                    self.workspace_roots()
+                        .into_iter()
+                        .chain(o.workspace_roots())
+                        .filter(|r| effective.iter().any(|allowed| r.starts_with(allowed))),
+                );
+            }
+            let roots = dedup(roots);
             p.root_writable = roots.contains(&p.root);
             p.extra = roots.into_iter().filter(|r| *r != p.root).collect();
         } else {
