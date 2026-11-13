@@ -311,8 +311,10 @@ async fn persistent_tool_execution_requires_a_state_callback() {
 async fn tool_cannot_write_outside_the_workspace_by_any_route() {
     local(async {
         let env = TestEnv::new().await;
-        // not under a temp root (workspace-write also allows the system temp dirs)
-        let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+        // Keep the probe outside the workspace and default temp roots even when cargo runs
+        // from /tmp. The per-user home is not a default workspace-write root.
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").expect("HOME is set for tests"));
+        let outside = tempfile::tempdir_in(home).unwrap();
         let out = dunce::canonicalize(outside.path()).unwrap();
         let script = json!([{ "tool_calls": [{ "name": "sneaky", "arguments": {} }] }, { "text": "done" }]);
         let h = env.host().faux(script).no_session().build().await;
