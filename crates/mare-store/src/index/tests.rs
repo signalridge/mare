@@ -2,6 +2,58 @@ use super::*;
 use serde_json::{Value, json};
 use std::io::Write;
 
+/// Own every cached index opened below a test directory before deleting its files.
+struct OwnedTempDir(Option<tempfile::TempDir>);
+
+impl OwnedTempDir {
+    fn new() -> Self {
+        Self(Some(tempfile::tempdir().unwrap()))
+    }
+
+    fn path(&self) -> &Path {
+        self.0.as_ref().unwrap().path()
+    }
+
+    fn cleanup(&mut self) -> Result<()> {
+        let Some(directory) = self.0.take() else { return Ok(()) };
+        let roots: Vec<_> = OPEN
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .filter(|(root, _)| root.starts_with(directory.path()))
+            .map(|(root, _)| root.clone())
+            .collect();
+        let mut errors = Vec::new();
+        for root in roots {
+            if let Err(error) = close_idle(&root) {
+                errors.push(format!("close test index {}: {error}", root.display()));
+            }
+        }
+        let path = directory.path().to_path_buf();
+        if let Err(error) = directory.close() {
+            errors.push(format!("remove test directory {}: {error}", path.display()));
+        }
+        anyhow::ensure!(errors.is_empty(), "{}", errors.join("\n"));
+        Ok(())
+    }
+
+    fn close(mut self) -> Result<()> {
+        self.cleanup()
+    }
+}
+
+impl Drop for OwnedTempDir {
+    fn drop(&mut self) {
+        if let Err(error) = self.cleanup() {
+            if std::thread::panicking() {
+                eprintln!("{error:#}");
+            } else {
+                panic!("{error:#}");
+            }
+        }
+    }
+}
+
 fn append(p: &Path, lines: &[Value]) {
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(p).unwrap();
@@ -36,7 +88,7 @@ fn checkpoint(path: &Path) -> crate::Checkpoint {
 /// session written while the index was offline is caught up from its watermark.
 #[test]
 fn rows_follow_their_files_and_sort_by_activity() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let (a, b) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"));
     let mut ix = Index::open(root).unwrap();
@@ -68,7 +120,7 @@ fn rows_follow_their_files_and_sort_by_activity() {
 
 #[test]
 fn listing_filters_pages_and_counts() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let mut ix = Index::open(root).unwrap();
     ix.ensure_built().unwrap();
@@ -114,7 +166,7 @@ fn listing_filters_pages_and_counts() {
 
 #[test]
 fn first_build_ignores_legacy_jsonl_index() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let session = root.join("--w--/a.jsonl");
     append(&session, &[header("a", "/w"), user("1", "x", 1)]);
@@ -131,7 +183,7 @@ fn first_build_ignores_legacy_jsonl_index() {
 
 #[test]
 fn rebuilding_preserves_existing_sequence_and_exact_checkpoints() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let (a, b, c) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"), root.join("--w--/c.jsonl"));
     append(&a, &[header("a", "/w"), user("1", "x", 3000)]);
@@ -163,7 +215,7 @@ fn rebuilding_preserves_existing_sequence_and_exact_checkpoints() {
 #[test]
 fn an_unusable_database_is_set_aside_and_rebuilt() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let a = root.join("--w--/a.jsonl");
     append(&a, &[header("a", "/w"), user("1", "x", 1)]);
@@ -183,7 +235,7 @@ fn an_unusable_database_is_set_aside_and_rebuilt() {
 /// of deleted files dropped.
 #[test]
 fn reconcile_brings_the_index_in_line_with_the_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let (a, b) = (root.join("--w--/a.jsonl"), root.join("--w--/b.jsonl"));
     append(&a, &[header("a", "/w"), user("1", "x", 1)]);
@@ -205,7 +257,7 @@ fn reconcile_brings_the_index_in_line_with_the_files() {
 #[cfg(unix)]
 #[test]
 fn reconcile_does_not_catch_up_across_an_atomically_replaced_session() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("aaaa", "/old"), user("1", "first", 1)]);
@@ -247,7 +299,7 @@ fn reconcile_does_not_catch_up_across_an_atomically_replaced_session() {
 #[cfg(unix)]
 #[test]
 fn reconcile_retries_when_the_source_is_replaced_during_catch_up() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("aaaa", "/old"), user("1", "first", 1)]);
@@ -295,7 +347,7 @@ fn reconcile_retries_when_the_source_is_replaced_during_catch_up() {
 #[cfg(unix)]
 #[test]
 fn reconcile_detects_an_aba_replacement_with_the_same_id_length_and_mtime() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("same-id", "/w"), user("1", "same body", 1)]);
@@ -337,7 +389,7 @@ fn reconcile_detects_an_aba_replacement_with_the_same_id_length_and_mtime() {
 #[cfg(unix)]
 #[test]
 fn replacing_a_path_with_an_existing_id_removes_its_old_row() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let old_path = root.join("--w--/old.jsonl");
     let canonical_path = root.join("--w--/canonical.jsonl");
@@ -369,7 +421,7 @@ fn replacing_a_path_with_an_existing_id_removes_its_old_row() {
 #[cfg(unix)]
 #[test]
 fn list_checked_reloads_after_a_duplicate_id_removes_the_requested_row() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let changed = root.join("--w--/changed.jsonl");
     let canonical = root.join("--w--/canonical.jsonl");
@@ -392,7 +444,7 @@ fn list_checked_reloads_after_a_duplicate_id_removes_the_requested_row() {
 #[cfg(unix)]
 #[test]
 fn duplicate_resolution_checks_the_other_paths_current_header() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let changed = root.join("--w--/z-changed.jsonl");
     let prior_duplicate = root.join("--w--/a-prior.jsonl");
@@ -420,7 +472,7 @@ fn duplicate_resolution_checks_the_other_paths_current_header() {
 #[cfg(unix)]
 #[test]
 fn rebuilding_does_not_transfer_a_checkpoint_or_writer_metadata_to_a_new_id() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("old-id", "/header-old"), user("1", "old", 1)]);
@@ -443,7 +495,7 @@ fn rebuilding_does_not_transfer_a_checkpoint_or_writer_metadata_to_a_new_id() {
 #[cfg(unix)]
 #[test]
 fn a_path_checkpoint_is_rechecked_against_file_identity_before_prefix_validation() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("same-id", "/w"), user("1", "old valid row", 1)]);
@@ -480,7 +532,7 @@ fn a_path_checkpoint_is_rechecked_against_file_identity_before_prefix_validation
 #[test]
 fn a_schema_v3_index_is_rebuilt_with_physical_file_identity() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let session = root.join("--w--/session.jsonl");
     append(&session, &[header("session", "/w"), user("1", "body", 1)]);
@@ -501,7 +553,7 @@ fn a_schema_v3_index_is_rebuilt_with_physical_file_identity() {
 #[test]
 fn a_schema_v4_index_is_rebuilt_with_rollback_revision_watermarks() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let session = root.join("--w--/session.jsonl");
     append(&session, &[header("session", "/w"), user("1", "body", 1)]);
@@ -524,7 +576,7 @@ fn a_schema_v4_index_is_rebuilt_with_rollback_revision_watermarks() {
 #[test]
 fn a_schema_v5_index_is_discarded_and_rebuilt_from_session_jsonl() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("session", "/header"), user("1", "body", 1)]);
@@ -557,7 +609,7 @@ fn a_schema_v5_index_is_discarded_and_rebuilt_from_session_jsonl() {
 
 #[test]
 fn a_cancelled_append_rollback_is_rebuilt_before_the_retry_is_indexed() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("session", "/w"), user("1", "first", 1)]);
@@ -588,7 +640,7 @@ fn a_cancelled_append_rollback_is_rebuilt_before_the_retry_is_indexed() {
 
 #[test]
 fn reconcile_catches_a_retry_after_indexing_an_in_flight_batch() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     let mut writer = crate::SessionFile::open(&path).unwrap();
@@ -651,7 +703,7 @@ fn reconcile_catches_a_retry_after_indexing_an_in_flight_batch() {
 
 #[test]
 fn reconcile_reports_a_live_rollback_as_pending_until_the_writer_finishes() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     let mut initial = crate::SessionFile::open(&path).unwrap();
@@ -691,7 +743,7 @@ fn reconcile_reports_a_live_rollback_as_pending_until_the_writer_finishes() {
 
 #[test]
 fn reconcile_removes_a_first_batch_rolled_back_to_an_empty_file() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/new.jsonl");
     let mut writer = crate::SessionFile::open(&path).unwrap();
@@ -721,7 +773,7 @@ fn reconcile_removes_a_first_batch_rolled_back_to_an_empty_file() {
 
 #[test]
 fn reopen_recovers_a_rollback_interrupted_between_the_two_durable_marks() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     let mut writer = crate::SessionFile::open(&path).unwrap();
@@ -796,7 +848,7 @@ fn rollback_crash_child() {
 
 #[test]
 fn failed_batch_is_truncated_after_a_process_exit_before_rollback_truncate() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let path = dir.path().join("--w--/session.jsonl");
     let mut writer = crate::SessionFile::open(&path).unwrap();
     writer.append_batch(&[header("session", "/w"), user("1", "committed", 1)], true).unwrap();
@@ -824,7 +876,7 @@ fn failed_batch_is_truncated_after_a_process_exit_before_rollback_truncate() {
 
 #[test]
 fn reconcile_does_not_read_unchanged_session_contents() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     append(&root.join("--w--/session.jsonl"), &[header("session", "/w"), user("1", "first", 1)]);
     let s = ready(&root).unwrap();
@@ -839,7 +891,7 @@ fn reconcile_does_not_read_unchanged_session_contents() {
 #[cfg(unix)]
 #[test]
 fn initial_ready_build_retries_if_a_source_is_replaced_before_commit() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("old-id", "/old"), user("1", "old", 1)]);
@@ -881,7 +933,7 @@ fn concurrent_writers_from_processes() {
     if std::env::var("MARE_INDEX_CHILD").is_ok() {
         return;
     }
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let s = ready(&root).unwrap();
     let exe = std::env::current_exe().unwrap();
@@ -916,7 +968,7 @@ fn concurrent_writers_from_processes() {
 #[test]
 #[ignore = "benchmark, not a test: run by hand with --ignored --nocapture"]
 fn bench_500_sessions() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let proj = root.join("--w--");
     for i in 0..500 {
@@ -955,7 +1007,7 @@ fn bench_500_sessions() {
 #[test]
 fn a_schema_bump_rebuilds_the_index_with_one_notice() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     append(&root.join("--w--/a.jsonl"), &[header("a", "/w"), user("1", "x", 1)]);
     let c = Connection::open(root.join(DB_NAME)).unwrap();
@@ -987,7 +1039,7 @@ fn a_schema_bump_rebuilds_the_index_with_one_notice() {
 /// only those; the cwd scope stays exact.
 #[test]
 fn project_scope_includes_subdirectories_of_the_repository() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let repo = dir.path().join("repo");
     let sub = repo.join("crates/x");
     std::fs::create_dir_all(&sub).unwrap();
@@ -1014,7 +1066,7 @@ fn project_scope_includes_subdirectories_of_the_repository() {
 fn unknown_schema_is_discarded_and_rebuilt_from_sessions_without_backup() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     for version in [0, 1, 99] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = OwnedTempDir::new();
         let root = dir.path();
         let session = root.join("--w--/s.jsonl");
         append(&session, &[header("s", "/w"), user("m", "hello", 1)]);
@@ -1033,7 +1085,7 @@ fn unknown_schema_is_discarded_and_rebuilt_from_sessions_without_backup() {
 
 #[test]
 fn incompatible_session_is_skipped_without_changing_any_session() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let good = root.join("--w--/a.jsonl");
     let bad = root.join("--w--/future.jsonl");
@@ -1054,7 +1106,7 @@ fn incompatible_session_is_skipped_without_changing_any_session() {
 
 #[test]
 fn reconcile_removes_stale_row_when_session_becomes_unsupported() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let good = root.join("--w--/good.jsonl");
     let changed = root.join("--w--/changed.jsonl");
@@ -1075,7 +1127,7 @@ fn reconcile_removes_stale_row_when_session_becomes_unsupported() {
 #[cfg(unix)]
 #[test]
 fn rebuilding_retries_when_an_unsupported_path_is_atomically_replaced() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("old-id", "/old"), user("1", "old row", 1)]);
@@ -1099,7 +1151,7 @@ fn rebuilding_retries_when_an_unsupported_path_is_atomically_replaced() {
 #[cfg(unix)]
 #[test]
 fn reconcile_does_not_delete_a_new_row_after_an_unsupported_scan() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("old-id", "/old"), user("1", "old row", 1)]);
@@ -1126,7 +1178,7 @@ fn reconcile_does_not_delete_a_new_row_after_an_unsupported_scan() {
 
 #[test]
 fn listing_checks_a_stale_page_before_reconcile() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let good = dir.path().join("--w--/good.jsonl");
     let changed = dir.path().join("--w--/changed.jsonl");
     append(&good, &[header("good", "/w")]);
@@ -1147,7 +1199,7 @@ fn a_live_index_guard_prevents_replacing_an_unsupported_schema() {
     // concurrent fork can briefly inherit the shared-lock descriptor between fork and exec, so
     // coordinate with the subprocess tests instead of serializing the whole test binary.
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let session = root.join("--w--/s.jsonl");
     append(&session, &[header("s", "/w")]);
@@ -1168,7 +1220,7 @@ fn a_live_index_guard_prevents_replacing_an_unsupported_schema() {
 #[test]
 fn schema_version_committed_in_wal_is_detected() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let live = dir.path().join("live");
     let snapshot = dir.path().join("snapshot");
     std::fs::create_dir_all(&live).unwrap();
@@ -1192,7 +1244,7 @@ fn schema_version_committed_in_wal_is_detected() {
 fn inaccessible_index_directory_reports_error_and_preserves_session() {
     let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let session = root.join("--w--/s.jsonl");
     append(&session, &[header("s", "/w")]);
@@ -1216,7 +1268,7 @@ fn inaccessible_index_directory_reports_error_and_preserves_session() {
 
 #[test]
 fn failing_to_remove_index_sidecar_is_reported_without_touching_files() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path();
     let db = root.join(DB_NAME);
     let session = root.join("s.jsonl");
@@ -1232,7 +1284,7 @@ fn failing_to_remove_index_sidecar_is_reported_without_touching_files() {
 #[cfg(unix)]
 #[test]
 fn listing_preserves_a_valid_replacement_in_the_unsupported_delete_window() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let path = dir.path().join("--w--/session.jsonl");
     append(&path, &[header("same", "/w"), user("1", "valid", 1)]);
     let mut index = Index::open(dir.path()).unwrap();
@@ -1259,7 +1311,7 @@ fn listing_preserves_a_valid_replacement_in_the_unsupported_delete_window() {
 #[cfg(unix)]
 #[test]
 fn reconcile_preserves_a_writer_in_the_missing_delete_window() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let path = dir.path().join("--w--/session.jsonl");
     append(&path, &[header("same", "/w"), user("1", "valid", 1)]);
     let shared = ready(dir.path()).unwrap();
@@ -1289,7 +1341,7 @@ fn reconcile_preserves_a_writer_in_the_missing_delete_window() {
 #[test]
 fn stale_deletion_rolls_back_if_the_source_returns_after_sql_delete() {
     for unsupported in [false, true] {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = OwnedTempDir::new();
         let path = dir.path().join("--w--/session.jsonl");
         append(&path, &[header("same", "/w"), user("1", "valid", 1)]);
         let shared = ready(dir.path()).unwrap();
@@ -1316,7 +1368,7 @@ fn stale_deletion_rolls_back_if_the_source_returns_after_sql_delete() {
 
 #[test]
 fn close_idle_refuses_active_owners_without_losing_checkpoint_validation() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("close-idle", "/w"), user("1", "body", 1)]);
@@ -1336,7 +1388,7 @@ fn close_idle_refuses_active_owners_without_losing_checkpoint_validation() {
 
 #[test]
 fn close_idle_releases_cached_files_before_root_removal() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let index = shared(&root).unwrap();
     let weak = Arc::downgrade(&index);
@@ -1359,7 +1411,7 @@ fn close_idle_releases_cached_files_before_root_removal() {
 
 #[test]
 fn close_idle_restores_cache_when_sqlite_close_fails() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = OwnedTempDir::new();
     let root = dir.path().join("sessions");
     let index = shared(&root).unwrap();
     // SAFETY: the raw statement is kept valid by the cached connection until finalized below.

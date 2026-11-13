@@ -976,6 +976,45 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 mod staged_attachment_tests {
     use super::*;
 
+    /// Session close can finish on a worker thread and populate the process index cache.
+    struct OwnedSessionDir {
+        directory: Option<tempfile::TempDir>,
+        blocking: crate::blocking::Scope,
+    }
+
+    impl OwnedSessionDir {
+        fn new() -> Self {
+            Self { directory: Some(tempfile::tempdir().unwrap()), blocking: crate::blocking::Scope::default() }
+        }
+
+        fn path(&self) -> &Path {
+            self.directory.as_ref().unwrap().path()
+        }
+    }
+
+    impl Drop for OwnedSessionDir {
+        fn drop(&mut self) {
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(self.blocking.close_and_wait());
+            let directory = self.directory.take().unwrap();
+            let mut errors = Vec::new();
+            if let Err(error) = mare_store::index::close_idle(directory.path()) {
+                errors.push(format!("close binding test index {}: {error}", directory.path().display()));
+            }
+            let path = directory.path().to_path_buf();
+            if let Err(error) = directory.close() {
+                errors.push(format!("remove binding test directory {}: {error}", path.display()));
+            }
+            if !errors.is_empty() {
+                let message = errors.join("\n");
+                if std::thread::panicking() {
+                    eprintln!("{message}");
+                } else {
+                    panic!("{message}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn queued_index_work_keeps_its_submitted_home() {
         const CHILD: &str = "MARE_TEST_INDEX_HOME_SWITCH";
@@ -1029,11 +1068,11 @@ mod staged_attachment_tests {
     fn active_read_does_not_block_close_marker_or_identity_check() {
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
-        let dir = tempfile::tempdir().unwrap();
+        let dir = OwnedSessionDir::new();
         let path = dir.path().join("session.jsonl");
         let mut writer = SessionFile::create_new(&path).unwrap();
         writer.append(&serde_json::json!({"type":"session", "version":2, "id":"old"}), true).unwrap();
-        let file = Arc::new(SessionState::new(writer, dir.path().to_path_buf(), crate::blocking::Scope::default()));
+        let file = Arc::new(SessionState::new(writer, dir.path().to_path_buf(), dir.blocking.clone()));
         let lua = Lua::new();
         let handle = lua
             .create_userdata(LuaSessionFile {
@@ -1084,12 +1123,12 @@ mod staged_attachment_tests {
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
 
-        let dir = tempfile::tempdir().unwrap();
+        let dir = OwnedSessionDir::new();
         let path = dir.path().join("session.jsonl");
         let file = Arc::new(SessionState::new(
             SessionFile::create_new(&path).unwrap(),
             dir.path().to_path_buf(),
-            crate::blocking::Scope::default(),
+            dir.blocking.clone(),
         ));
         let lua = Lua::new();
         let handle = lua
