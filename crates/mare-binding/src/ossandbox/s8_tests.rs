@@ -184,6 +184,34 @@ fn unresolved_entries_are_partial_and_do_not_drop_resolved_masks() {
 }
 
 #[test]
+fn seatbelt_unresolved_denies_do_not_become_global_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lua = Lua::new();
+    let mut empty = make(&lua, tmp.path(), &[]).unwrap();
+    let mut unresolved = make(&lua, tmp.path(), &["later"]).unwrap();
+    assert!(unresolved.missing(Backend::Seatbelt).contains(&Cap::FsDenyRead));
+    assert_eq!(unresolved.seatbelt(None), empty.seatbelt(None));
+    std::fs::create_dir(tmp.path().join("later")).unwrap();
+    assert_eq!(unresolved.seatbelt(None), empty.seatbelt(None));
+    assert!(unresolved.missing(Backend::Seatbelt).contains(&Cap::FsDenyRead));
+    empty.restrict_read = true;
+    unresolved.restrict_read = true;
+    assert_eq!(unresolved.seatbelt(None), empty.seatbelt(None));
+}
+
+#[test]
+fn seatbelt_mixed_denies_keep_only_resolved_path_rules() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("secret"), "hidden").unwrap();
+    let lua = Lua::new();
+    let resolved = make(&lua, tmp.path(), &["secret"]).unwrap();
+    let mixed = make(&lua, tmp.path(), &["secret", "later"]).unwrap();
+    assert_eq!(mixed.seatbelt(None), resolved.seatbelt(None));
+    assert!(mixed.seatbelt(None).contains(&format!("(subpath \"{}\")", tmp.path().join("secret").display())));
+    assert!(mixed.missing(Backend::Seatbelt).contains(&Cap::FsDenyRead));
+}
+
+#[test]
 fn seatbelt_denies_follow_read_grants_and_raw_profiles_remain_partial() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("secret"), "hidden").unwrap();
