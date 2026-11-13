@@ -601,19 +601,43 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
                     msg("m3", last, "user", "LATEST"),
                 ],
             );
-            let body = std::fs::read_to_string(&path).unwrap().replacen(
+            let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
+            mare_store::index::reconcile(&ix).unwrap();
+            let mut body = std::fs::read_to_string(&path).unwrap().replacen(
                 &serde_json::to_string(&env.cwd).unwrap(),
                 &serde_json::to_string(&other).unwrap(),
                 1,
             );
+            body.push_str(&format!("{}\n", json!({"type":"name","name":"index-ready"})));
             std::fs::write(&path, &body).unwrap();
             let replacement = path.with_extension("replacement");
             std::fs::write(&replacement, body.replace("ORIGINAL", "FORGED")).unwrap();
-            let h = env.host().build().await;
+            std::fs::create_dir_all(env.config_dir()).unwrap();
+            std::fs::write(
+                env.config_dir().join("init.lua"),
+                concat!(
+                    "mare._test_index_reconcile_done = false\n",
+                    "local reconcile = mare.store.index_reconcile\n",
+                    "mare.store.index_reconcile = function(...)\n",
+                    "  local result = table.pack(reconcile(...))\n",
+                    "  mare._test_index_reconcile_done = true\n",
+                    "  return table.unpack(result, 1, result.n)\n",
+                    "end\n"
+                ),
+            )
+            .unwrap();
+            let mut host = env.host();
+            host.opts.load_init = true;
+            host.opts.no_user_plugins = false;
+            let h = host.build().await;
             expose(&h);
             fake_ui(&h).await;
             global(&h, "TARGET", path.to_string_lossy().to_string());
             global(&h, "REPLACEMENT", replacement.to_string_lossy().to_string());
+            wait_until(5, "startup index reconcile", || async {
+                eval::<bool>(&h, "return mare._test_index_reconcile_done == true").await
+            })
+            .await;
             let rows_before = index_rows();
             let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
             let checkpoint_before = ix.lock().unwrap().checkpoint(&path).unwrap();
@@ -644,10 +668,7 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
             assert!(!ok && error.contains("changed"), "covers={covers_leaf}: {error}");
             assert_eq!(after, before);
             assert_eq!(index_appends, 0, "discarding the unactivated target must not append an index row");
-            let rows_after = index_rows();
-            assert_eq!(rows_after.len(), rows_before.len(), "the failed load must not add a session row");
-            assert_eq!(rows_after[0]["id"], rows_before[0]["id"]);
-            assert_eq!(rows_after[0]["path"], rows_before[0]["path"]);
+            assert_eq!(index_rows(), rows_before, "discarding the unactivated target must not write the index");
             assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
             h.shutdown().await;
         }
