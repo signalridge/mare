@@ -32,8 +32,8 @@ return function(D)
 		local e = { type = "custom", kind = kind, data = data, timestamp = mare.task.now() }
 		local owner = { id = S.id, generation = S.generation }
 		local persist = S.file ~= nil or (type(opts) == "table" and opts.persist == true)
-		return D.store.run_host(function()
-			return add(e, persist)
+		return D.store.run_host(function(valid)
+			return add(e, persist, nil, valid)
 		end, owner)
 	end
 	--- records(kind) -> data list of this kind among the loaded entries (file order)

@@ -711,10 +711,14 @@ impl TaskHandle {
             Some(_) => Some(crate::exec_ctx::inherit_thread(lua, f.clone())?),
             None => None,
         };
+        let task_lua = lua.clone();
         let h = tokio::task::spawn_local(async move {
             let r = match inherited {
-                Some(th) => match th.into_async::<MultiValue>(args) {
-                    Ok(fut) => fut.await,
+                Some(th) => match crate::exec_ctx::ThreadGuard::new(&task_lua, th.clone()) {
+                    Ok(_guard) => match th.into_async::<MultiValue>(args) {
+                        Ok(fut) => fut.await,
+                        Err(e) => Err(e),
+                    },
                     Err(e) => Err(e),
                 },
                 None => f.call_async::<MultiValue>(args).await,

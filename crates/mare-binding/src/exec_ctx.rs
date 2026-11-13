@@ -381,9 +381,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 let ctx = ctx?;
                 let th = th?;
                 exec_ctx::bind(&lua, &th, Some(ctx))?;
-                let r = th.clone().into_async::<mlua::MultiValue>(args)?.await;
-                let _ = exec_ctx::bind(&lua, &th, None);
-                r
+                let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
+                th.into_async::<mlua::MultiValue>(args)?.await
             }
         })?,
     )?;

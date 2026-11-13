@@ -11,8 +11,8 @@ return function(D)
 			return nil, "child transcripts require a writable saved session"
 		end
 		local owner = { id = S.id, generation = S.generation }
-		return D.store.run_host(function()
-			D.store.ensure_file()
+		return D.store.run_host(function(valid)
+			D.store.ensure_file(valid)
 			return true
 		end, owner)
 	end
@@ -39,10 +39,16 @@ return function(D)
 		local meta = D.store.copy_from_tool(spec.meta)
 		local owner = { id = S.id, generation = S.generation }
 		local dir = D.child_dir()
-		local handle, err = D.store.run_host(function()
+		local function close_abandoned(h)
+			h.close()
+		end
+		local handle, err = D.store.run_host(function(valid)
 			-- Keep the parent writer lock through creation. Parent deletion holds the same
 			-- lock while enumerating and locking every child.
-			D.store.ensure_file()
+			D.store.ensure_file(valid)
+			if valid and not valid() then
+				return nil, "session writer request was cancelled or its owner changed"
+			end
 			local path = ("%s/agents/%s/%03d-%s.jsonl"):format(dir, run_id, seq, label)
 			local file = mare.store.open(path, { auxiliary = true })
 			local id = mare.crypto.uuid()
@@ -93,12 +99,24 @@ return function(D)
 				h.close()
 			end)
 			return h
-		end, owner)
+		end, owner, close_abandoned)
 		if not handle then
 			return nil, err
 		end
 		-- The caller may be supplied by a tool; never invoke it on the host writer.
+		-- Its registration can yield or fail, so retain ownership until it returns.
+		local attached = false
+		local guard <close> = setmetatable({}, {
+			__close = function()
+				if not attached then
+					D.store.defer_host(function()
+						handle.close()
+					end)
+				end
+			end,
+		})
 		caller:on_dispose(handle.close)
+		attached = true
 		return handle
 	end
 

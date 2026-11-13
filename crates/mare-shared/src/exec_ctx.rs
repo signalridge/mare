@@ -36,6 +36,27 @@ pub fn bind(lua: &Lua, thread: &Thread, ctx: Option<Table>) -> mlua::Result<()> 
     registry(lua)?.set(thread.clone(), ctx)
 }
 
+/// Close an explicit Lua async thread on cancellation while its tool context is still bound.
+/// Unlike `Function::call_async`, `Thread::into_async` does not recycle the thread on drop.
+pub struct ThreadGuard {
+    lua: Lua,
+    thread: Thread,
+    noop: Function,
+}
+
+impl ThreadGuard {
+    pub fn new(lua: &Lua, thread: Thread) -> mlua::Result<Self> {
+        Ok(Self { lua: lua.clone(), thread, noop: lua.create_function(|_, ()| Ok(()))? })
+    }
+}
+
+impl Drop for ThreadGuard {
+    fn drop(&mut self) {
+        let _ = self.thread.reset(self.noop.clone());
+        let _ = bind(&self.lua, &self.thread, None);
+    }
+}
+
 /// A new thread running `f` that inherits the caller's context (if any).
 pub fn inherit_thread(lua: &Lua, f: Function) -> mlua::Result<Thread> {
     let th = lua.create_thread(f)?;
@@ -51,9 +72,8 @@ pub async fn run_in(lua: &Lua, ctx: Table, f: Function, args: MultiValue) -> mlu
     let ctx = current(lua).unwrap_or(ctx);
     let th = lua.create_thread(f)?;
     bind(lua, &th, Some(ctx))?;
-    let r = th.clone().into_async::<MultiValue>(args)?.await;
-    let _ = bind(lua, &th, None);
-    r
+    let _guard = ThreadGuard::new(lua, th.clone())?;
+    th.into_async::<MultiValue>(args)?.await
 }
 
 /// `coroutine.create` / `coroutine.wrap` that propagate the caller's context to the new
@@ -141,9 +161,8 @@ pub async fn call_in<R: mlua::FromLuaMulti>(
         Some(c) => {
             let th = lua.create_thread(f)?;
             bind(lua, &th, Some(c))?;
-            let r = th.clone().into_async::<R>(args)?.await;
-            let _ = bind(lua, &th, None);
-            r
+            let _guard = ThreadGuard::new(lua, th.clone())?;
+            th.into_async::<R>(args)?.await
         }
     }
 }

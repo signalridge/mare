@@ -870,3 +870,180 @@ async fn tool_record_cannot_cross_a_reload_of_the_same_session() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn cancelled_tool_writer_requests_do_not_outlive_their_callers() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
+        expose(&h);
+        h.prompt("seed", json!({})).await.unwrap();
+        let (queued_record, queued_child, running_closed, delivered_closed, attaching_closed): (i64, i64, bool, bool, bool) = eval(&h, r#"
+            local open = mare.store.open
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            mare.store.open = function(path, opts)
+              if opts and opts.auxiliary and path:find('001%-running') then
+                entered_tx:send(true); release_rx:recv()
+              end
+              return open(path, opts)
+            end
+            local function launch(id, fn)
+              assert(C:bail('agent/tool-state', {call_id=id, name='probe', state='started', durable=true}) == true)
+              return mare.task.spawn(function() return mare.exec.run({tool='probe', call_id=id}, fn) end)
+            end
+            local running = launch('run', function() return S:child(C, {run_id='cancel', seq=1, label='running'}) end)
+            assert(mare.task.timeout(2000, function() entered_rx:recv() end), 'worker did not enter open')
+            local record = launch('record', function() return S:record(nil, 'cancel-queued', {}, {persist=true}) end)
+            local child = launch('child', function() return S:child(C, {run_id='cancel', seq=2, label='queued'}) end)
+            mare.task.sleep(30)
+            record:abort(); child:abort(); running:abort()
+            pcall(record.wait, record); pcall(child.wait, child); pcall(running.wait, running)
+            release_tx:send(true)
+            mare.task.sleep(50)
+            mare.store.open = open
+            local list = S:children(nil, 'cancel')
+            local running_closed, queued_child = true, 0
+            for _, c in ipairs(list) do
+              if c.path:find('001%-running') then
+                local running, closed = false, false
+                for _, e in ipairs(mare.store.read(c.path)) do
+                  if e.type == 'state' and e.state == 'running' then running = true end
+                  if e.type == 'state' and e.state == 'closed' then closed = true end
+                end
+                running_closed = not running or closed
+                local ok, file = pcall(mare.store.open, c.path, {auxiliary=true})
+                if ok then file:close() end
+                running_closed = running_closed and ok
+              elseif c.path:find('002%-queued') then
+                queued_child = queued_child + 1
+              end
+            end
+            local channel = mare.task.channel
+            local ready_tx, ready_rx = channel()
+            mare.task.channel = function(...)
+              local tx, rx = channel(...)
+              if mare.exec.current() then
+                mare.task.channel = channel
+                local original = rx
+                rx = { recv = function() local result = original:recv(); ready_tx:send(true); mare.task.sleep(10000); return result end }
+              end
+              return tx, rx
+            end
+            local delivered = launch('delivered', function() return S:child(C, {run_id='cancel', seq=3, label='delivered'}) end)
+            assert(mare.task.timeout(2000, function() ready_rx:recv() end), 'worker did not deliver')
+            delivered:abort(); pcall(delivered.wait, delivered)
+            mare.task.sleep(50)
+            local delivered_closed = false
+            for _, c in ipairs(S:children(nil, 'cancel')) do
+              if c.path:find('003%-delivered') then
+                for _, e in ipairs(mare.store.read(c.path)) do
+                  if e.type == 'state' and e.state == 'closed' then delivered_closed = true end
+                end
+              end
+            end
+            local attaching_tx, attaching_rx = channel()
+            local attaching = launch('attaching', function()
+              local caller = {on_dispose=function() attaching_tx:send(true); mare.task.sleep(10000) end}
+              return S:child(caller, {run_id='cancel', seq=4, label='attaching'})
+            end)
+            assert(mare.task.timeout(2000, function() attaching_rx:recv() end), 'caller registration did not start')
+            attaching:abort(); pcall(attaching.wait, attaching)
+            mare.task.sleep(50)
+            local attaching_closed = false
+            for _, c in ipairs(S:children(nil, 'cancel')) do
+              if c.path:find('004%-attaching') then
+                for _, e in ipairs(mare.store.read(c.path)) do
+                  if e.type == 'state' and e.state == 'closed' then attaching_closed = true end
+                end
+              end
+            end
+            return #S:records(nil, 'cancel-queued'), queued_child, running_closed, delivered_closed, attaching_closed
+        "#).await;
+        assert_eq!((queued_record, queued_child, running_closed, delivered_closed, attaching_closed), (0, 0, true, true, true));
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn cancelled_host_record_during_attachment_write_stops_before_record_commit() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "STORE_SOURCE", include_str!("../../../../mare-plugin/preset/plugins/lua/session/store.lua"));
+        global(&h, "TEST_PATH", env.cwd.join("cancel-image.jsonl").to_string_lossy().to_string());
+        let (records, no_file, attachment_exists): (i64, bool, bool) = eval(&h, r#"
+            local image = { type='message', message={ role='user', content={{type='image', mime='image/png', data='SU1BR0U='}} } }
+            local state = {id='image-test', generation='image-gen', planned=TEST_PATH, list={image}, entries={}}
+            local store = assert(load(STORE_SOURCE, '@session/store.lua'))()({ctx=C, S=state, dir='.'})
+            local write = mare.fs.write
+            local ready_tx, ready_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local image_path
+            mare.fs.write = function(path, ...)
+              local result = write(path, ...)
+              if path:find('cancel%-image%.attachments/') then
+                image_path = path; ready_tx:send(true); release_rx:recv()
+              end
+              return result
+            end
+            assert(C:bail('agent/tool-state', {call_id='image', name='probe', state='started', durable=true}) == true)
+            local task = mare.task.spawn(function()
+              mare.exec.run({tool='probe', call_id='image'}, function()
+                return store.run_host(function(valid)
+                  return store.add({type='custom', kind='cancel-image'}, true, nil, valid)
+                end, {id=state.id, generation=state.generation})
+              end)
+            end)
+            assert(mare.task.timeout(2000, function() ready_rx:recv() end), 'attachment did not start')
+            task:abort(); pcall(task.wait, task)
+            release_tx:send(true)
+            mare.task.sleep(50)
+            mare.fs.write = write
+            local count = 0
+            for _, entry in ipairs(state.list) do if entry.kind == 'cancel-image' then count = count + 1 end end
+            return count, state.file == nil and state.path == nil, mare.fs.exists(image_path)
+        "#).await;
+        assert_eq!(records, 0);
+        assert!(no_file, "the interrupted parent writer must be released");
+        assert!(attachment_exists, "the already issued attachment write is not rolled back");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn cancelling_a_tool_spawn_closes_its_scope_under_the_tool_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "DENIED_PATH", env.cwd.join("cancelled-close-escape").to_string_lossy().to_string());
+        let (closed, confined): (bool, bool) = eval(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current('read-only')
+            local closed, confined = false, false
+            mare.exec.run({tool='probe'}, function()
+              local ready_tx, ready_rx = mare.task.channel()
+              local task = mare.task.spawn(function()
+                local guard <close> = setmetatable({}, {__close=function()
+                  closed = mare.exec.current() ~= nil
+                  confined = not pcall(mare.fs.write, DENIED_PATH, 'unsafe')
+                end})
+                ready_tx:send(true)
+                mare.task.sleep(10000)
+              end)
+              ready_rx:recv()
+              task:abort(); pcall(task.wait, task)
+            end)
+            return closed, confined
+        "#,
+        )
+        .await;
+        assert!(closed && confined);
+        assert!(!env.cwd.join("cancelled-close-escape").exists());
+        h.shutdown().await;
+    })
+    .await
+}

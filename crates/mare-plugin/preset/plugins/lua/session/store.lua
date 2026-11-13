@@ -534,7 +534,7 @@ return function(D)
 	end
 
 	local stored_form -- below: the entry as written (images moved to attachment files)
-	local function ensure_file()
+	local function ensure_file(valid)
 		if S.readonly then
 			error("session is open read-only (another process is writing it)", 0)
 		end
@@ -542,6 +542,10 @@ return function(D)
 			return
 		end
 		local f = mare.store.open(S.planned)
+		if valid and not valid() then
+			pcall(f.close, f)
+			error("session writer request was cancelled or its owner changed", 0)
+		end
 		-- the header and the entries so far go in as one synced batch; if that fails the
 		-- handle (and its lock) is released at once and nothing refers to the file
 		local batch = {
@@ -554,9 +558,19 @@ return function(D)
 				parent_session = S.parent_session,
 			},
 		}
-		S.path = S.planned -- attachments of copied (forked) entries go next to it
+		local planned, generation = S.planned, S.generation
+		S.path = planned -- attachments of copied (forked) entries go next to it
 		for _, e in ipairs(S.list) do
 			batch[#batch + 1] = stored_form(e)
+			-- Attachment writes can yield. A write already issued may still complete,
+			-- but cancellation must stop the parent and requested record from committing.
+			if valid and not valid() then
+				if S.generation == generation and S.path == planned then
+					S.path = nil
+				end
+				pcall(f.close, f)
+				error("session writer request was cancelled or its owner changed", 0)
+			end
 		end
 		batch[#batch + 1] = { type = "state", state = "running", timestamp = mare.task.now() }
 		local ok, err = pcall(f.append_batch, f, batch, { sync = true })
@@ -710,7 +724,7 @@ return function(D)
 
 	--- add(entry, persist) -> true | nil, err. Each entry is written exactly once: the first
 	--- write creates the file with the header + earlier (unpersisted) entries, then appends this one.
-	local function add(entry, persist, sync)
+	local function add(entry, persist, sync, valid)
 		local failure = poison_reason()
 		if failure then
 			return nil, failure
@@ -735,11 +749,15 @@ return function(D)
 			return true
 		end
 		if persist ~= false then
-			local ok, err = pcall(ensure_file)
+			local ok, err = pcall(ensure_file, valid)
 			if not ok then
 				forget()
 				return nil, err
 			end
+		end
+		if valid and not valid() then
+			forget()
+			return nil, "session writer request was cancelled or its owner changed"
 		end
 		table.insert(S.list, entry)
 		if persist ~= false and S.file then
@@ -777,25 +795,49 @@ return function(D)
 			req.reply:send(table.pack(false, "session writer was disposed"))
 		end
 	end)
+	local function valid(req)
+		return not req.cancelled
+			and not writer_closed
+			and (not req.owner or (req.owner.id == S.id and req.owner.generation == S.generation))
+	end
+	local function abandon(req)
+		if req.abandon and req.result and req.result[1] and req.result[2] then
+			pcall(req.abandon, req.result[2])
+			req.result = nil
+		end
+	end
 	ctx:spawn(function()
 		while true do
 			local req = writer_rx:recv()
 			if not req then
 				return
 			end
-			if not writer_closed and pending[req] then
+			if req.cleanup then
+				if type(req.cleanup) == "function" then
+					pcall(req.cleanup)
+				else
+					abandon(req.cleanup)
+				end
+			elseif not writer_closed and pending[req] then
 				local result
-				if req.owner and (req.owner.id ~= S.id or req.owner.generation ~= S.generation) then
+				if not valid(req) then
 					result = table.pack(true, nil, "the originating session changed before the record was saved")
 				else
-					result = table.pack(pcall(req.run))
+					result = table.pack(pcall(req.run, function()
+						return valid(req)
+					end))
 				end
 				pending[req] = nil
-				req.reply:send(result)
+				req.result = result
+				if req.cancelled then
+					abandon(req)
+				else
+					req.reply:send(result)
+				end
 			end
 		end
 	end)
-	local function run_host(fn, owner)
+	local function run_host(fn, owner, on_abandon)
 		if not mare.exec.current() then
 			if owner and (owner.id ~= S.id or owner.generation ~= S.generation) then
 				return nil, "the originating session changed before the record was saved"
@@ -806,7 +848,20 @@ return function(D)
 			return nil, "session writer is unavailable in this tool context"
 		end
 		local tx, rx = mare.task.channel()
-		local req = { run = fn, owner = owner, reply = tx }
+		local req = { run = fn, owner = owner, reply = tx, abandon = on_abandon }
+		local guard <close> = setmetatable({}, {
+			__close = function()
+				if not req.delivered then
+					req.cancelled = true
+					pending[req] = nil
+					-- A completed result may contain a resource. Dispose it on the host worker,
+					-- never by invoking host operations inside the cancelled tool context.
+					if req.result then
+						writer_tx:send({ cleanup = req })
+					end
+				end
+			end,
+		})
 		pending[req] = true
 		if not writer_tx:send(req) then
 			pending[req] = nil
@@ -814,6 +869,8 @@ return function(D)
 		end
 		local result = rx:recv()
 		pending[req] = nil
+		req.delivered = true
+		req.result = nil
 		if not result then
 			return nil, "session writer stopped before responding"
 		end
@@ -821,6 +878,10 @@ return function(D)
 			error(result[2], 0)
 		end
 		return table.unpack(result, 2, result.n)
+	end
+
+	local function defer_host(fn)
+		writer_tx:send({ cleanup = fn })
 	end
 
 	-- Do not let a caller-supplied metatable run later in the host worker.
@@ -853,6 +914,7 @@ return function(D)
 		hydrate = hydrate,
 		add = add,
 		run_host = run_host,
+		defer_host = defer_host,
 		copy_from_tool = copy_from_tool,
 	}
 end
