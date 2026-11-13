@@ -44,9 +44,15 @@ impl UserData for AgentHandle {
         });
         // wait() -> result {text, messages, usage} (raises on failure)
         m.add_async_method("wait", |lua, this, ()| async move {
-            if let Some(rx) = this.result.lock().await.take() {
-                let r = rx.await.unwrap_or_else(|_| Err("agent task dropped".into()));
-                *this.done.lock().unwrap() = Some(r);
+            {
+                let mut receiver = this.result.lock().await;
+                if let Some(rx) = receiver.as_mut() {
+                    // Keep the receiver in shared state while awaiting: dropping a waiter must
+                    // only release the lock, so another waiter can still receive the result.
+                    let r = rx.await.unwrap_or_else(|_| Err("agent task dropped".into()));
+                    *this.done.lock().unwrap() = Some(r);
+                    receiver.take();
+                }
             }
             match this.done.lock().unwrap().clone() {
                 Some(Ok(v)) => json_to_lua(&lua, &v),
@@ -558,4 +564,72 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     crate::approvals::proposed_rule::install(lua, &t)?;
     mare.set("agent", t)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    fn assert_pending(future: std::pin::Pin<&mut impl Future>) {
+        assert!(matches!(future.poll(&mut Context::from_waker(Waker::noop())), Poll::Pending));
+    }
+
+    async fn cancelled_wait_preserves_result(outcome: Option<Result<serde_json::Value, String>>) {
+        let lua = Lua::new();
+        let (tx, rx) = oneshot::channel();
+        let (_events_tx, events) = mpsc::channel(1);
+        let (steer, _steer_rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let handle = lua
+            .create_userdata(AgentHandle {
+                events: AsyncMutex::new(events),
+                result: AsyncMutex::new(Some(rx)),
+                done: std::sync::Mutex::new(None),
+                cancel: cancel.clone(),
+                steer,
+            })
+            .unwrap();
+        let mut first = Box::pin(handle.call_async_method::<Value>("wait", ()));
+        let mut second = Box::pin(handle.call_async_method::<Value>("wait", ()));
+        assert_pending(first.as_mut());
+        assert_pending(second.as_mut());
+        drop(first);
+        // Cancellation only drops this wait; the child and the second waiter remain live.
+        assert!(!cancel.is_cancelled());
+        assert_pending(second.as_mut());
+        let expected = outcome.clone().unwrap_or_else(|| Err("agent task dropped".into()));
+        match outcome {
+            Some(result) => {
+                tx.send(result).unwrap();
+            }
+            None => drop(tx),
+        }
+        let result = second.await;
+        let repeated = handle.call_async_method::<Value>("wait", ()).await;
+        for actual in [result, repeated] {
+            match &expected {
+                Ok(value) => assert_eq!(lua_to_json(&lua, actual.unwrap()).unwrap(), *value),
+                Err(error) => assert!(actual.unwrap_err().to_string().contains(error)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_agent_wait_preserves_completion() {
+        cancelled_wait_preserves_result(Some(Ok(serde_json::json!({"text": "finished"})))).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_agent_wait_preserves_error() {
+        cancelled_wait_preserves_result(Some(Err("child failed".into()))).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_agent_wait_preserves_sender_drop() {
+        cancelled_wait_preserves_result(None).await;
+    }
 }
