@@ -88,7 +88,7 @@ impl Run {
     fn keep_for_inspection(&mut self) -> String {
         let _ = std::fs::write(self._env.home.path().join("live-stdout.jsonl"), &self.stdout);
         let _ = std::fs::write(self._env.home.path().join("live-stderr.txt"), &self.stderr);
-        self._env.home.disable_cleanup(true);
+        self._env.preserve_home();
         self.workspace.disable_cleanup(true);
         format!(
             "kept for inspection: MARE_HOME={} workspace={} (live-stdout.jsonl and live-stderr.txt are in MARE_HOME)",

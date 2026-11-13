@@ -36,6 +36,7 @@ pub struct TestEnv {
     pub cwd: PathBuf,
     vars: Vec<String>,
     saved_vars: Vec<(String, Option<std::ffi::OsString>)>,
+    keep_home: bool,
     _lock: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -46,10 +47,16 @@ impl TestEnv {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let cwd = dunce::canonicalize(work.path()).unwrap();
-        let mut env = Self { home, work, cwd, vars: vec![], saved_vars: vec![], _lock: lock };
+        let mut env = Self { home, work, cwd, vars: vec![], saved_vars: vec![], keep_home: false, _lock: lock };
         let h = env.home.path().to_path_buf();
         env.set_var("MARE_HOME", h);
         env
+    }
+
+    /// Keep diagnostic files in MARE_HOME while still closing its index and cleaning work.
+    pub fn preserve_home(&mut self) {
+        self.keep_home = true;
+        self.home.disable_cleanup(true);
     }
 
     /// Set an environment variable for this test only (removed on drop).
@@ -128,7 +135,10 @@ impl Drop for TestEnv {
         if let Err(error) = mare_store::index::close_idle(&self.home.path().join("state/sessions")) {
             cleanup_errors.push(format!("TestEnv index cleanup: {error}"));
         }
-        for dir in [&self.home, &self.work] {
+        for (dir, keep) in [(&self.home, self.keep_home), (&self.work, false)] {
+            if keep {
+                continue;
+            }
             if let Err(error) = std::fs::remove_dir_all(dir.path()) {
                 let entries = std::fs::read_dir(dir.path())
                     .map(|entries| entries.filter_map(Result::ok).map(|e| e.path()).collect::<Vec<_>>());
@@ -607,4 +617,31 @@ pub fn python_helper(script: &str) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn home_preservation_closes_index_and_only_keeps_requested_directory() {
+        for preserve in [false, true] {
+            let mut env = TestEnv::new().await;
+            let home = env.home.path().to_path_buf();
+            let work = env.work.path().to_path_buf();
+            let index = mare_store::index::shared(&home.join("state/sessions")).unwrap();
+            let owner = Arc::downgrade(&index);
+            drop(index);
+            if preserve {
+                env.preserve_home();
+            }
+            drop(env);
+            assert!(owner.upgrade().is_none(), "preservation must still close the index");
+            assert!(!work.exists(), "workspace cleanup remains unconditional");
+            assert_eq!(home.exists(), preserve);
+            if preserve {
+                std::fs::remove_dir_all(home).unwrap();
+            }
+        }
+    }
 }
