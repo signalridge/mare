@@ -35,7 +35,7 @@ return function(ctx)
 	end
 
 	--- reconcile the index with the files (off-thread, stat only for unchanged files) ->
-	--- {files, updated, removed, failed} | nil (failed: logged, the index stays as it is)
+	--- {files, updated, removed, failed, pending} | nil (failed: logged, the index stays as it is)
 	function M.reconcile()
 		if waiting then
 			local tx, rx = mare.task.channel()
@@ -43,18 +43,35 @@ return function(ctx)
 			return rx:recv() or nil
 		end
 		waiting = {}
-		local ok, r = pcall(mare.store.index_reconcile)
+		local ok, r, delay = true, nil, 10
+		repeat
+			ok, r = pcall(mare.store.index_reconcile)
+			if not ok then
+				ctx:log("warn", "session index not reconciled: " .. tostring(r))
+				r = nil
+				break
+			end
+			if (r.updated or 0) + (r.removed or 0) > 0 then
+				M.changes = M.changes + 1
+			end
+			if (r.pending or 0) == 0 then
+				break
+			end
+			-- A session writer holds its lock only while rolling back the failed append. Keep this
+			-- background reconcile alive until the writer completes so open pickers receive the
+			-- resulting index change instead of staying stale after one transient busy scan.
+			if not mare.task.sleep(delay) then
+				break
+			end
+			delay = math.min(delay * 2, 250)
+		until false
 		local joined = waiting
 		waiting = nil
 		M.announce()
 		if not ok then
-			ctx:log("warn", "session index not reconciled: " .. tostring(r))
 			r = nil
-		else
+		elseif r then
 			M.warn_unsupported(r.unsupported)
-			if (r.updated or 0) + (r.removed or 0) > 0 then
-				M.changes = M.changes + 1
-			end
 		end
 		for _, tx in ipairs(joined) do
 			tx:send(r or false)

@@ -260,8 +260,8 @@ fn reconciled(index: &std::path::Path) -> bool {
     c.query_row("SELECT v FROM kv WHERE k = 'reconciled_at'", [], |r| r.get::<_, i64>(0)).is_ok()
 }
 
-/// The picker opens on the index and catches up behind it: sessions another process wrote
-/// since (here: after startup) show up in the open picker, which stays open with the cursor on the same session.
+/// The picker retries a transient in-flight rollback and catches up behind it: sessions another
+/// process wrote since startup show up in the open picker, which stays open with its selection.
 #[tokio::test]
 async fn the_resume_picker_refreshes_when_the_background_reconcile_finds_sessions() {
     local(async {
@@ -295,6 +295,19 @@ async fn the_resume_picker_refreshes_when_the_background_reconcile_finds_session
             lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
         )
         .unwrap();
+        exec(
+            &t.vt.host,
+            r#"INDEX_RECONCILE_CALLS = 0
+               local reconcile = mare.store.index_reconcile
+               mare.store.index_reconcile = function()
+                 INDEX_RECONCILE_CALLS = INDEX_RECONCILE_CALLS + 1
+                 if INDEX_RECONCILE_CALLS == 1 then
+                   return { files = 3, updated = 0, removed = 0, failed = 0, pending = 1, unsupported = {} }
+                 end
+                 return reconcile()
+               end"#,
+        )
+        .await;
         t.submit("/resume").await;
         t.until("all three sessions in the open picker", |s| {
             s.contains("Resume session")
@@ -306,6 +319,7 @@ async fn the_resume_picker_refreshes_when_the_background_reconcile_finds_session
         // the refresh keeps the session the cursor was on (the newest then, "fix the flaky test"):
         // the new session lands above it, so the cursor is on the third row of four
         assert!(t.screen().contains("3 of 4"), "{}", t.screen());
+        assert!(eval::<i64>(&t.vt.host, "return INDEX_RECONCILE_CALLS").await >= 2);
     })
     .await
 }

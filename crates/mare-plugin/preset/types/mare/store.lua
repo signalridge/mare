@@ -160,7 +160,7 @@ function mare.store.index_read(opts) end
 --- caught up, unknown ones added, rows of deleted files dropped (the session plugin runs it in
 --- the background at startup).
 ---@async
----@return {files: integer, updated: integer, removed: integer, failed: integer, unsupported: string[]}
+---@return {files: integer, updated: integer, removed: integer, failed: integer, pending: integer, unsupported: string[]}
 function mare.store.index_reconcile() end
 --- Re-derive every row from the session files in one transaction (order and resume
 --- checkpoints kept). Returns the row count.

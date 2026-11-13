@@ -582,6 +582,46 @@ fn reconcile_catches_a_retry_after_indexing_an_in_flight_batch() {
 }
 
 #[test]
+fn reconcile_reports_a_live_rollback_as_pending_until_the_writer_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    let mut initial = crate::SessionFile::open(&path).unwrap();
+    initial.append_batch(&[header("session", "/w"), user("1", "first", 1)], true).unwrap();
+    drop(initial);
+    let s = ready(&root).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let writer_path = path.clone();
+    let writer = std::thread::spawn(move || {
+        let mut writer = crate::SessionFile::open(&writer_path).unwrap();
+        crate::session_file::AFTER_ROLLBACK_TRUNCATE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            }));
+        });
+        crate::session_file::FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        assert!(writer.append_batch(&[user("2", "cancelled", 2)], true).is_err());
+    });
+
+    entered_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let during = reconcile(&s).unwrap();
+    assert_eq!(during.pending, 1, "a picker can distinguish an in-flight rollback from a failed file");
+    assert_eq!(during.failed, 0);
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+
+    let after = reconcile(&s).unwrap();
+    assert_eq!(after.pending, 0);
+    assert_eq!(after.failed, 0);
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(rows[0].message_count, 1);
+    assert_eq!(rows[0].last_input.as_deref(), Some("first"));
+}
+
+#[test]
 fn reconcile_removes_a_first_batch_rolled_back_to_an_empty_file() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("sessions");

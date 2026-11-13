@@ -816,7 +816,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             }
         })?,
     )?;
-    // index_reconcile() -> {files, updated, removed, failed}: make the index agree with the
+    // index_reconcile() -> {files, updated, removed, failed, pending}: make the index agree with the
     // session files (stat only for unchanged ones); the session plugin runs it in the
     // background at startup
     t.set(
@@ -834,6 +834,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 t.set("updated", r.updated)?;
                 t.set("removed", r.removed)?;
                 t.set("failed", r.failed)?;
+                t.set("pending", r.pending)?;
                 t.set("unsupported", r.unsupported)?;
                 Ok(t)
             }

@@ -890,6 +890,8 @@ pub struct Reconciled {
     pub removed: usize,
     /// files that could not be indexed (unreadable, no header)
     pub failed: usize,
+    /// files whose session writer is currently rolling back; callers may retry later
+    pub pending: usize,
     /// Files skipped because their session format version is unsupported.
     pub unsupported: Vec<String>,
 }
@@ -914,6 +916,10 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
         on_disk.insert(key.clone());
         let rollback = match scan::rollback_revision(&f) {
             Ok(revision) => revision,
+            Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => {
+                out.pending += 1;
+                continue;
+            }
             Err(_) => {
                 out.failed += 1;
                 continue;
@@ -940,6 +946,7 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
                     out.removed += lock().remove_with_change(None, Some(&f))?;
                 }
             }
+            Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => out.pending += 1,
             Err(_) => out.failed += 1,
         }
     }
