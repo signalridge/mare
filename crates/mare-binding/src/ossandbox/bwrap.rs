@@ -79,6 +79,24 @@ impl Policy {
             let s = p.to_string_lossy().into_owned();
             a.extend(["--ro-bind".into(), s.clone(), s]);
         }
+        // Apply denies after every host bind and bridge mount. The capability remains partial:
+        // other mount aliases, concurrent replacement and the special mounts can expose data.
+        let mut covered: Vec<&Path> = Vec::new();
+        let mut entries: Vec<_> = self.deny_read.iter().collect();
+        entries.sort_by_key(|d| d.target.components().count());
+        for d in entries {
+            let p = d.target.as_path();
+            if p.starts_with("/proc") || p.starts_with("/dev") || covered.iter().any(|parent| p.starts_with(parent)) {
+                continue;
+            }
+            let s = p.to_string_lossy().into_owned();
+            if d.is_dir == Some(true) {
+                a.extend(["--perms".into(), "000".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
+                covered.push(p);
+            } else if d.is_dir == Some(false) {
+                a.extend(["--ro-bind".into(), "/dev/null".into(), s]);
+            }
+        }
         if masked {
             a.extend(crate::read_mask::BWRAP_SEAL.iter().map(|s| (*s).to_string()));
         }

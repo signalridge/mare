@@ -6,6 +6,60 @@ use crate::common::*;
 use serde_json::json;
 
 #[tokio::test]
+async fn deny_read_applies_to_tool_entries_and_preserves_trusted_calls() {
+    local(async {
+        let env = TestEnv::new().await;
+        let private = env.cwd.join("private");
+        std::fs::create_dir(&private).unwrap();
+        std::fs::write(private.join("secret"), "secret").unwrap();
+        std::fs::write(env.cwd.join("sibling"), "visible").unwrap();
+        let script = json!([{ "tool_calls": [{ "name": "deny_entries", "arguments": {} }] }, { "text": "done" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        global(&h, "SECRET", private.join("secret").to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            INDEX = mare.fs.index(".")
+            mare.proc.sandbox.set_current({ level = "workspace-write", deny_read = { "private" } })
+            T:register(C, "deny_entries", {
+                description = "x", parameters = { type = "object", properties = {} },
+                execute = function()
+                    local out = {}
+                    local function test(name, f) out[#out + 1] = name .. "=" .. tostring(pcall(f)) end
+                    test("read", function() return mare.fs.read("private/secret") end)
+                    test("io", function() return io.open(SECRET, "w+") end)
+                    test("stat", function() return mare.fs.stat("private/secret") end)
+                    test("walk", function() return mare.fs.walk(".") end)
+                    test("index", function() return INDEX:files() end)
+                    test("refresh", function() return INDEX:refresh() end)
+                    test("snapshot", function() return mare.snapshot.content("unused") end)
+                    test("loader", function() return mare.loader.prune() end)
+                    test("rename", function() return mare.fs.rename(".", "moved") end)
+                    local names = {}
+                    for _, e in ipairs(mare.fs.list(".")) do names[e.name] = true end
+                    out[#out + 1] = "list=" .. tostring(not names.private and names.sibling)
+                    out[#out + 1] = "sibling=" .. tostring(mare.fs.read("sibling") == "visible")
+                    return table.concat(out, ",")
+                end,
+            })
+        "#,
+        )
+        .await;
+        let dump = h.prompt("go", json!({})).await.unwrap().to_string();
+        for name in ["read", "io", "stat", "walk", "index", "refresh", "snapshot", "loader", "rename"] {
+            assert!(dump.contains(&format!("{name}=false")), "{dump}");
+        }
+        assert!(dump.contains("list=true") && dump.contains("sibling=true"), "{dump}");
+        assert_eq!(std::fs::read_to_string(private.join("secret")).unwrap(), "secret");
+        let trusted: String = eval(&h, "return mare.fs.read('private/secret')").await;
+        assert_eq!(trusted, "secret");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn persistent_tool_execution_requires_a_state_callback() {
     local(async {
         let env = TestEnv::new().await;

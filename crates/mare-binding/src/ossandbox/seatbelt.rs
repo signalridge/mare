@@ -64,6 +64,15 @@ impl Policy {
                 let _ = writeln!(s, "(allow network-outbound (remote ip \"localhost:{port}\"))");
             }
         }
+        // Keep this after all read grants. Raw profiles are opaque and return above; neither
+        // form is declared a complete capability until path aliases and runtime behavior are verified.
+        if !self.deny_read.is_empty() {
+            s.push_str("(deny file-read*\n");
+            for d in self.deny_read.iter().filter(|d| d.is_dir.is_some()) {
+                let _ = writeln!(s, "  (subpath \"{}\")", q(&d.target));
+            }
+            s.push_str(")\n");
+        }
         s
     }
 }

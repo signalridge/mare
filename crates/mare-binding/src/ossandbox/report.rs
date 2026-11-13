@@ -129,7 +129,11 @@ impl Policy {
             t.set("reads", note)?;
         }
         if missing.contains(&Cap::FsDenyRead) {
-            t.set("denied_reads", super::deny_path::gap_reason(b, self.profile.is_some()))?;
+            let mut reason = super::deny_path::gap_reason(b, self.profile.is_some()).to_owned();
+            if self.deny_read.iter().any(|d| d.is_dir.is_none()) {
+                reason.push_str("; unresolved entries are not masked, including if created later");
+            }
+            t.set("denied_reads", reason)?;
         }
         if b == (Backend::Landlock { partial: true }) {
             // older ABI (< 3): truncate(2) isn't covered — still write-restricted otherwise

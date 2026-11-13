@@ -161,6 +161,8 @@ pub struct DenyReadPath {
     pub input: PathBuf,
     pub target: PathBuf,
     pub identity: Option<(u64, u64)>,
+    /// None means the path did not resolve when the policy was built.
+    pub is_dir: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

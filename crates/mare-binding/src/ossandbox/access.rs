@@ -11,6 +11,9 @@ use crate::realpath::{dangling_link, expand, path_within, resolve};
 impl Policy {
     pub fn can_write(&self, path: &Path) -> bool {
         if !self.deny_read.is_empty() {
+            if self.deny_read.iter().any(|d| d.is_dir.is_none()) {
+                return false;
+            }
             if self.deny_read.iter().any(|d| super::deny_path::validate(d).is_err()) {
                 return false;
             }
@@ -42,6 +45,9 @@ impl Policy {
 
     pub fn can_read(&self, path: &Path) -> bool {
         if !self.deny_read.is_empty() {
+            if self.deny_read.iter().any(|d| d.is_dir.is_none()) {
+                return false;
+            }
             if self.deny_read.iter().any(|d| super::deny_path::validate(d).is_err()) {
                 return false;
             }

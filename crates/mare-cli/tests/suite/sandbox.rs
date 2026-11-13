@@ -158,6 +158,38 @@ async fn writes_outside_the_workspace_are_structured_denials() {
 }
 
 #[tokio::test]
+#[cfg(target_os = "linux")]
+async fn explicit_deny_read_is_refused_or_partial_for_process_and_pty() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("secret"), "secret-data").unwrap();
+        std::fs::write(env.cwd.join("sibling"), "visible").unwrap();
+        let h = host(&env).await;
+        if mechanism(&h).await != "bwrap" {
+            return h.shutdown().await;
+        }
+        let (proc_refused, pty_refused, code, enforcement, output, terminal): (String, String, i64, String, String, String) = eval(
+            &h,
+            r#"local strict = { level = "read-only", network = true, deny_read = { "secret" } }
+               local _, pe = pcall(mare.proc.run, { cmd = "true", sandbox = strict })
+               local _, te = pcall(mare.pty.spawn, { cmd = "true", sandbox = strict })
+               local partial = { level = "read-only", network = true, deny_read = { "secret" }, accept_partial = { "fs_deny_read" } }
+               local script = "test ! -s secret && test \"$(cat sibling)\" = visible && echo MASKED"
+               local r = mare.proc.run({ cmd = "sh", args = { "-c", script }, sandbox = partial })
+               local p = mare.pty.spawn({ cmd = "sh", args = { "-c", script }, sandbox = partial })
+               local seen = ""
+               while true do local chunk = p:read(); if not chunk then break end; seen = seen .. chunk end
+               return tostring(pe), tostring(te), r.code, r.sandbox.enforcement, r.stdout, seen"#,
+        ).await;
+        assert!(proc_refused.contains("fs_deny_read") && pty_refused.contains("fs_deny_read"));
+        assert_eq!(code, 0, "{output}");
+        assert_eq!(enforcement, "partial");
+        assert!(output.contains("MASKED") && terminal.contains("MASKED"), "{output:?} {terminal:?}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
 async fn a_terminal_under_a_policy_is_confined() {
     local(async {
         let env = TestEnv::new().await;

@@ -644,7 +644,15 @@ fn check_supported(policy: &Policy, b: Backend, missing: &[Cap]) -> mlua::Result
     if !refused.is_empty() {
         let dims = refused.iter().map(|c| format!("{} ({})", c.name(), c.why())).collect::<Vec<_>>().join(", ");
         let detail = if refused.contains(&Cap::FsDenyRead) {
-            format!("; {}", super::deny_path::gap_reason(b, policy.profile.is_some()))
+            format!(
+                "; {}{}",
+                super::deny_path::gap_reason(b, policy.profile.is_some()),
+                if policy.deny_read.iter().any(|d| d.is_dir.is_none()) {
+                    "; unresolved entries are not masked"
+                } else {
+                    ""
+                }
+            )
         } else {
             String::new()
         };

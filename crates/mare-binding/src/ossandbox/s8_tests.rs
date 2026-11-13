@@ -42,6 +42,39 @@ fn fs_read_acceptance_does_not_accept_deny_read() {
 }
 
 #[test]
+fn full_access_table_cannot_silently_discard_denies() {
+    let lua = Lua::new();
+    let t = lua.create_table().unwrap();
+    t.set("level", "danger-full-access").unwrap();
+    t.set("deny_read", vec!["secret"]).unwrap();
+    assert!(Policy::from_lua(&lua, &Value::Table(t), Path::new("/")).is_err());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn strict_spawn_refuses_and_explicit_partial_is_reported() {
+    if backend() != Backend::Bwrap {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("secret"), "secret").unwrap();
+    let mut p = make(&Lua::new(), tmp.path(), &["secret"]).unwrap().with_level(Level::ReadOnly).unwrap();
+    assert!(Prepared::from_policy(p.clone(), tmp.path()).err().unwrap().to_string().contains("fs_deny_read"));
+    p.accept_partial.push(Cap::FsDenyRead);
+    let prepared = Prepared::from_policy(p, tmp.path()).unwrap();
+    let lua = Lua::new();
+    let report = prepared.report(&lua).unwrap();
+    assert_eq!(report.get::<String>("enforcement").unwrap(), "partial");
+    assert!(
+        report
+            .get::<mlua::Table>("unavailable")
+            .unwrap()
+            .sequence_values::<String>()
+            .any(|v| v.unwrap() == "fs_deny_read")
+    );
+}
+
+#[test]
 fn missing_paths_are_never_dropped_and_require_the_deny_dimension() {
     let tmp = tempfile::tempdir().unwrap();
     let lua = Lua::new();
@@ -118,4 +151,66 @@ fn an_escalation_cannot_accept_a_session_deny_gap() {
     let kept = deny_read::decide(Some(escalation), Some(session), false).unwrap();
     assert!(kept.accept_partial.iter().all(|c| c.name() != "fs_deny_read"));
     assert!(!kept.can_read(&tmp.path().join("secret/data")));
+}
+
+#[test]
+fn session_acceptance_does_not_weaken_additional_strict_denies() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir(tmp.path().join("session")).unwrap();
+    std::fs::create_dir(tmp.path().join("nested")).unwrap();
+    let lua = Lua::new();
+    let mut session = make(&lua, tmp.path(), &["session"]).unwrap();
+    session.accept_partial.push(Cap::FsDenyRead);
+    let nested = make(&lua, tmp.path(), &["nested"]).unwrap();
+    let kept = deny_read::decide(Some(nested), Some(session), false).unwrap();
+    assert_eq!(kept.deny_read.len(), 2);
+    assert!(!kept.accept_partial.contains(&Cap::FsDenyRead));
+}
+
+#[test]
+fn unresolved_entries_are_partial_and_do_not_drop_resolved_masks() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("secret"), "hidden").unwrap();
+    let p = make(&Lua::new(), tmp.path(), &["secret", "later"]).unwrap();
+    assert!(p.missing(Backend::Bwrap).contains(&Cap::FsDenyRead));
+    assert!(!p.can_read(&tmp.path().join("secret")));
+    std::fs::write(tmp.path().join("later"), "created later").unwrap();
+    assert!(!p.can_read(&tmp.path().join("later")));
+    let args = p.bwrap_args(tmp.path());
+    assert!(args.windows(3).any(|w| w == ["--ro-bind", "/dev/null", &tmp.path().join("secret").to_string_lossy()]));
+    assert!(!args.windows(3).any(|w| w == ["--ro-bind", "/dev/null", &tmp.path().join("later").to_string_lossy()]));
+}
+
+#[test]
+fn seatbelt_denies_follow_read_grants_and_raw_profiles_remain_partial() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("secret"), "hidden").unwrap();
+    let mut p = make(&Lua::new(), tmp.path(), &["secret"]).unwrap();
+    p.restrict_read = true;
+    let profile = p.seatbelt(None);
+    assert!(profile.rfind("(deny file-read*").unwrap() > profile.rfind("(allow file-read*").unwrap());
+    assert!(profile.contains(&format!("(subpath \"{}\")", tmp.path().join("secret").display())));
+    p.profile = Some("(version 1)\n(allow default)".into());
+    assert_eq!(p.seatbelt(None), p.profile.clone().unwrap());
+    assert!(p.missing(Backend::Seatbelt).contains(&Cap::FsDenyRead));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_masks_files_and_directories_after_all_binds() {
+    if backend() != Backend::Bwrap {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tmp.path().join("private/nested")).unwrap();
+    std::fs::write(tmp.path().join("private/nested/token"), "directory secret").unwrap();
+    std::fs::write(tmp.path().join("secret"), "file secret").unwrap();
+    std::fs::write(tmp.path().join("sibling"), "visible").unwrap();
+    let p = make(&Lua::new(), tmp.path(), &["private", "private/nested", "secret"]).unwrap();
+    let mut args = p.bwrap_args_with(tmp.path(), Some(&[&tmp.path().join("sibling")]));
+    let script = "test ! -s secret && test ! -e private/nested/token && test \"$(cat sibling)\" = visible";
+    args.extend(["/bin/sh".into(), "-c".into(), script.into()]);
+    let output = std::process::Command::new("bwrap").args(&args).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(p.missing(Backend::Bwrap).contains(&Cap::FsDenyRead));
 }

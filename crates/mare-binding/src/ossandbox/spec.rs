@@ -43,6 +43,9 @@ impl Policy {
             None => Level::ReadOnly,
         };
         if level == Level::FullAccess {
+            if !t.get::<Option<Vec<String>>>("deny_read")?.unwrap_or_default().is_empty() {
+                return Err(rt_err("sandbox: danger-full-access cannot enforce deny_read"));
+            }
             return Ok(None);
         }
         let root = t.get::<Option<String>>("cwd")?.map(PathBuf::from).unwrap_or_else(|| cwd.to_path_buf());

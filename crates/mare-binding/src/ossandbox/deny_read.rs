@@ -45,6 +45,11 @@ pub fn keep(lua: &Lua, effective: Option<Policy>) -> Option<Policy> {
 pub fn decide(effective: Option<Policy>, session: Option<Policy>, acl: bool) -> Option<Policy> {
     match session {
         Some(s) if s.restrict_read || !s.deny_read.is_empty() => {
+            // Session acceptance covers its own denies, not additional strict denies in a
+            // nested policy. Both policies must accept the gap when the nested one adds paths.
+            let extra_denies_are_accepted = effective.as_ref().is_none_or(|p| {
+                p.deny_read.iter().all(|d| s.deny_read.contains(d)) || p.accept_partial.contains(&Cap::FsDenyRead)
+            });
             let mut p = if s.restrict_read { preserve(effective, &s) } else { effective.unwrap_or_else(|| s.clone()) };
             for d in &s.deny_read {
                 if !p.deny_read.contains(d) {
@@ -54,7 +59,7 @@ pub fn decide(effective: Option<Policy>, session: Option<Policy>, acl: bool) -> 
             if !s.deny_read.is_empty() {
                 // Only the session can accept this read gap, not an escalated tool request.
                 p.accept_partial.retain(|c| *c != Cap::FsDenyRead);
-                if s.accept_partial.contains(&Cap::FsDenyRead) {
+                if s.accept_partial.contains(&Cap::FsDenyRead) && extra_denies_are_accepted {
                     p.accept_partial.push(Cap::FsDenyRead);
                     p.accept_partial.sort();
                 }
