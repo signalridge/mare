@@ -267,15 +267,15 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "read",
         lua.create_async_function(|lua, (p, opts): (String, Option<Table>)| {
-            let allowed = crate::exec_ctx::check(&lua, "read", &p);
+            let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
             async move {
-                allowed?;
+                let p = path?;
                 let lenient = opts.and_then(|o| o.get::<Option<bool>>("lenient").ok().flatten()).unwrap_or(false);
                 let (entries, skipped, intact, stable) = tokio::task::spawn_blocking(move || {
                     if lenient {
-                        mare_store::read_entries_lenient_stable(Path::new(&p))
+                        mare_store::read_entries_lenient_stable(&p)
                     } else {
-                        mare_store::read_entries_stable(Path::new(&p)).map(|(e, stable)| {
+                        mare_store::read_entries_stable(&p).map(|(e, stable)| {
                             let n = e.len();
                             (e, 0, n, stable)
                         })
@@ -361,12 +361,12 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "read_from_compaction",
         lua.create_async_function(|lua, p: String| {
-            let allowed = crate::exec_ctx::check(&lua, "read", &p);
+            let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
             async move {
-                allowed?;
+                let p = path?;
                 let (tail, header) = tokio::task::spawn_blocking(move || {
-                    let tail = mare_store::reverse::read_from_compaction(Path::new(&p))?;
-                    let header = mare_store::read_header(Path::new(&p));
+                    let tail = mare_store::reverse::read_from_compaction(&p)?;
+                    let header = mare_store::read_header(&p);
                     anyhow::Ok((tail, header))
                 })
                 .await
@@ -387,10 +387,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "read_tail",
         lua.create_async_function(|lua, (p, n): (String, usize)| {
-            let allowed = crate::exec_ctx::check(&lua, "read", &p);
+            let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
             async move {
-                allowed?;
-                let v = tokio::task::spawn_blocking(move || mare_store::reverse::read_tail(Path::new(&p), n))
+                let p = path?;
+                let v = tokio::task::spawn_blocking(move || mare_store::reverse::read_tail(&p, n))
                     .await
                     .map_err(rt_err)?
                     .map_err(rt_err)?;
@@ -518,12 +518,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "file_contains",
         lua.create_async_function(|lua, (p, q): (String, String)| {
-            let allowed = crate::exec_ctx::check(&lua, "read", &p);
+            let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
             async move {
-                allowed?;
-                tokio::task::spawn_blocking(move || mare_store::index::file_contains(Path::new(&p), &q))
-                    .await
-                    .map_err(rt_err)
+                let p = path?;
+                tokio::task::spawn_blocking(move || mare_store::index::file_contains(&p, &q)).await.map_err(rt_err)
             }
         })?,
     )?;
@@ -531,12 +529,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "search",
         lua.create_async_function(|lua, (p, q): (String, String)| {
-            let allowed = crate::exec_ctx::check(&lua, "read", &p);
+            let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
             async move {
-                allowed?;
-                tokio::task::spawn_blocking(move || mare_store::index::content_snippet(Path::new(&p), &q))
-                    .await
-                    .map_err(rt_err)
+                let p = path?;
+                tokio::task::spawn_blocking(move || mare_store::index::content_snippet(&p, &q)).await.map_err(rt_err)
             }
         })?,
     )?;

@@ -21,7 +21,7 @@ async fn deny_read_applies_to_tool_entries_and_preserves_trusted_calls() {
             &h,
             r#"
             INDEX = mare.fs.index(".")
-            mare.proc.sandbox.set_current({ level = "workspace-write", deny_read = { "private" } })
+            mare.proc.sandbox.set_current({ level = "workspace-write", deny_read = { "private" }, accept_partial = { "fs_deny_read" } })
             T:register(C, "deny_entries", {
                 description = "x", parameters = { type = "object", properties = {} },
                 execute = function()

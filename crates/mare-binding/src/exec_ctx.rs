@@ -96,6 +96,15 @@ fn resolve(lua: &Lua, ctx: Table) -> mlua::Result<Option<Active>> {
 fn freeze(lua: &Lua, ctx: Table) -> mlua::Result<Table> {
     let cwd = ctx_cwd(lua, &ctx);
     let policy = resolve(lua, ctx.clone())?.map(|a| a.policy);
+    if policy
+        .as_ref()
+        .is_some_and(|p| !p.deny_read.is_empty() && !p.accept_partial.contains(&crate::ossandbox::Cap::FsDenyRead))
+    {
+        return Err(rt_err(format!(
+            "{}: in-process tools cannot fully enforce fs_deny_read (including aliases); explicitly accept fs_deny_read as PARTIAL to run",
+            crate::ossandbox::SANDBOX_INSUFFICIENT
+        )));
+    }
     let snapshot = lua.create_table()?;
     for pair in ctx.clone().pairs::<Value, Value>() {
         let (key, value) = pair?;
@@ -176,11 +185,16 @@ pub fn check(lua: &Lua, op: &str, target: &str) -> mlua::Result<()> {
 
 /// Check a path opened by a native Lua file API, which uses the process cwd.
 pub fn check_process_path(lua: &Lua, op: &str, target: &str) -> mlua::Result<()> {
-    let Some(a) = active(lua)? else { return Ok(()) };
-    let path = std::path::Path::new(target);
-    let path =
-        if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().map_err(rt_err)?.join(path) };
-    check_with(lua, &a, op, &path.to_string_lossy())
+    checked_process_path(lua, op, target).map(|_| ())
+}
+
+/// Resolve exactly as a native process-cwd file operation does and use that same path to open.
+pub fn checked_process_path(lua: &Lua, op: &str, target: &str) -> mlua::Result<PathBuf> {
+    let path = PathBuf::from(target);
+    let Some(a) = active(lua)? else { return Ok(path) };
+    let path = if path.is_absolute() { path } else { std::env::current_dir().map_err(rt_err)?.join(path) };
+    check_with(lua, &a, op, &path.to_string_lossy())?;
+    Ok(path)
 }
 
 /// Like [`check`] with a context captured earlier (use across `.await`: after a suspension
