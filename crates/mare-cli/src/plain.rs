@@ -417,6 +417,33 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
 mod tests {
     use super::*;
     use mare_shared::ui::Mode;
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    struct EofInput(Option<oneshot::Sender<()>>);
+
+    impl tokio::io::AsyncRead for EofInput {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    impl AsyncBufRead for EofInput {
+        fn poll_fill_buf(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<&[u8]>> {
+            if let Some(tx) = self.0.take() {
+                tx.send(()).unwrap();
+            }
+            Poll::Ready(Ok(&[]))
+        }
+
+        fn consume(self: Pin<&mut Self>, _: usize) {}
+    }
 
     #[tokio::test(flavor = "current_thread")]
     async fn eof_cancels_pending_and_queued_questions_without_losing_replies() {
@@ -440,6 +467,31 @@ mod tests {
                 tx.send(UiCmd::Input { title: "input".into(), placeholder: "".into(), secret: false, reply: input_tx })
                     .unwrap();
                 let (select_tx, select_rx) = oneshot::channel();
+                let delayed_tx = tx.clone();
+                let (eof_tx, eof_rx) = oneshot::channel();
+                // EOF notification happens while drive polls next_line. On this LocalSet,
+                // the sender task cannot run until drive finishes its synchronous EOF
+                // branch (including cancel_pending) and yields at the next select.
+                let late_question = tokio::task::spawn_local(async move {
+                    eof_rx.await.unwrap();
+                    let (late_tx, late_rx) = oneshot::channel();
+                    delayed_tx
+                        .send(UiCmd::Input {
+                            title: "late input".into(),
+                            placeholder: "".into(),
+                            secret: false,
+                            reply: late_tx,
+                        })
+                        .unwrap();
+                    assert_eq!(
+                        tokio::time::timeout(std::time::Duration::from_millis(100), late_rx)
+                            .await
+                            .expect("a question arriving after EOF must cancel immediately")
+                            .unwrap(),
+                        None,
+                        "a question arriving after EOF must cancel"
+                    );
+                });
                 tx.send(UiCmd::Select {
                     title: "select".into(),
                     title_right: vec![],
@@ -461,12 +513,13 @@ mod tests {
                 let mut out = Vec::new();
                 let finished = tokio::time::timeout(
                     std::time::Duration::from_secs(3),
-                    drive(host.clone(), ui, rx, &b""[..], &mut out, None, false),
+                    drive(host.clone(), ui, rx, EofInput(Some(eof_tx)), &mut out, None, false),
                 )
                 .await;
                 assert_eq!(input_rx.await.unwrap(), None, "EOF is not the input string q");
                 finished.expect("plain frontend stalled after EOF");
-                assert!(select_rx.await.unwrap().is_none(), "a question arriving after EOF must cancel");
+                assert!(select_rx.await.unwrap().is_none(), "a queued question must not replace the pending one");
+                late_question.await.expect("late question task failed");
                 host.shutdown().await;
             })
             .await;
