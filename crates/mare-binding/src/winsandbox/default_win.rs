@@ -1,3 +1,5 @@
+//! Based on Codex codex-rs/windows-sandbox-rs/src/token.rs and process.rs@5548c95d66e29aeb994a982db8a378d9453694b0; modified for mare.
+//! OpenAI Codex — Copyright 2025 OpenAI. Apache-2.0; see licenses/Codex-Apache-2.0.txt.
 //! Default tier, Win32 side: restricted token, ACL grants, the runner and its ConPTY.
 
 use std::ffi::c_void;
@@ -13,20 +15,23 @@ use windows_sys::Win32::Security::Authorization::{
     SE_FILE_OBJECT, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
 };
 use windows_sys::Win32::Security::{
-    ACL, ACL_REVISION, AddMandatoryAce, CONTAINER_INHERIT_ACE, CopySid, CreateRestrictedToken, CreateWellKnownSid,
-    DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, EqualSid, GetLengthSid, GetTokenInformation, InitializeAcl,
-    LABEL_SECURITY_INFORMATION, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-    SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl, TokenGroups, TokenIntegrityLevel, TokenUser,
-    WELL_KNOWN_SID_TYPE, WRITE_RESTRICTED, WinLowLabelSid, WinWorldSid,
+    ACL, ACL_REVISION, AddMandatoryAce, AdjustTokenPrivileges, CONTAINER_INHERIT_ACE, CopySid, CreateRestrictedToken,
+    CreateWellKnownSid, DACL_SECURITY_INFORMATION, DISABLE_MAX_PRIVILEGE, EqualSid, GetLengthSid, GetTokenInformation,
+    InitializeAcl, LABEL_SECURITY_INFORMATION, LUA_TOKEN, LookupPrivilegeValueW, SECURITY_MAX_SID_SIZE,
+    SID_AND_ATTRIBUTES, SUB_CONTAINERS_AND_OBJECTS_INHERIT, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_ADJUST_SESSIONID, TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE,
+    TOKEN_LINKED_TOKEN, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
+    TokenGroups, TokenIntegrityLevel, TokenLinkedToken, TokenUser, WELL_KNOWN_SID_TYPE, WRITE_RESTRICTED,
+    WinLowLabelSid, WinWorldSid,
 };
 use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessAsUserW, GetCurrentProcess, GetExitCodeProcess, INFINITE, OpenProcess,
-    OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOW,
-    WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateProcessAsUserW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 use super::desktop::LaunchDesktop;
@@ -131,16 +136,14 @@ pub(super) fn current_sids() -> Result<(BufSid, BufSid), String> {
     }
 }
 
-/// The desktop a confined process starts on, kept open until it ends: a private one in the
-/// runner's own window station ([`super::desktop`]; Codex `desktop.rs`). The enhanced tier's
-/// inner runner (`account`) runs as the sandbox account, which may not create desktops where it
-/// was started; it keeps the interactive default it always had.
+/// The desktop owner lives until the confined process exits, in both pipe and PTY modes.
 fn launch_desktop(account: Option<&str>) -> Result<(Option<LaunchDesktop>, Vec<u16>), String> {
-    if account.is_some() {
-        return Ok((None, wide("winsta0\\default")));
-    }
     let (user, logon) = current_sids()?;
-    let d = LaunchDesktop::private(user.ptr(), logon.ptr())?;
+    let d = if account.is_some() {
+        LaunchDesktop::enhanced(logon.ptr())?
+    } else {
+        LaunchDesktop::private(user.ptr(), logon.ptr())?
+    };
     let name = d.startup_name();
     Ok((Some(d), name))
 }
@@ -296,6 +299,30 @@ pub fn probe() -> bool {
 /// The logon SID of `token` (copied out of TOKEN_GROUPS).
 unsafe fn logon_sid(token: HANDLE) -> Result<BufSid, String> {
     unsafe {
+        if let Ok(sid) = scan_logon_sid(token) {
+            return Ok(sid);
+        }
+        let mut linked: TOKEN_LINKED_TOKEN = std::mem::zeroed();
+        let mut needed = 0;
+        if GetTokenInformation(
+            token,
+            TokenLinkedToken,
+            (&mut linked as *mut TOKEN_LINKED_TOKEN).cast(),
+            std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32,
+            &mut needed,
+        ) != 0
+            && !linked.LinkedToken.is_null()
+        {
+            let sid = scan_logon_sid(linked.LinkedToken);
+            CloseHandle(linked.LinkedToken);
+            return sid;
+        }
+        Err("no logon SID on the current or linked token".into())
+    }
+}
+
+unsafe fn scan_logon_sid(token: HANDLE) -> Result<BufSid, String> {
+    unsafe {
         let mut needed = 0u32;
         GetTokenInformation(token, TokenGroups, std::ptr::null_mut(), 0, &mut needed);
         if needed == 0 {
@@ -387,14 +414,46 @@ unsafe fn set_default_dacl(token: HANDLE, sids: &[*mut c_void]) -> Result<(), St
     }
 }
 
+// Adapted from Codex token.rs:319-347; preserve its privilege adjustment order.
+unsafe fn enable_single_privilege(h_token: HANDLE, name: &str) -> Result<(), String> {
+    unsafe {
+        let mut luid = std::mem::zeroed();
+        let ok = LookupPrivilegeValueW(std::ptr::null(), wide(name).as_ptr(), &mut luid);
+        if ok == 0 {
+            return Err(format!("LookupPrivilegeValueW failed: {}", GetLastError()));
+        }
+        let mut tp: TOKEN_PRIVILEGES = std::mem::zeroed();
+        tp.PrivilegeCount = 1;
+        tp.Privileges[0].Luid = luid;
+        tp.Privileges[0].Attributes = 0x00000002; // SE_PRIVILEGE_ENABLED
+        let ok2 = AdjustTokenPrivileges(h_token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut());
+        if ok2 == 0 {
+            return Err(format!("AdjustTokenPrivileges failed: {}", GetLastError()));
+        }
+        let err = GetLastError();
+        if err != 0 {
+            return Err(format!("AdjustTokenPrivileges error {err}"));
+        }
+        Ok(())
+    }
+}
+
 /// Build the confined token: write-restricted to logon + Everyone + `caps` (+ the sandbox
 /// account's own SID in the enhanced tier, see [`RunnerArgs::account`]), Low integrity.
 unsafe fn restricted_token(caps: &[LocalSid], account: Option<&str>) -> Result<HANDLE, String> {
+    if account.is_some() && caps.is_empty() {
+        return Err("enhanced sandbox requires capability SIDs".into());
+    }
     unsafe {
         let mut base: HANDLE = std::ptr::null_mut();
         if OpenProcessToken(
             GetCurrentProcess(),
-            TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ADJUST_DEFAULT | TOKEN_ASSIGN_PRIMARY,
+            TOKEN_QUERY
+                | TOKEN_DUPLICATE
+                | TOKEN_ADJUST_DEFAULT
+                | TOKEN_ASSIGN_PRIMARY
+                | TOKEN_ADJUST_PRIVILEGES
+                | TOKEN_ADJUST_SESSIONID,
             &mut base,
         ) == 0
         {
@@ -417,19 +476,18 @@ unsafe fn restricted_token(caps: &[LocalSid], account: Option<&str>) -> Result<H
         };
         let world = BufSid::well_known(WinWorldSid)?;
         let low = BufSid::well_known(WinLowLabelSid)?;
-        let mut restrict: Vec<SID_AND_ATTRIBUTES> = vec![
-            SID_AND_ATTRIBUTES { Sid: logon.ptr(), Attributes: 0 },
-            SID_AND_ATTRIBUTES { Sid: world.ptr(), Attributes: 0 },
-        ];
-        restrict.extend(caps.iter().map(|c| SID_AND_ATTRIBUTES { Sid: c.0, Attributes: 0 }));
+        let mut restrict: Vec<SID_AND_ATTRIBUTES> =
+            caps.iter().map(|c| SID_AND_ATTRIBUTES { Sid: c.0, Attributes: 0 }).collect();
         // an identity, not a capability: kept out of the default DACL below (Codex)
         if let Some(u) = &user {
             restrict.push(SID_AND_ATTRIBUTES { Sid: u.ptr(), Attributes: 0 });
         }
+        restrict.push(SID_AND_ATTRIBUTES { Sid: logon.ptr(), Attributes: 0 });
+        restrict.push(SID_AND_ATTRIBUTES { Sid: world.ptr(), Attributes: 0 });
         let mut token: HANDLE = std::ptr::null_mut();
         let ok = CreateRestrictedToken(
             base,
-            DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
+            DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED | if account.is_some() { LUA_TOKEN } else { 0 },
             0,
             std::ptr::null(),
             0,
@@ -450,6 +508,12 @@ unsafe fn restricted_token(caps: &[LocalSid], account: Option<&str>) -> Result<H
         };
         if let Err(e) = set_default_dacl(token, &dacl_sids) {
             return fail(e);
+        }
+        if account.is_some() {
+            if let Err(error) = enable_single_privilege(token, "SeChangeNotifyPrivilege") {
+                return fail(error);
+            }
+            return Ok(token);
         }
         let label =
             TOKEN_MANDATORY_LABEL { Label: SID_AND_ATTRIBUTES { Sid: low.ptr(), Attributes: SE_GROUP_INTEGRITY } };
@@ -477,25 +541,63 @@ pub fn run(a: &RunnerArgs) -> Result<i32, String> {
         // Ctrl+C belongs to the confined child; the runner stays to mirror its exit code
         SetConsoleCtrlHandler(None, 1);
         let token = restricted_token(&caps, a.account.as_deref())?;
-        let mut si: STARTUPINFOW = std::mem::zeroed();
-        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        let mut si: STARTUPINFOEXW = std::mem::zeroed();
+        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         // PowerShell fails with STATUS_DLL_INIT_FAILED under a restricted token unless the
         // desktop is named explicitly (Codex process.rs)
         // a desktop the confined token may use: without one, user32 fails to initialise and
         // the command dies with STATUS_DLL_INIT_FAILED (PowerShell; every such command over SSH,
         // where the runner's window station is not WinSta0)
-        let (_desktop, mut desktop) = launch_desktop(a.account.as_deref())?;
-        si.lpDesktop = desktop.as_mut_ptr();
+        let (_desktop, mut desktop) = match launch_desktop(a.account.as_deref()) {
+            Ok(desktop) => desktop,
+            Err(error) => {
+                CloseHandle(token);
+                return Err(error);
+            }
+        };
+        si.StartupInfo.lpDesktop = desktop.as_mut_ptr();
         let std = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|k| GetStdHandle(k));
         if std.iter().all(|h| !h.is_null() && *h != INVALID_HANDLE_VALUE) {
             for h in std {
-                SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+                if SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
+                    CloseHandle(token);
+                    return Err(last("SetHandleInformation(stdio)"));
+                }
             }
-            si.dwFlags |= STARTF_USESTDHANDLES;
-            si.hStdInput = std[0];
-            si.hStdOutput = std[1];
-            si.hStdError = std[2];
+            si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdInput = std[0];
+            si.StartupInfo.hStdOutput = std[1];
+            si.StartupInfo.hStdError = std[2];
         }
+        // Bound inheritance to stdio, as in Codex's process launch. The desktop handle
+        // belongs to this runner and is never inherited by unrelated children.
+        let mut attribute_bytes = 0usize;
+        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut attribute_bytes);
+        let mut attribute_storage = vec![0usize; attribute_bytes.div_ceil(std::mem::size_of::<usize>())];
+        let attributes = attribute_storage.as_mut_ptr().cast();
+        if InitializeProcThreadAttributeList(attributes, 1, 0, &mut attribute_bytes) == 0 {
+            CloseHandle(token);
+            return Err(last("InitializeProcThreadAttributeList(stdio)"));
+        }
+        let mut inherited = std.to_vec();
+        inherited.sort_unstable();
+        inherited.dedup();
+        if std.iter().all(|h| !h.is_null() && *h != INVALID_HANDLE_VALUE)
+            && UpdateProcThreadAttribute(
+                attributes,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                inherited.as_mut_ptr().cast(),
+                inherited.len() * std::mem::size_of::<HANDLE>(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            ) == 0
+        {
+            DeleteProcThreadAttributeList(attributes);
+            CloseHandle(token);
+            return Err(last("UpdateProcThreadAttribute(HANDLE_LIST)"));
+        }
+        si.lpAttributeList = attributes;
         let mut cmdline = wide(argv_to_command_line(&a.argv));
         let cwd = wide(&a.cwd);
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
@@ -507,12 +609,13 @@ pub fn run(a: &RunnerArgs) -> Result<i32, String> {
             std::ptr::null(),
             std::ptr::null(),
             1,
-            CREATE_NO_WINDOW,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
             std::ptr::null(),
             cwd.as_ptr(),
-            &si,
+            &si.StartupInfo,
             &mut pi,
         );
+        DeleteProcThreadAttributeList(attributes);
         CloseHandle(token);
         if ok == 0 {
             return Err(last(&format!("starting {:?} confined (CreateProcessAsUserW)", a.argv[0])));
@@ -712,5 +815,39 @@ fn run_pty(a: &RunnerArgs, caps: &[LocalSid], (cols, rows): (u16, u16)) -> Resul
         close_all(hpc);
         let _ = done_rx.recv_timeout(std::time::Duration::from_secs(5));
         Ok(code as i32)
+    }
+}
+
+#[cfg(test)]
+mod enhanced_token_tests {
+    use super::*;
+    use windows_sys::Win32::Security::{TOKEN_GROUPS, TokenRestrictedSids};
+
+    #[test]
+    fn enhanced_token_restricts_to_capability_account_login_and_everyone() {
+        if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+            return;
+        }
+        let (user, logon) = current_sids().unwrap();
+        let caps = [LocalSid::parse("S-1-4-918271-123456").unwrap()];
+        let account = sid_string(user.ptr()).unwrap();
+        unsafe {
+            let token = restricted_token(&caps, Some(&account)).unwrap();
+            let mut needed = 0;
+            GetTokenInformation(token, TokenRestrictedSids, std::ptr::null_mut(), 0, &mut needed);
+            let mut storage = vec![0usize; (needed as usize).div_ceil(std::mem::size_of::<usize>())];
+            assert_ne!(
+                GetTokenInformation(token, TokenRestrictedSids, storage.as_mut_ptr().cast(), needed, &mut needed),
+                0
+            );
+            let groups = &*storage.as_ptr().cast::<TOKEN_GROUPS>();
+            assert_eq!(groups.GroupCount, 4);
+            let groups = std::slice::from_raw_parts(groups.Groups.as_ptr(), groups.GroupCount as usize);
+            let world = BufSid::well_known(WinWorldSid).unwrap();
+            for (actual, expected) in groups.iter().zip([caps[0].0, user.ptr(), logon.ptr(), world.ptr()]) {
+                assert_ne!(EqualSid(actual.Sid, expected), 0);
+            }
+            CloseHandle(token);
+        }
     }
 }

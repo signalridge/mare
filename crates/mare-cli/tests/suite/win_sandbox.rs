@@ -384,7 +384,7 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     let sids = winsandbox::prepare_grants(std::slice::from_ref(&ws), &temp).unwrap();
     wsu::win::grant_group(&state.group_sid, &[ws.clone(), temp.clone()], &[]).unwrap();
     // the chain commands take: the outer runner (real user) → the helper as mare-sbx-off
-    let run = |argv: &[&str]| -> (i32, String) {
+    let run_with_pty = |argv: &[&str], pty: Option<(u16, u16)>| -> (i32, String) {
         let ra = winsandbox::RunnerArgs {
             mode: "workspace-write".into(),
             sids: sids.clone(),
@@ -392,7 +392,7 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
             argv: argv.iter().map(|s| s.to_string()).collect(),
             as_user: Some("offline".into()),
             account: None,
-            pty: None,
+            pty,
         };
         let o = Command::new(mare_bin())
             .arg(winsandbox::RUNNER_ARG)
@@ -406,6 +406,49 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
         let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         (o.status.code().unwrap_or(-1), text)
     };
+    let run = |argv: &[&str]| run_with_pty(argv, None);
+    // Query the actual confined process's desktop, twice across separate logins. This
+    // exercises the complete outer runner → account runner → restricted child chain.
+    let desktop_script = r#"
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public class MareDesktop {
+ [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+ [DllImport("user32.dll")] public static extern IntPtr GetThreadDesktop(uint thread);
+ [DllImport("user32.dll")] public static extern IntPtr GetProcessWindowStation();
+ [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+ public static extern bool GetUserObjectInformation(IntPtr h, int index, StringBuilder value, uint size, out uint needed);
+ public static string Name(IntPtr h) {
+  var value = new StringBuilder(256); uint needed;
+  if (!GetUserObjectInformation(h, 2, value, 512, out needed)) throw new Exception("desktop query failed");
+  return value.ToString();
+ }
+}
+'@
+Write-Output ('MARE-DESKTOP=' + [MareDesktop]::Name([MareDesktop]::GetProcessWindowStation()) + '\' + [MareDesktop]::Name([MareDesktop]::GetThreadDesktop([MareDesktop]::GetCurrentThreadId())))
+"#;
+    let desktop_name = |pty| {
+        let (code, out) = run_with_pty(
+            &["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", desktop_script],
+            pty,
+        );
+        assert_eq!(code, 0, "enhanced PowerShell launch failed: {out}");
+        let name: String = out
+            .split("MARE-DESKTOP=")
+            .nth(1)
+            .expect(&out)
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '\\')
+            .collect();
+        assert!(name.to_ascii_lowercase().starts_with("winsta0\\mare-sandbox-"), "{name}");
+        name
+    };
+    let first = desktop_name(None);
+    assert_ne!(first, desktop_name(None), "enhanced pipe commands reused a desktop");
+    assert_ne!(first, desktop_name(Some((120, 40))), "enhanced ConPTY command reused a desktop");
+
     let fwd = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
     let pid = std::process::id();
     let bash = std::path::PathBuf::from(std::env::var("ProgramFiles").unwrap()).join(r"Git\bin\bash.exe");

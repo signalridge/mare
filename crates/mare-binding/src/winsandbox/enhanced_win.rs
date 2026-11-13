@@ -1,3 +1,5 @@
+//! Based on Codex codex-rs/windows-sandbox-rs/src/elevated/runner_client.rs@5548c95d66e29aeb994a982db8a378d9453694b0; modified for mare.
+//! OpenAI Codex — Copyright 2025 OpenAI. Apache-2.0; see licenses/Codex-Apache-2.0.txt.
 //! Win32 side of the enhanced tier: accounts, DPAPI, ACLs, WFP, run-as-account, self-test.
 //! Ported from Codex `windows-sandbox-rs` (Apache-2.0) — see THIRD_PARTY_NOTICES.md.
 
@@ -59,7 +61,6 @@ const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
 const DELETE: u32 = 0x0001_0000;
 const READ_MASK: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
 const MODIFY_MASK: u32 = READ_MASK | FILE_GENERIC_WRITE | DELETE;
-const LOGON_WITH_PROFILE: u32 = 0x0000_0001;
 const ERROR_ALIAS_EXISTS: u32 = 1379;
 const NERR_GROUP_EXISTS: u32 = 2223;
 
@@ -676,7 +677,7 @@ fn run_as(acct: &Account, helper: &Path, args: &[String], cwd: &Path, stdio: [HA
             user.as_ptr(),
             domain.as_ptr(),
             pw.as_ptr(),
-            LOGON_WITH_PROFILE,
+            0,
             app.as_ptr(),
             cmdline.as_mut_ptr(),
             CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
@@ -698,7 +699,14 @@ fn run_as(acct: &Account, helper: &Path, args: &[String], cwd: &Path, stdio: [HA
             CloseHandle(job);
             return Err(e);
         }
-        ResumeThread(pi.hThread);
+        if ResumeThread(pi.hThread) == u32::MAX {
+            let error = last("ResumeThread(sandbox runner)");
+            TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            CloseHandle(job);
+            return Err(error);
+        }
         CloseHandle(pi.hThread);
         WaitForSingleObject(pi.hProcess, INFINITE);
         let mut code = 1u32;

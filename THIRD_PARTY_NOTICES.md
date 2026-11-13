@@ -804,3 +804,16 @@ are adapted from the `base_instructions` of the gpt-5.5 entry in Codex's
 "Working with the user"). The text was modified: rewritten from first person into imperative
 sentences, shortened and merged, the sentence about `exec_command` removed.
 Copyright 2025 OpenAI, Apache-2.0 (see the first Codex section).
+
+## OpenAI Codex — enhanced Windows private desktop and token launch
+
+Upstream: https://github.com/openai/codex at
+`5548c95d66e29aeb994a982db8a378d9453694b0` (Apache-2.0).
+The enhanced launch behavior in `crates/mare-binding/src/winsandbox/desktop_win.rs`,
+`default_win.rs`, and `enhanced_win.rs` adapts
+`codex-rs/windows-sandbox-rs/src/desktop.rs`, `token.rs`, `process.rs`,
+`elevated/runner_client.rs`, and `bin/command_runner/win.rs`.
+Modifications: mare error/handle types, shared default/enhanced runner,
+per-login private desktop, restricted-token privilege handling, and existing mare stdio/job lifecycle.
+See [the full Apache-2.0 license](licenses/Codex-Apache-2.0.txt) and
+[the unchanged upstream NOTICE](licenses/Codex-NOTICE.txt), including OpenAI and Ratatui notices.

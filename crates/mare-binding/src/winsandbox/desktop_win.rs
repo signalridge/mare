@@ -1,3 +1,5 @@
+//! Based on Codex codex-rs/windows-sandbox-rs/src/desktop.rs@5548c95d66e29aeb994a982db8a378d9453694b0; modified for mare.
+//! OpenAI Codex — Copyright 2025 OpenAI. Apache-2.0; see licenses/Codex-Apache-2.0.txt.
 //! The desktop a confined process starts on (default tier, SPEC §5.9).
 //!
 //! A process with a GUI subsystem DLL (user32: PowerShell, most of Windows) connects to a window
@@ -25,8 +27,11 @@
 use std::ffi::c_void;
 
 use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
-use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
-use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::Security::Authorization::{
+    ConvertStringSecurityDescriptorToSecurityDescriptorW, EXPLICIT_ACCESS_W, GRANT_ACCESS, SE_WINDOW_OBJECT,
+    SetEntriesInAclW, SetSecurityInfo, TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+};
+use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::System::StationsAndDesktops::{
     CloseDesktop, CreateDesktopW, DESKTOP_CREATEMENU, DESKTOP_CREATEWINDOW, DESKTOP_DELETE, DESKTOP_ENUMERATE,
     DESKTOP_HOOKCONTROL, DESKTOP_JOURNALPLAYBACK, DESKTOP_JOURNALRECORD, DESKTOP_READ_CONTROL, DESKTOP_READOBJECTS,
@@ -117,6 +122,67 @@ impl LaunchDesktop {
         Ok(Self { handle, startup: wide(format!("{station}\\{name}")) })
     }
 
+    /// Enhanced runner: create a fresh desktop on WinSta0 with only this login's SID.
+    /// The runner must already be attached to WinSta0; refuse other stations instead of
+    /// silently launching on a service desktop or the interactive Default desktop.
+    pub fn enhanced(logon: *mut c_void) -> Result<Self, String> {
+        let station = object_name(unsafe { GetProcessWindowStation() })?;
+        if !station.eq_ignore_ascii_case("WinSta0") {
+            return Err(format!("enhanced sandbox requires WinSta0, runner is attached to {station}"));
+        }
+        let name = format!("mare-sandbox-{:032x}", rand::random::<u128>());
+        let handle = unsafe {
+            CreateDesktopW(
+                wide(&name).as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                DESKTOP_ALL_ACCESS,
+                std::ptr::null(),
+            )
+        };
+        if handle.is_null() {
+            return Err(last("creating enhanced sandbox private desktop"));
+        }
+        // Replace the inherited DACL with a single ACE for this login, following Codex's
+        // create → grant sequence. Close the new desktop on every grant failure.
+        let entry = EXPLICIT_ACCESS_W {
+            grfAccessPermissions: DESKTOP_ALL_ACCESS,
+            grfAccessMode: GRANT_ACCESS,
+            grfInheritance: 0,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: std::ptr::null_mut(),
+                MultipleTrusteeOperation: 0,
+                TrusteeForm: TRUSTEE_IS_SID,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: logon.cast(),
+            },
+        };
+        let mut acl = std::ptr::null_mut();
+        let result = unsafe { SetEntriesInAclW(1, &entry, std::ptr::null(), &mut acl) };
+        if result != 0 {
+            unsafe { CloseDesktop(handle) };
+            return Err(format!("SetEntriesInAclW(enhanced desktop) failed: {result}"));
+        }
+        let result = unsafe {
+            SetSecurityInfo(
+                handle,
+                SE_WINDOW_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                acl,
+                std::ptr::null_mut(),
+            )
+        };
+        unsafe { LocalFree(acl as HLOCAL) };
+        if result != 0 {
+            unsafe { CloseDesktop(handle) };
+            return Err(format!("SetSecurityInfo(enhanced desktop) failed: {result}"));
+        }
+        Ok(Self { handle, startup: wide(format!("WinSta0\\{name}")) })
+    }
+
     /// The `startup` name, for the caller's `STARTUPINFO`.
     pub fn startup_name(&self) -> Vec<u16> {
         self.startup.clone()
@@ -126,5 +192,60 @@ impl LaunchDesktop {
 impl Drop for LaunchDesktop {
     fn drop(&mut self) {
         unsafe { CloseDesktop(self.handle) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_WINDOW_OBJECT};
+    use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce};
+    use windows_sys::Win32::System::StationsAndDesktops::OpenDesktopW;
+
+    #[test]
+    fn enhanced_desktop_has_per_login_acl_unique_name_and_scoped_lifetime() {
+        if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+            return;
+        }
+        let (_, logon) = super::super::win::current_sids().unwrap();
+        let station = object_name(unsafe { GetProcessWindowStation() }).unwrap();
+        if !station.eq_ignore_ascii_case("WinSta0") {
+            assert!(LaunchDesktop::enhanced(logon.ptr()).is_err());
+            return;
+        }
+        let first = LaunchDesktop::enhanced(logon.ptr()).unwrap();
+        let second = LaunchDesktop::enhanced(logon.ptr()).unwrap();
+        assert_ne!(first.startup_name(), second.startup_name());
+        let name = object_name(first.handle).unwrap();
+        assert_eq!(first.startup_name(), wide(format!("WinSta0\\{name}")));
+        unsafe {
+            let mut dacl = std::ptr::null_mut();
+            let mut descriptor = std::ptr::null_mut();
+            assert_eq!(
+                GetSecurityInfo(
+                    first.handle,
+                    SE_WINDOW_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut dacl,
+                    std::ptr::null_mut(),
+                    &mut descriptor
+                ),
+                0
+            );
+            assert!(!dacl.is_null());
+            assert_eq!((*dacl).AceCount, 1);
+            let mut ace = std::ptr::null_mut();
+            assert_ne!(GetAce(dacl, 0, &mut ace), 0);
+            let ace = &*(ace as *const ACCESS_ALLOWED_ACE);
+            assert_eq!(ace.Header.AceType, 0);
+            assert_eq!(ace.Mask, DESKTOP_ALL_ACCESS);
+            assert_ne!(EqualSid((&ace.SidStart as *const u32).cast_mut().cast(), logon.ptr()), 0);
+            LocalFree(descriptor as HLOCAL);
+        }
+        drop(first);
+        let reopened = unsafe { OpenDesktopW(wide(name).as_ptr(), 0, 0, DESKTOP_READOBJECTS) };
+        assert!(reopened.is_null(), "private desktop survived its owner without any child handles");
     }
 }
