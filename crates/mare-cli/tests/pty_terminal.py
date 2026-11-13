@@ -21,12 +21,12 @@ import json
 import os
 import re
 import select
-import subprocess
 import sys
-import tempfile
 import termios
 import threading
 import time
+
+import pty_cleanup as cleanup
 
 INPUT_BOX = "╰".encode()
 # Ceilings for event waits: every wait ends the moment its event happens, so a healthy run never
@@ -47,9 +47,10 @@ def plain(raw):
 
 class Tty:
     def __init__(self, binary, args, answer_kitty, env_extra=None):
-        self.home = tempfile.mkdtemp(prefix="mare-ptyt-")
-        self.work = tempfile.mkdtemp(prefix="mare-ptyt-cwd-")
+        self.home = cleanup.directory(prefix="mare-ptyt-")
+        self.work = cleanup.directory(prefix="mare-ptyt-cwd-")
         self.master, slave = os.openpty()
+        cleanup.descriptor(self.master)
         fcntl.ioctl(
             slave, termios.TIOCSWINSZ, b"\x1e\x00\x64\x00\x00\x00\x00\x00"
         )  # 30x100
@@ -64,7 +65,8 @@ class Tty:
         env = dict(os.environ, MARE_HOME=self.home, TERM="xterm-256color")
         env.update(env_extra or {})
         env.pop("TMUX", None)
-        self.p = subprocess.Popen(
+        self.p = cleanup.spawn(
+            slave,
             [binary, "--model", "faux/echo", *args],
             stdin=slave,
             stdout=slave,
@@ -74,7 +76,6 @@ class Tty:
             preexec_fn=ctty,
             close_fds=True,
         )
-        os.close(slave)
 
     def _read(self, timeout):
         """One select+read: the bytes, b"" for nothing yet, None at EOF; answers the startup
@@ -202,6 +203,7 @@ class Tty:
 KITTY_TRIES = 6
 
 
+@cleanup.scoped
 def kitty_query_first(binary):
     for answer in (True, False):
         for attempt in range(KITTY_TRIES):
@@ -230,6 +232,7 @@ def kitty_query_first(binary):
             assert b"\x1b[<" not in tail, "never pop an entry we didn't push"
 
 
+@cleanup.scoped
 def idle_writes_nothing(binary):
     t = Tty(binary, [], False)
     t.pump(BOOT, until=lambda b: INPUT_BOX in b)
@@ -246,6 +249,7 @@ def idle_writes_nothing(binary):
     assert idle == b"", f"an idle TUI wrote {len(idle)} bytes: {idle[:200]!r}"
 
 
+@cleanup.scoped
 def resize_redraws_at_the_new_width(binary):
     t = Tty(binary, [], False)
     t.pump(BOOT, until=lambda b: INPUT_BOX in b)
@@ -267,8 +271,9 @@ def resize_redraws_at_the_new_width(binary):
     t.quit()
 
 
+@cleanup.scoped
 def hostile_output_is_filtered(binary):
-    script = os.path.join(tempfile.mkdtemp(prefix="mare-ptyt-faux-"), "faux.json")
+    script = os.path.join(cleanup.directory(prefix="mare-ptyt-faux-"), "faux.json")
     hostile = (
         r"printf '\033]52;c;ZXZpbA==\007\033]0;pwned\007\033[2J\033[1;1HVISIBLE-TEXT\n'"
     )
@@ -302,10 +307,11 @@ def hostile_output_is_filtered(binary):
     assert b"\x1b[2J" not in out, "screen cleared by tool output"
 
 
+@cleanup.scoped
 def extension_points(binary):
     """ui/commit:before can append to committed lines; ui/caps can override capabilities."""
     t = Tty.__new__(Tty)
-    home = tempfile.mkdtemp(prefix="mare-ptyt-ext-")
+    home = cleanup.directory(prefix="mare-ptyt-ext-")
     os.makedirs(os.path.join(home, "config"), exist_ok=True)
     with open(os.path.join(home, "config", "init.lua"), "w") as f:
         f.write(
@@ -329,9 +335,10 @@ def extension_points(binary):
     assert b"\x1b[?2026h" not in after, "ui/caps set sync = false: no synchronized-output brackets"
 
 
+@cleanup.scoped
 def write_paths_are_filtered(binary):
     t = Tty.__new__(Tty)
-    home = tempfile.mkdtemp(prefix="mare-ptyt-wp-")
+    home = cleanup.directory(prefix="mare-ptyt-wp-")
     os.makedirs(os.path.join(home, "config"), exist_ok=True)
     evil = r"\27]52;c;ZXZpbA==\7\27[2J\27]2;pwned\7"
     with open(os.path.join(home, "config", "init.lua"), "w") as f:
@@ -356,11 +363,12 @@ def write_paths_are_filtered(binary):
     assert b"\x1b[2J" not in out, "screen clear reached the terminal"
 
 
+@cleanup.scoped
 def osc52_copy_goes_through_the_write_exit(binary):
     # SPEC §6.5.2: mare.clipboard.copy's OSC 52 path is written by the single write exit (not
     # straight to stdout), reports verified=false, and an over-cap payload writes nothing
     t = Tty.__new__(Tty)
-    home = tempfile.mkdtemp(prefix="mare-ptyt-cb-")
+    home = cleanup.directory(prefix="mare-ptyt-cb-")
     os.makedirs(os.path.join(home, "config"), exist_ok=True)
     with open(os.path.join(home, "config", "init.lua"), "w") as f:
         f.write(
@@ -405,7 +413,7 @@ def main():
         except BaseException as e:  # noqa: BLE001 - report every scenario's failure
             failures.append((scenario.__name__, e))
 
-    threads = [threading.Thread(target=run, args=(s,)) for s in SCENARIOS]
+    threads = [threading.Thread(target=run, args=(s,), daemon=True) for s in SCENARIOS]
     for t in threads:
         t.start()
     for t in threads:
@@ -418,4 +426,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    cleanup.main(main)

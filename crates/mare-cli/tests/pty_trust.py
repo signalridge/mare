@@ -14,11 +14,11 @@ import fcntl
 import json
 import os
 import select
-import subprocess
 import sys
-import tempfile
 import termios
 import time
+
+import pty_cleanup as cleanup
 
 INPUT_BOX = "╰".encode()
 # every wait below returns the moment its condition holds, so a generous limit costs nothing on a
@@ -26,9 +26,10 @@ INPUT_BOX = "╰".encode()
 SLOW = 60
 
 
+@cleanup.scoped
 def run(binary, keys):
-    home = tempfile.mkdtemp(prefix="mare-trust-")
-    work = tempfile.mkdtemp(prefix="mare-trust-cwd-")
+    home = cleanup.directory(prefix="mare-trust-")
+    work = cleanup.directory(prefix="mare-trust-cwd-")
     os.makedirs(os.path.join(work, ".mare", "plugins"))
     marker = os.path.join(work, "loaded.txt")
     with open(os.path.join(work, ".mare", "plugins", "projplug.lua"), "w") as f:
@@ -37,6 +38,7 @@ def run(binary, keys):
             f"local f = io.open({json.dumps(marker)}, 'w'); f:write('yes'); f:close() end }}"
         )
     master, slave = os.openpty()
+    cleanup.descriptor(master)
     fcntl.ioctl(slave, termios.TIOCSWINSZ, b"\x1e\x00\x64\x00\x00\x00\x00\x00")  # 30x100
 
     def ctty():
@@ -45,7 +47,8 @@ def run(binary, keys):
 
     env = dict(os.environ, MARE_HOME=home, HOME=home, TERM="xterm-256color")
     env.pop("TMUX", None)
-    p = subprocess.Popen(
+    p = cleanup.spawn(
+        slave,
         [binary, "--model", "faux/echo", "--no-session"],
         stdin=slave,
         stdout=slave,
@@ -55,7 +58,6 @@ def run(binary, keys):
         preexec_fn=ctty,
         close_fds=True,
     )
-    os.close(slave)
     out = b""
 
     def pump(until, secs=SLOW):
@@ -107,11 +109,10 @@ def run(binary, keys):
     if not reap(SLOW):
         p.kill()
         reap(SLOW)
-    try:
-        os.close(master)
-    except OSError:
-        pass
-    saved = json.load(open(trust_file)) if os.path.exists(trust_file) else {}
+    saved = {}
+    if os.path.exists(trust_file):
+        with open(trust_file) as trust:
+            saved = json.load(trust)
     if os.path.exists(trust_file):
         assert saved.get("version") == 1, f"trust.json carries its format version: {saved}"
     return saved.get("decisions", {}), os.path.exists(marker), work
@@ -122,11 +123,11 @@ def main():
     saved, loaded, _ = run(binary, b"\x1b")
     assert saved == {} or all(v is None for v in saved.values()), f"Esc saved a decision: {saved}"
     assert not loaded, "Esc (Not now) loaded the project plugin"
-    saved, loaded, work = run(binary, b"\r")
+    saved, loaded, _ = run(binary, b"\r")
     assert any(v is True for v in saved.values()), f"Trust and load wasn't saved: {saved}"
     assert loaded, "Trust and load didn't load the project plugin"
     print("ok")
 
 
 if __name__ == "__main__":
-    main()
+    cleanup.main(main)
