@@ -582,6 +582,36 @@ fn reconcile_catches_a_retry_after_indexing_an_in_flight_batch() {
 }
 
 #[test]
+fn reconcile_removes_a_first_batch_rolled_back_to_an_empty_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/new.jsonl");
+    let mut writer = crate::SessionFile::open(&path).unwrap();
+    let s = ready(&root).unwrap();
+    let source_for_index = path.clone();
+    let index_for_hook = s.clone();
+    crate::session_file::BEFORE_ROLLBACK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            index_for_hook.lock().unwrap().update(&source_for_index, None).unwrap();
+        }));
+    });
+    crate::session_file::FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+    assert!(writer.append_batch(&[header("new-session", "/w"), user("1", "cancelled", 1)], true).is_err());
+    assert_eq!(ids(&all(&s.lock().unwrap())), ["new-session"], "the racing catch-up saw the batch before rollback");
+
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!((reconciled.updated, reconciled.removed), (0, 1));
+    assert_eq!(s.lock().unwrap().count().unwrap(), 0);
+
+    writer.append_batch(&[header("new-session", "/w"), user("1", "retried", 2)], true).unwrap();
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!(reconciled.updated, 1);
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(ids(&rows), ["new-session"]);
+    assert_eq!(rows[0].last_input.as_deref(), Some("retried"));
+}
+
+#[test]
 fn reopen_recovers_a_rollback_interrupted_between_the_two_durable_marks() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("sessions");
@@ -596,8 +626,11 @@ fn reopen_recovers_a_rollback_interrupted_between_the_two_durable_marks() {
             index_for_hook.lock().unwrap().update(&source_for_index, None).unwrap();
         }));
     });
+    let pending_path = path.clone();
     crate::session_file::AFTER_ROLLBACK_TRUNCATE.with(|hook| {
-        *hook.borrow_mut() = Some(Box::new(|| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            let error = scan::rollback_revision(&pending_path).unwrap_err().to_string();
+            assert!(error.contains(crate::ROLLBACK_IN_PROGRESS), "{error}");
             std::panic::resume_unwind(Box::new("simulated process exit before the final revision sync"))
         }));
     });

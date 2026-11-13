@@ -111,13 +111,18 @@ pub(crate) fn session_locked(session_path: &Path) -> Result<bool> {
     if OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|open| open.contains(&key)) {
         return Ok(true);
     }
-    match lock_file(&lock_path(session_path)) {
-        Ok(file) => {
-            drop(file);
-            Ok(false)
-        }
-        Err(error) if format!("{error:#}").contains(LOCKED) => Ok(true),
-        Err(error) => Err(error),
+    let lock_path = lock_path(session_path);
+    let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+        Ok(file) => file,
+        // Do not create a lock file while probing an old rollback marker: deletion may have
+        // removed it after the marker was stat'ed.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error.into()),
+    };
+    match file.try_lock() {
+        Ok(()) => Ok(path_id(&lock_path).ok() != Some(file_id(&file)?)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
 }
 

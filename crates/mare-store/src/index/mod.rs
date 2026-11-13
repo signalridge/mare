@@ -639,6 +639,13 @@ impl Index {
             tx.commit()?;
             return Ok(UpdateOutcome { removed, ..Default::default() });
         }
+        if path.metadata()?.len() == 0 {
+            // A failed first batch can be indexed while its complete header is visible, then
+            // rolled back to the newly-created empty file before the next reconcile.
+            let removed = tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
+            tx.commit()?;
+            return Ok(UpdateOutcome { removed, ..Default::default() });
+        }
         let mut scanned = None;
         for _ in 0..SOURCE_CHECK_TRIES {
             let candidate = match old.clone() {
