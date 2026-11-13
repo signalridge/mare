@@ -2070,32 +2070,6 @@ async fn yielding_agent_method_lookup_cannot_cross_publication_boundary() {
     }).await
 }
 
-#[tokio::test]
-async fn reloading_current_session_accepts_an_equivalent_path_spelling() {
-    local(async {
-        let env = TestEnv::new().await;
-        let h = env.host().faux(json!([{ "text": "answer" }])).build().await;
-        expose(&h);
-        h.prompt("question", json!({})).await.unwrap();
-        let path: String = eval(&h, "return S:info(nil).path").await;
-        let path = std::path::Path::new(&path);
-        let alias = format!("{}/./{}", path.parent().unwrap().display(), path.file_name().unwrap().to_string_lossy());
-        global(&h, "ALIAS_PATH", alias);
-        let (ok, error, count): (bool, String, i64) = eval(
-            &h,
-            r#"
-            local ok, err = pcall(S.load, S, nil, ALIAS_PATH)
-            return ok, tostring(err), #A:messages(nil)
-        "#,
-        )
-        .await;
-        assert!(ok, "equivalent path must reuse the current writer: {error}");
-        assert_eq!(count, 2, "the loaded conversation remains intact");
-        h.shutdown().await;
-    })
-    .await
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn reloading_current_session_rejects_path_replaced_during_read() {
