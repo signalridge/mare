@@ -195,7 +195,8 @@ fn public_current(lua: &Lua) -> mlua::Result<Option<Table>> {
 
 fn record(lua: &Lua, a: &Active, d: &crate::ossandbox::Denial, op: &str) {
     let mut current = Some(a.ctx.clone());
-    let (mut nodes, mut sinks) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    let (mut nodes, mut sinks, mut lists) =
+        (std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashSet::new());
     while let Some(ctx) = current {
         if !nodes.insert(ctx.to_pointer() as usize) {
             break;
@@ -207,6 +208,7 @@ fn record(lua: &Lua, a: &Active, d: &crate::ossandbox::Denial, op: &str) {
                 _ => lua.create_table().ok().filter(|l| sink.raw_set("denials", l.clone()).is_ok()),
             };
             if let Some(list) = list
+                && lists.insert(list.to_pointer() as usize)
                 && let Ok(t) = d.to_lua(lua)
             {
                 let _ = t.set("op", op);

@@ -6,6 +6,32 @@ use crate::common::*;
 use serde_json::json;
 
 #[tokio::test]
+async fn nested_contexts_sharing_denial_array_record_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("secret"), "hidden").unwrap();
+        let h = env.host().no_session().build().await;
+        let count: i64 = eval(
+            &h,
+            r#"
+            local denials = {}
+            local outer = {denials = denials, sandbox = {level = "read-only", network = true,
+                deny_read = {"secret"}, accept_partial = {"fs_deny_read"}}}
+            local inner = {denials = denials}
+            mare.exec.run(outer, function()
+                mare.exec.run(inner, function() pcall(mare.fs.read, "secret") end)
+            end)
+            return #denials
+        "#,
+        )
+        .await;
+        assert_eq!(count, 1);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn nested_denial_evidence_reaches_both_tool_contexts() {
     local(async {
         let env = TestEnv::new().await;
