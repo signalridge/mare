@@ -888,19 +888,26 @@ async fn rebuilding_index_skips_and_reports_unsupported_session_version() {
 async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().build().await;
-        expose(&h);
-        fake_ui(&h).await;
-        global(&h, "CM", h.service_table("commands").unwrap());
         let good = env.write_session("2026-01-01T00-00-00_good.jsonl", &[msg("m1", None, "user", "valid")]);
         let bad = env.write_session("2026-01-02T00-00-00_future.jsonl", &[msg("m2", None, "user", "future")]);
         let body = std::fs::read_to_string(&bad).unwrap().replacen("\"version\":2", "\"version\":99", 1);
         std::fs::write(&bad, &body).unwrap();
-        global(&h, "BAD", bad.to_string_lossy().to_string());
-        let listed: String = eval(&h, r#"return mare.json.encode(S:list(nil, false))"#).await;
+
+        let listing = env.host().build().await;
+        expose(&listing);
+        fake_ui(&listing).await;
+        let listed: String = eval(&listing, r#"return mare.json.encode(S:list(nil, false))"#).await;
         assert!(listed.contains("good.jsonl") && !listed.contains("future.jsonl"), "{listed}");
-        assert!(notices(&h).await.contains("future.jsonl"), "the plain list must warn too");
-        exec(&h, "N = {}").await;
+        assert!(notices(&listing).await.contains("future.jsonl"), "the plain list must warn");
+        listing.shutdown().await;
+
+        // Resume has its own fresh warning-deduplication state; don't erase a warning from list()
+        // and then wait for a duplicate from the same session provider.
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "BAD", bad.to_string_lossy().to_string());
         exec(&h, r#"mare.ui.select = function() return nil end; CM:run(nil, "/resume")"#).await;
         wait_until(WAIT_SECS, "unsupported version warning", || {
             let h = h.clone();
