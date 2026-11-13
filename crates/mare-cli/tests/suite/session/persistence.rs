@@ -1047,3 +1047,59 @@ async fn cancelling_a_tool_spawn_closes_its_scope_under_the_tool_policy() {
     })
     .await
 }
+
+#[tokio::test]
+async fn cancelled_or_replaced_host_request_never_starts_the_next_attachment() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "STORE_SOURCE", include_str!("../../../../mare-plugin/preset/plugins/lua/session/store.lua"));
+        global(&h, "TEST_DIR", env.cwd.to_string_lossy().to_string());
+        let (cancel_count, owner_count, first_written, released): (i64, i64, bool, bool) = eval(&h, r#"
+            local function probe(mode)
+              local image = {type='message', message={role='user', content={
+                {type='image', mime='image/png', data='RklSU1Q='},
+                {type='image', mime='image/png', data='U0VDT05E'},
+              }}}
+              local state = {id='image-test', generation='image-gen', planned=TEST_DIR .. '/' .. mode .. '.jsonl', list={image}, entries={}}
+              local store = assert(load(STORE_SOURCE, '@session/store.lua'))()({ctx=C, S=state, dir='.'})
+              local ready_tx, ready_rx = mare.task.channel()
+              local release_tx, release_rx = mare.task.channel()
+              local done_tx, done_rx = mare.task.channel()
+              local write, paths = mare.fs.write, {}
+              mare.fs.write = function(path, ...)
+                local result = write(path, ...)
+                if path:find(mode .. '%.attachments/') then
+                  paths[#paths+1] = path
+                  if #paths == 1 then ready_tx:send(true); release_rx:recv() end
+                end
+                return result
+              end
+              local call_id = 'image-' .. mode
+              assert(C:bail('agent/tool-state', {call_id=call_id, name='probe', state='started', durable=true}) == true)
+              local task = mare.task.spawn(function()
+                pcall(mare.exec.run, {tool='probe', call_id=call_id}, function()
+                  return store.run_host(function(valid)
+                    return store.add({type='custom', kind='cancel-image'}, true, nil, valid)
+                  end, {id=state.id, generation=state.generation})
+                end)
+                done_tx:send(true)
+              end)
+              assert(mare.task.timeout(2000, function() ready_rx:recv() end), 'first attachment did not start')
+              if mode == 'cancel' then task:abort(); pcall(task.wait, task) else state.generation = 'replacement'; state.path = nil end
+              release_tx:send(true)
+              if mode == 'owner' then assert(mare.task.timeout(2000, function() done_rx:recv() end)) else mare.task.sleep(50) end
+              mare.fs.write = write
+              return #paths, mare.fs.exists(paths[1]), state.file == nil and state.path == nil
+            end
+            local a, aw, ar = probe('cancel')
+            local b, bw, br = probe('owner')
+            return a, b, aw and bw, ar and br
+        "#).await;
+        assert_eq!((cancel_count, owner_count), (1, 1), "no later attachment should be issued");
+        assert!(first_written, "already issued writes remain on disk");
+        assert!(released, "the interrupted writer must be released");
+        h.shutdown().await;
+    }).await
+}

@@ -561,7 +561,7 @@ return function(D)
 		local planned, generation = S.planned, S.generation
 		S.path = planned -- attachments of copied (forked) entries go next to it
 		for _, e in ipairs(S.list) do
-			batch[#batch + 1] = stored_form(e)
+			local stored = stored_form(e, nil, nil, valid)
 			-- Attachment writes can yield. A write already issued may still complete,
 			-- but cancellation must stop the parent and requested record from committing.
 			if valid and not valid() then
@@ -571,6 +571,7 @@ return function(D)
 				pcall(f.close, f)
 				error("session writer request was cancelled or its owner changed", 0)
 			end
+			batch[#batch + 1] = stored
 		end
 		batch[#batch + 1] = { type = "state", state = "running", timestamp = mare.task.now() }
 		local ok, err = pcall(f.append_batch, f, batch, { sync = true })
@@ -597,7 +598,7 @@ return function(D)
 	end
 	--- the entry as written: user-message image data moved to attachment files (the in-memory
 	--- entry keeps its data); unchanged when there's nothing to move or no session file
-	stored_form = function(entry, path, stage)
+	stored_form = function(entry, path, stage, valid)
 		local m = entry.type == "message" and entry.message
 		if not (m and m.role == "user" and type(m.content) == "table") then
 			return entry
@@ -610,6 +611,9 @@ return function(D)
 		for i, b in ipairs(m.content) do
 			content[i] = b
 			if b.type == "image" and type(b.data) == "string" and b.data ~= "" then
+				if valid and not valid() then
+					return nil
+				end
 				local bytes = mare.crypto.base64_decode(b.data)
 				local name = mare.crypto.sha256(bytes):sub(1, 16) .. "." .. (IMG_EXT[b.mime or ""] or "bin")
 				local path = dir .. "/" .. name
@@ -618,7 +622,16 @@ return function(D)
 					local ok, result = pcall(stage._write, stage, name, bytes)
 					wrote = ok and result
 				else
-					wrote = mare.fs.exists(path) or mare.fs.write(path, bytes, { mode = 384 })
+					wrote = mare.fs.exists(path)
+					if valid and not valid() then
+						return nil
+					end
+					if not wrote then
+						wrote = mare.fs.write(path, bytes, { mode = 384 })
+					end
+				end
+				if valid and not valid() then
+					return nil
 				end
 				if wrote then
 					local c = {}
