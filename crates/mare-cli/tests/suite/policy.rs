@@ -1589,3 +1589,47 @@ async fn direct_tool_call_rejects_a_json_text_string_as_the_argument_root() {
         assert_eq!((refused, voted, ran), (true, 0, 0));
     }).await
 }
+
+#[tokio::test]
+async fn native_file_apis_reject_nul_before_policy_and_io() {
+    local(async {
+        let env = TestEnv::new().await;
+        let outside = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+        let secret = outside.path().join("secret.lua");
+        std::fs::write(&secret, "return 'secret'").unwrap();
+        let script = json!([{ "tool_calls": [{ "name": "nul_paths", "arguments": {} }] }, { "text": "done" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        global(&h, "SECRET", secret.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true })
+            T:register(C, "nul_paths", { description = "x", parameters = { type = "object" },
+                execute = function()
+                    local p = SECRET .. "\0/../allowed"
+                    local ops = { function() return io.open(p, "r") end, function() return io.open(p, "w") end,
+                        function() return io.lines(p) end, function() return io.input(p) end,
+                        function() return io.output(p) end, function() return os.remove(p) end,
+                        function() return os.rename(p, "ok") end, function() return os.rename("ok", p) end,
+                        function() return loadfile(p) end, function() return dofile(p) end }
+                    local out = {}
+                    local denied = not pcall(io.open, SECRET, "r")
+                    for _, op in ipairs(ops) do
+                        local ok, err = pcall(op)
+                        local msg = tostring(err)
+                        out[#out + 1] = tostring(ok) .. ":" .. tostring(msg:match("file path contains NUL")) .. ":" .. tostring(msg:find(SECRET, 1, true) == nil)
+                    end
+                    return "denied=" .. tostring(denied) .. "," .. table.concat(out, ",")
+                end })
+        "#,
+        )
+        .await;
+        let dump = h.prompt("go", json!({})).await.unwrap().to_string();
+        assert!(dump.contains("denied=true"), "{dump}");
+        assert_eq!(dump.matches("false:file path contains NUL:true").count(), 10, "{dump}");
+        assert_eq!(std::fs::read_to_string(secret).unwrap(), "return 'secret'");
+        h.shutdown().await;
+    })
+    .await
+}

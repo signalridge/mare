@@ -298,7 +298,6 @@ fn text_only_loaders(lua: &Lua) -> mlua::Result<()> {
             lua.create_function(move |lua, args: mlua::MultiValue| {
                 let mut a = args.into_vec();
                 if name == "loadfile"
-                    && mare_binding::exec_ctx::active(lua)?.is_some()
                     && let Some(arg) = a.first().filter(|v| !matches!(v, mlua::Value::Nil))
                     && let Some(path) = lua.coerce_string(arg.clone())?
                 {

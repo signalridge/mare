@@ -249,6 +249,13 @@ pub fn check(lua: &Lua, op: &str, target: &str) -> mlua::Result<()> {
     }
 }
 
+fn reject_nul_path(target: &str) -> mlua::Result<()> {
+    if target.contains('\0') {
+        return Err(rt_err("file path contains NUL"));
+    }
+    Ok(())
+}
+
 /// Check a path opened by a native Lua file API, which uses the process cwd.
 pub fn check_process_path(lua: &Lua, op: &str, target: &str) -> mlua::Result<()> {
     checked_process_path(lua, op, target).map(|_| ())
@@ -256,6 +263,7 @@ pub fn check_process_path(lua: &Lua, op: &str, target: &str) -> mlua::Result<()>
 
 /// Resolve exactly as a native process-cwd file operation does and use that same path to open.
 pub fn checked_process_path(lua: &Lua, op: &str, target: &str) -> mlua::Result<PathBuf> {
+    reject_nul_path(target)?;
     let path = PathBuf::from(target);
     let Some(a) = active(lua)? else { return Ok(path) };
     let path = if path.is_absolute() { path } else { std::env::current_dir().map_err(rt_err)?.join(path) };
@@ -265,6 +273,7 @@ pub fn checked_process_path(lua: &Lua, op: &str, target: &str) -> mlua::Result<P
 
 /// Anchor a native path to the process cwd while a tool context is active.
 pub fn process_path(lua: &Lua, target: &str) -> mlua::Result<PathBuf> {
+    reject_nul_path(target)?;
     let path = PathBuf::from(target);
     if active(lua)?.is_none() || path.is_absolute() {
         return Ok(path);
@@ -449,6 +458,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "check_process_path",
         lua.create_function(|lua, (op, target): (String, String)| check_process_path(lua, &op, &target))?,
     )?;
+    t.set("reject_nul_path", lua.create_function(|_, target: String| reject_nul_path(&target))?)?;
     t.set("refuse_unconfinable", lua.create_function(|lua, what: String| refuse_unconfinable(lua, &what))?)?;
     mare.set("exec", t.clone())?;
     exec_ctx::install_coroutine_inheritance(lua)?;
@@ -457,6 +467,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         local open, lines, input, output, remove, rename = io.open, io.lines, io.input, io.output, os.remove, os.rename
         local popen, execute = io.popen, os.execute
         rawset(io, "open", function(path, m)
+            exec.reject_nul_path(path)
             -- Update modes can read as well as write. Check before opening, since w+
             -- truncates the file as part of opening it.
             if not m or m:find("r", 1, true) or m:find("+", 1, true) then exec.check_process_path("read", path) end
