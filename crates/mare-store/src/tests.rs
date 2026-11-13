@@ -152,6 +152,7 @@ fn snapshot_reads_the_held_file_through_a_path_replacement_and_restore() {
 
 #[test]
 fn detached_reads_detect_concurrent_append_and_keep_session_locked_after_writer_drop() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -505,6 +506,7 @@ fn lock_is_retried_when_the_lock_file_was_replaced_before_locking() {
 
 #[test]
 fn failed_batch_is_truncated_back_to_before_it() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("s.jsonl");
     let mut f = SessionFile::open(&p).unwrap();
@@ -538,6 +540,7 @@ fn checkpointed(dir: &Path) -> (PathBuf, Checkpoint) {
 
 #[test]
 fn matching_checkpoint_validates_only_what_follows_it() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let (p, c) = checkpointed(dir.path());
     // appended after the checkpoint (e.g. by a run that later crashed)
@@ -552,6 +555,7 @@ fn matching_checkpoint_validates_only_what_follows_it() {
 
 #[test]
 fn checkpoint_mismatch_forces_a_full_scan_before_writing() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     // edited outside mare, same length: the mtime moved → full scan (still valid JSON, so it
     // opens; content integrity of valid JSON is out of scope — SPEC §3.6 part four)
@@ -799,6 +803,7 @@ fn unsupported_session_version_cannot_be_opened_for_writing() {
 
 #[test]
 fn unsupported_versions_are_rejected_by_all_session_paths_without_mutation() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     for (index, version) in
         ["1", "0", "-1", "2.5", "\"2\"", "null", "18446744073709551616", "99", "missing"].into_iter().enumerate()
@@ -833,6 +838,7 @@ fn unsupported_versions_are_rejected_by_all_session_paths_without_mutation() {
 
 #[test]
 fn failed_first_batch_can_reopen_empty_new_session_and_retry() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("new.jsonl");
     let entries = [json!({"type":"session","version":2,"id":"s"}), json!({"type":"message","id":"m"})];
@@ -851,6 +857,7 @@ fn failed_first_batch_can_reopen_empty_new_session_and_retry() {
 
 #[test]
 fn new_session_requires_supported_header_before_first_append() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("new.jsonl");
     let mut f = SessionFile::open(&p).unwrap();
@@ -871,6 +878,7 @@ fn new_session_requires_supported_header_before_first_append() {
 
 #[test]
 fn unsupported_child_is_locked_before_deleting_parent_and_all_backups() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let parent = dir.path().join("parent.jsonl");
     let child = dir.path().join("agents/r/child.jsonl");
@@ -915,6 +923,7 @@ fn replacement_after_validation_is_never_opened_or_created_over() {
 
 #[test]
 fn a_new_session_file_can_be_opened_written_and_reopened() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new-session.jsonl");
     let mut file = SessionFile::open(&path).unwrap();
@@ -936,6 +945,7 @@ fn create_new_never_opens_or_changes_an_existing_session() {
 
 #[test]
 fn a_create_new_session_file_can_be_opened_written_and_reopened() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new-session.jsonl");
     let mut file = SessionFile::create_new(&path).unwrap();

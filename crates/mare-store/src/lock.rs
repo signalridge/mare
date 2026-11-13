@@ -39,6 +39,48 @@ impl LockGuard {
         }
         matches!((file_id(&self._file), path_id(&lock_path(session_path))), (Ok(a), Ok(b)) if a == b)
     }
+
+    /// Begin a rollback by making the persistent per-session revision odd. While this writer holds
+    /// the session lock, the index treats the odd revision as in progress and won't publish a row.
+    pub(crate) fn begin_rollback_revision(&self) -> std::io::Result<()> {
+        let next = self
+            ._file
+            .metadata()?
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("session rollback revision overflow"))?;
+        if next % 2 == 0 {
+            return Err(std::io::Error::other("session rollback revision is already in progress"));
+        }
+        self._file.set_len(next)?;
+        self._file.sync_data()
+    }
+
+    /// Complete a rollback after the JSONL truncate is durable, making the revision even again.
+    pub(crate) fn finish_rollback_revision(&self) -> std::io::Result<()> {
+        let next = self
+            ._file
+            .metadata()?
+            .len()
+            .checked_add(1)
+            .ok_or_else(|| std::io::Error::other("session rollback revision overflow"))?;
+        if next % 2 != 0 {
+            return Err(std::io::Error::other("session rollback revision was not in progress"));
+        }
+        self._file.set_len(next)?;
+        self._file.sync_data()
+    }
+
+    /// Complete an odd revision after this new writer has acquired the session lock following an
+    /// interrupted rollback. Only the journal writer repairs the durable lock marker.
+    pub(crate) fn recover_rollback_revision(&self) -> std::io::Result<()> {
+        let len = self._file.metadata()?.len();
+        if len % 2 != 0 {
+            self._file.set_len(len + 1)?;
+            self._file.sync_data()?;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for LockGuard {
@@ -53,6 +95,31 @@ impl Drop for LockGuard {
 
 /// Sessions this process has open for writing (keyed by the canonical lock path).
 static OPEN: std::sync::Mutex<Option<std::collections::HashSet<PathBuf>>> = std::sync::Mutex::new(None);
+
+fn session_lock_key(session_path: &Path) -> PathBuf {
+    let lp = lock_path(session_path);
+    dunce::canonicalize(session_path.parent().unwrap_or(Path::new(".")))
+        .map(|d| d.join(lp.file_name().unwrap_or_default()))
+        .unwrap_or(lp)
+}
+
+/// Whether a live session writer currently owns the lock. The index uses this only for an odd
+/// rollback revision: odd plus a held writer means the rollback is in progress; odd plus no writer
+/// means it was interrupted and the next SessionFile open can finish recovery.
+pub(crate) fn session_locked(session_path: &Path) -> Result<bool> {
+    let key = session_lock_key(session_path);
+    if OPEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|open| open.contains(&key)) {
+        return Ok(true);
+    }
+    match lock_file(&lock_path(session_path)) {
+        Ok(file) => {
+            drop(file);
+            Ok(false)
+        }
+        Err(error) if format!("{error:#}").contains(LOCKED) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
 
 /// Identity of an open file: device + inode on Unix; volume serial number + file index on
 /// Windows (`GetFileInformationByHandle`; std's `MetadataExt::{volume_serial_number,
@@ -144,9 +211,7 @@ pub fn lock_session(path: &Path) -> Result<LockGuard> {
         private_dir(dir)?;
     }
     let lp = lock_path(path);
-    let key = dunce::canonicalize(path.parent().unwrap_or(Path::new(".")))
-        .map(|d| d.join(lp.file_name().unwrap_or_default()))
-        .unwrap_or_else(|_| lp.clone());
+    let key = session_lock_key(path);
     let mut g = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     let set = g.get_or_insert_with(Default::default);
     if set.contains(&key) {

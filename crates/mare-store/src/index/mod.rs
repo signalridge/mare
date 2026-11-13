@@ -6,8 +6,8 @@
 //!   (`scan.rs`) and the whole database can be deleted and rebuilt; no transcript content, no
 //!   full-text search — metadata only
 //! * a write is "append the JSONL first, then catch the row up": the row keeps a watermark
-//!   (`indexed_len`, `indexed_mtime`, and physical file identity) and a catch-up parses only the
-//!   bytes appended to that same file.
+//!   (`indexed_len`, `indexed_mtime`, physical file identity, and the session lock's rollback
+//!   revision) and a catch-up parses only bytes appended to that same file generation.
 //!   An index failure is reported to the caller, which logs it; it never fails the session
 //! * sessions sort by `seq`, a counter handed out in the same transaction (`kv.seq`) whenever a
 //!   row is new or gained messages — not by wall-clock times, which a clock step back misorders
@@ -37,7 +37,7 @@ pub use search::{content_snippet, file_contains};
 
 /// The database file's name in the sessions directory.
 pub const DB_NAME: &str = "index.sqlite";
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 const SOURCE_CHECK_TRIES: usize = 2;
 
 #[cfg(test)]
@@ -73,6 +73,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   format_version INTEGER NOT NULL,
   indexed_len INTEGER NOT NULL, indexed_mtime INTEGER NOT NULL,
   indexed_dev INTEGER NOT NULL, indexed_ino INTEGER NOT NULL,
+  indexed_lock_dev INTEGER NOT NULL, indexed_lock_ino INTEGER NOT NULL, indexed_lock_len INTEGER NOT NULL,
   verified_len INTEGER, verified_mtime INTEGER,
   last_input TEXT
 );
@@ -86,7 +87,8 @@ INSERT OR IGNORE INTO kv (k, v) VALUES ('seq', 0);
 
 const COLS: &str = "id, path, kind, parent_id, run_id, cwd, project_root, title, preview, labels, archived_at, \
     model, provider, git_branch, created_at, updated_at, seq, message_count, tokens_in, tokens_out, \
-    format_version, indexed_len, indexed_mtime, verified_len, verified_mtime, last_input, indexed_dev, indexed_ino";
+    format_version, indexed_len, indexed_mtime, verified_len, verified_mtime, last_input, indexed_dev, indexed_ino, \
+    indexed_lock_dev, indexed_lock_ino, indexed_lock_len";
 
 /// How the database was opened in this process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +221,9 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         last_input: r.get(25)?,
         indexed_dev: r.get(26)?,
         indexed_ino: r.get(27)?,
+        indexed_lock_dev: r.get(28)?,
+        indexed_lock_ino: r.get(29)?,
+        indexed_lock_len: r.get(30)?,
     })
 }
 
@@ -227,7 +232,7 @@ fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
         &format!(
             "INSERT OR REPLACE INTO sessions ({COLS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, \
-              ?23, ?24, ?25, ?26, ?27, ?28)"
+              ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)"
         ),
         params![
             r.id,
@@ -258,6 +263,9 @@ fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
             r.last_input,
             r.indexed_dev,
             r.indexed_ino,
+            r.indexed_lock_dev,
+            r.indexed_lock_ino,
+            r.indexed_lock_len,
         ],
     )?;
     Ok(())
@@ -548,17 +556,22 @@ impl Index {
             let mut seen = HashSet::new();
             let mut rows = Vec::new();
             let mut unsupported = BTreeSet::new();
+            let mut rollback_pending = false;
             for path in session_files(&self.root) {
                 match scan::parse_full(&path) {
                     Ok(Some(row)) if seen.insert(row.id.clone()) => rows.push(row),
                     Err(e) if e.to_string().contains(crate::UNSUPPORTED_VERSION) => {
                         unsupported.insert(path.to_string_lossy().into_owned());
                     }
+                    Err(e) if e.to_string().contains(crate::ROLLBACK_IN_PROGRESS) => rollback_pending = true,
                     _ => {}
                 }
             }
             #[cfg(test)]
             build_scan_complete();
+            if rollback_pending {
+                continue;
+            }
 
             let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if initial && Self::built(&tx)? {
@@ -578,7 +591,11 @@ impl Index {
                         r.project_root = k.project_root.clone();
                     }
                     r.git_branch = k.git_branch.clone();
-                    if k.indexed_dev == r.indexed_dev && k.indexed_ino == r.indexed_ino {
+                    if k.indexed_dev == r.indexed_dev
+                        && k.indexed_ino == r.indexed_ino
+                        && (k.indexed_lock_dev, k.indexed_lock_ino, k.indexed_lock_len)
+                            == (r.indexed_lock_dev, r.indexed_lock_ino, r.indexed_lock_len)
+                    {
                         (r.verified_len, r.verified_mtime) = (k.verified_len, k.verified_mtime);
                     }
                 }
@@ -789,6 +806,8 @@ impl Index {
                         && s.mtime_ns as i64 == row.indexed_mtime
                         && s.dev as i64 == row.indexed_dev
                         && s.ino as i64 == row.indexed_ino
+                }) && scan::rollback_revision(path).is_ok_and(|revision| {
+                    revision == (row.indexed_lock_dev, row.indexed_lock_ino, row.indexed_lock_len)
                 }) {
                     continue;
                 }
@@ -799,7 +818,7 @@ impl Index {
                         self.unsupported.insert(row.path.clone());
                         changed = true;
                     }
-                    _ => (),
+                    Err(_) => changed = true,
                 }
             }
             if !changed {
@@ -814,12 +833,15 @@ impl Index {
         Ok(self.conn.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))?)
     }
 
-    /// path → (indexed_len, indexed_mtime, indexed_dev, indexed_ino) of every row.
-    fn watermarks(&self) -> Result<HashMap<String, (i64, i64, i64, i64)>> {
-        let mut st =
-            self.conn.prepare("SELECT path, indexed_len, indexed_mtime, indexed_dev, indexed_ino FROM sessions")?;
+    /// path → source watermark, physical identity, and rollback revision of every row.
+    fn watermarks(&self) -> Result<HashMap<String, (i64, i64, i64, i64, i64, i64, i64)>> {
+        let mut st = self.conn.prepare(
+            "SELECT path, indexed_len, indexed_mtime, indexed_dev, indexed_ino, indexed_lock_dev, indexed_lock_ino, indexed_lock_len FROM sessions",
+        )?;
         let out = st
-            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?
+            .query_map([], |r| {
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))
+            })?
             .collect::<rusqlite::Result<_>>()?;
         Ok(out)
     }
@@ -865,10 +887,10 @@ pub struct Reconciled {
     pub unsupported: Vec<String>,
 }
 
-/// Make the index agree with the session files: stat every file (never parsed when its length,
-/// mtime, and physical identity match the row's watermark), catch up rows of files that changed,
-/// add files the index doesn't know, and drop rows whose file is gone. The index lock is taken
-/// per file, so listings in this process keep working meanwhile.
+/// Make the index agree with the session files: stat every file and its session lock (never parsed
+/// when the source watermark, physical identity, and rollback revision match), catch up changed
+/// rows, add files the index doesn't know, and drop rows whose file is gone. The index lock is
+/// taken per file, so listings in this process keep working meanwhile.
 pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     let lock = || s.lock().unwrap_or_else(|e| e.into_inner());
     let (root, marks) = {
@@ -883,8 +905,19 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
         let key = norm(&f);
         let Ok(st) = crate::stamp(&f) else { continue };
         on_disk.insert(key.clone());
-        if marks.get(&key).is_some_and(|&(len, m, dev, ino)| {
-            len == st.len as i64 && m == st.mtime_ns as i64 && dev == st.dev as i64 && ino == st.ino as i64
+        let rollback = match scan::rollback_revision(&f) {
+            Ok(revision) => revision,
+            Err(_) => {
+                out.failed += 1;
+                continue;
+            }
+        };
+        if marks.get(&key).is_some_and(|&(len, m, dev, ino, lock_dev, lock_ino, lock_len)| {
+            len == st.len as i64
+                && m == st.mtime_ns as i64
+                && dev == st.dev as i64
+                && ino == st.ino as i64
+                && rollback == (lock_dev, lock_ino, lock_len)
         }) {
             continue;
         }

@@ -49,6 +49,11 @@ pub struct Row {
     /// physical file identity at the watermark (device/inode on Unix, volume/file index on Windows)
     pub indexed_dev: i64,
     pub indexed_ino: i64,
+    /// identity and length of `<session>.lock`; its length is even when stable and odd while a
+    /// batch rollback is in progress or awaiting journal reopen recovery
+    pub indexed_lock_dev: i64,
+    pub indexed_lock_ino: i64,
+    pub indexed_lock_len: i64,
     /// resume checkpoint (SPEC §3.6 part four)
     pub verified_len: Option<i64>,
     pub verified_mtime: Option<i64>,
@@ -224,6 +229,22 @@ pub enum Progress {
 
 const SOURCE_READ_TRIES: usize = 2;
 
+/// Persistent rollback epoch stored by extending the existing session lock file. Missing or empty
+/// lock files have revision zero. An odd revision with a live session lock is pending; an odd
+/// revision without a writer is parsed in full until the next SessionFile open repairs the marker.
+pub(super) fn rollback_revision(path: &Path) -> Result<(i64, i64, i64)> {
+    let stamp = match crate::stamp(&crate::lock_path(path)) {
+        Ok(stamp) if stamp.len > 0 => stamp,
+        Ok(_) => return Ok((0, 0, 0)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((0, 0, 0)),
+        Err(error) => return Err(error.into()),
+    };
+    if stamp.len % 2 == 1 && crate::lock::session_locked(path)? {
+        anyhow::bail!("{}: {}", crate::ROLLBACK_IN_PROGRESS, path.display());
+    }
+    Ok((stamp.dev as i64, stamp.ino as i64, stamp.len as i64))
+}
+
 #[cfg(test)]
 thread_local! {
     static READ_FROM_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -258,10 +279,11 @@ fn read_from_opened() {
 /// Read a complete header and its handle identity, retrying if the path was replaced mid-read.
 /// Like dsh `readStableJsonlFile` (`generation.ts`), bind bytes and metadata to one physical
 /// generation rather than trusting a path, size, or modification time alone.
-fn read_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp)> {
+fn read_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp, (i64, i64, i64))> {
     for _ in 0..SOURCE_READ_TRIES {
         let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let before = crate::stable::stamp_file(&f)?;
+        let rollback_before = rollback_revision(path)?;
         let mut line = String::new();
         let read = {
             let mut reader = std::io::BufReader::new(&mut f);
@@ -276,14 +298,16 @@ fn read_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp)> {
         });
         let after = crate::stable::stamp_file(&f)?;
         let named = crate::stamp(path).ok();
+        let rollback_after = rollback_revision(path)?;
         if (before.dev, before.ino) != (after.dev, after.ino)
             || !named.is_some_and(|now| (now.dev, now.ino) == (before.dev, before.ino))
+            || rollback_before != rollback_after
         {
             continue;
         }
         let header = header?;
         crate::format::check_header(&header)?;
-        return Ok((header, before));
+        return Ok((header, before, rollback_after));
     }
     anyhow::bail!("session file {} changed while its header was read; try again", path.display())
 }
@@ -416,7 +440,20 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
 
 /// A full parse of a session file. `None`: no session header (empty or not a session).
 pub fn parse_full(path: &Path) -> Result<Option<Row>> {
-    let (buf, stamp, _) = read_from(path, 0)?;
+    let mut parsed = None;
+    for _ in 0..SOURCE_READ_TRIES {
+        let rollback_before = rollback_revision(path)?;
+        let (buf, stamp, _) = read_from(path, 0)?;
+        let rollback_after = rollback_revision(path)?;
+        if rollback_before != rollback_after {
+            continue;
+        }
+        parsed = Some((buf, stamp, rollback_after));
+        break;
+    }
+    let Some((buf, stamp, rollback)) = parsed else {
+        anyhow::bail!("session file {} changed rollback generation while it was parsed; try again", path.display());
+    };
     let Some(header_line) = buf.split(|&b| b == b'\n').next().filter(|line| !line.is_empty()) else {
         return Ok(None);
     };
@@ -431,6 +468,9 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
         indexed_mtime: stamp.mtime_ns as i64,
         indexed_dev: stamp.dev as i64,
         indexed_ino: stamp.ino as i64,
+        indexed_lock_dev: rollback.0,
+        indexed_lock_ino: rollback.1,
+        indexed_lock_len: rollback.2,
         ..Default::default()
     };
     let mut acc = Acc::default();
@@ -460,16 +500,20 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
 
 /// Continue a row from its watermark with what was appended since.
 pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
-    let (header, header_stamp) = read_header_snapshot(path)?;
+    let (header, header_stamp, header_rollback) = read_header_snapshot(path)?;
     if header.get("id").and_then(Value::as_str) != Some(row.id.as_str())
         || header.get("version").and_then(Value::as_i64) != Some(row.format_version)
         || header_stamp.dev as i64 != row.indexed_dev
         || header_stamp.ino as i64 != row.indexed_ino
+        || header_rollback != (row.indexed_lock_dev, row.indexed_lock_ino, row.indexed_lock_len)
     {
         return Ok(Progress::NeedFull);
     }
     let from = row.indexed_len.max(0) as u64;
     let (buf, stamp, at_line_start) = read_from(path, from)?;
+    if rollback_revision(path)? != header_rollback {
+        return Ok(Progress::NeedFull);
+    }
     if !at_line_start
         || stamp.dev != header_stamp.dev
         || stamp.ino != header_stamp.ino
@@ -497,6 +541,9 @@ pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
     next.indexed_mtime = mtime;
     next.indexed_dev = stamp.dev as i64;
     next.indexed_ino = stamp.ino as i64;
+    next.indexed_lock_dev = header_rollback.0;
+    next.indexed_lock_ino = header_rollback.1;
+    next.indexed_lock_len = header_rollback.2;
     *row = next;
     Ok(Progress::Grew(acc.new_messages))
 }
@@ -504,15 +551,16 @@ pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
 /// Confirm that a parsed row still belongs to the file currently named by its path. This final
 /// header/inode check narrows the interval between a stable read and committing its derived row.
 pub(super) fn source_matches(path: &Path, row: &Row) -> Result<bool> {
-    let (header, stamp) = read_header_snapshot(path)?;
+    let (header, stamp, rollback) = read_header_snapshot(path)?;
     Ok(header.get("id").and_then(Value::as_str) == Some(row.id.as_str())
         && stamp.dev as i64 == row.indexed_dev
-        && stamp.ino as i64 == row.indexed_ino)
+        && stamp.ino as i64 == row.indexed_ino
+        && rollback == (row.indexed_lock_dev, row.indexed_lock_ino, row.indexed_lock_len))
 }
 
 /// The supported session ID currently named by a path, read from a stable header snapshot.
 pub(super) fn session_id(path: &Path) -> Result<Option<String>> {
-    let (header, _) = read_header_snapshot(path)?;
+    let (header, _, _) = read_header_snapshot(path)?;
     Ok(header.get("id").and_then(Value::as_str).map(str::to_owned))
 }
 

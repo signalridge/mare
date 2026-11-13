@@ -461,6 +461,29 @@ fn a_schema_v3_index_is_rebuilt_with_physical_file_identity() {
 }
 
 #[test]
+fn a_schema_v4_index_is_rebuilt_with_rollback_revision_watermarks() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let session = root.join("--w--/session.jsonl");
+    append(&session, &[header("session", "/w"), user("1", "body", 1)]);
+    let c = Connection::open(root.join(DB_NAME)).unwrap();
+    c.execute_batch(
+        "CREATE TABLE sessions (id, path, indexed_len, indexed_mtime, indexed_dev, indexed_ino); PRAGMA user_version = 4;",
+    )
+    .unwrap();
+    drop(c);
+
+    let s = ready(root).unwrap();
+    let mut ix = s.lock().unwrap();
+    assert!(matches!(ix.status(), Status::Rebuilt(_)));
+    assert!(ix.take_notice().unwrap().contains("schema version 4"));
+    let row = all(&ix).remove(0);
+    let rollback = scan::rollback_revision(&session).unwrap();
+    assert_eq!((row.indexed_lock_dev, row.indexed_lock_ino, row.indexed_lock_len), rollback);
+}
+
+#[test]
 fn a_cancelled_append_rollback_is_rebuilt_before_the_retry_is_indexed() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("sessions");
@@ -493,6 +516,126 @@ fn a_cancelled_append_rollback_is_rebuilt_before_the_retry_is_indexed() {
     let rows = all(&s.lock().unwrap());
     assert_eq!(rows[0].message_count, 2, "the retried record is counted once");
     assert_eq!(rows[0].last_input.as_deref(), Some("retried"));
+}
+
+#[test]
+fn reconcile_catches_a_retry_after_indexing_an_in_flight_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    let mut writer = crate::SessionFile::open(&path).unwrap();
+    writer.append_batch(&[header("session", "/w"), user("1", "first", 1)], true).unwrap();
+    let s = ready(&root).unwrap();
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let source = path.clone();
+    let writer_thread = std::thread::spawn(move || {
+        crate::session_file::BEFORE_ROLLBACK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                entered_tx.send(()).unwrap();
+                release_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            }));
+        });
+        crate::session_file::FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        assert!(writer.append_batch(&[user("2", "cancelled", 2)], true).is_err());
+        // Retry immediately after the rollback, without an intervening reconcile.
+        writer
+            .append_batch(
+                &[
+                    user("2", "retried??", 2),
+                    json!({
+                        "type":"message",
+                        "id":"3",
+                        "timestamp":3,
+                        "message":{"role":"assistant","model":"retry-model","provider":"retry-provider","usage":{"input":7,"output":9},"content":[]}
+                    }),
+                ],
+                true,
+            )
+            .unwrap();
+    });
+
+    // Pause the failed append after its complete bytes are visible but before truncation. A
+    // real concurrent index catch-up advances beyond the writer's rollback point.
+    entered_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let indexed = s.lock().unwrap().update(&path, None).unwrap().unwrap();
+    assert_eq!(indexed.last_input.as_deref(), Some("cancelled"));
+    release_tx.send(()).unwrap();
+    writer_thread.join().unwrap();
+
+    // The retry reuses the cancelled record's byte length, making the stale watermark a valid
+    // line boundary again, and appends farther beyond it.
+    let bytes = std::fs::read(&source).unwrap();
+    assert_eq!(scan::rollback_revision(&source).unwrap().2, 2, "only the failed batch advances the rollback revision");
+    assert!(bytes.len() > indexed.indexed_len as usize);
+    assert_eq!(bytes[indexed.indexed_len as usize - 1], b'\n');
+
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!(reconciled.updated, 1);
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(ids(&rows), ["session"]);
+    assert_eq!(rows[0].message_count, 3);
+    assert_eq!(rows[0].last_input.as_deref(), Some("retried??"));
+    assert_eq!(rows[0].model.as_deref(), Some("retry-model"));
+    assert_eq!((rows[0].tokens_in, rows[0].tokens_out), (7, 9));
+}
+
+#[test]
+fn reopen_recovers_a_rollback_interrupted_between_the_two_durable_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    let mut writer = crate::SessionFile::open(&path).unwrap();
+    writer.append_batch(&[header("session", "/w"), user("1", "first", 1)], true).unwrap();
+    let s = ready(&root).unwrap();
+    let source_for_index = path.clone();
+    let index_for_hook = s.clone();
+    crate::session_file::BEFORE_ROLLBACK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            index_for_hook.lock().unwrap().update(&source_for_index, None).unwrap();
+        }));
+    });
+    crate::session_file::AFTER_ROLLBACK_TRUNCATE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|| {
+            std::panic::resume_unwind(Box::new("simulated process exit before the final revision sync"))
+        }));
+    });
+    crate::session_file::FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        writer.append_batch(&[user("2", "cancelled", 2)], true).unwrap();
+    }));
+    assert!(crashed.is_err(), "the crash seam fires after the truncated prefix was synced");
+    drop(writer); // process exit releases the OS session lock; the durable revision remains pending/odd
+    assert_eq!(scan::rollback_revision(&path).unwrap().2, 1, "the index observes, but does not clear, pending state");
+
+    // Reopening under the exclusive session lock completes the pending revision before retrying.
+    let mut retry = crate::SessionFile::open(&path).unwrap();
+    assert_eq!(scan::rollback_revision(&path).unwrap().2, 2, "only the journal reopen completes the revision");
+    retry
+        .append_batch(
+            &[
+                user("2", "retried??", 2),
+                json!({
+                    "type":"message",
+                    "id":"3",
+                    "timestamp":3,
+                    "message":{"role":"assistant","model":"retry-model","provider":"retry-provider","usage":{"input":7,"output":9},"content":[]}
+                }),
+            ],
+            true,
+        )
+        .unwrap();
+    drop(retry);
+
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!(reconciled.updated, 1);
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(rows[0].message_count, 3);
+    assert_eq!(rows[0].last_input.as_deref(), Some("retried??"));
+    assert_eq!(rows[0].model.as_deref(), Some("retry-model"));
+    assert_eq!((rows[0].tokens_in, rows[0].tokens_out), (7, 9));
 }
 
 #[test]
