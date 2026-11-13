@@ -10,6 +10,7 @@ pub struct FileStamp {
     pub ino: u64,
     pub len: u64,
     pub mtime_ns: u64,
+    pub ctime_ns: u64,
 }
 
 /// [`FileStamp`] of the file at `path` now.
@@ -23,7 +24,14 @@ pub(crate) fn stamp_file(f: &File) -> std::io::Result<FileStamp> {
     let (dev, ino) = file_id(f)?;
     let mtime_ns =
         m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
-    Ok(FileStamp { dev, ino, len: m.len(), mtime_ns })
+    #[cfg(unix)]
+    let ctime_ns = {
+        use std::os::unix::fs::MetadataExt;
+        (m.ctime() as i128 * 1_000_000_000 + m.ctime_nsec() as i128) as u64
+    };
+    #[cfg(not(unix))]
+    let ctime_ns = 0;
+    Ok(FileStamp { dev, ino, len: m.len(), mtime_ns, ctime_ns })
 }
 
 /// Reads per lock-free read: the read and one re-read when the file changed during it.

@@ -135,3 +135,115 @@ pub fn read_header(path: &Path) -> Option<Value> {
     BufReader::new(f).read_line(&mut line).ok()?;
     serde_json::from_str(&line).ok()
 }
+
+/// Observe a fork source without acquiring its write lock. Each attempt reads one
+/// open file description, bounded by the size seen before the read. If the path
+/// or metadata changes, retry once; on a second change retain that attempt's
+/// initial-size prefix, as dsh generation.ts:262-282 does. Complete bad lines
+/// are never skipped, and the expected session identity must match.
+pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<Value>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    for attempt in 0..crate::stable::STABLE_READ_TRIES {
+        let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let before = crate::stable::stamp_file(&file)?;
+        #[cfg(test)]
+        FORK_READ_HOOK.with(|h| {
+            if let Some(hook) = h.borrow_mut().as_mut() {
+                hook(attempt);
+            }
+        });
+        bytes.clear();
+        (&mut file).take(before.len).read_to_end(&mut bytes)?;
+        let stable = crate::stable::stamp_file(&file).ok() == Some(before)
+            && crate::stable::stamp(path).ok() == Some(before)
+            && !crate::stable::forced_unstable(path);
+        if stable || attempt + 1 == crate::stable::STABLE_READ_TRIES {
+            break;
+        }
+    }
+    let mut entries = Vec::new();
+    for (i, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        let line = &line[..line.len() - 1];
+        if i > 0 && blank(line) {
+            continue;
+        }
+        let value = parse_line(line)
+            .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line {} of {} does not parse", i + 1, path.display()))?;
+        if i == 0 {
+            crate::format::check_header(&value).with_context(|| format!("session header in {}", path.display()))?;
+        }
+        entries.push(value);
+    }
+    let header = entries
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("{CORRUPT}: missing complete session header in {}", path.display()))?;
+    if header.get("id").and_then(Value::as_str).is_none_or(|id| expected_id.is_some_and(|expected| id != expected)) {
+        anyhow::bail!("session source id mismatch in {}", path.display());
+    }
+    Ok(entries)
+}
+
+#[cfg(test)]
+thread_local! {
+    static FORK_READ_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+mod fork_snapshot_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write(path: &Path, id: &str, value: &str) {
+        std::fs::write(
+            path,
+            format!("{{\"type\":\"session\",\"version\":2,\"id\":\"{id}\"}}\n{{\"value\":\"{value}\"}}\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn retries_a_replaced_source_and_checks_its_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let replacement = dir.path().join("replacement");
+        write(&path, "s", "old");
+        write(&replacement, "s", "new");
+        let p = path.clone();
+        FORK_READ_HOOK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |attempt| {
+                if attempt == 0 {
+                    std::fs::rename(&replacement, &p).unwrap();
+                }
+            }))
+        });
+        let result = read_fork_snapshot(&path, Some("s")).unwrap();
+        FORK_READ_HOOK.with(|h| *h.borrow_mut() = None);
+        assert_eq!(result[1]["value"], "new");
+        assert_eq!(read_fork_snapshot(&path, None).unwrap()[0]["id"], "s");
+        assert!(read_fork_snapshot(&path, Some("other")).unwrap_err().to_string().contains("id mismatch"));
+    }
+
+    #[test]
+    fn changing_twice_uses_second_attempt_initial_size_and_rejects_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        write(&path, "s", "old");
+        let p = path.clone();
+        FORK_READ_HOOK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |attempt| {
+                writeln!(OpenOptions::new().append(true).open(&p).unwrap(), "{{\"attempt\":{attempt}}}").unwrap();
+            }))
+        });
+        let result = read_fork_snapshot(&path, Some("s")).unwrap();
+        FORK_READ_HOOK.with(|h| *h.borrow_mut() = None);
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[2]["attempt"], 0);
+        writeln!(OpenOptions::new().append(true).open(&path).unwrap(), "bad").unwrap();
+        let err = read_fork_snapshot(&path, Some("s")).unwrap_err().to_string();
+        assert!(err.contains(CORRUPT) && err.contains(path.to_str().unwrap()));
+    }
+}
