@@ -179,8 +179,11 @@ return function(D)
 					local delta = ev.delta or ""
 					if not native:append(t, ev.id, delta) then
 						flush()
-						-- A synchronous listener may have installed a pending event while
-						-- the previous delta was dispatched.
+						-- A synchronous listener may mutate this event or install a pending
+						-- event while the previous delta is dispatched. Re-read valid fields.
+						delta = ev.delta or ""
+						assert(ev.id == nil or type(ev.id) == "string", "stream event id must be a string or nil")
+						assert(type(delta) == "string", "stream event delta must be a string")
 						native:append_after_flush(t, ev.id, delta)
 					end
 					if native:due(mare.task.clock()) then
