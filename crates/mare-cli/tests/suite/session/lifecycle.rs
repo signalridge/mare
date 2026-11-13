@@ -1239,6 +1239,67 @@ async fn partial_fork_refuses_source_modified_after_held_read() {
     .await
 }
 
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn partial_fork_retires_source_and_contains_retirement_failures() {
+    local(async {
+        for mode in ["success", "append", "close"] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "fork-retire.jsonl",
+                &[
+                    msg("m1", None, "user", "ORIGINAL"),
+                    msg("m2", Some("m1"), "assistant", "ANSWER"),
+                    json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                    msg("m3", Some("c1"), "user", "LATEST"),
+                ],
+            );
+            let h = env
+                .host()
+                .faux(json!([{ "text": "FORK ANSWER" }]))
+                .config(json!({"plugins":{"usage":{"enabled":false}}}))
+                .build()
+                .await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            exec(&h, "S:load(nil, TARGET)").await;
+            let append = mode == "append";
+            let close = mode == "close";
+            let fail = h
+                .lua()
+                .create_function(move |lua, ()| {
+                    mare_binding::exec_gate::fail_session_journal_ops(lua, 0, append, close);
+                    Ok(())
+                })
+                .unwrap();
+            global(&h, "FAIL_RETIRE", fail);
+            let (ok, err, switching, fork_path): (bool, String, bool, String) = eval(
+                &h,
+                r#"
+                local check = A.check_session_revision
+                A.check_session_revision = function(...) FAIL_RETIRE(); return check(...) end
+                local ok, err = pcall(S.fork, S, nil, nil, true)
+                A.check_session_revision = check
+                return ok, tostring(err), S:switching(nil), S:info(nil).path or ''
+            "#,
+            )
+            .await;
+            if mode == "success" {
+                assert!(ok && !switching, "{err}");
+                assert!(std::fs::read_to_string(&path).unwrap().contains("\"state\":\"closed\""));
+                assert_eq!(h.prompt("FORK CONTINUES", json!({})).await.unwrap()["text"], "FORK ANSWER");
+                assert!(std::fs::read_to_string(fork_path).unwrap().contains("FORK CONTINUES"));
+            } else {
+                assert!(!ok && switching && err.contains("old session close failed"), "{mode}: {err}");
+                assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            }
+            assert!(mare_store::SessionFile::open_existing(&path, None).is_ok(), "{mode}: source lock remains held");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 #[tokio::test]
 async fn cancelling_partial_history_expansion_keeps_the_live_session() {
     local(async {

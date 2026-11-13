@@ -407,6 +407,9 @@ return function(D)
 				)
 				local retired, retire_err = pcall(checked_call, deferred_old.close, deferred_old)
 				if not marked or not retired then
+					if not retired then
+						pcall(deferred_old._discard, deferred_old)
+					end
 					local err = not marked and marker_err or retire_err
 					poison("session publication failed: old session close failed: " .. tostring(err))
 					error("session publication failed: old session close failed: " .. tostring(err), 0)
