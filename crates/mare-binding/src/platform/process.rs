@@ -117,8 +117,9 @@ impl ProcessBackend for Host {
     fn tree_alive(pid: u32) -> bool {
         win::alive(pid)
     }
-    fn at_exit(_f: extern "C" fn()) {
-        // nothing to do: KILL_ON_JOB_CLOSE ends live trees when mare's handles close at exit
+    fn at_exit(f: extern "C" fn()) {
+        // Job close ends process trees; filesystem cleanup still needs its callback.
+        unsafe { libc::atexit(f) };
     }
     fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
         None

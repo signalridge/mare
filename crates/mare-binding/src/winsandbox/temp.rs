@@ -36,7 +36,9 @@ pub fn session_temp_dir() -> Result<PathBuf, String> {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let pid = name.split('-').next().and_then(|p| p.parse::<u32>().ok());
                 if pid.is_some_and(|p| p != std::process::id() && !pid_alive(p)) {
-                    let _ = std::fs::remove_dir_all(e.path());
+                    if let Err(error) = std::fs::remove_dir_all(e.path()) {
+                        eprintln!("mare: remove stale sandbox temp {}: {error}", e.path().display());
+                    }
                 }
             }
         }
@@ -50,8 +52,45 @@ pub fn session_temp_dir() -> Result<PathBuf, String> {
 }
 
 extern "C" fn remove_session_temp() {
-    if let Ok(d) = session_temp_dir() {
-        let _ = std::fs::remove_dir_all(d);
+    if let Ok(dir) = session_temp_dir() {
+        remove_session_dir(&dir);
+    }
+}
+
+fn remove_session_dir(dir: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(dir) {
+        eprintln!("mare: remove sandbox temp {}: {error}", dir.display());
+        return;
+    }
+    // Another process may own a child: only remove an empty shared container.
+    if let Some(base) = dir.parent() {
+        if let Err(error) = std::fs::remove_dir(base) {
+            if !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) {
+                eprintln!("mare: remove sandbox temp container {}: {error}", base.display());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn session_cleanup_preserves_other_owners_and_removes_empty_container() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("mare-sbx");
+        let first = base.join("first");
+        let second = base.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(second.join("owned"), "keep").unwrap();
+        remove_session_dir(&first);
+        assert!(!first.exists());
+        assert_eq!(std::fs::read_to_string(second.join("owned")).unwrap(), "keep");
+        remove_session_dir(&second);
+        assert!(!base.exists());
+        temp.close().unwrap();
     }
 }
 
