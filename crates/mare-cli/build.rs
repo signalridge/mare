@@ -10,11 +10,20 @@ fn git(args: &[&str]) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    // a new commit changes HEAD (or the ref it points to)
-    if let Some(dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-        println!("cargo:rerun-if-changed={dir}/HEAD");
-        if let Some(r) = git(&["symbolic-ref", "-q", "HEAD"]) {
-            println!("cargo:rerun-if-changed={dir}/{r}");
+    // Linked worktrees keep HEAD locally, but branch refs and packed-refs in the common git dir.
+    // Ask git for each path so Cargo watches the files that actually supply the version.
+    let mut paths = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
+    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        paths.push(reference);
+    }
+    for path in paths {
+        if let Some(path) = git(&["rev-parse", "--git-path", &path]) {
+            // Repositories with only loose refs need no packed-refs watch; a missing input
+            // makes Cargo rerun the script on every build. Packing removes the watched loose ref.
+            if path.ends_with("packed-refs") && !std::path::Path::new(&path).exists() {
+                continue;
+            }
+            println!("cargo:rerun-if-changed={path}");
         }
     }
     let commit = git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".into());
