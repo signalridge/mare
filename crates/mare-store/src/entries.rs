@@ -146,7 +146,7 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
     let mut bytes = Vec::new();
     for attempt in 0..crate::stable::STABLE_READ_TRIES {
         let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-        let before = crate::stable::stamp_file(&file)?;
+        let before = crate::stable::fork_stamp_file(&file)?;
         #[cfg(test)]
         FORK_READ_HOOK.with(|h| {
             if let Some(hook) = h.borrow_mut().as_mut() {
@@ -155,8 +155,8 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
         });
         bytes.clear();
         (&mut file).take(before.len).read_to_end(&mut bytes)?;
-        let stable = crate::stable::stamp_file(&file).ok() == Some(before)
-            && crate::stable::stamp(path).ok() == Some(before)
+        let stable = crate::stable::fork_stamp_file(&file).ok() == Some(before)
+            && crate::stable::fork_stamp(path).ok() == Some(before)
             && !crate::stable::forced_unstable(path);
         if stable || attempt + 1 == crate::stable::STABLE_READ_TRIES {
             break;

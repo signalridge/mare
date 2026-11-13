@@ -140,7 +140,7 @@ fn write_staged_attachment(stage: Arc<StagingDir>, name: String, bytes: Vec<u8>)
     let path = stage.path.join(name);
     match mare_shared::private::create_new(&path) {
         Ok(mut file) => {
-            let result = file.write_all(&bytes);
+            let result = file.write_all(&bytes).and_then(|_| file.sync_all());
             drop(file);
             if result.is_err() {
                 let _ = std::fs::remove_file(&path);
@@ -553,6 +553,23 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                         .map_err(rt_err)?
                         .map_err(rt_err)?;
                 Ok((json_to_lua(&lua, &serde_json::Value::Array(entries))?, skipped))
+            }
+        })?,
+    )?;
+    // Fork observations are independent of the source writer and its lock.
+    t.set(
+        "_read_fork_snapshot",
+        lua.create_async_function(|lua, (path, id): (String, Option<String>)| {
+            let allowed = host_only(&lua, "read_snapshot");
+            async move {
+                allowed?;
+                let entries = tokio::task::spawn_blocking(move || {
+                    mare_store::read_fork_snapshot(Path::new(&path), id.as_deref())
+                })
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)?;
+                json_to_lua(&lua, &serde_json::Value::Array(entries))
             }
         })?,
     )?;

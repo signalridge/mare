@@ -10,6 +10,17 @@ pub struct FileStamp {
     pub ino: u64,
     pub len: u64,
     pub mtime_ns: u64,
+}
+
+/// Stronger fork observation identity. `ctime` detects same-inode rewrites whose size and mtime
+/// are restored; it is kept separate so rename-and-restore of an existing held reader remains
+/// valid under [`FileStamp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ForkStamp {
+    pub dev: u64,
+    pub ino: u64,
+    pub len: u64,
+    pub mtime_ns: u64,
     pub ctime_ns: u64,
 }
 
@@ -24,14 +35,26 @@ pub(crate) fn stamp_file(f: &File) -> std::io::Result<FileStamp> {
     let (dev, ino) = file_id(f)?;
     let mtime_ns =
         m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64);
+    Ok(FileStamp { dev, ino, len: m.len(), mtime_ns })
+}
+
+/// [`ForkStamp`] of the file at `path` now.
+pub(crate) fn fork_stamp(path: &Path) -> std::io::Result<ForkStamp> {
+    fork_stamp_file(&File::open(path)?)
+}
+
+/// Add change time to the stricter, lock-free fork observation stamp.
+pub(crate) fn fork_stamp_file(f: &File) -> std::io::Result<ForkStamp> {
+    let base = stamp_file(f)?;
     #[cfg(unix)]
     let ctime_ns = {
         use std::os::unix::fs::MetadataExt;
+        let m = f.metadata()?;
         (m.ctime() as i128 * 1_000_000_000 + m.ctime_nsec() as i128) as u64
     };
     #[cfg(not(unix))]
     let ctime_ns = 0;
-    Ok(FileStamp { dev, ino, len: m.len(), mtime_ns, ctime_ns })
+    Ok(ForkStamp { dev: base.dev, ino: base.ino, len: base.len, mtime_ns: base.mtime_ns, ctime_ns })
 }
 
 /// Reads per lock-free read: the read and one re-read when the file changed during it.
