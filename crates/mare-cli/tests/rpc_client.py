@@ -129,7 +129,7 @@ class Client:
             self.dispatch(self.read())
 
 
-def queued_image_prompt(mare, env, work):
+def queued_image_prompt(mare, env, work, crash=False):
     """Hold the first HTTP request open so busy admission cannot race completion."""
     requests = queue.Queue()
     release = threading.Event()
@@ -153,7 +153,11 @@ def queued_image_prompt(mare, env, work):
             self.send_header("Content-Type", "text/event-stream")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
-            self.wfile.write(payload)
+            try:
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError):
+                # The crash-recovery case deliberately kills the first client.
+                pass
 
         def log_message(self, *args):
             pass
@@ -163,11 +167,12 @@ def queued_image_prompt(mare, env, work):
     c = None
     try:
         rpc_env = dict(env, OPENAI_API_KEY="test-key")
-        c = Client([
-            mare, "--rpc", "--yolo", "--no-session", "--model", "openai/gpt-6.1-terra",
+        argv = [
+            mare, "--rpc", "--yolo", "--model", "openai/gpt-6.1-terra",
             "--set", f"plugins.provider-openai.base_url=http://127.0.0.1:{server.server_port}",
             "--set", "plugins.provider-openai.transport=http",
-        ], rpc_env, work)
+        ]
+        c = Client(argv + ([] if crash else ["--no-session"]), rpc_env, work)
         c.call("initialize", {"protocolVersion": "1.3"})
         started = c.call("prompt", {"text": "first turn"})
         assert started["started"] and not started["queued"], started
@@ -179,7 +184,20 @@ def queued_image_prompt(mare, env, work):
             "text": "queued image", "attachments": [image, second_image], "wait": True,
         })
         assert queued["queued"] is True and not queued.get("started", False), queued
-        release.set()
+        if crash:
+            # SIGKILL after durable queue admission, before the first request can finish.
+            c.p.kill()
+            c.p.wait(timeout=10)
+            c.p.stdin.close()
+            c.p.stdout.close()
+            release.set()
+            c = Client(argv + ["--continue"], rpc_env, work)
+            c.call("initialize", {"protocolVersion": "1.3"})
+            assert c.call("command.run", {"text": "/continue"})["ok"]
+            _, retry = requests.get(timeout=15)
+            assert "first turn" in json.dumps(retry), retry
+        else:
+            release.set()
         path, body = requests.get(timeout=15)
         assert path == "/responses", path
         users = [item for item in body["input"] if item.get("role") == "user"]
@@ -196,6 +214,21 @@ def queued_image_prompt(mare, env, work):
         c.p.stdin.close()
         assert c.p.wait(timeout=20) == 0
         assert requests.empty(), "queued prompt caused duplicate provider requests"
+        if crash:
+            # A second restart must not resurrect the consumed inbox entry.
+            c = Client(argv + ["--continue"], rpc_env, work)
+            c.call("initialize", {"protocolVersion": "1.3"})
+            completed = c.call("prompt", {"text": "fresh turn", "wait": True})
+            assert not completed.get("queued", False), completed
+            _, replayed = requests.get(timeout=15)
+            users = [item for item in replayed["input"] if item.get("role") == "user"]
+            assert len(users) == 3, replayed
+            for attachment in (image, second_image):
+                assert sum(json.dumps(item).count(attachment["data"]) for item in replayed["input"]) == 1, replayed
+            assert c.call("shutdown")["ok"]
+            c.p.stdin.close()
+            assert c.p.wait(timeout=20) == 0
+            assert requests.empty(), "consumed queue entry replayed after a second restart"
     finally:
         release.set()
         if c is not None and c.p.poll() is None:
@@ -421,6 +454,8 @@ def main():
         c.p.stdin.close()
         assert c.p.wait(timeout=20) == 0
         queued_image_prompt(mare, env, work)
+        with tempfile.TemporaryDirectory() as recovery_home:
+            queued_image_prompt(mare, dict(env, MARE_HOME=recovery_home), work, crash=True)
     print("rpc_client: ok")
 
 

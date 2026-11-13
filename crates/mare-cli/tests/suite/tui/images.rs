@@ -216,6 +216,80 @@ async fn an_answer_with_more_pictures_than_the_cache_is_committed() {
     .await
 }
 
+/// Queued attachments survive cancelling a queue edit and interrupting the active turn, then
+/// travel with the restored draft exactly once, in their original order.
+#[tokio::test]
+async fn interrupted_queued_images_are_restored_with_the_draft() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "z".repeat(4000), "delay_ms": 20 }, { "text": "seen" }]), 90, 30).await;
+        let cwd = t._env.cwd.clone();
+        std::fs::write(cwd.join("a.png"), TINY_PNG).unwrap();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).save(cwd.join("b.png")).unwrap();
+        t.submit("go slowly").await;
+        t.until("streaming", |s| s.contains("zzzzzzzz")).await;
+        global(&t.vt.host, "AG", t.vt.host.service_table("agent").unwrap());
+        for file in ["a.png", "b.png"] {
+            t.vt.paste(&cwd.join(file).display().to_string());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.step().await;
+        }
+        let encoded: String = eval(&t.vt.host, "return mare.json.encode(AG:queued(nil).follow)").await;
+        let queued: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(queued.as_array().unwrap().len(), 2);
+        let mut expected: Vec<Value> = queued.as_array().unwrap().iter().map(|e| e["images"][0].clone()).collect();
+        assert!(expected.iter().all(|b| b["type"] == "image" && b["mime"] == "image/png"));
+        assert_ne!(expected[0]["data"], expected[1]["data"]);
+        t.key(KeyCode::Up, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.step().await;
+        t.vt.type_str(" cancelled edit");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.step().await;
+        assert!(t.vt.busy());
+        assert_eq!(t.vt.editor_text(), "");
+        t.vt.paste(&cwd.join("a.png").display().to_string());
+        expected.push(expected[0].clone());
+        t.vt.type_str("my draft");
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until_vt("the interrupted turn", |t| !t.vt.busy()).await;
+        t.until_vt("attachments restored", |t| {
+            t.vt.editor_text().contains("my draft") && t.vt.editor_text().contains("[Image #")
+        })
+        .await;
+        assert!(!t.vt.editor_text().contains("cancelled edit"));
+        tokio::time::sleep(Duration::from_millis(200)).await; // past the draft image paste guard
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"REFUSE_QUEUED = true; C:on("request/ready", function()
+            if REFUSE_QUEUED then return {decision="deny",reason="queued draft refused"} end
+        end)"#,
+        )
+        .await;
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        t.until("the refused combined draft", |s| s.contains("queued draft refused")).await;
+        assert!(t.vt.editor_text().contains("my draft"));
+        assert!(t.vt.editor_text().contains("[Image #"));
+        exec(&t.vt.host, "REFUSE_QUEUED = false").await;
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        let encoded: String = eval(&t.vt.host, "return mare.json.encode(AG:messages(nil))").await;
+        let messages: Value = serde_json::from_str(&encoded).unwrap();
+        let rows = messages.as_array().unwrap();
+        assert_eq!(rows.iter().filter(|m| m["turn_aborted"] == true).count(), 1, "one model interrupt marker");
+        let users: Vec<_> = rows.iter().filter(|m| m["role"] == "user" && m["notification"] != true).collect();
+        assert_eq!(users.len(), 2, "only the initial and restored input: {messages}");
+        let actual: Vec<Value> =
+            users[1]["content"].as_array().unwrap().iter().filter(|b| b["type"] == "image").cloned().collect();
+        assert_eq!(actual, expected, "MIME, data, order and exactly-once delivery");
+    })
+    .await
+}
+
 /// A denied request owns its full draft until it can be retried, including image bytes.
 #[tokio::test]
 async fn refused_image_submission_restores_text_and_attachment_for_retry() {

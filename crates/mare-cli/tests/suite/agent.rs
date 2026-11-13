@@ -811,3 +811,50 @@ async fn durable_queue_recovery_reads_claims_before_compaction_tail() {
         h.shutdown().await;
     }).await
 }
+
+/// Refusing a durable queue clear must retain the complete entries and must not transfer a
+/// partial draft to the frontend; a successful retry returns every original attachment.
+#[tokio::test]
+async fn abort_queue_write_failure_retains_full_inputs() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        h.prompt("initial", json!({})).await.unwrap();
+        exec(&h, r#"
+            A:steer(nil, "one [Image #1]", {images={{type="image",mime="image/png",data="first",metadata={source="one"}}}})
+            A:follow_up(nil, "two [Image #1]", {images={{type="image",mime="image/gif",data="second",metadata={source="two"}}}})
+            BEFORE_ABORT = mare.json.encode(A:queued(nil))
+            REJECT_QUEUE = true
+            C:on("agent/queue", function() if REJECT_QUEUE then return {error="queue clear refused"} end end, {priority=1000})
+            EDITOR_CALLS = 0
+            mare.ui.connected = function() return true end
+            mare.ui.set_editor = function(text, opts) EDITOR_CALLS=EDITOR_CALLS+1; EDITOR_TEXT=text; EDITOR_IMAGES=opts.images end
+        "#).await;
+        let (ok, error, unchanged, calls): (bool, String, bool, i64) = eval(&h, r#"
+            local ok, err = pcall(A.abort, A, nil)
+            return ok, tostring(err), BEFORE_ABORT == mare.json.encode(A:queued(nil)), EDITOR_CALLS
+        "#).await;
+        assert!(!ok);
+        assert!(error.contains("queue clear refused"), "{error}");
+        assert!(unchanged, "failed clear must retain stable identities and all nested attachment fields");
+        assert_eq!(calls, 0, "no editor transfer before durable clear succeeds");
+        let encoded: String = eval(&h, r#"
+            REJECT_QUEUE = false
+            local entries = A:abort(nil)
+            return mare.json.encode({entries=entries, images=EDITOR_IMAGES, text=EDITOR_TEXT, calls=EDITOR_CALLS, pending=#A:queued(nil).steer + #A:queued(nil).follow})
+        "#).await;
+        let result: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(result["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(result["images"], json!([
+            {"type":"image","mime":"image/png","data":"first","metadata":{"source":"one"}},
+            {"type":"image","mime":"image/gif","data":"second","metadata":{"source":"two"}},
+        ]));
+        assert_eq!(result["text"], "one [Image #1]\n\ntwo [Image #2]");
+        assert_eq!(result["calls"], 1);
+        assert_eq!(result["entries"][0]["images"][0], result["images"][0]);
+        assert_eq!(result["entries"][1]["images"][0], result["images"][1]);
+        assert_eq!(result["pending"], 0);
+        h.shutdown().await;
+    }).await
+}

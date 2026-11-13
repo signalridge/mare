@@ -240,29 +240,52 @@ return function(D)
 		msg.timestamp = msg.timestamp or mare.task.now()
 		return append(msg)
 	end
-	--- abort: cancel the run; queued steer/follow-up texts go back to the editor (pi)
+	--- Abort returns the complete queued inputs; the editor receives the same attachments.
 	function agent.abort(_, _)
-		local queued = {}
-		for _, q in ipairs(A.steer) do
-			queued[#queued + 1] = type(q) == "table" and q.text or q
+		local queued, texts, images = {}, {}, {}
+		for _, list in ipairs({ A.steer, A.follow }) do
+			for _, q in ipairs(list) do
+				queued[#queued + 1] = q
+				local text = type(q) == "table" and q.text or q
+				local blocks = type(q) == "table" and q.images or {}
+				local offset, count = #images, 0
+				-- Each submitted draft numbers its own attachments. Rebase before joining;
+				-- set_editor then resolves collisions with anything typed since submission.
+				text = string.gsub(text or "", "%[Image #%d+%]", function(marker)
+					if count >= #(blocks or {}) then
+						return marker
+					end
+					count = count + 1
+					return "[Image #" .. (offset + count) .. "]"
+				end)
+				for i, img in ipairs(blocks or {}) do
+					images[#images + 1] = img
+					if i > count then
+						text = text .. " [Image #" .. (offset + i) .. "]"
+					end
+				end
+				texts[#texts + 1] = text
+			end
 		end
-		for _, q in ipairs(A.follow) do
-			queued[#queued + 1] = type(q) == "table" and q.text or q
-		end
+		local previous_follow, previous_steer = A.follow, A.steer
 		A.follow = {}
 		A.steer = {}
 		if #queued > 0 then
-			queue_changed()
+			local ok, err = pcall(queue_changed)
+			if not ok then
+				A.follow, A.steer = previous_follow, previous_steer
+				error(err, 0)
+			end
 		end
 		if A.token then
 			A.token:cancel()
 		end
-		-- above a draft, not over it (pi restoreQueuedMessagesToEditor joins with a blank line)
 		if #queued > 0 and mare.ui.connected() then
-			mare.ui.set_editor(table.concat(queued, "\n\n"), { prepend = true })
+			mare.ui.set_editor(table.concat(texts, "\n\n"), { prepend = true, images = images })
 		end
 		return queued
 	end
+
 	--- halt(reason): end the running run before its next request, with `reason` as its error
 	--- (not an interrupt: no turn_aborted marker); e.g. compaction can't free room (SPEC §5.5.1).
 	--- Idle: nothing to stop.

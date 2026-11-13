@@ -40,21 +40,13 @@ return function(deps)
 		end
 	end
 
-	--- the queue changed: what the session persists so a crash doesn't lose it (agent.lua does
-	--- the same when it drains)
+	-- The agent owns persistence, including claims already awaiting message append.
 	local function persist()
-		local q = ctx.agent and ctx.agent:queued()
-		if not q then
-			return
+		local ok, err = pcall(ctx.agent.persist_queued, ctx.agent)
+		if not ok then
+			U.notify("Queued input was not changed: " .. tostring(err), "error")
 		end
-		local function texts(list)
-			local out = {}
-			for _, e in ipairs(list or {}) do
-				out[#out + 1] = type(e) == "table" and e.text or e
-			end
-			return out
-		end
-		ctx:emit("agent/queue", { steer = texts(q.steer), follow = texts(q.follow) })
+		return ok
 	end
 
 	local function set_mode()
@@ -157,13 +149,18 @@ return function(deps)
 			editing = nil
 			return M.refresh()
 		end
+		local removed_at
 		for i, e in ipairs(list[at].list) do
 			if e == target then
+				removed_at = i
 				table.remove(list[at].list, i)
 				break
 			end
 		end
-		persist()
+		if not persist() then
+			table.insert(list[at].list, removed_at, target)
+			return M.refresh()
+		end
 		if selected then
 			local next_item = list[at + 1] or list[at - 1]
 			selected = next_item and next_item.entry or nil
@@ -187,14 +184,22 @@ return function(deps)
 			M.refresh()
 			return false
 		end
+		local old_text, old_images = entry.text, entry.images
 		entry.text = ev.text
 		if ev.images and #ev.images > 0 then
-			entry.images = entry.images or {}
+			entry.images = {}
+			for _, img in ipairs(old_images or {}) do
+				entry.images[#entry.images + 1] = img
+			end
 			for _, img in ipairs(ev.images) do
 				entry.images[#entry.images + 1] = img
 			end
 		end
-		persist()
+		if not persist() then
+			entry.text, entry.images = old_text, old_images
+			editing = entry
+			U.set_editor(ev.text, { images = ev.images })
+		end
 		M.refresh()
 		return true
 	end
