@@ -6,6 +6,8 @@ use super::*;
 /// A resume checkpoint (SPEC §3.6 part four; Kimi minidb `generation-loader.ts` anchor): the
 /// session file had its first `len` bytes validated, and had this modification time then.
 /// An optimization, not an integrity check: it assumes only mare appends to session files.
+/// A matching checkpoint trusts the prefix, including when the file has grown; it cannot
+/// detect a replaced or modified prefix with a forged or stale matching anchor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
     pub len: u64,
@@ -36,13 +38,17 @@ pub(crate) fn parse_line(line: &[u8]) -> Option<Value> {
 /// bounded by the longest line, not the file (Codex `reverse_jsonl_scanner.rs`). Returns the
 /// length up to and including the last '\n' and the frozen end; bytes between them are a torn
 /// final write. `line_no` counts from 1 at `from`.
-pub(crate) fn complete_lines(
-    path: &Path,
+pub(crate) fn complete_lines(path: &Path, from: u64, f: impl FnMut(usize, &[u8]) -> Result<()>) -> Result<(u64, u64)> {
+    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    complete_lines_held(&mut file, from, f)
+}
+
+fn complete_lines_held(
+    file: &mut File,
     from: u64,
     mut f: impl FnMut(usize, &[u8]) -> Result<()>,
 ) -> Result<(u64, u64)> {
     use std::io::Read;
-    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let end = file.metadata()?.len();
     file.seek(SeekFrom::Start(from))?;
     let mut r = BufReader::with_capacity(64 * 1024, file.take(end.saturating_sub(from)));
@@ -69,8 +75,13 @@ pub(crate) fn blank(line: &[u8]) -> bool {
 /// parse; bytes after the last '\n' are a torn write. Uses `IgnoredAny`, so it costs a fast scan,
 /// not a full decode, and streams (no whole-file buffer). Returns (complete length, file length).
 pub(crate) fn scan_file(path: &Path, start: u64) -> Result<(u64, u64)> {
+    let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    scan_file_held(&mut file, path, start)
+}
+
+fn scan_file_held(file: &mut File, path: &Path, start: u64) -> Result<(u64, u64)> {
     use serde::de::IgnoredAny;
-    complete_lines(path, start, |n, line| {
+    complete_lines_held(file, start, |n, line| {
         if !blank(line) && serde_json::from_slice::<IgnoredAny>(line).is_err() {
             anyhow::bail!("{CORRUPT}: line {n} of {} does not parse", path.display());
         }
@@ -81,21 +92,24 @@ pub(crate) fn scan_file(path: &Path, start: u64) -> Result<(u64, u64)> {
 /// One validation pass for [`SessionFile::open_with`]: from the checkpoint when its anchor holds
 /// (reading only what follows it), otherwise the whole file. Returns (complete length, start of
 /// a torn tail, stats).
-pub(crate) fn validate(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<(u64, Option<u64>, OpenStats)> {
+pub(crate) fn validate(
+    file: &mut File,
+    path: &Path,
+    checkpoint: Option<&Checkpoint>,
+) -> Result<(u64, Option<u64>, OpenStats)> {
     use std::io::Read;
     let mut stats = OpenStats::default();
-    let now = stamp(path)?;
+    let now = crate::stable::stamp_file(file)?;
     if let Some(c) = checkpoint {
         let k = c.len;
         // the anchor: not shorter, and — at the same length — not modified since (an in-place
         // edit keeps the length but moves the mtime); growing is the normal case (appends)
         if k > 0 && now.len >= k && (now.len > k || now.mtime_ns == c.mtime_ns) {
-            let mut f = File::open(path)?;
             let mut last = [0u8; 1];
-            f.seek(SeekFrom::Start(k - 1))?;
-            f.read_exact(&mut last)?;
+            file.seek(SeekFrom::Start(k - 1))?;
+            file.read_exact(&mut last)?;
             if last[0] == b'\n' {
-                let (len, end) = scan_file(path, k)?;
+                let (len, end) = scan_file_held(file, path, k)?;
                 stats.scanned_from = k;
                 let torn = len < end;
                 if torn {
@@ -106,7 +120,7 @@ pub(crate) fn validate(path: &Path, checkpoint: Option<&Checkpoint>) -> Result<(
         }
         stats.checkpoint_mismatch = true;
     }
-    let (len, end) = scan_file(path, 0)?;
+    let (len, end) = scan_file_held(file, path, 0)?;
     let torn = len < end;
     if torn {
         stats.torn_bytes = end - len;

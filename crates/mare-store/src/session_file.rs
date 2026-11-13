@@ -6,8 +6,10 @@ use crate::validate::validate;
 
 #[cfg(test)]
 thread_local! {
-    /// test seam: the next fsync on this thread fails (per thread: tests run concurrently)
+    pub(crate) static BEFORE_OPEN_VALIDATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static AFTER_OPEN_VALIDATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_VALIDATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// The next fsync on this thread fails (tests run concurrently).
     pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static BEFORE_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -71,40 +73,64 @@ impl SessionFile {
         if must_create && existed {
             anyhow::bail!("session file already exists: {}", path.display());
         }
+        // Open once under the lock; every byte used to validate must come from the handle
+        // retained for writing, even if the path is temporarily replaced and restored.
+        // A read/write handle supports set_len on Windows; writes seek to the complete end.
+        let mut file = if existed {
+            OpenOptions::new().read(true).write(true).open(path)
+        } else {
+            mare_shared::private::create_new(path)
+        }
+        .with_context(|| format!("opening session {}", path.display()))?;
+        let matches_path = |file: &File| {
+            lock.matches_path(path)
+                && matches!((crate::lock::file_id(file), crate::lock::path_id(path)), (Ok(a), Ok(b)) if a == b)
+        };
+        if !matches_path(&file) {
+            anyhow::bail!("session file {} changed while it was opened; try again", path.display());
+        }
         let mut validated_stamp = None;
         if existed {
-            let ((v, file_stamp), stable) = stable_read(path, || {
-                let file_stamp = stamp(path)?;
-                // A failed first batch rolls back to an empty newly-created file. The creation
-                // path may retry that file, but resume still requires a complete session header.
-                if !must_exist && file_stamp.len == 0 {
-                    return Ok(((0, None, OpenStats::default()), file_stamp));
+            let mut stable = false;
+            for _ in 0..crate::stable::STABLE_READ_TRIES {
+                let before = crate::stable::stamp_file(&file)?;
+                #[cfg(test)]
+                if let Some(hook) = BEFORE_OPEN_VALIDATION.with(|h| h.borrow_mut().take()) {
+                    hook();
                 }
-                crate::format::check_file_header(path)?;
-                let v = validate(path, checkpoint)?;
-                Ok((v, stamp(path)?))
-            })?;
+                let result = (|| {
+                    // A failed first batch may leave a retryable empty file; resume may not.
+                    if !must_exist && before.len == 0 {
+                        return Ok((0, None, OpenStats::default()));
+                    }
+                    crate::format::check_file_header_held(&mut file, path)?;
+                    validate(&mut file, path, checkpoint)
+                })();
+                #[cfg(test)]
+                if let Some(hook) = AFTER_OPEN_VALIDATION.with(|h| h.borrow_mut().take()) {
+                    hook();
+                }
+                (len, torn_at, stats) = result?;
+                if crate::stable::stamp_file(&file)? == before
+                    && matches_path(&file)
+                    && !crate::stable::forced_unstable(path)
+                {
+                    stable = true;
+                    validated_stamp = Some(before);
+                    break;
+                }
+            }
             if !stable {
                 anyhow::bail!("session file {} keeps changing while it is opened; try again", path.display());
             }
-            (len, torn_at, stats) = v;
-            validated_stamp = Some(file_stamp);
         }
-        // read + write, not O_APPEND: on Windows an append-only handle lacks FILE_WRITE_DATA, so
-        // `set_len` (cutting a torn tail, rolling back a failed batch) fails with access denied.
-        // We hold the lock, so every write seeks to the end of the complete lines itself.
         #[cfg(test)]
         if let Some(hook) = AFTER_VALIDATION.with(|h| h.borrow_mut().take()) {
             hook();
         }
-        let file = if existed {
-            OpenOptions::new().read(true).write(true).open(path)
-        } else {
-            // The exclusive private constructor performs a single create on every platform.
-            mare_shared::private::create_new(path)
-        }
-        .with_context(|| format!("opening session {}", path.display()))?;
-        if validated_stamp.is_some_and(|expected| crate::stable::stamp_file(&file).ok() != Some(expected)) {
+        if !matches_path(&file)
+            || validated_stamp.is_some_and(|expected| crate::stable::stamp_file(&file).ok() != Some(expected))
+        {
             anyhow::bail!("session file {} changed while it was opened; try again", path.display());
         }
         if !existed {

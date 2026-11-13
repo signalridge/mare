@@ -829,3 +829,60 @@ fn create_new_never_opens_or_changes_an_existing_session() {
     assert!(SessionFile::create_new(&p).err().unwrap().to_string().contains("already exists"));
     assert_eq!(std::fs::read_to_string(&p).unwrap(), SESSION);
 }
+
+#[test]
+fn a_create_new_session_file_can_be_opened_written_and_reopened() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("new-session.jsonl");
+    let mut file = SessionFile::create_new(&path).unwrap();
+    file.append(&json!({"type":"session", "version":CURRENT_VERSION, "id":"new"}), true).unwrap();
+    drop(file);
+    let file = SessionFile::open_existing(&path, None).unwrap();
+    assert_eq!(read_entries(&path).unwrap()[0]["id"], "new");
+    drop(file);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_validates_the_file_it_holds_through_path_aba() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let moved = dir.path().join("original.jsonl");
+    let replacement = dir.path().join("replacement.jsonl");
+    for original in ["{\"type\":\"wrong\",\"version\":2}\n{}\n".to_string(), format!("{SESSION}invalid\n")] {
+        std::fs::write(&path, original).unwrap();
+        std::fs::write(&replacement, format!("{SESSION}{{}}\n")).unwrap();
+        let (a, b, c) = (path.clone(), moved.clone(), replacement.clone());
+        crate::session_file::BEFORE_OPEN_VALIDATION.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                std::fs::rename(&a, &b).unwrap();
+                std::fs::rename(&c, &a).unwrap();
+            }))
+        });
+        let (a, b, c) = (path.clone(), moved.clone(), replacement.clone());
+        crate::session_file::AFTER_OPEN_VALIDATION.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                std::fs::rename(&a, &c).unwrap();
+                std::fs::rename(&b, &a).unwrap();
+            }))
+        });
+        assert!(SessionFile::open_existing(&path, None).is_err(), "corrupt original must not be opened");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn open_refuses_lock_replacement_after_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    std::fs::write(&path, SESSION).unwrap();
+    let lock = lock_path(&path);
+    let moved = dir.path().join("old.lock");
+    crate::session_file::AFTER_VALIDATION.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&lock, &moved).unwrap();
+            std::fs::write(&lock, "replacement").unwrap();
+        }))
+    });
+    assert!(SessionFile::open_existing(&path, None).is_err());
+}

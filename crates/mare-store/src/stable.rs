@@ -50,7 +50,7 @@ pub fn stable_read<T>(path: &Path, mut read: impl FnMut() -> Result<T>) -> Resul
 /// Test seam (debug builds only; release ignores it): `MARE_TEST_UNSTABLE_READ=<file name>`
 /// makes every read of that file look like it changed mid-read, so "still being written" paths
 /// are tested deterministically instead of racing a real writer.
-fn forced_unstable(path: &Path) -> bool {
+pub(crate) fn forced_unstable(path: &Path) -> bool {
     #[cfg(debug_assertions)]
     {
         std::env::var_os("MARE_TEST_UNSTABLE_READ")

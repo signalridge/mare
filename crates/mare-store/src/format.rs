@@ -22,8 +22,13 @@ pub(crate) fn check_header(header: &Value) -> Result<()> {
 
 /// Check the first complete line, including on checkpoint and reverse-read paths.
 pub(crate) fn check_file_header(path: &Path) -> Result<()> {
+    check_file_header_held(&mut File::open(path)?, path)
+}
+
+pub(crate) fn check_file_header_held(file: &mut File, path: &Path) -> Result<()> {
+    file.seek(SeekFrom::Start(0))?;
     let mut line = String::new();
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::new(file);
     reader.read_line(&mut line)?;
     if !line.ends_with('\n') {
         anyhow::bail!("{CORRUPT}: missing complete session header in {}", path.display());
