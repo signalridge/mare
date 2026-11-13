@@ -124,6 +124,7 @@ pub struct KernelInner {
     state: Mutex<State>,
     config: Mutex<serde_json::Value>,
     make_proxy: Function,
+    agent_view: Function,
     /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
@@ -175,7 +176,7 @@ impl Kernel {
             }
             Ok(())
         })?;
-        let (make_proxy, set_resolver): (Function, Function) =
+        let (make_proxy, set_resolver, agent_view): (Function, Function, Function) =
             lua.load(PRELUDE).set_name("@kernel/prelude").call(check)?;
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
@@ -185,6 +186,7 @@ impl Kernel {
             state: Mutex::new(State { next_id: 1, ..Default::default() }),
             config: Mutex::new(config),
             make_proxy,
+            agent_view,
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),

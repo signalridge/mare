@@ -15,6 +15,41 @@ local check = ... -- host-owned poisoned-session admission barrier
 local resolve -- set by the kernel: name -> current implementation (or nil)
 local cache = setmetatable({}, { __mode = "k" })
 local NOCALLER = {}
+-- `ctx:service("agent")` retains a particular provider and does not bind a caller.
+-- Cache by provider, so identity checks still detect replacement, and guard cached methods.
+local agent_views = setmetatable({}, { __mode = "k" })
+local function agent_view(impl)
+  local p = agent_views[impl]
+  if p then return p end
+  local bound = {}
+  p = setmetatable({}, {
+    __index = function(_, k)
+      if type(k) == "string" then check("agent", k) end
+      local v = impl[k]
+      if type(v) ~= "function" then return v end
+      local item = bound[k]
+      if not item or item.fn ~= v then
+        local f = v
+        local wrapper = function(...)
+          check("agent", k)
+          local args = table.pack(...)
+          if args[1] == p then args[1] = impl end
+          return f(table.unpack(args, 1, args.n))
+        end
+        item = { fn = v, wrapper = wrapper }
+        bound[k] = item
+      end
+      return item.wrapper
+    end,
+    __newindex = function(_, k, v)
+      if type(k) == "string" then check("agent", k) end
+      impl[k] = v
+    end,
+    __tostring = function() return "agent service view" end,
+  })
+  agent_views[impl] = p
+  return p
+end
 local function current(name)
   local impl = resolve(name)
   if impl == nil then error(("service `%s` is no longer available"):format(name), 3) end
@@ -62,7 +97,7 @@ local function make_proxy(name, caller)
   by_caller[name] = p
   return p
 end
-return make_proxy, function(f) resolve = f end
+return make_proxy, function(f) resolve = f end, agent_view
 "#;
 
 /// Read service contracts without inferring them from any provider implementation.
@@ -250,6 +285,16 @@ impl Kernel {
     pub fn service_proxy(&self, name: &str, caller: Value) -> mlua::Result<Value> {
         match self.service(name) {
             Some(_) => self.0.make_proxy.call((name, caller)),
+            None => Ok(Value::Nil),
+        }
+    }
+
+    /// A provider-specific, unbound service view. Agent methods retain the VM barrier even
+    /// when callers cache the view or a method across a later transaction failure.
+    pub fn service_view(&self, name: &str) -> mlua::Result<Value> {
+        match self.service(name) {
+            Some(Value::Table(table)) if name == "agent" => self.0.agent_view.call(table),
+            Some(value) => Ok(value),
             None => Ok(Value::Nil),
         }
     }

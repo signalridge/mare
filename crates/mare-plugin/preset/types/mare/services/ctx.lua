@@ -105,7 +105,10 @@ function Ctx:provide(name, impl) end
 ---@return table|nil proxy
 function Ctx:inject(name) end
 ---@param name string
----@return table|nil raw implementation
+--- Return the current provider without binding a caller. For `agent`, this is a
+--- provider-specific host view: its identity is stable for that provider, its methods
+--- enforce the transaction barrier even when cached, and it is not the raw provider table.
+---@return table|nil
 function Ctx:service(name) end
 --- Follow a service without depending on it (Cordis `ctx.inject`): `fn(svc, scope)` runs now if
 --- the service is available, and again whenever a new provider of it starts (a reload, a

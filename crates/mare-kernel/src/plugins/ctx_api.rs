@@ -85,8 +85,8 @@ impl UserData for Ctx {
                 Ok(())
             })
         });
-        // raw service implementation (no caller binding)
-        m.add_method("service", |_, this, name: String| Ok(this.k()?.service(&name)));
+        // Provider-specific service (no caller binding); agent methods retain the host barrier.
+        m.add_method("service", |_, this, name: String| this.k()?.service_view(&name));
         m.add_method("on_dispose", |_, this, f: Function| this.k()?.add_disposer(this.id, f));
         // ctx:spawn(fn, ...) — background task cancelled when the plugin is disposed
         m.add_method("spawn", |lua, this, (f, args): (Function, MultiValue)| {
