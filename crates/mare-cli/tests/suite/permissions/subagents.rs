@@ -128,3 +128,52 @@ async fn child_cannot_remove_parent_sandbox_by_disabling_permissions() {
     })
     .await
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn child_default_fs_protect_partial_does_not_widen_strict_parent_policy() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
+        let plugin_dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(
+            plugin_dir.join("partial-ceiling-probe.lua"),
+            r#"
+            return { name = "partial-ceiling-probe", inject = { "tools" }, apply = function(ctx)
+              ctx.tools:register("spawn_probe", { description = "check inherited process policy",
+                side_effect = "write", parameters = { type = "object", properties = {} },
+                execute = function()
+                  local ok, result = pcall(mare.proc.run, { cmd = "sh", args = { "-c", "printf child > child-ceiling-marker" } })
+                  return tostring(ok) .. ":" .. tostring(result)
+                end })
+            end }
+            "#,
+        )
+        .unwrap();
+        let h = host(&env, true, json!({ "network": true }), json!({ "no_session": true })).await;
+        let (messages, parent_is_strict): (String, bool) = eval(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({ level = "workspace-write", network = true, accept_partial = {} })
+            local current = mare.proc.sandbox.current()
+            local script = {
+              { tool_calls = { { name = "spawn_probe", arguments = {} } } },
+              { text = "done" },
+            }
+            local agent = mare.agent.spawn({ prompt = "write a marker", no_session = true,
+              config = { model = "faux/echo", plugins = {
+                ["provider-faux"] = { script_json = mare.json.encode_strict(script) },
+              } } })
+            local result = agent:wait()
+            return mare.json.encode(result.messages), #(current.accept_partial or {}) == 0
+            "#,
+        )
+        .await;
+        assert!(parent_is_strict, "the parent policy explicitly accepts no missing capability");
+        assert!(messages.contains("SANDBOX_INSUFFICIENT") && messages.contains("fs_protect"), "{messages}");
+        assert!(!env.cwd.join("child-ceiling-marker").exists(), "{messages}");
+        h.shutdown().await;
+    })
+    .await
+}
