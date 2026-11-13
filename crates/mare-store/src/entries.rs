@@ -188,8 +188,11 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
 }
 
 #[cfg(test)]
+type ForkReadHook = Box<dyn FnMut(usize)>;
+
+#[cfg(test)]
 thread_local! {
-    static FORK_READ_HOOK: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> = const { std::cell::RefCell::new(None) };
+    static FORK_READ_HOOK: std::cell::RefCell<Option<ForkReadHook>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

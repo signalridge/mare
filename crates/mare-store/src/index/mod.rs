@@ -428,6 +428,8 @@ pub struct Index {
     unsupported: BTreeSet<String>,
 }
 
+type SessionWatermark = (i64, i64, i64, i64, i64, i64, i64);
+
 /// What an index catch-up changed, separately from its public row-returning result. A duplicate
 /// source may remove the path's old row and return no row, which still requires readers to refresh.
 #[derive(Debug, Default)]
@@ -841,7 +843,7 @@ impl Index {
     }
 
     /// path → source watermark, physical identity, and rollback revision of every row.
-    fn watermarks(&self) -> Result<HashMap<String, (i64, i64, i64, i64, i64, i64, i64)>> {
+    fn watermarks(&self) -> Result<HashMap<String, SessionWatermark>> {
         let mut st = self.conn.prepare(
             "SELECT path, indexed_len, indexed_mtime, indexed_dev, indexed_ino, indexed_lock_dev, indexed_lock_ino, indexed_lock_len FROM sessions",
         )?;
