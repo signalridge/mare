@@ -48,7 +48,7 @@ pub struct Prepared {
     lifecycle_gate: std::sync::Mutex<Option<super::bwrap_lifecycle::Gate>>,
     #[cfg(target_os = "linux")]
     lifecycle_armed: std::sync::atomic::AtomicBool,
-    /// A per-call protection failure accepted explicitly after preflight.
+    /// A per-call protection failure, reported as partial.
     protection_failure: Option<String>,
     required_caps: Vec<Cap>,
     missing_caps: Vec<Cap>,
@@ -308,11 +308,10 @@ impl Prepared {
         {
             match super::bwrap_guard::prepare_paths(&policy, &protected_paths) {
                 Ok(mounts) => mounts.into_iter().map(std::sync::Arc::new).collect(),
-                Err(e) if policy.accept_partial.contains(&Cap::FsProtect) => {
+                Err(e) => {
                     protection_failure = Some(e);
                     vec![]
                 }
-                Err(e) => return Err(rt_err(format!("{SANDBOX_INSUFFICIENT}: fs_protect: {e}"))),
             }
         } else {
             vec![]
@@ -683,12 +682,12 @@ mod snapshot_tests {
         assert!(Prepared::from_policy(readonly, dir.path()).is_ok(), "read-only does not need the registry");
         let workspace = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
         assert!(
-            Prepared::from_policy(workspace.clone(), dir.path()).is_err(),
-            "strict missing target must fail closed"
+            Prepared::from_policy(workspace.clone(), dir.path()).err().unwrap().to_string().contains("fs_protect"),
+            "a direct policy without an accepted capability remains strict"
         );
-        let mut accepted = workspace;
-        accepted.accept_partial.push(Cap::FsProtect);
-        let prepared = Prepared::from_policy(accepted, dir.path()).unwrap();
+        let mut workspace = workspace;
+        workspace.accept_partial.push(Cap::FsProtect);
+        let prepared = Prepared::from_policy(workspace, dir.path()).unwrap();
         let lua = Lua::new();
         assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "partial");
         assert!(prepared.bwrap_protection.masks.is_empty());
@@ -700,7 +699,7 @@ mod snapshot_tests {
     }
 
     #[test]
-    fn unavailable_lifecycle_inspection_requires_partial_acceptance() {
+    fn unavailable_lifecycle_inspection_reports_partial() {
         if backend() != Backend::Bwrap {
             return;
         }
@@ -708,7 +707,10 @@ mod snapshot_tests {
         let policy = Policy::build(Level::WorkspaceWrite, dir.path(), None, &Value::Boolean(true)).unwrap();
         super::super::bwrap_guard::FAIL_PROC_INSPECTION.with(|f| f.set(true));
         assert!(policy.missing(Backend::Bwrap).contains(&Cap::FsProtect), "status must report the lifecycle gap");
-        assert!(Prepared::from_policy(policy.clone(), dir.path()).is_err());
+        assert!(
+            Prepared::from_policy(policy.clone(), dir.path()).err().unwrap().to_string().contains("fs_protect"),
+            "a direct policy without an accepted capability remains strict"
+        );
         let mut accepted = policy;
         accepted.accept_partial.push(Cap::FsProtect);
         let prepared = Prepared::from_policy(accepted, dir.path()).unwrap();
@@ -834,7 +836,11 @@ mod snapshot_tests {
                 }));
             });
             let result = Prepared::from_policy(policy, dir.path());
-            if accepted {
+            if !accepted {
+                assert!(result.err().unwrap().to_string().contains("fs_protect"));
+                continue;
+            }
+            {
                 let prepared = result.unwrap();
                 let lua = Lua::new();
                 let report = prepared.report(&lua).unwrap();
@@ -857,8 +863,6 @@ mod snapshot_tests {
                 assert!(child.wait().unwrap().success());
                 assert_eq!(std::fs::read_to_string(dir.path().join("ordinary")).unwrap(), "ok");
                 assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "partial");
-            } else {
-                assert!(result.err().unwrap().to_string().contains("fs_protect"));
             }
         }
     }

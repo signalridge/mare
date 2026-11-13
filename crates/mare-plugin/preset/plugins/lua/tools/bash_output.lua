@@ -64,6 +64,9 @@ return function(D)
 		if msys then
 			pcall(mare.proc.spill_remove, spill)
 			local res = coded_failure(msys)
+			if partial then
+				res.content = tostring(res.content) .. "\n" .. partial
+			end
 			res.details = { code = r.code, output = out, job_id = r.job_id, sandbox = r.sandbox }
 			return res
 		end

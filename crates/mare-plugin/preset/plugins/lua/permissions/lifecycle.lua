@@ -96,13 +96,37 @@ return function(D)
 	ctx:on_dispose(function()
 		pcall(mare.proc.sandbox.set_current, before or false)
 	end)
+	local partial_notice_sent = false
+	local function notice_partial()
+		local current = mare.proc.sandbox.current()
+		local missing_protection, accepted_protection = false, false
+		for _, cap in ipairs(current and current.unavailable or {}) do
+			missing_protection = missing_protection or cap == "fs_protect"
+		end
+		for _, cap in ipairs(current and current.accept_partial or {}) do
+			accepted_protection = accepted_protection or cap == "fs_protect"
+		end
+		if partial_notice_sent or child or not missing_protection or not accepted_protection then
+			return
+		end
+		partial_notice_sent = true
+		local msg = "Sandbox file protection is PARTIAL on this host; command results identify unavailable protections"
+		ctx:log("warn", msg)
+		if mare.ui.connected() then
+			mare.ui.notify(msg, "warning")
+		end
+	end
 	start()
 	ctx:on("session/loaded", function()
 		restore_from_session()
+		partial_notice_sent = false
+		notice_partial()
 	end)
 	ctx:on("session/new", function()
 		local name, src = initial_preset()
 		set_preset(name, { source = src })
+		partial_notice_sent = false
+		notice_partial()
 	end)
 	ctx:on("option/changed", function(ev)
 		if ev.name == "permission" and ev.value then
@@ -117,6 +141,7 @@ return function(D)
 	-- default tier the network caveat joins it (one card, not a stack of first-run cards
 	-- that pushes the conversation into the scrollback)
 	ctx:on("app/ready", function()
+		notice_partial()
 		if not mare.ui.connected() or child then
 			return
 		end

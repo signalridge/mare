@@ -4,7 +4,7 @@ use super::*;
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn revoking_a_session_gap_clears_the_partial_badge() {
+async fn default_fs_protect_gap_updates_the_partial_badge_with_the_preset() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
@@ -13,54 +13,38 @@ async fn revoking_a_session_gap_clears_the_partial_badge() {
         let mut t = Term::in_env(env, json!([]), cfg, json!({ "no_session": true }), 120, 20).await;
         expose(&t.vt.host);
         global(&t.vt.host, "P", t.vt.host.service_table("permissions").unwrap());
-        exec(
-            &t.vt.host,
-            r#"
-          T:execute(nil, { id = "status-gap", name = "bash", arguments = { command = "printf ok" } }, {
-            approve = function(_, _, v) return { decision = "allow_amend", amendment = v.amendment } end,
-          })
-        "#,
-        )
-        .await;
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), t.until("the accepted gap badge", |s| s.contains("PARTIAL")))
-                .await
-                .is_ok(),
-            "{}",
-            t.screen()
-        );
-        exec(&t.vt.host, r#"C:emit("permission/changed", { preset = "auto", partial = true })"#).await;
         assert!(
             tokio::time::timeout(
                 Duration::from_secs(5),
-                t.until("the revoked gap badge to clear", |s| !s.contains("PARTIAL"))
+                t.until("the default partial badge", |s| {
+                    s.lines().any(|line| line.contains("ephemeral") && line.contains("PARTIAL"))
+                })
             )
             .await
             .is_ok(),
             "{}",
             t.screen()
         );
-        exec(
-            &t.vt.host,
-            r#"
-          T:execute(nil, { id = "status-gap-again", name = "bash", arguments = { command = "printf again" } }, {
-            approve = function(_, _, v) return { decision = "allow_amend", amendment = v.amendment } end,
-          })
-        "#,
-        )
-        .await;
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), t.until("the gap badge again", |s| s.contains("PARTIAL")))
-                .await
-                .is_ok(),
-            "{}",
-            t.screen()
-        );
-        exec(&t.vt.host, r#"P:add_rules(C, { { argv = { "touch" }, decision = "forbidden" } })"#).await;
+        exec(&t.vt.host, r#"P:set(nil, "read-only")"#).await;
         assert!(
             tokio::time::timeout(
                 Duration::from_secs(5),
-                t.until("the rule change to clear the badge", |s| !s.contains("PARTIAL"))
+                t.until("the read-only badge to clear", |s| {
+                    !s.lines().any(|line| line.contains("ephemeral") && line.contains("PARTIAL"))
+                })
+            )
+            .await
+            .is_ok(),
+            "{}",
+            t.screen()
+        );
+        exec(&t.vt.host, r#"P:set(nil, "auto")"#).await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                t.until("the auto partial badge again", |s| {
+                    s.lines().any(|line| line.contains("ephemeral") && line.contains("PARTIAL"))
+                })
             )
             .await
             .is_ok(),

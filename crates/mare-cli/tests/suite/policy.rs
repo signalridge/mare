@@ -141,7 +141,7 @@ async fn partial_deny_read_is_visible_for_each_tool_call() {
 }
 
 #[tokio::test]
-async fn nested_strict_deny_does_not_inherit_outer_gap_acceptance() {
+async fn nested_strict_deny_does_not_inherit_outer_acceptance() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::write(env.cwd.join("outer-secret"), "one").unwrap();
@@ -257,19 +257,19 @@ async fn policy_reasons_retain_each_ask_proposal_in_either_order() {
               C:on(event, function() return { decision = "ask", reason = "ask",
                 amendment = { kind = kind } } end)
             end
-            add("test/gap-first", "fs_protect_session")
-            add("test/gap-first", "other")
-            add("test/gap-last", "other")
-            add("test/gap-last", "fs_protect_session")
+            add("test/ask-first", "marker")
+            add("test/ask-first", "other")
+            add("test/ask-last", "other")
+            add("test/ask-last", "marker")
             local function kinds(event)
               local v = C:policy(event, {})
               return v.amendment.kind .. ":" .. v.reasons[1].amendment.kind .. ":" .. v.reasons[2].amendment.kind
             end
-            return kinds("test/gap-first"), kinds("test/gap-last")"#,
+            return kinds("test/ask-first"), kinds("test/ask-last")"#,
         )
         .await;
-        assert_eq!(first, "fs_protect_session:fs_protect_session:other");
-        assert_eq!(second, "other:other:fs_protect_session");
+        assert_eq!(first, "marker:marker:other");
+        assert_eq!(second, "other:other:marker");
         h.shutdown().await;
     })
     .await

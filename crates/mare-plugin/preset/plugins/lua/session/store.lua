@@ -6,7 +6,6 @@ return function(D)
 	local session_guard, poison, poison_reason, session_spawn =
 		mare.task._session_guard, mare.task._session_poison, mare.task._session_poison_reason, mare.task._session_spawn
 	local call_sync = mare.task._call_sync
-	local clear_gap = mare.proc.sandbox._gap_clear
 
 	local function new_id()
 		-- 16 hex chars (64 bits), retried on a collision with a loaded entry (pi generateId).
@@ -398,9 +397,6 @@ return function(D)
 			for k, v in pairs(snapshot) do
 				S[k] = v
 			end
-			-- Revoke the outgoing session authority in the same non-yielding publication
-			-- boundary, before any post-commit event can observe the new session.
-			clear_gap()
 			if deferred_old then
 				local marked, marker_err = pcall(
 					checked_call,

@@ -79,7 +79,7 @@ return function(D)
 		return ok and current == true
 	end
 
-	local function guarded(call, opts, def, info, lease)
+	local function guarded(call, opts, def, info)
 		if not definition_current(def) then
 			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
 		end
@@ -122,7 +122,6 @@ return function(D)
 				if not valid then
 					return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
 				end
-				local gap_version = D.approval.gap_version()
 				local snap = {
 					name = call.name,
 					arguments = clone(rewritten), -- what runs: never handed to listeners
@@ -157,8 +156,6 @@ return function(D)
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
 						frozen
 				end
-				local gap_service = ctx:service("permissions")
-				local gap_validator = type(gap_service) == "table" and rawget(gap_service, "_validate_gap") or nil
 				local verdict = ctx:policy("tool/before", frozen, info)
 				if not definition_current(def) then
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
@@ -166,7 +163,6 @@ return function(D)
 				end
 				-- Approval callbacks see `verdict`; keep the effective grant detached from it.
 				local sandbox = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
-				local gap_scope = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
 				for _, constraint in ipairs(verdict.sandboxes or {}) do
 					sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 				end
@@ -175,15 +171,10 @@ return function(D)
 					-- policy); "off" never wins an intersection
 					sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
 				end
-				local accepted_gap
 				if verdict.decision == "ask" then
-					local a =
-						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, gap_version)
+					local a = approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version)
 					if a.decision == "retry" then
 						goto retry
-					end
-					if a.release_gap_queue then
-						lease.release = a.release_gap_queue
 					end
 					ctx:emit("tool/approval-result", {
 						call = frozen,
@@ -215,16 +206,6 @@ return function(D)
 							refused = true,
 						},
 							frozen
-					end
-					if
-						a.decision == "allow_amend"
-						and type(a.amendment) == "table"
-						and a.amendment.kind == "fs_protect_session"
-						and type(verdict.amendment) == "table"
-						-- The parent snapshots proposals without their presentation-only description.
-						and verdict.amendment.kind == "fs_protect_session"
-					then
-						accepted_gap = a
 					end
 					if a.sandbox ~= nil then
 						sandbox = mare.proc.sandbox.intersect(sandbox, a.sandbox) or sandbox
@@ -259,20 +240,7 @@ return function(D)
 					schema = schema_fingerprint,
 				}
 				if snapshot_hash(cur) == snap.hash and registry[call.name] == def and definition_current(def) then
-					return nil,
-						frozen,
-						sandbox,
-						snap.arguments,
-						snap.hash,
-						approval_key,
-						schema_fingerprint,
-						accepted_gap,
-						gap_scope,
-						gap_service,
-						gap_validator
-				end
-				if accepted_gap and accepted_gap.release_gap_queue then
-					accepted_gap.release_gap_queue()
+					return nil, frozen, sandbox, snap.arguments, snap.hash, approval_key, schema_fingerprint
 				end
 				if registry[call.name] ~= def or not definition_current(def) then
 					return {
@@ -318,16 +286,6 @@ return function(D)
 	--- The tool runs inside a core execution context: every mare.fs / proc / http / net call
 	--- it makes is checked against the sandbox policy.
 	function tools.execute(_, _, call, opts)
-		local lease <close> = setmetatable({}, {
-			__close = function(self)
-				if self.ticket then
-					pcall(mare.proc.sandbox._gap_discard, self.ticket)
-				end
-				if self.release then
-					self.release()
-				end
-			end,
-		})
 		opts = opts or {}
 		-- A normal session must not silently skip the prepared/started persistence barrier
 		-- when a replacement agent calls this service directly. Ephemeral sessions (including
@@ -377,8 +335,8 @@ return function(D)
 		if not pok then
 			return perr, call
 		end
-		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, accepted_gap, gap_scope, gap_service, gap_validator =
-			pcall(guarded, call, opts, def, info, lease)
+		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint =
+			pcall(guarded, call, opts, def, info)
 		if not ok then
 			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
 		end
@@ -386,41 +344,7 @@ return function(D)
 			return refused, frozen or call
 		end
 		if opts.cancel and opts.cancel:is_cancelled() then
-			if accepted_gap and accepted_gap.release_gap_queue then
-				accepted_gap.release_gap_queue()
-			end
 			return { content = "Tool call cancelled", is_error = true, cancelled = true }, frozen
-		end
-		local gap_ticket
-		if accepted_gap then
-			if
-				not gap_service
-				or type(gap_validator) ~= "function"
-				or ctx:service("permissions") ~= gap_service
-				or rawget(gap_service, "_validate_gap") ~= gap_validator
-			then
-				return { content = "Tool call blocked: its permission service changed", is_error = true, refused = true },
-					frozen
-			end
-			gap_ticket = mare.proc.sandbox._gap_prepare(
-				call.id,
-				approval_key,
-				approved_hash,
-				gap_scope,
-				sandbox,
-				gap_service,
-				gap_validator,
-				mare.cwd
-			)
-			if not gap_ticket then
-				return {
-					content = "Tool call blocked: its gap approval is no longer valid",
-					is_error = true,
-					refused = true,
-				},
-					frozen
-			end
-			lease.ticket = gap_ticket
 		end
 		def = registry[call.name]
 		local execute = def.execute
@@ -431,15 +355,9 @@ return function(D)
 		-- `started` must be on disk before the call runs (crash recovery must know it may have run)
 		local state_ok, sok, serr = pcall(persisted, "started", frozen)
 		if not state_ok then
-			if accepted_gap and accepted_gap.release_gap_queue then
-				accepted_gap.release_gap_queue()
-			end
 			error(sok)
 		end
 		if not sok then
-			if accepted_gap and accepted_gap.release_gap_queue then
-				accepted_gap.release_gap_queue()
-			end
 			return serr, frozen
 		end
 		local function approval_current()
@@ -465,9 +383,6 @@ return function(D)
 			}
 		end
 		if not approval_current() then
-			if accepted_gap and accepted_gap.release_gap_queue then
-				accepted_gap.release_gap_queue()
-			end
 			return changed_refusal(), frozen
 		end
 		-- per-call token: cancelled by the caller (Esc) or by the tool's owner being disposed
@@ -486,7 +401,6 @@ return function(D)
 			call_id = call.id,
 			approval_key = approval_key,
 			approval_snapshot = approved_hash,
-			__mare_gap_ticket = gap_ticket,
 			cwd = mare.cwd,
 			sandbox = sandbox,
 			unconfined = def.unconfined,
@@ -531,42 +445,6 @@ return function(D)
 				local effective = mare.exec.current()
 				local policy = effective and effective.sandbox
 				deny_read_partial = type(policy) == "table" and #(policy.deny_read or {}) > 0
-				if not mare.exec._check_gap_reuse() then
-					return true, changed_refusal()
-				end
-				if accepted_gap then
-					if accepted_gap.release_gap_queue then
-						accepted_gap.release_gap_queue()
-					end
-					-- Both fallible steps occur before publication; observers read current state.
-					mare.task.spawn(function()
-						local permissions = ctx:inject("permissions")
-						ctx:emit(
-							"permission/gap-changed",
-							{ partial = permissions and permissions:_is_partial() or false }
-						)
-					end)
-					local committed = mare.exec._commit_gap(
-						gap_ticket,
-						ctx:service("permissions"),
-						rawget(gap_service, "_validate_gap"),
-						function()
-							if
-								ctx:service("permissions") ~= gap_service
-								or rawget(gap_service, "_validate_gap") ~= gap_validator
-							then
-								return false
-							end
-							return gap_validator(gap_service, ctx, frozen) == true
-								and approval_current()
-								and ctx:service("permissions") == gap_service
-								and rawget(gap_service, "_validate_gap") == gap_validator
-						end
-					)
-					if not committed then
-						return true, changed_refusal()
-					end
-				end
 				return protected_call(execute, args, tctx)
 			end)
 			if entered then
@@ -583,9 +461,6 @@ return function(D)
 			end
 			mare.task.sleep(cfg.cancel_grace_ms)
 		end)
-		if accepted_gap and accepted_gap.release_gap_queue then
-			accepted_gap.release_gap_queue()
-		end
 		if running then
 			running[tok] = nil
 		end

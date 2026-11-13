@@ -43,8 +43,8 @@ return {
 		-- sandbox dimensions you accept as unenforced when this platform's backend can't provide
 		-- them (SPEC §5.9: otherwise such calls are refused with SANDBOX_INSUFFICIENT), e.g.
 		-- { "network" }; names: fs_read, fs_deny_read, fs_write, fs_protect, net_block, net_proxy, unix_socket, network.
-		-- nil (default): {} everywhere except Windows' default tier (no `mare sandbox setup`),
-		-- where it is { "network" } — after dsh: run, mark PARTIAL, file writes stay strict.
+		-- nil (default): implicitly accepts a missing fs_protect and reports PARTIAL; on Windows'
+		-- default tier (no `mare sandbox setup`) also accepts its uncontrolled network as PARTIAL.
 		-- An explicit {} always means strict refusal.
 		accept_partial = nil,
 		-- Unix sockets reachable while the network is restricted (local daemons stay blocked
@@ -90,13 +90,9 @@ return {
 			streak = { key = nil, n = 0 },
 		}
 		local D
-		local function revoke_gap()
-			mare.proc.sandbox._gap_clear()
-			mare.task.spawn(function()
-				if D and D.presets then
-					ctx:emit("permission/gap-changed", { partial = D.presets.is_partial() })
-				end
-			end)
+		local policy_revision = 0
+		local function bump_policy_revision()
+			policy_revision = policy_revision + 1
 		end
 
 		---------------------------------------------------------------------------
@@ -106,9 +102,9 @@ return {
 		-- writes go through lib.save_state (never from a child, failures logged)
 		-- rules file (the shared "always allow" table): locked read-merge-write and change
 		-- detection live in permissions.rules_file (SPEC §5.9 part six)
-		local shared = require("permissions.rules_file")(rules_file, revoke_gap)
+		local shared = require("permissions.rules_file")(rules_file, bump_policy_revision)
 		local function persist_rule(rule)
-			revoke_gap()
+			bump_policy_revision()
 			local ok, err = shared.add(rule)
 			if not ok then
 				ctx:log("warn", "permissions: could not save the rule: " .. tostring(err))
@@ -175,7 +171,10 @@ return {
 			copy = copy,
 			shared = shared,
 			persist_rule = persist_rule,
-			revoke_gap = revoke_gap,
+			bump_policy_revision = bump_policy_revision,
+			policy_revision = function()
+				return policy_revision
+			end,
 			plugin_rules = plugin_rules,
 			all_rules = all_rules,
 			quiet = quiet,

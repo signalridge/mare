@@ -231,7 +231,7 @@ async fn wrapped_commands_do_not_borrow_allow_rules_and_denies_still_match() {
 async fn session_approval_does_not_cross_a_wrapper_or_nested_shell_boundary() {
     local(async {
         let env = TestEnv::new().await;
-        // Isolate command-rule proposals from the separate sandbox protection-gap choice.
+        // Isolate command-rule proposals from sandbox enforcement status.
         // Explicit acceptance replaces the Windows default, so retain its network acceptance.
         let h = host(
             &env,
@@ -263,7 +263,7 @@ async fn session_approval_does_not_cross_a_wrapper_or_nested_shell_boundary() {
 }
 
 #[tokio::test]
-async fn nested_shell_gap_proposal_is_not_a_command_rule() {
+async fn nested_shell_permission_ask_has_no_protection_amendment() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
@@ -277,8 +277,8 @@ async fn nested_shell_gap_proposal_is_not_a_command_rule() {
         )
         .await;
         assert_eq!(decision, "ask");
-        assert_eq!(kind, "fs_protect_session");
-        assert!(!has_argv, "the protection-gap proposal must not contain a command rule");
+        assert_eq!(kind, "nil", "fs_protect no longer creates an approval amendment");
+        assert!(!has_argv);
         h.shutdown().await;
     })
     .await

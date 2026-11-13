@@ -10,17 +10,15 @@ return function(D)
 	ctx:on("permission/changed", function()
 		policy_gen = policy_gen + 1
 	end)
-	local function gap_version()
-		local permissions = ctx:inject("permissions")
-		return permissions and permissions._gap_revision and permissions:_gap_revision() or 0
-	end
 
 	--- the policy version: policy, sandbox, and host config/plugin reload state
 	local function policy_version()
 		local reload = mare.reload_version and mare.reload_version() or ""
+		local permissions = ctx:inject("permissions")
+		local revision = permissions and permissions._policy_revision and permissions:_policy_revision() or 0
 		return tostring(policy_gen)
 			.. ":"
-			.. tostring(gap_version())
+			.. tostring(revision)
 			.. ":"
 			.. tostring(mare.proc.sandbox.generation())
 			.. ":"
@@ -110,9 +108,7 @@ return function(D)
 			local items = { "Allow once (y)", "Allow for this session (a)" }
 			local choices = { "allow", "allow_session" }
 			if verdict.amendment then
-				items[#items + 1] = verdict.amendment.kind == "fs_protect_session"
-						and "Accept the .mare / .git protection gap for this session and allow this call (A)"
-					or ("Allow and remember (A): " .. tostring(verdict.amendment.description or "this rule"))
+				items[#items + 1] = "Allow and remember (A): " .. tostring(verdict.amendment.description or "this rule")
 				choices[#choices + 1] = "allow_amend"
 			end
 			items[#items + 1] = "Deny, and tell the model why (n)"
@@ -143,7 +139,7 @@ return function(D)
 			if verdict.amendment then
 				keys[#keys + 1] = {
 					key = "A",
-					label = verdict.amendment.kind == "fs_protect_session" and "accept gap this session" or "remember",
+					label = "remember",
 				}
 				by_key.A = "allow_amend"
 			end
@@ -190,7 +186,7 @@ return function(D)
 	-- one approval at a time: concurrent calls never stack prompts
 	local approval_tx, approval_rx = mare.task.channel()
 	approval_tx:send(true)
-	local function approve(call, info, verdict, custom, cancel, version, expected_gap_version)
+	local function approve(call, info, verdict, custom, cancel, version)
 		if cancel then
 			while not approval_rx:try_recv() do
 				if not mare.task.sleep(25, cancel) then
@@ -201,13 +197,9 @@ return function(D)
 			approval_rx:recv()
 		end
 		local released, owned = false, true
-		local call_id, approval_key = call.id, call.approval_key
 		local function release()
 			if not released then
 				released = true
-				if mare.agent and mare.agent.discard_pending_gap then
-					pcall(mare.agent.discard_pending_gap, call_id, approval_key)
-				end
 				approval_tx:send(true)
 			end
 		end
@@ -222,10 +214,7 @@ return function(D)
 		if cancel and cancel:is_cancelled() then
 			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
 		end
-		if
-			(version and policy_version() ~= version)
-			or (expected_gap_version and gap_version() ~= expected_gap_version)
-		then
+		if version and policy_version() ~= version then
 			return { decision = "retry" }
 		end
 		local ok, a = pcall(custom or approve_now, call, info, verdict, cancel)
@@ -234,16 +223,6 @@ return function(D)
 		end
 		if not ok then
 			return { decision = "deny", reason = tostring(a), source = "error" }
-		end
-		if
-			type(a) == "table"
-			and a.decision == "allow_amend"
-			and type(a.amendment) == "table"
-			and a.amendment.kind == "fs_protect_session"
-		then
-			-- The caller transfers this lease to its own <close> guard before yielding.
-			a.release_gap_queue = release
-			owned = false
 		end
 		return a
 	end
@@ -275,7 +254,6 @@ return function(D)
 
 	return {
 		policy_version = policy_version,
-		gap_version = gap_version,
 		snapshot_hash = snapshot_hash,
 		approve = approve,
 		granted = granted,

@@ -16,8 +16,9 @@
 //! - capability matching (SPEC §3.6 part 2.4, §5.9 part one): a policy *requires* dimensions
 //!   (`fs_write`, `fs_read`, `net_block`, `net_proxy`, `unix_socket`, `spawn`); a backend *provides* some
 //!   ([`Backend::caps`]). A missing required dimension refuses the call with
-//!   `SANDBOX_INSUFFICIENT` naming it — unless the user explicitly accepted that weaker policy
-//!   (`accept_partial`), and only then does a call run and report `enforcement = "partial"`.
+//!   `SANDBOX_INSUFFICIENT` naming it unless explicitly accepted (`accept_partial`). The
+//!   permissions plugin defaults to accepting only `fs_protect` as partial; an explicit empty
+//!   `accept_partial` remains strict.
 //!   Proxy environment variables never count as `net_proxy`;
 //! - "the sandbox failed to start" and "the sandbox denied the command" are distinct results.
 //!
@@ -103,11 +104,9 @@ pub use report::{capability_summary, net_proxy_line, temp_isolation_note};
 pub use roots::validate_root;
 pub(crate) use roots::{SYSTEM_READ_ROOTS, passthrough_dirs};
 pub use session::{
-    GapAuthority, ceiling, check_current, child_gap_epoch, clear_child_gap, current, discard_child_gap,
-    enforce_ceiling, gap_authority, generation, lift_ceiling, lifted, parent_gap_revision, set_current,
-    set_inherited_ceiling, set_parent_gap_authority, stage_child_gap,
+    ceiling, check_current, current, enforce_ceiling, generation, lift_ceiling, lifted, set_current,
+    set_inherited_ceiling,
 };
-pub(crate) use session::{GapReuse, GapTicket, enforce_ceiling_with_gap};
 pub use spec::PolicyUd;
 
 pub use crate::realpath::{canonical_path_key, dangling_link, expand, gitdir_from_file, path_within, resolve};
@@ -154,7 +153,8 @@ pub struct Policy {
     /// Unix sockets reachable while the network is restricted (canonical paths; the askpass
     /// socket is added implicitly). Policy layer and kernel configuration use the same list.
     pub unix_sockets: Vec<PathBuf>,
-    /// dimensions the user explicitly accepted as unenforced (`accept_partial`)
+    /// dimensions this policy accepts as unenforced (`accept_partial`); the permissions plugin
+    /// supplies `fs_protect` here only when its option is omitted.
     pub accept_partial: Vec<Cap>,
 }
 

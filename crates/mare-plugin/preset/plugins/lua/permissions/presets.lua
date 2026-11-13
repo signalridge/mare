@@ -46,11 +46,10 @@ return function(D)
 	---------------------------------------------------------------------------
 	-- presets → sandbox specs
 	---------------------------------------------------------------------------
-	-- Windows default tier (SPEC §2.2): the backend can't control the network at all; unless the
-	-- user configured accept_partial (an explicit {} included), accept that and say so (PARTIAL)
-	-- capabilities come from probing (child processes, started in the background at launch);
-	-- they're looked up lazily so loading this plugin never waits for the probe — on most
-	-- hosts "partial" is decided without them (no accept_partial, not the Windows default tier)
+	-- Capabilities come from probing (child processes, started in the background at launch);
+	-- they're looked up lazily so loading this plugin never waits for the probe. Without an
+	-- explicit accept_partial option, missing fs_protect is the one default partial capability;
+	-- the Windows default tier also implicitly accepts its existing network limitation.
 	local CAPS
 	local function caps()
 		CAPS = CAPS or mare.proc.sandbox.capabilities()
@@ -80,7 +79,12 @@ return function(D)
 		return (mare.env("MARE_SANDBOX_CAPS") or "") ~= "" and no_net_control()
 	end
 	local function accepted()
-		return cfg.accept_partial or (win_default() and { "network" }) or {}
+		if cfg.accept_partial ~= nil then
+			return cfg.accept_partial
+		end
+		local defaults = win_default() and { "network" } or {}
+		defaults[#defaults + 1] = "fs_protect"
+		return defaults
 	end
 	local function accepts_network()
 		for _, n in ipairs(accepted()) do
@@ -151,14 +155,12 @@ return function(D)
 		local cur = mare.proc.sandbox.current()
 		return cur ~= nil and cur.network ~= true
 	end
-	-- Any explicitly accepted missing capability must be visible, including fs_protect.
+	-- Only accepted missing capabilities are reported as partial; the default fs_protect
+	-- acceptance is added to the sandbox spec when accept_partial is not explicitly configured.
 	local function is_partial()
 		local cur = mare.proc.sandbox.current()
 		if not cur then
 			return false
-		end
-		if P.has_session_gap and P.has_session_gap() then
-			return true
 		end
 		local accepted = {}
 		for _, cap in ipairs(cur.accept_partial or {}) do

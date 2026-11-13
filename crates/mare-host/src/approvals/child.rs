@@ -124,11 +124,7 @@ impl Host {
         // a rule saved since the child asked (or one only the parent has) decides it like a fresh
         // call; otherwise the parent's approval path answers (see shared_rule.rs)
         let decision = async {
-            // A rule allowing the command does not accept an unenforced protection gap.
-            let gap = has_gap_proposal(&verdict);
             let resolved = shared_rule::resolve_request(self, shares_rules, &call, &info).await;
-            // A parent deny remains final, while an allow cannot accept the gap.
-            let resolved = resolved.filter(|v| !gap || v.get("decision").and_then(|d| d.as_str()) != Some("allow"));
             match resolved {
                 Some(v) => (v, "rule"),
                 None => self.decide_child_approval(&call, &info, &verdict).await.unwrap_or_else(|e| {
@@ -147,9 +143,8 @@ impl Host {
             } else { decision },
         };
         // Rules may have changed while the parent dialog was open. A newly observed deny
-        // still wins; observing a changed rules file also revokes the child's staged epoch.
-        if has_gap_proposal(&verdict)
-            && vote.get("decision").and_then(|d| d.as_str()) == Some("allow")
+        // still wins, regardless of the reason for the original approval.
+        if vote.get("decision").and_then(|d| d.as_str()) == Some("allow")
             && let Some(deny) = shared_rule::resolve_request(self, shares_rules, &call, &info).await
             && deny.get("decision").and_then(|d| d.as_str()) == Some("deny")
         {
@@ -282,16 +277,6 @@ impl Host {
     }
 }
 
-/// An allow rule cannot answer a gap ask, even if another ask's amendment appears first.
-fn has_gap_proposal(verdict: &serde_json::Value) -> bool {
-    verdict.get("reasons").and_then(|r| r.as_array()).is_some_and(|reasons| {
-        reasons.iter().any(|r| {
-            r.get("decision").and_then(|d| d.as_str()) == Some("ask")
-                && r.pointer("/amendment/kind").and_then(|k| k.as_str()) == Some("fs_protect_session")
-        })
-    })
-}
-
 /// The vote a child gets when nobody can answer (SPEC §3.2: a recorded deny).
 fn child_unavailable(reason: &str) -> serde_json::Value {
     serde_json::json!({ "decision": "deny", "unavailable": true, "reason": reason })
@@ -317,24 +302,4 @@ fn dialog_choice(answer: &serde_json::Value, has_rule: bool) -> Result<Option<&'
         .find(|c| *c == choice && (*c != "allow_amend" || has_rule))
         .map(Some)
         .ok_or(())
-}
-
-#[cfg(test)]
-mod gap_tests {
-    use super::has_gap_proposal;
-    use serde_json::json;
-
-    #[test]
-    fn recognizes_gap_ask_independently_of_text_and_proposal_order() {
-        let gap = json!({ "decision": "ask", "reason": "localized", "amendment": { "kind": "fs_protect_session" } });
-        let other = json!({ "decision": "ask", "amendment": { "kind": "other" } });
-        assert!(has_gap_proposal(&json!({ "reasons": [gap, other] })));
-        assert!(has_gap_proposal(&json!({ "reasons": [other, gap] })));
-        assert!(!has_gap_proposal(
-            &json!({ "reasons": [{ "decision": "allow", "amendment": { "kind": "fs_protect_session" } }] })
-        ));
-        assert!(!has_gap_proposal(
-            &json!({ "reasons": [{ "decision": "ask", "reason": "This sandbox cannot protect .mare or existing .git paths" }] })
-        ));
-    }
 }

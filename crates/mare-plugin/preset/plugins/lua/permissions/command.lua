@@ -131,14 +131,11 @@ return function(D)
 	-- service
 	---------------------------------------------------------------------------
 	ctx:provide("permissions", {
-		_gap_revision = function()
-			return D.gap_revision()
+		_policy_revision = function()
+			return D.policy_revision()
 		end,
 		_is_partial = function()
 			return is_partial()
-		end,
-		_validate_gap = function(_, _, call)
-			return D.validate_gap(call)
 		end,
 		--- preset() -> "read-only" | "auto" | "full-access" | "custom"
 		preset = function()
@@ -162,10 +159,10 @@ return function(D)
 		add_rules = function(_, caller, rules)
 			local src = copy(rules or {})
 			-- Invalidate approvals before the rule table changes, including in child VMs.
-			D.revoke_gap()
+			D.bump_policy_revision()
 			plugin_rules[#plugin_rules + 1] = src
 			caller:on_dispose(function()
-				D.revoke_gap()
+				D.bump_policy_revision()
 				for i, x in ipairs(plugin_rules) do
 					if x == src then
 						table.remove(plugin_rules, i)
