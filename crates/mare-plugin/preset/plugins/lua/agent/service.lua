@@ -191,8 +191,11 @@ return function(D)
 		if failure then
 			error(failure, 0)
 		end
+		if switching() then
+			return nil, "session switch in progress; retry"
+		end
 		msg.timestamp = msg.timestamp or mare.task.now()
-		append(msg)
+		return append(msg)
 	end
 	--- abort: cancel the run; queued steer/follow-up texts go back to the editor (pi)
 	function agent.abort(_, _)
@@ -245,6 +248,7 @@ return function(D)
 			A.follow,
 			A.pending,
 			A.persist_error,
+			A.persist_inflight,
 		}
 	end
 	local table_revision = require("mare_lib.table_revision")
@@ -255,7 +259,7 @@ return function(D)
 		return token
 	end
 	function agent.check_session_revision(_, _, token)
-		if #A.pending > 0 or A.persist_error then
+		if #A.pending > 0 or A.persist_error or A.persist_inflight > 0 then
 			return false
 		end
 		local revision = revisions[token]
@@ -263,7 +267,7 @@ return function(D)
 			return false
 		end
 		local current = roots()
-		for i = 1, 8 do
+		for i = 1, 9 do
 			if not rawequal(current[i], revision.roots[i]) then
 				return false
 			end
@@ -396,7 +400,7 @@ return function(D)
 	--- the persistence fault (SPEC §3.6 part four): the error of the session write that
 	--- failed, nil once the missing records are written again
 	function agent.persist_error(_, _)
-		return A.persist_error
+		return A.persist_error or (A.persist_inflight > 0 and "session persistence in progress" or nil)
 	end
 	function agent.state(_, _)
 		local m = ctx.llm:current()

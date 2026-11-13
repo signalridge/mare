@@ -263,10 +263,18 @@ return function(D)
 				error("Cannot switch sessions: agent provider changed", 0)
 			end
 			local target = snapshot.file
-			local function target_matches()
-				return not target or (snapshot.path and target:matches_path(snapshot.path))
+			local function source_matches()
+				return not lease.source_file or lease.source_file:matches_path(lease.source_path)
 			end
-			if not target_matches() then
+			local function target_matches()
+				return not target
+					or (
+						snapshot.path
+						and target:matches_path(snapshot.path)
+						and (not lease.target_revision or mare.store._snapshot_matches(target, lease.target_revision))
+					)
+			end
+			if not target_matches() or not source_matches() then
 				error("Cannot switch sessions: the file changed while it was being prepared", 0)
 			end
 			local queue = snapshot.queue
@@ -298,7 +306,7 @@ return function(D)
 			if not rawequal(ctx:service("agent"), agent) or not table_revision.unchanged(revision.state) then
 				error("Cannot switch sessions: the active session or agent provider changed", 0)
 			end
-			if not target_matches() then
+			if not target_matches() or not source_matches() then
 				error("Cannot switch sessions: the file changed while it was being prepared", 0)
 			end
 			local activated, activation_err = pcall(session_guard, function()
@@ -333,8 +341,8 @@ return function(D)
 					queue = snapshot.queue,
 					revision = revision.agent,
 				})
-				if not target_matches() then
-					error("the target file changed during agent publication", 0)
+				if not target_matches() or not source_matches() then
+					error("the source or target file changed during agent publication", 0)
 				end
 			end)
 			if not adopted then

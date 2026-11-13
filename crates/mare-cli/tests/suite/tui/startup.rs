@@ -140,7 +140,7 @@ async fn a_read_only_view_shows_a_badge_and_no_error_per_turn() {
         t.until("the choice", |s| s.contains("View read-only")).await;
         t.key(KeyCode::Down, Modifiers::NONE);
         t.key(KeyCode::Enter, Modifiers::NONE);
-        t.until("the badge and the notice", |s| s.contains("read-only view") && s.contains("choose Fork")).await;
+        t.until("the badge and the notice", |s| s.contains("read-only view") && s.contains("back up or repair")).await;
         assert!(t.screen().contains(" read-only "), "the status-bar badge: {}", t.screen());
         t.submit("go").await;
         t.idle().await;

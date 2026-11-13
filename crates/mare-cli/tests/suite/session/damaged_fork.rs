@@ -29,24 +29,20 @@ async fn damaged_readonly_fork_refuses_without_losing_the_in_memory_conversation
         "#,
         )
         .await;
-        assert!(!ok && err.contains("damaged read-only") && err.contains("reopen") && err.contains("Fork"), "{err}");
+        assert!(!ok && err.contains("damaged read-only") && err.contains("back up or repair"), "{err}");
         assert_eq!((after_id, after_messages), (before_id, before_messages));
         assert!(std::fs::read_to_string(&path).unwrap() == body);
-        let fork_path: String = eval(
+        let (ok, err): (bool, String) = eval(
             &h,
             r#"
             mare.ui.select = function() return 1 end
-            S:load(nil, TARGET)
-            return S:info(nil).path
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err)
         "#,
         )
         .await;
+        assert!(!ok && err.contains("back up or repair"), "{err}");
         h.shutdown().await;
-        let fork = std::fs::read_to_string(fork_path).unwrap();
-        assert!(
-            fork.contains("INTACT") && !fork.contains("AFTER-BAD") && !fork.contains("READONLY-QUESTION"),
-            "{fork}"
-        );
         assert_eq!(std::fs::read_to_string(path).unwrap(), body);
     })
     .await

@@ -2,11 +2,47 @@
 
 use std::sync::Mutex;
 
-use mlua::{Function, MultiValue, Value};
+use mlua::{Function, MultiValue, Table, Value};
 
 use crate::dispatch::timing::{slow_callback, timed};
 use crate::{Kernel, Listener};
 use mare_shared::lua::{json_to_lua, lua_to_json};
+
+/// Bind agent-produced persistence events to their original session across yielding listeners.
+/// Lua event tables are shared, so keep the owner outside the table while dispatch is active.
+struct RecordOwner {
+    event: Table,
+    id: Value,
+    generation: Value,
+}
+
+impl RecordOwner {
+    fn capture(event: &str, args: &MultiValue) -> mlua::Result<Option<Self>> {
+        if !matches!(
+            event,
+            "agent/persist" | "agent/tool-state" | "agent/request" | "agent/request-end" | "agent/request-aborted"
+        ) {
+            return Ok(None);
+        }
+        let Some(Value::Table(payload)) = args.front() else { return Ok(None) };
+        match payload.raw_get::<Value>("_session_owner")? {
+            Value::Nil => Ok(None), // legacy third-party events without an owner
+            Value::Table(owner) => Ok(Some(Self {
+                event: payload.clone(),
+                id: owner.raw_get("id")?,
+                generation: owner.raw_get("generation")?,
+            })),
+            _ => Err(mlua::Error::runtime("invalid session record owner")),
+        }
+    }
+
+    fn restore(&self, lua: &mlua::Lua) -> mlua::Result<()> {
+        let owner = lua.create_table()?;
+        owner.raw_set("id", self.id.clone())?;
+        owner.raw_set("generation", self.generation.clone())?;
+        self.event.raw_set("_session_owner", owner)
+    }
+}
 
 impl Kernel {
     pub fn on(&self, ctx: u64, event: &str, func: Function, priority: i64) -> mlua::Result<u64> {
@@ -189,11 +225,20 @@ impl Kernel {
             }
             return Value::Nil;
         }
+        let owner = match RecordOwner::capture(event, &args) {
+            Ok(owner) => owner,
+            Err(e) => return self.persistence_dispatch_error(&e),
+        };
         record_event(event);
         self.tap_event(event, &args).await;
         for (id, f, plugin) in self.listeners(event) {
             if !self.alive(event, id) {
                 continue;
+            }
+            if let Some(owner) = &owner
+                && let Err(e) = owner.restore(self.lua())
+            {
+                return self.persistence_dispatch_error(&e);
             }
             self.consume(event, id);
             let (r, busy) = timed(f.call_async::<Value>(args.clone())).await;
@@ -205,6 +250,16 @@ impl Kernel {
             }
         }
         Value::Nil
+    }
+
+    fn persistence_dispatch_error(&self, error: &mlua::Error) -> Value {
+        match self.lua().create_table() {
+            Ok(result) => {
+                let _ = result.raw_set("error", error.to_string());
+                Value::Table(result)
+            }
+            Err(_) => Value::Nil, // no acknowledgement, so persistent writes fail closed
+        }
     }
 
     /// Each listener receives the current value (plus extra args) and may return a replacement.

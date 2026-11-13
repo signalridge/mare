@@ -150,9 +150,11 @@ return function(D)
 		end)
 	end
 
-	local function apply_entries(entries)
+	local function apply_entries(entries, defer_hydration)
 		for _, e in ipairs(entries) do
-			hydrate(e, S.path)
+			if not defer_hydration then
+				hydrate(e, S.path)
+			end
 			if e.type == "session" then
 				S.id = e.id or S.id
 				S.parent_session = e.parent_session
@@ -200,8 +202,14 @@ return function(D)
 			return
 		end
 		local leaf = S.leaf
+		local entries
+		if S.file then
+			entries = mare.store._read_snapshot(S.file)
+		else
+			entries = mare.store.read(S.path, { lenient = S.lenient })
+		end
 		S.entries, S.list = {}, {}
-		apply_entries(mare.store.read(S.path, { lenient = S.lenient }))
+		apply_entries(entries)
 		S.leaf = leaf
 		S.partial = false
 	end

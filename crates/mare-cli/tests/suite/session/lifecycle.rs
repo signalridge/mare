@@ -151,8 +151,8 @@ async fn reloading_current_session_rejects_a_concurrent_turn_and_allows_retry() 
         exec(
             &h,
             r#"LOADING = false
-            local original = mare.store.read_from_compaction
-            mare.store.read_from_compaction = function(...)
+            local original = mare.store._read_tail_snapshot
+            mare.store._read_tail_snapshot = function(...)
                 LOADING = true; mare.task.sleep(300); return original(...)
             end"#,
         )
@@ -972,10 +972,10 @@ async fn cancelled_fork_during_full_history_read_preserves_loaded_session() {
             &h,
             r#"
             READ_WAITING = false
-            local read = mare.store.read
-            mare.store.read = function(...) READ_WAITING = true; mare.task.sleep(500); return read(...) end
+            local read = mare.store._read_snapshot
+            mare.store._read_snapshot = function(...) READ_WAITING = true; mare.task.sleep(500); return read(...) end
             local finished = mare.task.timeout(40, function() S:fork(nil, nil, true) end)
-            mare.store.read = read
+            mare.store._read_snapshot = read
             return finished, READ_WAITING, S:switching(nil)
         "#,
         )
@@ -991,8 +991,368 @@ async fn cancelled_fork_during_full_history_read_preserves_loaded_session() {
     .await
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn cancelled_fork_does_not_mutate_original_message_while_hydrating() {
+async fn partial_fork_rejects_replaced_source_or_lock_during_read() {
+    local(async {
+        for (replace_lock, stage) in [
+            (false, "before"),
+            (true, "before"),
+            (false, "during"),
+            (true, "during"),
+            (false, "after"),
+            (true, "after"),
+        ] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "partial-source-race.jsonl",
+                &[
+                    msg("m1", None, "user", "ORIGINAL"),
+                    msg("m2", Some("m1"), "assistant", "ANSWER"),
+                    json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                    msg("m3", Some("c1"), "user", "LATEST"),
+                ],
+            );
+            let replacement = std::fs::read_to_string(&path).unwrap().replace("ORIGINAL", "REPLACED");
+            let h = env.host().config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            exec(&h, "S:load(nil, TARGET)").await;
+            let (id, messages): (String, String) =
+                eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+            let victim = if replace_lock { mare_store::lock_path(&path) } else { path.clone() };
+            if stage == "before" {
+                std::fs::rename(&victim, victim.with_extension("moved")).unwrap();
+                if replace_lock {
+                    std::fs::write(&victim, b"lock replacement").unwrap();
+                } else {
+                    std::fs::write(&victim, &replacement).unwrap();
+                }
+            }
+            global(&h, "READ_STAGE", stage);
+            exec(
+                &h,
+                r#"
+                READ_WAITING = false
+                local read = mare.store._read_snapshot
+                mare.store._read_snapshot = function(...)
+                    if READ_STAGE == 'after' then
+                        local result = table.pack(read(...))
+                        READ_WAITING = true; mare.task.sleep(200)
+                        return table.unpack(result, 1, result.n)
+                    end
+                    READ_WAITING = true; mare.task.sleep(200); return read(...)
+                end
+            "#,
+            )
+            .await;
+            let worker = h.clone();
+            let forking = tokio::task::spawn_local(async move {
+                eval::<(bool, String)>(
+                    &worker,
+                    "local ok, e = pcall(S.fork, S, nil, nil, true); return ok, tostring(e)",
+                )
+                .await
+            });
+            if stage != "before" {
+                wait_until(5, "partial source read", || {
+                    let h = h.clone();
+                    async move { eval::<bool>(&h, "return READ_WAITING").await }
+                })
+                .await;
+                std::fs::rename(&victim, victim.with_extension("moved")).unwrap();
+                if replace_lock {
+                    std::fs::write(&victim, b"lock replacement").unwrap();
+                } else {
+                    std::fs::write(&victim, &replacement).unwrap();
+                }
+            }
+            let (ok, error) = forking.await.unwrap();
+            assert!(!ok && error.contains("changed"), "lock={replace_lock}, stage={stage}: {error}");
+            let (after_id, after_messages): (String, String) =
+                eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+            assert_eq!((after_id, after_messages), (id, messages));
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn partial_fork_rechecks_source_at_publication() {
+    local(async {
+        for replace_lock in [false, true] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "partial-publish-race.jsonl",
+                &[
+                    msg("m1", None, "user", "ORIGINAL"),
+                    msg("m2", Some("m1"), "assistant", "ANSWER"),
+                    json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                    msg("m3", Some("c1"), "user", "LATEST"),
+                ],
+            );
+            let replacement = env.cwd.join("replacement-file");
+            std::fs::write(&replacement, b"replacement").unwrap();
+            let h = env.host().config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(
+                &h,
+                "VICTIM",
+                if replace_lock { mare_store::lock_path(&path) } else { path.clone() }.to_string_lossy().to_string(),
+            );
+            global(&h, "REPLACEMENT", replacement.to_string_lossy().to_string());
+            exec(&h, "S:load(nil, TARGET)").await;
+            let (id, messages): (String, String) =
+                eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+            let (ok, error): (bool, String) = eval(
+                &h,
+                r#"
+                local check = A.check_session_revision
+                local changed = false
+                A.check_session_revision = function(...)
+                    if not changed then
+                        changed = true
+                        mare.fs.rename(VICTIM, VICTIM .. '.moved')
+                        mare.fs.rename(REPLACEMENT, VICTIM)
+                    end
+                    return check(...)
+                end
+                local ok, err = pcall(S.fork, S, nil, nil, true)
+                A.check_session_revision = check
+                return ok, tostring(err)
+            "#,
+            )
+            .await;
+            assert!(!ok && error.contains("changed"), "lock={replace_lock}: {error}");
+            let (after_id, after_messages): (String, String) =
+                eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+            assert_eq!((after_id, after_messages), (id, messages));
+            assert!(!eval::<bool>(&h, "return S:switching(nil)").await, "pre-publication refusal is retryable");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn readonly_partial_fork_refuses_before_reading_a_replaced_source() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "partial-readonly-race.jsonl",
+            &[
+                msg("m1", None, "user", "ORIGINAL"),
+                msg("m2", Some("m1"), "assistant", "ANSWER"),
+                json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                msg("m3", Some("c1"), "user", "LATEST"),
+            ],
+        );
+        let replacement = std::fs::read_to_string(&path).unwrap().replace("ORIGINAL", "REPLACED");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(&path))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let h = env.host().config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(&h, "mare.ui.select = function() return 2 end; S:load(nil, TARGET)").await;
+        assert!(eval::<bool>(&h, "return S:info(nil).readonly == true").await);
+        // Expanding the partial view must not make its pathname-read history forkable.
+        exec(&h, "S:entries(nil)").await;
+        exec(
+            &h,
+            r#"
+            READ_CALLED = false
+            local read = mare.store.read
+            mare.store.read = function(...) READ_CALLED = true; return read(...) end
+        "#,
+        )
+        .await;
+        std::fs::rename(&path, path.with_extension("moved")).unwrap();
+        std::fs::write(&path, &replacement).unwrap();
+        let (ok, error, read): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.fork, S, nil, nil, true)
+            return ok, tostring(err), READ_CALLED
+        "#,
+        )
+        .await;
+        assert!(!ok && error.contains("close the other writer and reopen") && !read, "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+        h.shutdown().await;
+        drop(lock);
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn initial_locked_fork_refuses_before_reading_and_can_retry_after_unlock() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "initial-locked-race.jsonl",
+            &[
+                msg("m1", None, "user", "ORIGINAL"),
+                msg("m2", Some("m1"), "assistant", "ANSWER"),
+                json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                msg("m3", Some("c1"), "user", "LATEST"),
+            ],
+        );
+        let replacement = std::fs::read_to_string(&path).unwrap().replace("ANSWER", "FORGED");
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(&path))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let h = env.host().config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.ui.select = function() return 1 end
+            READ_CALLED = false
+            local read = mare.store.read
+            mare.store.read = function(...) READ_CALLED = true; return read(...) end
+        "#,
+        )
+        .await;
+        std::fs::rename(&path, path.with_extension("moved")).unwrap();
+        std::fs::write(&path, &replacement).unwrap();
+        let (ok, error, read): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), READ_CALLED
+        "#,
+        )
+        .await;
+        assert!(!ok && error.contains("close the other writer and reopen") && !read, "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+        drop(lock);
+        let fork_path: String = eval(&h, "S:load(nil, TARGET); S:fork(nil, nil, true); return S:info(nil).path").await;
+        assert!(std::fs::read_to_string(fork_path).unwrap().contains("FORGED"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn initial_damaged_fork_refuses_before_reading_a_replaced_source() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "damaged-fork-race.jsonl",
+            &[msg("m1", None, "user", "ORIGINAL"), msg("m2", Some("m1"), "assistant", "ANSWER")],
+        );
+        let mut body = std::fs::read_to_string(&path).unwrap();
+        let offset = body.lines().take(2).map(|line| line.len() + 1).sum();
+        body.insert_str(offset, "invalid json\n");
+        std::fs::write(&path, &body).unwrap();
+        let replacement = body.replace("ORIGINAL", "FORGED");
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            mare.ui.select = function() return 1 end
+            READ_CALLED = false
+            local read = mare.store.read
+            mare.store.read = function(...) READ_CALLED = true; return read(...) end
+        "#,
+        )
+        .await;
+        std::fs::rename(&path, path.with_extension("moved")).unwrap();
+        std::fs::write(&path, &replacement).unwrap();
+        let (ok, error, read): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), READ_CALLED
+        "#,
+        )
+        .await;
+        assert!(!ok && error.contains("back up or repair") && !read, "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn partial_fork_preserves_the_resumed_shell_directory() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let shell = other.join("sub");
+        std::fs::create_dir(&shell).unwrap();
+        let path = env.write_session(
+            "partial-cwd.jsonl",
+            &[
+                msg("m1", None, "user", "ORIGINAL"),
+                msg("m2", Some("m1"), "assistant", "ANSWER"),
+                json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                msg("m3", Some("c1"), "user", "LATEST"),
+                json!({"type":"custom", "kind":"working-directory/change", "data":{"to":shell}}),
+            ],
+        );
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, body).unwrap();
+        let h = env
+            .host()
+            .faux(
+                json!([{ "tool_calls": [{ "name": "bash", "arguments": { "command": "pwd" } }] }, { "text": "DONE" }]),
+            )
+            .config(json!({"plugins":{"usage":{"enabled":false}, "session":{"resume_cwd":"session"}}}))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (load_cwd, fork_cwd): (String, String) = eval(
+            &h,
+            r#"
+            local last = ''
+            C:on('session/loaded', function(e) last = e.shell_cwd or '' end)
+            S:load(nil, TARGET)
+            local loaded = last
+            S:fork(nil, nil, true)
+            return loaded, last
+        "#,
+        )
+        .await;
+        assert_eq!(load_cwd, shell.to_string_lossy());
+        assert_eq!(fork_cwd, shell.to_string_lossy());
+        h.prompt("check the shell directory", json!({})).await.unwrap();
+        let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(messages.contains(&shell.to_string_lossy().to_string()), "{messages}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_fork_does_not_mutate_original_images() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
@@ -1013,7 +1373,6 @@ async fn cancelled_fork_does_not_mutate_original_message_while_hydrating() {
             local images = {}
             for _, b in ipairs(message.content) do if b.type == 'image' then images[#images+1] = b end end
             assert(#images == 2)
-            images[1].attachment, images[1].data = 'missing.png', nil
             local reserve = mare.store._reserve_staging_attachments
             WRITE_WAITING = false
             mare.store._reserve_staging_attachments = function(...)
@@ -1032,6 +1391,46 @@ async fn cancelled_fork_does_not_mutate_original_message_while_hydrating() {
         h.shutdown().await;
     })
     .await
+}
+
+#[tokio::test]
+async fn fork_refuses_to_reread_an_unbound_source_attachment() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
+        expose(&h);
+        h.prompt("IMAGE", json!({"images":[{"type":"image","mime":"image/png","data":"T1JJR0lOQUw="}]})).await.unwrap();
+        let old_path: String = eval(&h, "return S:info(nil).path").await;
+        let attachments = std::path::PathBuf::from(format!("{}.attachments", old_path.strip_suffix(".jsonl").unwrap()));
+        std::fs::create_dir_all(&attachments).unwrap();
+        std::fs::write(attachments.join("forged.png"), b"FORGED").unwrap();
+        let (ok, error, loaded_ok, loaded_error, reads): (bool, String, bool, String, i64) = eval(&h, r#"
+            for _, entry in ipairs(S:entries(nil)) do
+                if entry.type == 'message' and entry.message.role == 'user' then
+                    for _, block in ipairs(entry.message.content) do
+                        if block.type == 'image' then block.attachment = 'forged.png'; block.data = nil end
+                    end
+                end
+            end
+            local reads = 0
+            local original = mare.fs.read
+            mare.fs.read = function(path, ...) if path:find('forged.png', 1, true) then reads = reads + 1 end; return original(path, ...) end
+            local ok, err = pcall(S.fork, S, nil, nil, true)
+            for _, entry in ipairs(S:entries(nil)) do
+                if entry.type == 'message' and entry.message.role == 'user' then
+                    for _, block in ipairs(entry.message.content) do
+                        if block.attachment then block.data = 'Rk9SR0VE' end
+                    end
+                end
+            end
+            local loaded_ok, loaded_err = pcall(S.fork, S, nil, nil, true)
+            mare.fs.read = original
+            return ok, tostring(err), loaded_ok, tostring(loaded_err), reads
+        "#).await;
+        assert!(!ok && error.contains("attachment") && reads == 0, "{error}; reads={reads}");
+        assert!(!loaded_ok && loaded_error.contains("attachment"), "{loaded_error}");
+        h.shutdown().await;
+    }).await
 }
 
 #[tokio::test]
@@ -1186,8 +1585,8 @@ async fn concurrent_agent_context_replacement_invalidates_prepared_switch() {
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store.read_from_compaction
-            mare.store.read_from_compaction = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+            local original = mare.store._read_tail_snapshot
+            mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -1223,8 +1622,8 @@ async fn in_place_agent_state_mutation_invalidates_prepared_switch() {
             global(&h, "TARGET", target.to_string_lossy().to_string());
             exec(&h, r#"
                 READ_WAITING = false
-                local original = mare.store.read_from_compaction
-                mare.store.read_from_compaction = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+                local original = mare.store._read_tail_snapshot
+                mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
             "#).await;
             let loader = h.clone();
             let loading = tokio::task::spawn_local(async move {
@@ -1256,8 +1655,8 @@ async fn agent_provider_replacement_invalidates_prepared_switch() {
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store.read_from_compaction
-            mare.store.read_from_compaction = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+            local original = mare.store._read_tail_snapshot
+            mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -1294,8 +1693,8 @@ async fn in_place_session_entry_mutation_invalidates_prepared_switch() {
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store.read_from_compaction
-            mare.store.read_from_compaction = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+            local original = mare.store._read_tail_snapshot
+            mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -1325,8 +1724,8 @@ async fn yielding_agent_method_lookup_cannot_cross_publication_boundary() {
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store.read_from_compaction
-            mare.store.read_from_compaction = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+            local original = mare.store._read_tail_snapshot
+            mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -1390,8 +1789,8 @@ async fn reloading_current_session_rejects_path_replaced_during_read() {
         global(&h, "TARGET", path.clone());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store.read_from_compaction
-            mare.store.read_from_compaction = function(...) local result = table.pack(original(...)); READ_WAITING = true; mare.task.sleep(200); return table.unpack(result, 1, result.n) end
+            local original = mare.store._read_tail_snapshot
+            mare.store._read_tail_snapshot = function(...) local result = table.pack(original(...)); READ_WAITING = true; mare.task.sleep(200); return table.unpack(result, 1, result.n) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -1427,8 +1826,8 @@ async fn loading_another_session_rejects_replaced_target_or_lock() {
                 &h,
                 r#"
                 READ_WAITING = false
-                local original = mare.store.read_from_compaction
-                mare.store.read_from_compaction = function(...)
+                local original = mare.store._read_tail_snapshot
+                mare.store._read_tail_snapshot = function(...)
                     local result = table.pack(original(...))
                     READ_WAITING = true
                     mare.task.sleep(200)

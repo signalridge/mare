@@ -6,10 +6,10 @@ return function()
 
 	--- the one notice when a view opens (the status bar keeps a `read-only` badge meanwhile)
 	M.notice = "read-only view — nothing is saved; tools with side effects won't run; "
-		.. "reopen the original session and choose Fork to continue in a new session"
+		.. "close any other writer and reopen before forking; back up or repair a damaged source first"
 
 	local refusal = "this session is open as a read-only view (nothing is saved), so tools with side effects "
-		.. "don't run here; reopen the original session and choose Fork to continue in a new session"
+		.. "don't run here; close any other writer and reopen before forking; back up or repair a damaged source first"
 
 	--- tool/before vote: deny a call that isn't side-effect free (read-only tools still run)
 	function M.vote(info)

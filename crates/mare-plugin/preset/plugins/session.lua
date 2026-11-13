@@ -76,7 +76,7 @@ return {
 		local fork = session.fork
 		session.fork = function(...)
 			if S.readonly and S.lenient then
-				error("Cannot fork a damaged read-only view; reopen the damaged session and choose Fork", 0)
+				error("Cannot fork a damaged read-only view; back up or repair the source first", 0)
 			end
 			return fork(...)
 		end

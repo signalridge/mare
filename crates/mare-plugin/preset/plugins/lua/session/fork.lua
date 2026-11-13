@@ -55,23 +55,15 @@ return function(D)
 		snapshot.shell_cwd = source.shell_cwd
 		local entries, count, preview = {}, 0, nil
 		for _, e in ipairs(path) do
-			local c = table.copy(e)
-			-- Hydration can replace a missing attachment with text. Clone the specific
-			-- message blocks it may change; a cancelled fork must not edit live history.
-			local content = c.message and c.message.content
-			if type(content) == "table" then
-				local copy
-				for i, block in ipairs(content) do
-					if type(block) == "table" and block.type == "image" and block.attachment and not block.data then
-						copy = copy or table.copy(content)
-						copy[i] = table.copy(block)
+			local source_content = e.message and e.message.content
+			if type(source_content) == "table" then
+				for _, block in ipairs(source_content) do
+					if type(block) == "table" and block.attachment then
+						error("Cannot fork safely: a source attachment was read from an unbound path", 0)
 					end
 				end
-				if copy then
-					c.message = table.copy(c.message)
-					c.message.content = copy
-				end
 			end
+			local c = table.copy(e)
 			entries[#entries + 1] = c
 			local m = c.type == "message" and c.message
 			if m then
@@ -134,6 +126,9 @@ return function(D)
 	function session.fork(_, _, before_id, keep_all, opts)
 		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
+		if S.readonly and S.path then
+			error("Cannot fork a read-only session safely; close the other writer and reopen the session", 0)
+		end
 		local owner = S.id
 		local drained, err = D.store.drain_side(nil, owner)
 		if not drained then
@@ -142,16 +137,27 @@ return function(D)
 		local revision = D.store.revision()
 		local source = S
 		if S.partial and S.path then
-			local entries, _, _, stable = mare.store.read(S.path, { lenient = S.lenient })
-			if stable == false then
-				error("Cannot fork a changing session; retry", 0)
+			if not S.file then
+				error(
+					"Cannot fork a partial read-only session safely; close the other writer and reopen the session",
+					0
+				)
+			end
+			lease.source_file, lease.source_path = S.file, S.path
+			if not S.file:matches_path(S.path) then
+				error("Cannot fork: the source file changed before it was read", 0)
+			end
+			local entries = mare.store._read_snapshot(S.file)
+			if lease.source_file and not lease.source_file:matches_path(lease.source_path) then
+				error("Cannot fork: the source file changed while it was read", 0)
 			end
 			source = D.store.new_snapshot()
 			source.path = S.path
 			local history =
 				require("session.history")({ ctx = ctx, S = source, disabled = D.disabled, store = D.store })
-			history.apply_entries(entries)
+			history.apply_entries(entries, true)
 			source.leaf = revision.leaf
+			source.resume_cwd, source.shell_cwd = S.resume_cwd, S.shell_cwd
 		end
 		local snapshot, msgs = prepare_fork(source, before_id, keep_all, opts)
 		D.store.prepare_file(snapshot, lease)
@@ -165,7 +171,7 @@ return function(D)
 				changed("fork")
 			end)
 			attempt(function()
-				ctx:emit("session/loaded", { messages = msgs, path = S.path, name = S.name })
+				ctx:emit("session/loaded", { messages = msgs, path = S.path, name = S.name, shell_cwd = S.shell_cwd })
 			end)
 			return msgs
 		end)

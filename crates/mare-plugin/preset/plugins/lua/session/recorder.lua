@@ -49,7 +49,17 @@ return function(D)
 	-- persist every agent message on the current branch
 	-- persistence barrier (SPEC §5.1): the agent asks before acting on a message (model
 	-- request / tool run) and stops when the write fails — notifications can't fail
+	local function wrong_owner(ev)
+		local owner = ev._session_owner
+		if owner and (owner.id ~= S.id or owner.generation ~= S.generation) then
+			return { error = "session changed before the agent record could be persisted" }
+		end
+	end
 	ctx:on("agent/tool-state", function(ev)
+		local failure = wrong_owner(ev)
+		if failure then
+			return failure
+		end
 		S.tool_states[ev.call_id] = { state = ev.state, side_effect = ev.side_effect, idempotent = ev.idempotent }
 		local ok, err = add({
 			type = "tool_state",
@@ -66,6 +76,10 @@ return function(D)
 		return true
 	end)
 	ctx:on("agent/persist", function(ev)
+		local failure = wrong_owner(ev)
+		if failure then
+			return failure
+		end
 		local id = new_id()
 		local e = { type = "message", id = id, parent = S.leaf, message = ev.message, timestamp = mare.task.now() }
 		S.ids[ev.message] = id
@@ -97,6 +111,10 @@ return function(D)
 	-- resume can tell a request that never got its reply; only markers, never partial replies
 	for _, kind in ipairs({ "agent/request", "agent/request-end", "agent/request-aborted" }) do
 		ctx:on(kind, function(ev)
+			local failure = wrong_owner(ev)
+			if failure then
+				return failure
+			end
 			local data = { request_id = ev.request_id, attempt = ev.attempt }
 			local ok, err = add(
 				{ type = "custom", kind = kind, data = data, timestamp = mare.task.now() },

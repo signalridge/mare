@@ -56,8 +56,7 @@ async fn damaged_session_is_not_resumed_writable_and_left_untouched() {
         let (ok, err): (bool, String) =
             eval(&h, "local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)").await;
         assert!(!ok);
-        assert!(err.contains("damaged") && err.contains("read-only"), "headless offers fork / read-only: {err}");
-        assert!(err.contains("choose Fork") && !err.contains("/fork"), "{err}");
+        assert!(err.contains("damaged") && err.contains("read-only") && err.contains("back up or repair"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body, "file bytes unchanged");
         h.shutdown().await;
     })
@@ -130,7 +129,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         assert!(ok, "{err}");
         let n = notices(&h).await;
         assert_eq!(n.matches("read-only view — nothing is saved").count(), 1, "{n}");
-        assert!(n.contains("reopen the original session") && n.contains("choose Fork") && !n.contains("/fork"), "{n}");
+        assert!(n.contains("close any other writer") && n.contains("back up or repair") && !n.contains("/fork"), "{n}");
         let rows_before: String =
             eval(&h, r#"return mare.json.encode((mare.store.index_read({ scope = "all", archived = "any" })))"#).await;
         for text in ["go", "and again"] {
@@ -155,8 +154,8 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         let write = &results.iter().find(|(name, _)| name == "write").unwrap().1;
         assert!(
             write.contains("read-only view")
-                && write.contains("reopen the original session")
-                && write.contains("choose Fork")
+                && write.contains("close any other writer")
+                && write.contains("back up or repair")
                 && !write.contains("/fork"),
             "{write}"
         );
@@ -729,10 +728,10 @@ async fn cancelling_during_target_read_releases_its_handle_and_keeps_old_writer(
         let (finished, switching, opened, err): (bool, bool, bool, String) = eval(
             &h,
             r#"
-            local original = mare.store.read_from_compaction
-            mare.store.read_from_compaction = function(...) mare.task.sleep(500); return original(...) end
+            local original = mare.store._read_tail_snapshot
+            mare.store._read_tail_snapshot = function(...) mare.task.sleep(500); return original(...) end
             local finished = mare.task.timeout(40, function() S:load(nil, TARGET) end)
-            mare.store.read_from_compaction = original
+            mare.store._read_tail_snapshot = original
             local ok, f = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
             if ok then f:close() end
             return finished, S:switching(nil), ok, tostring(f)
@@ -786,7 +785,7 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
 }
 
 #[tokio::test]
-async fn locked_and_damaged_sessions_fork_from_prepared_snapshot() {
+async fn locked_and_damaged_initial_forks_are_refused() {
     local(async {
         for damaged in [false, true] {
             let env = TestEnv::new().await;
@@ -827,13 +826,13 @@ async fn locked_and_damaged_sessions_fork_from_prepared_snapshot() {
             "#,
             )
             .await;
-            assert!(ok, "damaged={damaged}: {err}");
-            assert_ne!(fork_path, path.to_string_lossy());
-            assert_eq!(damaged_path, if damaged { path.to_string_lossy().to_string() } else { String::new() });
+            if damaged {
+                assert!(!ok && err.contains("back up or repair"), "{err}");
+            } else {
+                assert!(!ok && err.contains("close the other writer and reopen"), "{err}");
+            }
+            assert!(fork_path.is_empty() && damaged_path.is_empty());
             h.shutdown().await;
-            let fork = std::fs::read_to_string(&fork_path).unwrap();
-            assert!(fork.contains("INTACT-PREFIX"), "{fork}");
-            assert_eq!(fork.contains("LATER-RECORD"), !damaged, "{fork}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
             drop(lock);
         }
@@ -1021,12 +1020,12 @@ async fn select_cancellation_releases_target_before_returning() {
         let (selected, switching, opened, err): (i64, bool, bool, String) = eval(
             &h,
             r#"
-            local read = mare.store.read_from_compaction
-            mare.store.read_from_compaction = function(...) mare.task.sleep(500); return read(...) end
+            local read = mare.store._read_tail_snapshot
+            mare.store._read_tail_snapshot = function(...) mare.task.sleep(500); return read(...) end
             local selected = mare.task.select(
                 function() S:load(nil, TARGET) end,
                 function() mare.task.sleep(40); return true end)
-            mare.store.read_from_compaction = read
+            mare.store._read_tail_snapshot = read
             local ok, file = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
             if ok then file:close() end
             return selected, S:switching(nil), ok, tostring(file)
@@ -1129,18 +1128,18 @@ async fn cancelled_resume_does_not_print_preparation_warnings() {
         let (finished, printed): (bool, String) = eval(
             &h,
             r#"
-            local original_tail, original_read, stderr = mare.store.read_from_compaction, mare.store.read, io.stderr
+            local original_tail, original_read, stderr = mare.store._read_tail_snapshot, mare.store._read_snapshot, io.stderr
             local printed = ''
             io.stderr = { write = function(_, text) printed = printed .. text end }
-            mare.store.read_from_compaction = function(p)
+            mare.store._read_tail_snapshot = function(p)
                 local tail = original_tail(p)
                 tail.partial = true
                 tail.entries = {{type='message', id='leaf', parent='missing', message={role='user',content={}}}}
                 return tail
             end
-            mare.store.read = function(...) mare.task.sleep(500); return original_read(...) end
+            mare.store._read_snapshot = function(...) mare.task.sleep(500); return original_read(...) end
             local finished = mare.task.timeout(50, function() S:load(nil, TARGET) end)
-            io.stderr, mare.store.read, mare.store.read_from_compaction = stderr, original_read, original_tail
+            io.stderr, mare.store._read_snapshot, mare.store._read_tail_snapshot = stderr, original_read, original_tail
             return finished, printed
         "#,
         )
@@ -1153,7 +1152,7 @@ async fn cancelled_resume_does_not_print_preparation_warnings() {
 }
 
 #[tokio::test]
-async fn fork_of_locked_session_keeps_the_selected_working_directory() {
+async fn fork_after_unlock_keeps_the_selected_working_directory() {
     local(async {
         let env = TestEnv::new().await;
         let elsewhere = tempfile::tempdir().unwrap();
@@ -1182,6 +1181,17 @@ async fn fork_of_locked_session_keeps_the_selected_working_directory() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "TARGET", target.to_string_lossy().to_string());
+        let (ok, error): (bool, String) = eval(
+            &h,
+            r#"
+            mare.ui.select = function() return 1 end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err)
+        "#,
+        )
+        .await;
+        assert!(!ok && error.contains("close the other writer and reopen"), "{error}");
+        drop(lock);
         let (ok, err, shell_cwd): (bool, String, String) = eval(
             &h,
             r#"
@@ -1189,15 +1199,14 @@ async fn fork_of_locked_session_keeps_the_selected_working_directory() {
             C:on('session/loaded', function(e) LOADED_CWD = e.shell_cwd or '' end)
             mare.ui.select = function() return 1 end
             local ok, err = pcall(S.load, S, nil, TARGET)
+            if ok then S:fork(nil, nil, true) end
             return ok, tostring(err), LOADED_CWD
         "#,
         )
         .await;
         assert!(ok, "{err}");
         assert_eq!(shell_cwd, other.to_string_lossy());
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), body);
         h.shutdown().await;
-        drop(lock);
     })
     .await
 }

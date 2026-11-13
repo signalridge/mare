@@ -54,6 +54,7 @@ return {
 			-- that failed, in order) has been re-written durably
 			persist_error = nil,
 			pending = {},
+			persist_inflight = 0,
 			-- a request a resume found without a reply: {id, attempt} — the next model request
 			-- reuses its id (crash count accumulates) and continues its attempt count
 			resume_request = nil,

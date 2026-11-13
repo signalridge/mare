@@ -98,12 +98,23 @@ return function(D)
 				or locked and "this session is open in another mare process"
 				or ("this session file is damaged and was left untouched (" .. msg .. ")")
 			if not mare.ui.connected() then
-				error(hint .. ": reopen it in the TUI and choose Fork or View read-only", 0)
+				error(
+					hint
+						.. (
+							locked and ": close the other writer and reopen, or view read-only in the TUI"
+							or ": back up or repair the source, or view read-only in the TUI"
+						),
+					0
+				)
 			end
 			local i = ui.select({
 				title = hint,
 				items = {
-					{ label = "Fork into a new session", detail = "continue here with a copy" },
+					{
+						label = "Fork into a new session",
+						detail = locked and "close the other writer and reopen first"
+							or "back up or repair the source first",
+					},
 					{
 						label = "View read-only",
 						detail = corrupt and "unreadable lines are skipped; nothing is written"
@@ -115,6 +126,12 @@ return function(D)
 				error("session switch cancelled", 0)
 			end
 			if i == 1 then
+				if locked then
+					error("Cannot fork a locked session safely; close the other writer and reopen the session", 0)
+				end
+				if corrupt then
+					error("Cannot fork a damaged session safely; back up or repair the source first", 0)
+				end
 				fork_it = true
 			else
 				readonly = true
@@ -139,7 +156,12 @@ return function(D)
 			local h = all[1]
 			tail = { entries = all, partial = false, header = (h and h.type == "session") and h or nil }
 		else
-			tail = mare.store.read_from_compaction(path)
+			if opened then
+				tail = mare.store._read_tail_snapshot(f)
+				lease.target_revision = tail._revision
+			else
+				tail = mare.store.read_from_compaction(path)
+			end
 			stable = tail.stable ~= false
 		end
 		if not opened and not stable and fork_it then
@@ -246,7 +268,12 @@ return function(D)
 		-- first kept entry); otherwise read the whole file.
 		if S.partial and (fork_it or not tail_covers_leaf()) then
 			S.entries, S.list = {}, {}
-			local all, _, _, st = mare.store.read(path)
+			local all, _, _, st
+			if opened then
+				all, st = mare.store._read_snapshot(f, tail._revision), true
+			else
+				all, _, _, st = mare.store.read(path)
+			end
 			apply_entries(all)
 			S.partial = false
 			if st == false then

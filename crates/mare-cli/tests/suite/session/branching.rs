@@ -214,7 +214,7 @@ async fn forking_a_session_that_is_still_being_written_is_refused() {
                local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)"#,
         )
         .await;
-        assert!(!ok && err.contains("being written"), "{err}");
+        assert!(!ok && err.contains("close the other writer and reopen"), "{err}");
         // the read-only view still opens, marked unstable (SPEC §3.6 part four)
         let (ok, err, unstable, readonly): (bool, String, bool, bool) = eval(
             &h,

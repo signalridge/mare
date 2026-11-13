@@ -3,6 +3,160 @@
 use super::*;
 
 #[tokio::test]
+async fn switching_rejects_an_inflight_agent_persistence_write() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target = env.write_session("inflight-target.jsonl", &[msg("t1", None, "user", "TARGET")]);
+        let target_before = std::fs::read(&target).unwrap();
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        h.prompt("OPEN-OLD", json!({})).await.unwrap();
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        global(&h, "TARGET", target.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            PERSIST_WAITING, RELEASE_PERSIST = false, false
+            C:on('agent/persist', function(e)
+                if e.message.content[1].text == 'OLD-LATE' then
+                    PERSIST_WAITING = true
+                    while not RELEASE_PERSIST do mare.task.sleep(10) end
+                end
+            end, {priority=1000})
+        "#,
+        )
+        .await;
+        let worker = h.clone();
+        let writing = tokio::task::spawn_local(async move {
+            exec(&worker, "A:append(nil, {role='user', content={{type='text',text='OLD-LATE'}}})").await;
+        });
+        wait_until(5, "persistence dispatch", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return PERSIST_WAITING").await }
+        })
+        .await;
+        let (ok, error): (bool, String) =
+            eval(&h, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await;
+        exec(&h, "RELEASE_PERSIST = true").await;
+        writing.await.unwrap();
+        assert!(!ok && error.contains("persist"), "{error}");
+        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, old_id);
+        assert!(std::fs::read_to_string(&old_path).unwrap().contains("OLD-LATE"));
+        assert_eq!(std::fs::read(&target).unwrap(), target_before);
+        assert!(eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await.contains("OLD-LATE"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn session_reload_during_persistence_never_moves_an_old_message() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        h.prompt("OPEN-OLD", json!({})).await.unwrap();
+        let old_path: String = eval(&h, "return S:info(nil).path").await;
+        exec(
+            &h,
+            r#"
+            PERSIST_WAITING, RELEASE_PERSIST = false, false
+            C:on('agent/persist', function(e)
+                if e.message.content[1].text == 'OLD-LATE' then
+                    PERSIST_WAITING = true
+                    while not RELEASE_PERSIST do mare.task.sleep(10) end
+                end
+            end, {priority=1000})
+        "#,
+        )
+        .await;
+        let worker = h.clone();
+        let writing = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &worker,
+                r#"
+                local ok, err = A:append(nil, {role='user', content={{type='text',text='OLD-LATE'}}})
+                return ok ~= nil, tostring(err)
+            "#,
+            )
+            .await
+        });
+        wait_until(5, "persistence dispatch", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return PERSIST_WAITING").await }
+        })
+        .await;
+        h.kernel.reload(Some("session")).await.unwrap();
+        global(&h, "NEW_S", h.service_table("session").unwrap());
+        exec(&h, "assert(NEW_S:record(nil, 'probe', {}, {persist=true})); RELEASE_PERSIST = true").await;
+        let new_path: String = eval(&h, "return NEW_S:info(nil).path").await;
+        let (ok, error) = writing.await.unwrap();
+        assert!(!ok && error.contains("session changed"), "{error}");
+        assert!(!std::fs::read_to_string(&old_path).unwrap().contains("OLD-LATE"));
+        assert!(!std::fs::read_to_string(&new_path).unwrap().contains("OLD-LATE"));
+        assert!(!eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await.contains("OLD-LATE"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn session_recorder_refuses_records_from_another_generation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        h.prompt("OPEN-OLD", json!({})).await.unwrap();
+        let old_path: String = eval(&h, "return S:info(nil).path").await;
+        let before = std::fs::read(&old_path).unwrap();
+        let errors: String = eval(&h, r#"
+            local info = S:info(nil)
+            local owner = {id=info.id, generation='other-generation'}
+            local errors = {}
+            for _, event in ipairs({'agent/persist','agent/tool-state','agent/request','agent/request-end','agent/request-aborted'}) do
+                C:on(event, function(e) e._session_owner = nil end, {priority=1000, once=true})
+                local r = C:bail(event, {_session_owner=owner, message={role='user',content={}}, call_id='x', state='started', request_id='r'})
+                errors[#errors + 1] = tostring(r and r.error)
+            end
+            return table.concat(errors, '\n')
+        "#).await;
+        assert_eq!(errors.matches("session changed before").count(), 5, "{errors}");
+        assert_eq!(std::fs::read(&old_path).unwrap(), before);
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn cancelled_persistence_releases_the_switch_barrier() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target = env.write_session("cancelled-persist-target.jsonl", &[msg("t1", None, "user", "TARGET")]);
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        h.prompt("OPEN-OLD", json!({})).await.unwrap();
+        global(&h, "TARGET", target.to_string_lossy().to_string());
+        let (finished, waiting, loaded, error): (bool, bool, bool, String) = eval(
+            &h,
+            r#"
+            local waiting = false
+            C:on('agent/persist', function(e)
+                if e.message.content[1].text == 'CANCEL' then waiting = true; mare.task.sleep(1000) end
+            end, {priority=1000})
+            local finished = mare.task.timeout(40, function()
+                A:append(nil, {role='user', content={{type='text',text='CANCEL'}}})
+            end)
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return finished, waiting, ok, tostring(err)
+        "#,
+        )
+        .await;
+        assert!(!finished && waiting && loaded, "{error}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn a_failed_old_session_record_cannot_be_replayed_into_a_new_session() {
     local(async {
         let env = TestEnv::new().await;
