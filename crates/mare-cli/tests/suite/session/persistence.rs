@@ -2,6 +2,64 @@
 
 use super::*;
 
+#[tokio::test]
+async fn a_failed_old_session_record_cannot_be_replayed_into_a_new_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target = env.write_session("pending-target.jsonl", &[msg("t1", None, "user", "TARGET")]);
+        let target_before = std::fs::read(&target).unwrap();
+        let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "RECOVERED" }])).build().await;
+        expose(&h);
+        h.prompt("OPEN-OLD", json!({})).await.unwrap();
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        global(&h, "TARGET", target.to_string_lossy().to_string());
+        exec(&h, r#"
+            FAIL_OLD = true
+            C:on('agent/persist', function() if FAIL_OLD then return {error='old disk failure'} end end, {priority=1000})
+        "#).await;
+        h.prompt("OLD-QUEUED", json!({})).await.unwrap();
+        let (ok, err): (bool, String) = eval(&h, "local ok, err = pcall(S.load, S, nil, TARGET); return ok, tostring(err)").await;
+        assert!(!ok && err.contains("persist"), "{err}");
+        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, old_id);
+        assert_eq!(std::fs::read(&target).unwrap(), target_before);
+        exec(&h, "FAIL_OLD = false").await;
+        h.prompt("RECOVER-OLD", json!({})).await.unwrap();
+        let old = std::fs::read_to_string(&old_path).unwrap();
+        assert!(old.contains("OLD-QUEUED"), "{old}");
+        assert!(!std::fs::read_to_string(&target).unwrap().contains("OLD-QUEUED"));
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn pending_records_refuse_replay_after_session_provider_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "NEW" }])).build().await;
+        expose(&h);
+        h.prompt("OPEN-OLD", json!({})).await.unwrap();
+        let (old_path, old_generation): (String, String) = eval(&h, "local i = S:info(nil); return i.path, i.generation").await;
+        exec(&h, r#"
+            FAIL_OLD = true
+            C:on('agent/persist', function() if FAIL_OLD then return {error='old disk failure'} end end, {priority=1000})
+        "#).await;
+        h.prompt("OLD-QUEUED", json!({})).await.unwrap();
+        h.kernel.reload(Some("session")).await.unwrap();
+        let old_after_reload = std::fs::read(&old_path).unwrap();
+        global(&h, "NEW_S", h.service_table("session").unwrap());
+        let new_generation: String = eval(&h, "return NEW_S:info(nil).generation").await;
+        assert_ne!(old_generation, new_generation);
+        exec(&h, "FAIL_OLD = false; assert(NEW_S:record(nil, 'probe', {}, {persist=true}))").await;
+        let new_path: String = eval(&h, "return NEW_S:info(nil).path").await;
+        h.prompt("NEXT", json!({})).await.unwrap();
+        let error: String = eval(&h, "return tostring(A:persist_error(nil))").await;
+        assert!(error.contains("different session generation"), "{error}");
+        assert!(!std::fs::read_to_string(&new_path).unwrap().contains("OLD-QUEUED"));
+        assert_eq!(std::fs::read(&old_path).unwrap(), old_after_reload);
+        h.shutdown().await;
+    }).await
+}
+
 /// Session-owned records emitted from a tool must reach the actual JSONL journal.
 #[cfg(unix)]
 #[tokio::test]

@@ -132,12 +132,12 @@ impl SessionFile {
     /// after a failed write that could not be rolled back, or when the file's length isn't what
     /// this handle wrote. The caller records it in the session index.
     pub fn checkpoint(&mut self) -> Result<Option<Checkpoint>> {
-        if self.poisoned || self.torn_at.is_some() {
+        if self.poisoned || self.torn_at.is_some() || !self.matches_path(&self.path) {
             return Ok(None);
         }
         self.flush()?;
         let st = stamp(&self.path)?;
-        if st.len != self.len {
+        if st.len != self.len || !self.matches_path(&self.path) {
             return Ok(None); // something else touched the file: no anchor to vouch for
         }
         Ok(Some(Checkpoint { len: self.len, mtime_ns: st.mtime_ns }))

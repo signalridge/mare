@@ -1410,3 +1410,148 @@ async fn reloading_current_session_rejects_path_replaced_during_read() {
         h.shutdown().await;
     }).await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn loading_another_session_rejects_replaced_target_or_lock() {
+    local(async {
+        for replace_lock in [false, true] {
+            let env = TestEnv::new().await;
+            let target = env.write_session("target-identity.jsonl", &[msg("m1", None, "user", "TARGET")]);
+            let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+            expose(&h);
+            h.prompt("BEFORE", json!({})).await.unwrap();
+            let old_id: String = eval(&h, "return S:info(nil).id").await;
+            global(&h, "TARGET", target.to_string_lossy().to_string());
+            exec(
+                &h,
+                r#"
+                READ_WAITING = false
+                local original = mare.store.read_from_compaction
+                mare.store.read_from_compaction = function(...)
+                    local result = table.pack(original(...))
+                    READ_WAITING = true
+                    mare.task.sleep(200)
+                    return table.unpack(result, 1, result.n)
+                end
+            "#,
+            )
+            .await;
+            let loader = h.clone();
+            let loading = tokio::task::spawn_local(async move {
+                eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)")
+                    .await
+            });
+            wait_until(5, "target read", || {
+                let h = h.clone();
+                async move { eval::<bool>(&h, "return READ_WAITING").await }
+            })
+            .await;
+            let path = if replace_lock { mare_store::lock_path(&target) } else { target.clone() };
+            let moved = path.with_extension("moved");
+            std::fs::rename(&path, &moved).unwrap();
+            std::fs::write(&path, b"replacement").unwrap();
+            let (ok, err) = loading.await.unwrap();
+            assert!(!ok && err.contains("file changed"), "lock={replace_lock}: {err}");
+            assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, old_id);
+            assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_rejects_target_or_lock_replaced_during_revision_check() {
+    local(async {
+        for replace_lock in [false, true] {
+            let env = TestEnv::new().await;
+            let replacement_path = env.cwd.join("replacement-file");
+            std::fs::write(&replacement_path, b"replacement").unwrap();
+            let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+            expose(&h);
+            h.prompt("BEFORE", json!({})).await.unwrap();
+            let (id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+            global(&h, "REPLACE_LOCK", replace_lock);
+            global(&h, "REPLACEMENT", replacement_path.to_string_lossy().to_string());
+            let (ok, error, replaced): (bool, String, String) = eval(
+                &h,
+                r#"
+                local target
+                local open = mare.store.open
+                mare.store.open = function(path, opts)
+                    local file = open(path, opts)
+                    if opts and opts.create_new then target = path end
+                    return file
+                end
+                local original = A.check_session_revision
+                local replaced
+                A.check_session_revision = function(...)
+                    if target and not replaced then
+                        replaced = REPLACE_LOCK and (target .. '.lock') or target
+                        mare.fs.rename(replaced, replaced .. '.moved')
+                        mare.fs.rename(REPLACEMENT, replaced)
+                    end
+                    return original(...)
+                end
+                local ok, err = pcall(S.fork, S, nil, nil, true)
+                A.check_session_revision = original
+                mare.store.open = open
+                return ok, tostring(err), replaced or ''
+            "#,
+            )
+            .await;
+            assert!(!ok && error.contains("file changed"), "lock={replace_lock}: {error}");
+            assert!(!replaced.is_empty());
+            assert_eq!(std::fs::read(replaced).unwrap(), b"replacement");
+            assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, id);
+            assert!(h.prompt("AFTER", json!({})).await.is_ok());
+            assert!(std::fs::read_to_string(old_path).unwrap().contains("AFTER"));
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fork_target_replaced_during_adoption_poison_barrier_blocks_turns() {
+    local(async {
+        let env = TestEnv::new().await;
+        let replacement = env.cwd.join("replacement-file");
+        std::fs::write(&replacement, b"replacement").unwrap();
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        h.prompt("BEFORE", json!({})).await.unwrap();
+        global(&h, "REPLACEMENT", replacement.to_string_lossy().to_string());
+        let (ok, error, switching, replaced): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local target
+            local open = mare.store.open
+            mare.store.open = function(path, opts)
+                local file = open(path, opts)
+                if opts and opts.create_new then target = path end
+                return file
+            end
+            local original = A.adopt_session
+            A.adopt_session = function(...)
+                original(...)
+                mare.fs.rename(target, target .. '.moved')
+                mare.fs.rename(REPLACEMENT, target)
+            end
+            local ok, err = pcall(S.fork, S, nil, nil, true)
+            A.adopt_session = original
+            mare.store.open = open
+            return ok, tostring(err), S:switching(nil), target
+        "#,
+        )
+        .await;
+        assert!(!ok && error.contains("target file changed") && switching, "{error}");
+        assert_eq!(std::fs::read(replaced).unwrap(), b"replacement");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        h.shutdown().await;
+    })
+    .await
+}

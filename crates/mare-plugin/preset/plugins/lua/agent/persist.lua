@@ -2,6 +2,11 @@
 -- part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, A = D.ctx, D.A
+	local function owner()
+		local session = ctx:inject("session")
+		local info = session and session:info() or nil
+		return { id = info and info.id or A.session_id, generation = info and info.generation or nil }
+	end
 
 	--- write one record through whoever stores the session (agent/persist for messages,
 	--- agent/tool-state for call states). `durable` asks for an fsync (fault recovery).
@@ -34,7 +39,12 @@ return function(D)
 	--- of them made it (a later successful write alone never clears it — SPEC §3.6 part 4).
 	local function flush_pending()
 		while #A.pending > 0 do
-			local ok, err = write_record(A.pending[1], true)
+			local pending, current = A.pending[1], owner()
+			if pending.owner.id ~= current.id or pending.owner.generation ~= current.generation then
+				A.persist_error = "pending session records belong to a different session generation"
+				return false
+			end
+			local ok, err = write_record(pending.record, true)
 			if not ok then
 				A.persist_error = err
 				return false
@@ -51,6 +61,7 @@ return function(D)
 	--- persistence barrier (SPEC §3.6): every record goes through here, in order. During a
 	--- fault new records queue behind the missing ones (never written out of order).
 	local function persist(rec)
+		local record_owner = owner()
 		if #A.pending > 0 then
 			flush_pending()
 		end
@@ -64,7 +75,7 @@ return function(D)
 			end
 			A.persist_error = err
 		end
-		table.insert(A.pending, rec)
+		table.insert(A.pending, { record = rec, owner = record_owner })
 		return nil, A.persist_error
 	end
 

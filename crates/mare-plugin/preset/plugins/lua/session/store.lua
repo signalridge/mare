@@ -71,6 +71,10 @@ return function(D)
 		if turn_active() then
 			error("Cannot switch sessions while a turn is running or ending", 0)
 		end
+		local failure = ctx.agent:persist_error()
+		if failure then
+			error("Cannot switch sessions while persistence records are pending: " .. tostring(failure), 0)
+		end
 	end
 
 	-- Only the transaction owner may release this lease. The to-be-closed scope
@@ -258,8 +262,12 @@ return function(D)
 			if not rawequal(agent, revision.agent_provider) then
 				error("Cannot switch sessions: agent provider changed", 0)
 			end
-			if lease.reuse_path and not S.file:matches_path(lease.reuse_path) then
-				error("Cannot reload session: the file changed while it was being read", 0)
+			local target = snapshot.file
+			local function target_matches()
+				return not target or (snapshot.path and target:matches_path(snapshot.path))
+			end
+			if not target_matches() then
+				error("Cannot switch sessions: the file changed while it was being prepared", 0)
 			end
 			local queue = snapshot.queue
 			if
@@ -290,7 +298,9 @@ return function(D)
 			if not rawequal(ctx:service("agent"), agent) or not table_revision.unchanged(revision.state) then
 				error("Cannot switch sessions: the active session or agent provider changed", 0)
 			end
-			local target = snapshot.file
+			if not target_matches() then
+				error("Cannot switch sessions: the file changed while it was being prepared", 0)
+			end
 			local activated, activation_err = pcall(session_guard, function()
 				if target then
 					checked_call(target.activate, target)
@@ -323,6 +333,9 @@ return function(D)
 					queue = snapshot.queue,
 					revision = revision.agent,
 				})
+				if not target_matches() then
+					error("the target file changed during agent publication", 0)
+				end
 			end)
 			if not adopted then
 				local restored, restore_err = true, nil

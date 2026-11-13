@@ -909,6 +909,54 @@ async fn request_recovery_failure_still_delivers_commit_events() {
     .await
 }
 
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn failed_request_recovery_journal_write_poison_barrier_blocks_turns() {
+    local(async {
+        for event in ["agent/request-aborted", "agent/request"] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "recover-write-failure.jsonl",
+                &[
+                    msg("m1", None, "user", "TARGET"),
+                    json!({"type":"custom", "kind":"agent/request", "data":{"request_id":"r1", "attempt":0}}),
+                ],
+            );
+            let h = env.host().build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(&h, "FAIL_EVENT", event);
+            let fail = h
+                .lua()
+                .create_function(|lua, ()| {
+                    mare_binding::exec_gate::fail_session_journal_ops(lua, 0, true, false);
+                    Ok(())
+                })
+                .unwrap();
+            global(&h, "FAIL_NEXT_APPEND", fail);
+            let (ok, error, switching, changed, loaded): (bool, String, bool, i64, i64) = eval(
+                &h,
+                r#"
+                local changed, loaded = 0, 0
+                C:on('session/changed', function(e) if e.reason == 'resume' then changed = changed + 1 end end)
+                C:on('session/loaded', function() loaded = loaded + 1 end)
+                C:on(FAIL_EVENT, function() FAIL_NEXT_APPEND() end, {priority=1000, once=true})
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                return ok, tostring(err), S:switching(nil), changed, loaded
+            "#,
+            )
+            .await;
+            assert!(!ok && error.contains("injected journal append failure") && switching, "{event}: {error}");
+            assert_eq!((changed, loaded), (1, 1));
+            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            let after = std::fs::read(&path).unwrap();
+            h.shutdown().await;
+            assert_eq!(std::fs::read(&path).unwrap(), after);
+        }
+    })
+    .await
+}
+
 #[tokio::test]
 async fn cancelling_resume_picker_or_directory_choice_keeps_current_session() {
     local(async {
@@ -1357,6 +1405,41 @@ async fn reported_agent_revision_errors_poison_before_publication() {
                 assert_eq!(std::fs::read(&path).unwrap(), before);
             }
         }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cached_raw_replacement_agent_does_not_bypass_poison() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let calls: i64 = eval(
+            &h,
+            r#"
+            local calls = 0
+            local replacement = setmetatable({}, {__index=A})
+            for _, method in ipairs({'prompt', 'continue', 'steer'}) do
+                replacement[method] = function(self) assert(self == replacement); calls = calls + 1 end
+            end
+            C:provide('agent', replacement)
+            local raw = C:service('agent')
+            assert(rawequal(raw, C:service('agent')))
+            local prompt, continue, steer = raw.prompt, raw.continue, raw.steer
+            prompt(raw, nil, 'BEFORE')
+            calls = 0
+            mare.task._session_poison('injected failure')
+            pcall(prompt, raw, nil, 'MUST-NOT-RUN')
+            pcall(continue, raw, nil)
+            pcall(steer, raw, nil, 'MUST-NOT-RUN')
+            assert(not pcall(function() return raw.prompt end))
+            return calls
+        "#,
+        )
+        .await;
+        assert_eq!(calls, 0, "raw provider bypassed host poison");
+        h.shutdown().await;
     })
     .await
 }

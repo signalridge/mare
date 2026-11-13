@@ -35,6 +35,22 @@ fn writer_does_not_match_a_replaced_lock_file() {
     assert!(!writer.matches_path(&path), "a different lock inode must not reuse the writer");
 }
 
+#[cfg(unix)]
+#[test]
+fn checkpoint_refuses_replacement_even_with_the_same_length() {
+    let dir = tempfile::tempdir().unwrap();
+    for replace_lock in [false, true] {
+        let path = dir.path().join(format!("session-{replace_lock}.jsonl"));
+        let mut writer = SessionFile::open(&path).unwrap();
+        writer.append(&json!({"type":"session","version":2,"id":"s"}), true).unwrap();
+        let victim = if replace_lock { lock_path(&path) } else { path.clone() };
+        let bytes = std::fs::read(&victim).unwrap();
+        std::fs::rename(&victim, victim.with_extension("moved")).unwrap();
+        std::fs::write(&victim, bytes).unwrap();
+        assert!(writer.checkpoint().unwrap().is_none());
+    }
+}
+
 #[test]
 fn session_lock_is_exclusive_across_handles() {
     // a child forked by another test inherits our fds until it execs, keeping the flock alive

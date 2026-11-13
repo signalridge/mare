@@ -236,7 +236,16 @@ return function(D)
 	-- Identity and contents are both checked; cycles and shared tables are supported.
 	local revisions = setmetatable({}, { __mode = "k" })
 	local function roots()
-		return { A.session_id, A.messages, A.tool_states, A.resume_request, A.steer, A.follow }
+		return {
+			A.session_id,
+			A.messages,
+			A.tool_states,
+			A.resume_request,
+			A.steer,
+			A.follow,
+			A.pending,
+			A.persist_error,
+		}
 	end
 	local table_revision = require("mare_lib.table_revision")
 	function agent.session_revision(_, _)
@@ -246,12 +255,15 @@ return function(D)
 		return token
 	end
 	function agent.check_session_revision(_, _, token)
+		if #A.pending > 0 or A.persist_error then
+			return false
+		end
 		local revision = revisions[token]
 		if not revision then
 			return false
 		end
 		local current = roots()
-		for i = 1, 6 do
+		for i = 1, 8 do
 			if not rawequal(current[i], revision.roots[i]) then
 				return false
 			end
@@ -329,11 +341,14 @@ return function(D)
 			-- crash (the next begin must not count one); earlier real crashes keep their count
 			pcall(mare.crash.release, "req:" .. rec.request_id)
 		end
-		persist({
+		local ok, err = persist({
 			kind = "request-aborted",
 			durable = true,
 			payload = { request_id = rec.request_id, attempt = prev },
 		})
+		if not ok then
+			return nil, err
+		end
 		if attempt > cfg.request_retries then
 			A.resume_request = nil
 			pcall(mare.crash.finish, "req:" .. rec.request_id)
@@ -345,7 +360,11 @@ return function(D)
 			})
 			return
 		end
-		persist({ kind = "request", durable = true, payload = { request_id = rec.request_id, attempt = attempt } })
+		ok, err =
+			persist({ kind = "request", durable = true, payload = { request_id = rec.request_id, attempt = attempt } })
+		if not ok then
+			return nil, err
+		end
 		A.resume_request = { id = rec.request_id, attempt = attempt }
 		ctx:emit("agent/request-resumed", { request_id = rec.request_id, attempt = attempt, clean = clean or nil })
 		if mare.mode == "tui" then
