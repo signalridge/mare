@@ -1,5 +1,5 @@
 //! The readiness contract's decided cases (SPEC §3.3, §3.6 part six): a provider's `prepare`
-//! retrying a temporary failure (cancellable), an unavailable resumed model, and a plugin that
+//! retrying a temporary failure (cancellable), a disabled provider on resume, and a plugin that
 //! replaces a core service without declaring it.
 
 use serde_json::json;
@@ -117,10 +117,12 @@ async fn cancelling_during_the_prepare_backoff_stops_at_once() {
     .await
 }
 
-/// SPEC §3.3: when a saved model's provider is disabled, resume warns and uses the configured
-/// available default model. Explicitly selecting a disabled provider remains covered below.
+/// SPEC §3.3: a resumed session whose model's provider plugin the user disabled keeps that model
+/// (no silent switch to another provider — Codex session/mod.rs:1322-1340, Kimi
+/// provider-manager.ts:96-104); its prompt is "not sent" saying the provider is disabled and how
+/// to go on, and is not added to the conversation (the frontend puts it back in the input box).
 #[tokio::test]
-async fn a_resumed_session_with_a_disabled_provider_uses_the_configured_default() {
+async fn a_resumed_session_with_a_disabled_provider_keeps_its_model_and_refuses() {
     local(async {
         let env = TestEnv::new().await;
         std::fs::create_dir_all(env.config_dir()).unwrap();
@@ -137,14 +139,22 @@ async fn a_resumed_session_with_a_disabled_provider_uses_the_configured_default(
                 json!({ "type": "model", "model": "anthropic/claude-sonnet-5-5", "at": "m2" }),
             ],
         );
-        let h = env.host().user_config(false).faux(json!([{ "text": "fallback response" }])).resume().build().await;
+        let h = env.host().user_config(false).resume().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         let model: String = eval(&h, "return L:current(nil).ref").await;
-        assert_eq!(model, "faux/echo", "resume must select the configured available default");
+        assert_eq!(model, "anthropic/claude-sonnet-5-5", "the session's model stays");
         let prompt = h.prompt("go on", json!({})).await.unwrap();
-        assert!(prompt["error"].is_null(), "the configured default should remain usable: {prompt}");
-        assert_eq!(prompt["text"], "fallback response");
+        assert_eq!(prompt["not_sent"], true, "{prompt}");
+        let error = prompt["error"].as_str().unwrap();
+        assert!(
+            error.starts_with("model anthropic/claude-sonnet-5-5: provider anthropic is disabled")
+                && error.contains("enable it")
+                && error.contains("/model"),
+            "{error}"
+        );
+        let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(messages.contains("earlier") && !messages.contains("go on"), "{messages}");
         h.shutdown().await;
     })
     .await
