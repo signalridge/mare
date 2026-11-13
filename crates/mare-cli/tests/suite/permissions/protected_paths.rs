@@ -1570,3 +1570,62 @@ async fn gap_approval_keeps_a_callers_read_only_constraint() {
         h.shutdown().await;
     }).await
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn session_switch_revokes_gap_before_first_published_event() {
+    local(async {
+        for action in ["fork", "load", "new"] {
+            let mut env = TestEnv::new().await;
+            env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
+            let h = host(&env, true, json!({ "network": true }), json!({})).await;
+            global(&h, "ACTION", action);
+            let (before, during, decision, result): (bool, bool, String, String) = eval(&h, r#"
+              local result = T:execute(nil, { id = 'old', name = 'bash', arguments = { command = 'printf old' } }, {
+                on_state = function() return true end,
+                approve = function(_, _, v) return { decision = 'allow_amend', amendment = v.amendment } end,
+              })
+              local before = mare.proc.sandbox._gap_has(mare.proc.sandbox.current())
+              assert(S:record(nil, 'seed', {}, {persist=true}))
+              local path = S:info(nil).path
+              local during, decision
+              C:on('agent/messages-replaced', function()
+                during = mare.proc.sandbox._gap_has(mare.proc.sandbox.current())
+                decision = C:policy('tool/before', { id = 'new', name = 'bash', arguments = { command = 'printf new' } }, {}).decision
+              end)
+              if ACTION == 'fork' then S:fork(nil, nil, true)
+              elseif ACTION == 'load' then S:load(nil, path)
+              else S:new(nil) end
+              return before, during, decision, mare.json.encode(result)
+            "#).await;
+            assert!(before, "{action}: the old session must have an accepted gap: {result}");
+            assert!(!during, "{action}: the old session gap survived publication");
+            if action == "fork" {
+                assert_eq!(decision, "ask", "{action}");
+            }
+            h.shutdown().await;
+        }
+    }).await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn failed_session_publication_keeps_the_old_gap() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
+        let h = host(&env, true, json!({ "network": true }), json!({})).await;
+        let (before, switched, after): (bool, bool, bool) = eval(&h, r#"
+          T:execute(nil, { id = 'old', name = 'bash', arguments = { command = 'printf old' } }, {
+            on_state = function() return true end,
+            approve = function(_, _, v) return { decision = 'allow_amend', amendment = v.amendment } end,
+          })
+          local before = mare.proc.sandbox._gap_has(mare.proc.sandbox.current())
+          A.adopt_session = function() error('injected adoption failure') end
+          local switched = pcall(S.new, S, nil)
+          return before, switched, mare.proc.sandbox._gap_has(mare.proc.sandbox.current())
+        "#).await;
+        assert!(before && !switched && after);
+        h.shutdown().await;
+    }).await
+}
