@@ -131,6 +131,67 @@ pub(super) fn writable_mounts_safe(roots: &[PathBuf], registry: Option<&Path>) -
     writable_mounts_safe_in(&table, roots, registry)
 }
 
+/// Project protected paths through the finite mount table, including bind views below
+/// writable roots. Canonicalization alone does not resolve a bind-mount alias.
+pub(super) fn protection_aliases(paths: &[PathBuf], roots: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
+    if paths.is_empty() {
+        return Ok(vec![]);
+    }
+    let table = mounts()?;
+    validate_proc(&table)?;
+    protection_aliases_in(paths, roots, &table)
+}
+
+fn protection_aliases_in(paths: &[PathBuf], roots: &[PathBuf], table: &[Mount]) -> io::Result<Vec<PathBuf>> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut out = paths.to_vec();
+    for path in paths {
+        std::fs::metadata(path)?;
+        for (device, address) in addresses(table, path)? {
+            for mount in table {
+                if mount.device != device {
+                    continue;
+                }
+                let (source_path, alias) = if let Ok(suffix) = address.strip_prefix(&mount.root) {
+                    (path.clone(), mount.target.join(suffix))
+                } else if let Ok(suffix) = mount.root.strip_prefix(&address) {
+                    // A bind of a descendant exposes only part of the protected
+                    // subtree; seal the alias mount itself in that case.
+                    (path.join(suffix), mount.target.clone())
+                } else {
+                    continue;
+                };
+                if !roots.iter().any(|root| alias.starts_with(root)) || out.contains(&alias) {
+                    continue;
+                }
+                // Hidden overmounts can produce a backing-address candidate that is
+                // not visible here. Only project the actual protected object.
+                let source = match std::fs::metadata(&source_path) {
+                    Ok(source) => source,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                };
+                let target = match std::fs::metadata(&alias) {
+                    Ok(target) => target,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return Err(e),
+                };
+                if (source.dev(), source.ino()) != (target.dev(), target.ino()) {
+                    continue;
+                }
+                if dunce::canonicalize(&alias)? != alias {
+                    return Err(invalid());
+                }
+                out.push(alias);
+            }
+        }
+    }
+    out.sort_by_key(|path| path.components().count());
+    out.dedup();
+    Ok(out)
+}
+
 fn writable_mounts_safe_in(table: &[Mount], roots: &[PathBuf], registry: Option<&Path>) -> io::Result<bool> {
     let registry_addresses = if let Some(registry) = registry { addresses(table, registry)? } else { vec![] };
     for root in roots {
@@ -160,6 +221,46 @@ mod tests {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn protection_alias_projection_tracks_backing_paths_and_visible_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let source_root = dir.path().join("source");
+        let ancestor = dir.path().join("ancestor");
+        let descendant = dir.path().join("descendant");
+        let hidden = dir.path().join("hidden");
+        for path in [source_root.join("parent/child"), ancestor.join("child"), descendant.clone(), hidden.clone()] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let source = source_root.join("parent/child/metadata");
+        std::fs::write(&source, "protected").unwrap();
+        let ancestor_path = ancestor.join("child/metadata");
+        let descendant_path = descendant.join("metadata");
+        std::fs::hard_link(&source, &ancestor_path).unwrap();
+        std::fs::hard_link(&source, &descendant_path).unwrap();
+        std::fs::write(hidden.join("metadata"), "unrelated overmount").unwrap();
+        let mount = |root: &str, target: PathBuf| Mount {
+            device: b"0:1".to_vec(),
+            root: root.into(),
+            target,
+            filesystem: b"test".to_vec(),
+            options: vec![],
+        };
+        let mut table = vec![mount("/", source_root.clone())];
+        let roots = vec![source_root, ancestor.clone(), descendant.clone(), hidden.clone()];
+        assert_eq!(protection_aliases_in(std::slice::from_ref(&source), &roots, &table).unwrap(), vec![source.clone()]);
+        table.extend([
+            mount("/parent", ancestor),
+            mount("/parent/child", descendant),
+            mount("/parent/child", hidden.clone()),
+        ]);
+        let projected = protection_aliases_in(std::slice::from_ref(&source), &roots, &table).unwrap();
+        assert_eq!(projected.len(), 3);
+        assert!(projected.contains(&source));
+        assert!(projected.contains(&ancestor_path));
+        assert!(projected.contains(&descendant_path));
+        assert!(!projected.contains(&hidden.join("metadata")), "hidden backing address is not the visible inode");
     }
 
     #[test]
@@ -307,6 +408,14 @@ mod tests {
             assert!(!writable_mounts_safe(std::slice::from_ref(&descendant_alias), Some(&registry)).unwrap());
             bind(&registry, &nested.join("alias"));
             assert!(!writable_mounts_safe(std::slice::from_ref(&nested), Some(&registry)).unwrap());
+            std::fs::create_dir(self_alias.join(".git")).unwrap();
+            std::fs::write(self_alias.join(".git/config"), "protected").unwrap();
+            std::fs::create_dir(self_alias.join(".git/subdir")).unwrap();
+            std::fs::write(self_alias.join(".git/subdir/config"), "protected").unwrap();
+            std::fs::create_dir(self_alias.join("metadata-child")).unwrap();
+            bind(&self_alias.join(".git/subdir"), &self_alias.join("metadata-child"));
+            std::fs::create_dir(self_alias.join(".mare")).unwrap();
+            std::fs::write(self_alias.join(".mare/config"), "protected").unwrap();
             bind(&self_alias, &self_alias.join("alias"));
             assert!(writable_mounts_safe(std::slice::from_ref(&self_alias), Some(&registry)).unwrap());
             let policy = super::super::Policy::build(
@@ -317,16 +426,68 @@ mod tests {
             )
             .unwrap();
             assert!(!policy.bwrap_metadata_gap(), "a workspace alias must not itself create a gap");
-            if super::super::backend() == super::super::Backend::Bwrap {
-                let prepared = super::super::Prepared::from_policy(policy, &self_alias).unwrap();
+            assert_eq!(
+                super::super::backend(),
+                super::super::Backend::Bwrap,
+                "bind-mount execution requires bubblewrap"
+            );
+            {
+                let prepared = super::super::Prepared::from_policy(policy.clone(), &self_alias).unwrap();
                 let lua = mlua::Lua::new();
                 assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "full");
+                let wrapped = prepared.wrap("sh", &["-c".into(), "printf ok > ordinary".into()]);
+                let output = Command::new(wrapped.prog).args(wrapped.args).output().unwrap();
+                assert!(output.status.success(), "ordinary write failed: {output:?}");
+                assert_eq!(std::fs::read_to_string(self_alias.join("ordinary")).unwrap(), "ok");
+                for path in
+                    [".git/config", ".mare/config", "alias/.git/config", "alias/.mare/config", "metadata-child/config"]
+                {
+                    let wrapped =
+                        prepared.wrap("sh", &["-c".into(), "printf changed > \"$1\"".into(), "sh".into(), path.into()]);
+                    let output = Command::new(wrapped.prog).args(wrapped.args).output().unwrap();
+                    assert!(!output.status.success(), "protected write to {path} succeeded: {output:?}");
+                    assert_eq!(std::fs::read_to_string(self_alias.join(path)).unwrap(), "protected");
+                }
             }
+            // Two overlapping calls must share the missing target's original lease,
+            // while each namespace protects all direct and bind-alias spellings.
+            std::fs::remove_file(self_alias.join(".mare/config")).unwrap();
+            std::fs::remove_dir(self_alias.join(".mare")).unwrap();
+            let first = super::super::Prepared::from_policy(policy.clone(), &self_alias).unwrap();
+            let second = super::super::Prepared::from_policy(policy, &self_alias).unwrap();
+            let lua = mlua::Lua::new();
+            let mut children = vec![];
+            for (index, prepared) in [&first, &second].into_iter().enumerate() {
+                assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "full");
+                let wrapped = prepared.wrap("sh", &[
+                    "-c".into(),
+                    "printf ok > ordinary-$1; for p in .git/config alias/.git/config .mare/new alias/.mare/new; do if printf changed > \"$p\"; then exit 1; fi; done".into(),
+                    "sh".into(), index.to_string(),
+                ]);
+                children.push(Command::new(wrapped.prog).args(wrapped.args).spawn().unwrap());
+            }
+            for mut child in children {
+                assert!(child.wait().unwrap().success());
+            }
+            for index in 0..2 {
+                assert_eq!(std::fs::read_to_string(self_alias.join(format!("ordinary-{index}"))).unwrap(), "ok");
+            }
+            assert_eq!(std::fs::read_to_string(self_alias.join(".git/config")).unwrap(), "protected");
+            assert!(!self_alias.join(".mare/new").exists());
+            drop(first);
+            assert!(self_alias.join(".mare").exists(), "second call still holds the shared target lease");
+            drop(second);
+            assert!(!self_alias.join(".mare").exists(), "last call removes its synthetic target");
             bind(&normal, &extra_alias);
             assert!(writable_mounts_safe(&[normal, extra_alias], Some(&registry)).unwrap());
             return;
         }
-        if !capable(&["--user", "--map-root-user", "--mount"]) {
+        let probe = Command::new("unshare")
+            .args(["--user", "--map-root-user", "--mount", "true"])
+            .output()
+            .expect("probe mount namespace support");
+        if !probe.status.success() {
+            eprintln!("skipped bind-mount execution: mount namespace unavailable: {probe:?}");
             return;
         }
         let dir = tempfile::tempdir().unwrap();

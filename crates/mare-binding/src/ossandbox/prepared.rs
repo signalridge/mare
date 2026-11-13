@@ -376,6 +376,21 @@ impl Prepared {
         check_supported(&policy, backend, &missing_caps)?;
         let bwrap_protection = super::bwrap::ProtectionPlan { binds, masks, grants };
         #[cfg(target_os = "linux")]
+        let bwrap_protection = if backend == Backend::Bwrap && policy.level == Level::WorkspaceWrite {
+            let mut plan = bwrap_protection;
+            let mut roots = policy.workspace_roots();
+            roots.extend(super::roots::passthrough_dirs());
+            // Share the original synthetic-target lease; an alias is another mount
+            // destination, not another host resource to create or remove.
+            for paths in [&mut plan.binds, &mut plan.masks, &mut plan.grants] {
+                *paths = super::mount_inspection::protection_aliases(paths, &roots)
+                    .map_err(|e| rt_err(format!("sandbox: cannot project protected mount aliases: {e}")))?;
+            }
+            plan
+        } else {
+            bwrap_protection
+        };
+        #[cfg(target_os = "linux")]
         let lifecycle_gate = if !protected_mounts.is_empty() && super::bwrap_lifecycle::supported() {
             Some(super::bwrap_lifecycle::Gate::new().map_err(rt_err)?)
         } else {
