@@ -6,6 +6,92 @@ use crate::common::*;
 use serde_json::json;
 
 #[tokio::test]
+async fn partial_deny_read_is_visible_for_each_tool_call() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("secret"), "private").unwrap();
+        std::fs::write(env.cwd.join("public"), "visible").unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (single, normal, session, structured, builtin): (String, String, String, String, String) = eval(&h, r#"
+            T:register(C, "partial_probe", { description = "x", parameters = { type = "object" },
+                execute = function() return mare.fs.read("public") end })
+            T:register(C, "partial_structured", { description = "x", parameters = { type = "object" },
+                execute = function() return {content = {{type = "text", text = "visible"}}} end })
+            local call = {id = "partial", name = "partial_probe", arguments = {}}
+            local p = {level = "workspace-write", network = true, deny_read = {"secret"}, accept_partial = {"fs_deny_read"}}
+            local a = T:execute(nil, call, {sandbox = p})
+            local b = T:execute(nil, {id = "normal", name = "partial_probe", arguments = {}}, {})
+            mare.proc.sandbox.set_current(p)
+            local c = T:execute(nil, {id = "session", name = "partial_probe", arguments = {}}, {})
+            local d = T:execute(nil, {id = "structured", name = "partial_structured", arguments = {}}, {})
+            local e = T:execute(nil, {id = "builtin", name = "read", arguments = {path = "public"}}, {})
+            mare.proc.sandbox.set_current(nil)
+            local blocks = {}
+            for _, block in ipairs(d.content) do blocks[#blocks + 1] = block.text or "" end
+            local read_text = type(e.content) == "string" and e.content or e.content[1].text
+            return tostring(a.content), tostring(b.content), tostring(c.content), table.concat(blocks, "\n"), read_text
+        "#).await;
+        assert!(single.contains("PARTIAL") && single.contains("fs_deny_read") && single.contains("visible"), "{single}");
+        assert_eq!(normal, "visible");
+        assert!(session.contains("PARTIAL") && session.contains("fs_deny_read") && session.contains("visible"));
+        assert!(structured.contains("PARTIAL") && structured.contains("fs_deny_read") && structured.contains("visible"));
+        assert!(builtin.contains("PARTIAL") && builtin.contains("fs_deny_read") && builtin.contains("visible"));
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn nested_strict_deny_does_not_inherit_outer_gap_acceptance() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("outer-secret"), "one").unwrap();
+        std::fs::write(env.cwd.join("inner-secret"), "two").unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let result: String = eval(&h, r#"
+            T:register(C, "strict_inner", { description = "x", parameters = {type = "object"},
+                execute = function() return "incorrectly ran" end })
+            T:register(C, "strict_outer", { description = "x", parameters = {type = "object"},
+                execute = function()
+                    local r = T:execute(nil, {id = "inner", name = "strict_inner", arguments = {}},
+                        {sandbox = {level = "read-only", network = true, deny_read = {"inner-secret"}}})
+                    return tostring(r.content)
+                end })
+            local r = T:execute(nil, {id = "outer", name = "strict_outer", arguments = {}},
+                {sandbox = {level = "read-only", network = true, deny_read = {"outer-secret"}, accept_partial = {"fs_deny_read"}}})
+            return tostring(r.content)
+        "#).await;
+        assert!(result.contains("fs_deny_read") && !result.contains("incorrectly ran"), "{result}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn nested_tool_deny_read_narrows_the_outer_tool() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("secret"), "hidden").unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let result: String = eval(&h, r#"
+            T:register(C, "inner_deny_probe", { description = "x", parameters = { type = "object" },
+                execute = function() return tostring(pcall(mare.fs.read, "secret")) end })
+            T:register(C, "outer_deny_probe", { description = "x", parameters = { type = "object" },
+                execute = function()
+                    local inner = T:execute(nil, {id = "inner", name = "inner_deny_probe", arguments = {}},
+                        { sandbox = {level = "read-only", network = true, deny_read = {"secret"}, accept_partial = {"fs_deny_read"}} })
+                    return tostring(inner.content)
+                end })
+            return T:execute(nil, {id = "outer", name = "outer_deny_probe", arguments = {}},
+                { sandbox = {level = "read-only", network = true} }).content
+        "#).await;
+        assert!(result.contains("false") && result.contains("PARTIAL") && result.contains("fs_deny_read"), "{result}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
 async fn deny_read_applies_to_tool_entries_and_preserves_trusted_calls() {
     local(async {
         let env = TestEnv::new().await;

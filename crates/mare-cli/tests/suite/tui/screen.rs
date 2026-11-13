@@ -343,8 +343,24 @@ async fn resizing_keeps_one_copy_of_the_conversation() {
     .await
 }
 
-/// Consecutive reads, searches and listings are one group whose header counts them (Claude Code's
-/// "Read 3 files, searched 2 patterns"): a file read twice is one file, singular and plural.
+/// A partial sandbox must remain visible even when read results are collapsed.
+#[tokio::test]
+async fn collapsed_read_group_displays_partial_deny_read() {
+    local(async {
+        let mut t = Term::new(json!([]), 100, 30).await;
+        t.vt.host.emit_json("session/loaded", json!({ "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "go"}]},
+            {"role": "assistant", "content": [{"type": "tool_call", "id": "p", "name": "read", "arguments": {"path": "a.txt"}}]},
+            {"role": "tool_result", "tool_call_id": "p", "tool_name": "read", "content": [
+                {"type": "text", "text": "visible\n[sandbox: PARTIAL; unavailable: fs_deny_read]"}], "is_error": false},
+            {"role": "assistant", "content": [{"type": "text", "text": "done"}]}
+        ]})).await;
+        t.until("partial read group", |s| s.contains("PARTIAL: fs_deny_read")).await;
+        assert!(t.history().contains("PARTIAL: fs_deny_read"));
+    }).await
+}
+
+/// Consecutive reads, searches and listings are one group whose header counts them.
 #[tokio::test]
 async fn an_exploration_group_header_counts_what_was_read_and_searched() {
     local(async {

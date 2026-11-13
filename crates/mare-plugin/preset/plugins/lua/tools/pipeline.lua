@@ -391,6 +391,31 @@ return function(D)
 		-- (bash: kill the job, return the output so far) stop on their own within the grace
 		-- period; a tool that ignores its token is cut off after that
 		local timed_out = false
+		local deny_read_partial = false
+		local function report_partial(res)
+			if not deny_read_partial then
+				return res
+			end
+			local note = "[sandbox: PARTIAL; unavailable: fs_deny_read]"
+			if type(res.content) == "string" then
+				if not res.content:find(note, 1, true) then
+					res.content = res.content .. "\n" .. note
+				end
+			elseif type(res.content) == "table" then
+				local has_note = false
+				for _, block in ipairs(res.content) do
+					if type(block) == "table" and type(block.text) == "string" and block.text:find(note, 1, true) then
+						has_note = true
+					end
+				end
+				if not has_note then
+					table.insert(res.content, 1, { type = "text", text = note })
+				end
+			else
+				res.content = note
+			end
+			return res
+		end
 		-- the host admits a call only once its `started` record is durable in the session
 		-- journal (SPEC §3.6; `EXEC_NOT_DURABLE`): whatever on_state claimed, it never ran
 		local not_durable
@@ -399,6 +424,9 @@ return function(D)
 				if not approval_current() then
 					return true, changed_refusal()
 				end
+				local effective = mare.exec.current()
+				local policy = effective and effective.sandbox
+				deny_read_partial = type(policy) == "table" and #(policy.deny_read or {}) > 0
 				return pcall(def.execute, args, tctx)
 			end)
 			if entered then
@@ -431,13 +459,13 @@ return function(D)
 		end
 		if which == 2 then
 			if timed_out then
-				return {
+				return report_partial({
 					content = ("Tool timed out after %d ms"):format(timeout),
 					is_error = true,
 					error_code = "tool_timeout",
-				}
+				})
 			end
-			return { content = "Tool call cancelled", is_error = true, cancelled = true }
+			return report_partial({ content = "Tool call cancelled", is_error = true, cancelled = true })
 		end
 		if not ok then
 			res = coded_failure(res) or { content = tostring(res), is_error = true }
@@ -454,7 +482,7 @@ return function(D)
 		if ectx.denials then
 			res.sandbox_denials = ectx.denials
 		end
-		return truncate_result(res)
+		return report_partial(truncate_result(res))
 	end
 
 	return { coded_failure = coded_failure }

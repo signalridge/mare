@@ -96,6 +96,44 @@ fn resolve(lua: &Lua, ctx: Table) -> mlua::Result<Option<Active>> {
 fn freeze(lua: &Lua, ctx: Table) -> mlua::Result<Table> {
     let cwd = ctx_cwd(lua, &ctx);
     let policy = resolve(lua, ctx.clone())?.map(|a| a.policy);
+    freeze_policy(lua, ctx, cwd, policy)
+}
+
+/// A nested call can narrow the already frozen outer policy; it cannot use its own context or
+/// approval key to widen it. In particular, each side that adds denies must accept its own gap.
+fn freeze_nested(lua: &Lua, ctx: Table, outer: Table) -> mlua::Result<Table> {
+    use crate::ossandbox::Cap;
+    let cwd = ctx_cwd(lua, &ctx);
+    let outer = match outer.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? {
+        Some(ud) => ud.borrow::<FrozenPolicy>()?.policy.clone(),
+        None => resolve(lua, outer)?.map(|a| a.policy),
+    };
+    let requested = exec_ctx::field(&ctx, "sandbox");
+    let inner = match requested {
+        Value::Nil | Value::Boolean(false) => None,
+        v => Policy::from_lua(lua, &v, &cwd)?,
+    };
+    if inner.as_ref().is_some_and(|p| p.profile.is_some()) {
+        return Err(rt_err("sandbox: raw profile is not allowed in a nested tool call"));
+    }
+    let policy = match (outer, inner) {
+        (Some(a), Some(b)) => {
+            let accepts = (a.deny_read.is_empty() || a.accept_partial.contains(&Cap::FsDenyRead))
+                && (b.deny_read.is_empty() || b.accept_partial.contains(&Cap::FsDenyRead));
+            let mut p = a.intersect(&b);
+            p.accept_partial.retain(|c| *c != Cap::FsDenyRead);
+            if !p.deny_read.is_empty() && accepts {
+                p.accept_partial.push(Cap::FsDenyRead);
+                p.accept_partial.sort();
+            }
+            Some(p)
+        }
+        (a, b) => a.or(b),
+    };
+    freeze_policy(lua, ctx, cwd, policy)
+}
+
+fn freeze_policy(lua: &Lua, ctx: Table, cwd: PathBuf, policy: Option<Policy>) -> mlua::Result<Table> {
     if policy
         .as_ref()
         .is_some_and(|p| !p.deny_read.is_empty() && !p.accept_partial.contains(&crate::ossandbox::Cap::FsDenyRead))
@@ -303,10 +341,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "run",
         lua.create_async_function(|lua, (ctx, f, args): (Table, mlua::Function, mlua::MultiValue)| {
-            // decided before the first await: an outer context is never replaced (a nested run
-            // reuses the outer call); a new call must have a durable start (crate::exec_gate)
+            // A nested call narrows the outer frozen policy; only a new outer call needs admission.
             let ctx = match exec_ctx::current(&lua) {
-                Some(outer) => Ok(outer),
+                Some(outer) => freeze_nested(&lua, ctx, outer),
                 None => crate::exec_gate::admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
             };
             let th = lua.create_thread(f);

@@ -27,12 +27,15 @@ return function(D)
 			end
 			return ui.Lines(nodes)
 		end
-		local running, failed = false, false
+		local running, failed, partial = false, false, false
 		for _, it in ipairs(group.items) do
 			if not it.res then
 				running = true
 			elseif it.res.is_error then
 				failed = true
+			end
+			if it.res and result_text(it.res):find("[sandbox: PARTIAL; unavailable: fs_deny_read]", 1, true) then
+				partial = true
 			end
 		end
 		-- merge consecutive calls of the same kind into one line ("Read a.rs, b.rs")
@@ -71,6 +74,9 @@ return function(D)
 		end
 		-- the header counts what was read / searched / listed (plugins/lua/ui/explore_summary.lua)
 		local summary = require("ui.explore_summary").text(group.items, running)
+		if partial then
+			summary = summary .. " · PARTIAL: fs_deny_read"
+		end
 		local head = running and U.ToolCall:running({ ui.Span(summary):hl("MareToolName") })
 			or ui.Line({
 				ui.Span("● "):hl(failed and "MareToolError" or "MareToolOk"),
@@ -169,6 +175,9 @@ return function(D)
 		end
 		local ok, node = pcall(U.ToolCall.render, U.ToolCall, call, res, expanded, info)
 		if ok then
+			if info.text and info.text:find("[sandbox: PARTIAL; unavailable: fs_deny_read]", 1, true) then
+				return ui.Lines({ node, ui.Line({ ui.Span("  PARTIAL: fs_deny_read"):hl("MareError") }) })
+			end
 			return node
 		end
 		return ui.Line({
