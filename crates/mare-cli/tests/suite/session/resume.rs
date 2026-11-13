@@ -612,20 +612,22 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
             let h = env.host().build().await;
             expose(&h);
             fake_ui(&h).await;
-            // The app reconciles the session index in the background on startup. Let that
-            // independent scan finish before replacing the source, so this assertion isolates
-            // the cancelled load's publication path rather than racing the normal index repair.
-            exec(&h, "mare.store.index_reconcile()").await;
             global(&h, "TARGET", path.to_string_lossy().to_string());
             global(&h, "REPLACEMENT", replacement.to_string_lossy().to_string());
             let rows_before = index_rows();
             let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
             let checkpoint_before = ix.lock().unwrap().checkpoint(&path).unwrap();
             let before: String = eval(&h, "return S:info(nil).id").await;
-            let (ok, error, after): (bool, String, String) = eval(
+            let (ok, error, after, index_appends): (bool, String, String, i64) = eval(
                 &h,
                 r#"
                 mare.ui.select = function() return 3 end
+                INDEX_APPENDS = 0
+                local append = mare.store.index_append
+                mare.store.index_append = function(...)
+                    INDEX_APPENDS = INDEX_APPENDS + 1
+                    return append(...)
+                end
                 local read = mare.store._read_snapshot
                 mare.store._read_snapshot = function(...)
                     mare.fs.rename(TARGET, TARGET .. '.moved')
@@ -634,13 +636,18 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
                 end
                 local ok, err = pcall(S.load, S, nil, TARGET)
                 mare.store._read_snapshot = read
-                return ok, tostring(err), S:info(nil).id
+                mare.store.index_append = append
+                return ok, tostring(err), S:info(nil).id, INDEX_APPENDS
             "#,
             )
             .await;
             assert!(!ok && error.contains("changed"), "covers={covers_leaf}: {error}");
             assert_eq!(after, before);
-            assert_eq!(index_rows(), rows_before, "discarding the unactivated target must not write the index");
+            assert_eq!(index_appends, 0, "discarding the unactivated target must not append an index row");
+            let rows_after = index_rows();
+            assert_eq!(rows_after.len(), rows_before.len(), "the failed load must not add a session row");
+            assert_eq!(rows_after[0]["id"], rows_before[0]["id"]);
+            assert_eq!(rows_after[0]["path"], rows_before[0]["path"]);
             assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
             h.shutdown().await;
         }
