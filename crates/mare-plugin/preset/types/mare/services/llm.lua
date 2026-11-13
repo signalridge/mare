@@ -120,6 +120,16 @@
 ---@class mare.LlmService
 ---@field EFFORTS string[]
 local LlmService = {}
+--- Required lifecycle contract: snapshot and restore the observable model/effort state around
+--- recoverable session-resume setters. These methods are called by the session plugin after
+--- publication; implementations must not mutate state while taking a snapshot.
+---@return table
+function LlmService:_restore_snapshot() end
+--- Required lifecycle fallback for a session model that cannot be restored.
+---@return mare.Model|nil
+function LlmService:reset_session_model() end
+--- Required lifecycle fallback for a session effort that cannot be restored.
+function LlmService:reset_session_effort() end
 --- Optional lifecycle extension: cancel auxiliary requests belonging to a session.
 ---@param session_id string
 function LlmService:cancel_side_requests(session_id) end

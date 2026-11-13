@@ -1002,3 +1002,15 @@ fn service_contract_declarations_are_strict() {
         assert!(err.is_some(), "must reject invalid contract: {code}");
     }
 }
+
+#[test]
+fn builtin_llm_contract_covers_session_resume_fallbacks() {
+    let lua = mlua::Lua::new();
+    let contracts = lua.load(lua::service_contracts_lua().as_ref()).eval::<mlua::Table>().unwrap();
+    let llm: mlua::Table = contracts.get("llm").unwrap();
+    let required: mlua::Table = llm.get("required").unwrap();
+    let methods: std::collections::HashSet<String> = required.sequence_values().map(Result::unwrap).collect();
+    for method in ["_restore_snapshot", "reset_session_model", "reset_session_effort"] {
+        assert!(methods.contains(method), "llm service contract must require {method}; found {methods:?}");
+    }
+}
