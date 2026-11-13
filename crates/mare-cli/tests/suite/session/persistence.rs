@@ -871,13 +871,13 @@ async fn tool_record_cannot_cross_a_reload_of_the_same_session() {
     }).await
 }
 
-#[tokio::test]
-async fn cancelled_tool_writer_requests_do_not_outlive_their_callers() {
+async fn probe_cancelled_tool_writer_requests(nested: bool) {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
         expose(&h);
         h.prompt("seed", json!({})).await.unwrap();
+        global(&h, "NESTED", nested);
         let (queued_record, queued_child, running_closed, delivered_closed, attaching_closed): (i64, i64, bool, bool, bool) = eval(&h, r#"
             local open = mare.store.open
             local entered_tx, entered_rx = mare.task.channel()
@@ -890,7 +890,15 @@ async fn cancelled_tool_writer_requests_do_not_outlive_their_callers() {
             end
             local function launch(id, fn)
               assert(C:bail('agent/tool-state', {call_id=id, name='probe', state='started', durable=true}) == true)
-              return mare.task.spawn(function() return mare.exec.run({tool='probe', call_id=id}, fn) end)
+              return mare.task.spawn(function()
+                return mare.exec.run({tool='probe', call_id=id}, function()
+                  if not NESTED then return fn() end
+                  local co = coroutine.create(function() return coroutine.wrap(fn)() end)
+                  local ok, result = coroutine.resume(co)
+                  assert(ok, result)
+                  return result
+                end)
+              end)
             end
             local running = launch('run', function() return S:child(C, {run_id='cancel', seq=1, label='running'}) end)
             assert(mare.task.timeout(2000, function() entered_rx:recv() end), 'worker did not enter open')
@@ -963,6 +971,16 @@ async fn cancelled_tool_writer_requests_do_not_outlive_their_callers() {
         assert_eq!((queued_record, queued_child, running_closed, delivered_closed, attaching_closed), (0, 0, true, true, true));
         h.shutdown().await;
     }).await
+}
+
+#[tokio::test]
+async fn cancelled_tool_writer_requests_do_not_outlive_their_callers() {
+    probe_cancelled_tool_writer_requests(false).await;
+}
+
+#[tokio::test]
+async fn nested_coroutines_cancel_tool_writer_requests_and_handoff() {
+    probe_cancelled_tool_writer_requests(true).await;
 }
 
 #[tokio::test]
@@ -1100,6 +1118,76 @@ async fn cancelled_or_replaced_host_request_never_starts_the_next_attachment() {
         assert_eq!((cancel_count, owner_count), (1, 1), "no later attachment should be issued");
         assert!(first_written, "already issued writes remain on disk");
         assert!(released, "the interrupted writer must be released");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn finished_tool_coroutines_remain_dead_after_success_and_error() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (success, failed, success_resume, failed_resume): (String, String, bool, bool) = eval(
+            &h,
+            r#"
+            local success, failed
+            mare.exec.run({tool='probe'}, function() success = coroutine.running() end)
+            pcall(mare.exec.run, {tool='probe'}, function() failed = coroutine.running(); error('expected') end)
+            local success_status, failed_status = coroutine.status(success), coroutine.status(failed)
+            return success_status, failed_status, coroutine.resume(success), coroutine.resume(failed)
+        "#,
+        )
+        .await;
+        assert_eq!((success.as_str(), failed.as_str(), success_resume, failed_resume), ("dead", "dead", false, false));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn nested_coroutine_yields_and_cancelled_closers_keep_tool_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "DENIED_PATH", env.cwd.join("nested-close-escape").to_string_lossy().to_string());
+        let (manual, closed, confined): (bool, bool, bool) = eval(&h, r#"
+            mare.proc.sandbox.set_current('read-only')
+            local manual = mare.exec.run({tool='probe'}, function()
+              local co = coroutine.create(function()
+                local value = coroutine.yield('pause')
+                mare.task.sleep(1)
+                return value
+              end)
+              local a, first = coroutine.resume(co)
+              local status = coroutine.status(co)
+              local b, last = coroutine.resume(co, 'resumed')
+              return a and first == 'pause' and status == 'suspended' and b and last == 'resumed' and coroutine.status(co) == 'dead'
+            end)
+            local closed, confined = false, false
+            local ready_tx, ready_rx = mare.task.channel()
+            local task = mare.task.spawn(function()
+              mare.exec.run({tool='probe'}, function()
+                local co = coroutine.create(function()
+                  coroutine.wrap(function()
+                    local guard <close> = setmetatable({}, {__close=function()
+                      closed = mare.exec.current() ~= nil
+                      confined = not pcall(mare.fs.write, DENIED_PATH, 'unsafe')
+                    end})
+                    ready_tx:send(true)
+                    mare.task.sleep(10000)
+                  end)()
+                end)
+                assert(coroutine.resume(co))
+              end)
+            end)
+            assert(mare.task.timeout(2000, function() ready_rx:recv() end))
+            task:abort(); pcall(task.wait, task)
+            return manual, closed, confined
+        "#).await;
+        assert!(manual && closed && confined);
+        assert!(!env.cwd.join("nested-close-escape").exists());
         h.shutdown().await;
     }).await
 }

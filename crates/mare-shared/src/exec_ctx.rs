@@ -52,7 +52,9 @@ impl ThreadGuard {
 
 impl Drop for ThreadGuard {
     fn drop(&mut self) {
-        let _ = self.thread.reset(self.noop.clone());
+        if self.thread.status() == mlua::thread::ThreadStatus::Resumable {
+            let _ = self.thread.reset(self.noop.clone());
+        }
         let _ = bind(&self.lua, &self.thread, None);
     }
 }
@@ -86,19 +88,28 @@ pub async fn run_in(lua: &Lua, ctx: Table, f: Function, args: MultiValue) -> mlu
 /// stopped at the nearest `resume` instead: the primitive "returned" the marker at once and its
 /// coroutine was never resumed — a dialog that opened but whose answer went nowhere. `resume`
 /// now passes the marker on up (while the caller can yield) and resumes the inner coroutine
-/// with whatever the poller sends back, so the wait goes through every level.
+/// with whatever the poller sends back, so the wait goes through every level. If that wait is
+/// cancelled, close the pending inner coroutine while its execution context is still bound.
+/// Explicit user yields return normally and leave the coroutine resumable.
 pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
     let co: Table = lua.globals().get("coroutine")?;
     let create: Function = co.get("create")?;
     let raw_resume: Function = co.get("resume")?;
     let transparent: Function = lua
         .load(
-            r#"local resume, yield, isyieldable, status, PENDING = ...
+            r#"local resume, yield, isyieldable, status, close, PENDING = ...
             local pack, unpack = table.pack, table.unpack
             return function(co, ...)
+              local pending = false
+              local guard <close> = setmetatable({}, {__close = function()
+                if pending then pcall(close, co) end
+              end})
               local r = pack(resume(co, ...))
               while r[1] and r.n == 2 and r[2] == PENDING and isyieldable() and status(co) == "suspended" do
-                r = pack(resume(co, yield(PENDING)))
+                pending = true
+                local args = pack(yield(PENDING))
+                pending = false
+                r = pack(resume(co, unpack(args, 1, args.n)))
               end
               return unpack(r, 1, r.n)
             end"#,
@@ -109,6 +120,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
             co.get::<Function>("yield")?,
             co.get::<Function>("isyieldable")?,
             co.get::<Function>("status")?,
+            co.get::<Function>("close")?,
             Value::LightUserData(Lua::poll_pending()),
         ))?;
     co.set("resume", transparent.clone())?;
