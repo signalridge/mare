@@ -9,8 +9,21 @@ const SETUP: &str = r#"
     C:on("tool/before", function(call)
         if call.name == "effect" then return {decision="ask", reason="test approval"} end
     end)
+    function EXECUTE(call, opts)
+        opts = opts or {}
+        opts.on_state = function(c, state, info)
+            local result = C:bail("agent/tool-state", {
+                call_id=c.id, name=c.name, state=state,
+                side_effect=info.side_effect, idempotent=info.idempotent,
+                durable=state == "started",
+            })
+            if type(result) == "table" and result.error then return nil, result.error end
+            return result == true
+        end
+        return T:execute(nil,call,opts)
+    end
     function RUN()
-        return T:execute(nil, {id="policy-call", name="effect", arguments={}}, {
+        return EXECUTE({id="policy-call", name="effect", arguments={}}, {
             approve=function() answered = answered + 1; return {decision="allow"} end})
     end
 "#;
@@ -227,8 +240,8 @@ async fn untrusted_requires_approval_for_effects_but_keeps_reads() {
             r#"
             T:register(C,"safe_read",{description="read",side_effect="read",parameters={type="object"},
                 execute=function() return {content="read"} end})
-            local safe=T:execute(nil,{id="read",name="safe_read",arguments={}}, {})
-            local effect=T:execute(nil,{id="effect",name="effect",arguments={}}, {})
+            local safe=EXECUTE({id="read",name="safe_read",arguments={}}, {})
+            local effect=EXECUTE({id="effect",name="effect",arguments={}}, {})
             return safe.content,effect.refused == true,answered
         "#,
         )
@@ -318,9 +331,9 @@ async fn sandbox_category_and_permission_request_metadata_are_enforced() {
             r#"
             Q:set({mode="granular",categories={tool=true}})
             local call={id="write",name="write",arguments={path="category.txt",content="approved"}}
-            local blocked=T:execute(nil,call,{approve=function() error("sandbox category disabled") end})
+            local blocked=EXECUTE(call,{approve=function() error("sandbox category disabled") end})
             Q:set({mode="granular",categories={tool=true,sandbox=true}})
-            local allowed=T:execute(nil,call,{approve=function() return {decision="allow"} end})
+            local allowed=EXECUTE(call,{approve=function() return {decision="allow"} end})
             assert(not allowed.is_error,allowed.content)
             T:register(C,"effect",{description="permission request",permission_request=true,
                 parameters={type="object"},execute=function() error("permission category disabled") end})
@@ -357,7 +370,7 @@ async fn review_all_admission_and_read_operations_use_same_reviewer() {
                 {admit=function() return ready,"review not ready" end})
             T:register(C,"safe_read",{description="read",side_effect="read",parameters={type="object"},
                 execute=function() return {content="read"} end})
-            local function read() return T:execute(nil,{id="read",name="safe_read",arguments={}}, {}) end
+            local function read() return EXECUTE({id="read",name="safe_read",arguments={}}, {}) end
             local blocked=read()
             assert(reviewed==0)
             ready=true
@@ -439,9 +452,9 @@ async fn nested_policy_categories_are_all_required_and_invalid_arrays_deny() {
             C:on("permission/verdict",function() return {decision="ask",category="organization"} end)
             Q:set({mode="granular",categories={tool=true,sandbox=true}})
             local call={id="nested",name="write",arguments={path="nested.txt",content="approved"}}
-            local denied=T:execute(nil,call,{approve=function() error("organization category disabled") end})
+            local denied=EXECUTE(call,{approve=function() error("organization category disabled") end})
             Q:set({mode="granular",categories={tool=true,sandbox=true,organization=true}})
-            local allowed=T:execute(nil,call,{approve=function() return {decision="allow"} end})
+            local allowed=EXECUTE(call,{approve=function() return {decision="allow"} end})
             C:on("test/categories",function() return {decision="ask",categories={value="invalid"}} end)
             local bad=C:policy("test/categories",{}).decision
             return denied.refused == true,not allowed.is_error,bad
