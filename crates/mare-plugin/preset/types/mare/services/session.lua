@@ -265,7 +265,8 @@ function UiService:action(name, fn, opts) end
 ---@field raw? boolean don't wrap in <tag> tags
 ---@field interpolate? boolean default true: `{{var}}` replaced strictly (an unknown or malformed variable, or one without a value, fails the assembly: the request is "not sent"); file, user and third-party text uses false
 
---- True while a session switch is preparing or finishing publication.
+--- True while a session switch is preparing or finishing, or after an indeterminate failure.
 --- Agent providers must reject prompt/continue and defer notification wakes during this interval.
+--- An indeterminate failure requires a new host/VM; plugin reload does not clear it.
 ---@return boolean
 function SessionService:switching() end

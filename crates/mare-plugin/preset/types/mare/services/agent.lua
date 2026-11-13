@@ -127,11 +127,11 @@ function AgentService:busy() end
 function AgentService:messages() end
 ---@param msgs mare.Message[]
 function AgentService:set_messages(msgs) end
---- Return an opaque provider-owned token for the current session state. Must not yield.
+--- Return an opaque provider-owned token for the current session state, synchronously and without mutation.
 --- The token must detect provider replacement and mutations of exposed nested state.
 ---@return any
 function AgentService:session_revision() end
---- Return false for a stale or foreign token, synchronously and without mutation.
+--- Return false for a stale or foreign token, synchronously and without mutation or events.
 ---@param revision any
 ---@return boolean
 function AgentService:check_session_revision(revision) end
