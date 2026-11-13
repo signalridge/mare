@@ -195,7 +195,7 @@ return function(D)
 		end)
 		-- Esc / Ctrl+C (SPEC §6.8.1 row 9): the session stays as it was and nothing is reported
 		-- as an error
-		local cancelled = S.token:is_cancelled()
+		local cancelled = S.token:is_cancelled() and not (S.transaction and S.transaction.committed)
 		S.token = nil
 		if not ok then
 			errs[#errs + 1] = tostring(perr)

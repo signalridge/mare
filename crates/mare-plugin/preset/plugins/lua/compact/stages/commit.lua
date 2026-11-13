@@ -52,7 +52,8 @@ return function(D)
 			end
 		end
 		if tx then
-			tx.messages = new
+			-- Persistence is the commit point. A later cancel cannot undo this record.
+			tx.committed, tx.messages = true, new
 		end
 		ctx.agent:set_messages(new)
 		changed(new)

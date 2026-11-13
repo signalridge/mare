@@ -20,11 +20,14 @@ async fn setup(h: &Host, base: i64) {
         r#"
         local target = L:resolve(nil, "faux/echo2")
         target.context_window, target.max_output = BASE + 12000, 1024
-        REQUEST_MODELS, CHANGES = {}, 0
+        REQUEST_MODELS, REQUEST_TOKENS, CHANGES = {}, {}, 0
         local provider = L:provider(nil, "faux")
         local stream = provider.stream
         provider.stream = function(req, sink)
             REQUEST_MODELS[#REQUEST_MODELS + 1] = req.model.ref
+            local tokens = mare.text.tokens(req.system or "") + mare.text.tokens(req.tools or {})
+            for _, message in ipairs(req.messages or {}) do tokens = tokens + mare.text.tokens(message) end
+            REQUEST_TOKENS[#REQUEST_TOKENS + 1] = tokens
             return stream(req, sink)
         end
         C:on("model/changed", function() CHANGES = CHANGES + 1 end)
@@ -583,6 +586,53 @@ async fn resume_without_a_source_admits_only_history_already_below_the_target_bu
             }
             h.shutdown().await;
         }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancellation_after_summary_persistence_finishes_the_admitted_model_switch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "original answer" }, { "text": "DURABLY-COMMITTED-SUMMARY" }, { "text": "target reply" }
+            ]))
+            .config(switch_config(base))
+            .build()
+            .await;
+        setup(&h, base).await;
+        h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
+        exec(
+            &h,
+            r#"
+            local append = S.append_compaction
+            S.append_compaction = function(...)
+                local result = table.pack(append(...))
+                if result[1] then K:abort(nil) end
+                return table.unpack(result, 1, result.n)
+            end
+            L:set_model(nil, "faux/echo2")
+            S.append_compaction = append
+        "#,
+        )
+        .await;
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+        let context: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+        assert!(context.contains("DURABLY-COMMITTED-SUMMARY"), "{context}");
+        assert!(!context.contains("ORIGINAL-DETAIL"), "{context}");
+        assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo,faux/echo");
+        assert!(eval::<i64>(&h, "return K:measure(nil)").await < base + 1800);
+        assert_eq!(h.prompt("continue", json!({})).await.unwrap()["text"], "target reply");
+        let sent_tokens: i64 = eval(&h, "return REQUEST_TOKENS[#REQUEST_TOKENS]").await;
+        assert!(sent_tokens < base + 1800, "the actual target request exceeded its admitted budget: {sent_tokens}");
+        assert_eq!(
+            eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await,
+            "faux/echo,faux/echo,faux/echo2"
+        );
+        h.shutdown().await;
     })
     .await
 }
