@@ -107,6 +107,25 @@ return function(D)
 	ctx:on("agent/end", function()
 		index_update()
 	end)
+	-- A successful run is a fork boundary only after its final leaf is durable.
+	ctx:on("agent/run-end", function(ev)
+		local failure = wrong_owner(ev)
+		if failure then
+			return failure
+		end
+		if not S.leaf then
+			return true
+		end
+		local ok, err = add({
+			type = "custom", kind = "agent/run-end",
+			data = { session_id = S.id, run_id = ev.run_id, leaf = S.leaf },
+			timestamp = mare.task.now(),
+		}, nil, true)
+		if not ok then
+			return { error = "session write failed: " .. tostring(err) }
+		end
+		return true
+	end)
 	-- request markers (SPEC §3.6 part four): written before every model request (durably), so a
 	-- resume can tell a request that never got its reply; only markers, never partial replies
 	for _, kind in ipairs({ "agent/request", "agent/request-end", "agent/request-aborted" }) do

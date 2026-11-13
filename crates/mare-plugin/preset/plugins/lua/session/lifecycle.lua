@@ -270,15 +270,6 @@ return function(D)
 			if not (locked or corrupt) then
 				error(f, 0)
 			end
-			-- A writer lock is taken before strict validation. Inspect a lock-free, frozen read
-			-- before showing choices so a source that is both locked and damaged never offers Fork.
-			-- An unstable read is not proof of corruption; the existing locked-source choices remain.
-			if locked and not corrupt then
-				local read_ok, read_err = pcall(mare.store._read_bound, path, false)
-				if not read_ok and tostring(read_err):find("session file is corrupt", 1, true) then
-					corrupt = true
-				end
-			end
 			local hint = here and "this session is already open in this mare process (e.g. by a sub-agent)"
 				or corrupt and ("this session file is damaged and was left untouched (" .. msg .. ")")
 				or "this session is open in another mare process"
@@ -292,30 +283,50 @@ return function(D)
 					0
 				)
 			end
-			local items = {
-				{
-					label = "View read-only",
-					detail = corrupt and "unreadable lines are skipped; nothing is written"
-						or "nothing is written; tools with side effects won't run",
-				},
-			}
-			local show_fork = locked and not corrupt
-			if show_fork then
-				table.insert(
-					items,
-					1,
-					{ label = "Fork into a new session", detail = "close the other writer and reopen first" }
-				)
+			local items = {}
+			local fork_available = locked and not corrupt
+			local snapshot_error
+			if fork_available then
+				-- A lock error may hide a damaged source. Offer Fork only after a strict stable
+				-- snapshot and completed-turn validation; the chosen action reads its own snapshot.
+				local read_ok, observed = pcall(mare.store._read_fork_snapshot, path, known and known.id or nil)
+				if not read_ok then
+					snapshot_error = tostring(observed)
+				else
+					local valid, validation_error = pcall(D.validate_fork_source, observed, path)
+					if not valid then
+						snapshot_error = tostring(validation_error)
+					end
+				end
+				if snapshot_error then
+					fork_available = false
+					if snapshot_error:find("session file is corrupt", 1, true) then
+						corrupt = true
+					elseif snapshot_error:find("id mismatch", 1, true) then
+						error("Cannot fork: " .. snapshot_error, 0)
+					end
+				end
 			end
-			local i = ui.select({
-				title = hint,
-				items = items,
-			})
+			if corrupt and snapshot_error then
+				hint = "this session file is damaged and was left untouched (" .. snapshot_error .. ")"
+			elseif snapshot_error then
+				hint = hint
+					.. ": a stable completed snapshot could not be read; view read-only or retry after the writer finishes"
+			end
+			if fork_available then
+				items[#items + 1] = { label = "Fork into a new session", detail = "use the last completed snapshot" }
+			end
+			items[#items + 1] = {
+				label = "View read-only",
+				detail = corrupt and "unreadable lines are skipped; nothing is written"
+					or "nothing is written; tools with side effects won't run",
+			}
+			local i = ui.select({ title = hint, items = items })
 			if i == nil then
 				error("session switch cancelled", 0)
 			end
-			if show_fork and i == 1 then
-				error("Cannot fork a locked session safely; close the other writer and reopen the session", 0)
+			if fork_available and i == 1 then
+				fork_it = true
 			else
 				readonly = true
 			end
@@ -329,7 +340,13 @@ return function(D)
 		-- changing may still roll back its last batch (SPEC §3.6 part four)
 		local stable = true
 		if not opened then
-			local all, nskipped = mare.store._read_bound(path, lenient)
+			local all, nskipped
+			if fork_it then
+				all = mare.store._read_fork_snapshot(path, known and known.id or nil)
+				D.validate_fork_source(all, path)
+			else
+				all, nskipped = mare.store._read_bound(path, lenient)
+			end
 			skipped = nskipped or 0
 			local h = all[1]
 			tail = { entries = all, partial = false, header = (h and h.type == "session") and h or nil }
@@ -433,7 +450,7 @@ return function(D)
 				end
 			end
 		end
-		apply_entries(entries)
+		apply_entries(entries, fork_it)
 		-- The tail stops at the most recent compaction in *file order*, which need not be on
 		-- the current leaf's path (e.g. a compaction on another branch). Check that the leaf's
 		-- ancestry is complete back to a compaction on its own path (and that compaction's
@@ -465,6 +482,7 @@ return function(D)
 		local made_fork = fork_it
 		local msgs
 		if made_fork then
+			S = D.completed_fork_source(S, nil, true)
 			S, msgs = D.prepare_fork(S, nil, true)
 			D.store.prepare_file(S, lease)
 			f, path, opened, readonly = S.file, S.path, S.file ~= nil, false

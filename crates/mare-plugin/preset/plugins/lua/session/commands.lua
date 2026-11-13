@@ -258,12 +258,8 @@ return function(D)
 		ui.notify("Forked to new session")
 	end
 	local function refuse_readonly_fork()
-		if S.readonly and S.path then
-			ui.notify(
-				S.lenient and "Cannot fork a damaged session safely; back up or repair the source first"
-					or "Cannot fork a read-only session safely; close the other writer and reopen the session",
-				"warning"
-			)
+		if S.readonly and S.lenient and S.path then
+			ui.notify("Cannot fork a damaged session safely; back up or repair the source first", "warning")
 			return true
 		end
 		return false
@@ -341,7 +337,6 @@ return function(D)
 			if refuse_busy("/clone") or refuse_readonly_fork() then
 				return
 			end
-			ensure_full()
 			session.fork(session, ctx, nil, true)
 			ui.notify("Cloned session")
 		end,

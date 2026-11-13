@@ -201,9 +201,6 @@ return function(D)
 		if not S.partial or not S.path then
 			return
 		end
-		if S.readonly and not S.file then
-			error("Cannot expand a partial read-only session safely; close the other writer and reopen the session", 0)
-		end
 		-- Reads and attachment hydration can yield. Build a detached history and only
 		-- install it if the live session and all of its nested state are unchanged.
 		local table_revision = require("mare_lib.table_revision")
@@ -214,6 +211,8 @@ return function(D)
 		local entries
 		if S.file then
 			entries = mare.store._read_snapshot(S.file)
+		elseif S.readonly and not S.lenient then
+			entries = mare.store._read_fork_snapshot(S.path, S.id)
 		else
 			entries = mare.store.read(S.path, { lenient = S.lenient })
 		end

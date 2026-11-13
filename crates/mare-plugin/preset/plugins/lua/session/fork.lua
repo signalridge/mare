@@ -26,6 +26,44 @@ return function(D)
 		ctx:emit("session/loaded", { messages = msgs, path = S.path, name = S.name, navigated = true })
 		return msgs
 	end
+	-- A marker must refer to an already observed node of this session. A broken
+	-- ancestry is not a complete prefix even if an earlier node has a marker.
+	local function validate_source(entries, path)
+		local header = entries[1]
+		if not header or type(header.id) ~= "string" or header.id == "" then
+			error("Cannot fork: invalid source identity in " .. tostring(path), 0)
+		end
+		local seen = {}
+		for index, entry in ipairs(entries) do
+			if index > 1 and entry.type == "session" then
+				error("Cannot fork: duplicate session header in " .. tostring(path), 0)
+			end
+			if type(entry.id) == "string" and entry.type ~= "session" then
+				if seen[entry.id] then
+					error("Cannot fork: duplicate entry in " .. tostring(path), 0)
+				end
+				if type(entry.parent) == "string" and not seen[entry.parent] then
+					error("Cannot fork: missing ancestor in " .. tostring(path), 0)
+				end
+				seen[entry.id] = true
+			end
+			if entry.type == "custom" and entry.kind == "agent/run-end" then
+				local d = entry.data
+				if
+					type(d) ~= "table"
+					or d.session_id ~= header.id
+					or type(d.run_id) ~= "string"
+					or d.run_id == ""
+					or type(d.leaf) ~= "string"
+					or not seen[d.leaf]
+				then
+					error("Cannot fork: invalid completed turn in " .. tostring(path), 0)
+				end
+			end
+		end
+	end
+	D.validate_fork_source = validate_source
+
 	-- Build a fork entirely off the live state. The source may itself be an
 	-- uncommitted read-only or damaged-session snapshot.
 	local function prepare_fork(source, before_id, keep_all, opts)
@@ -118,20 +156,149 @@ return function(D)
 		end
 		local history = require("session.history")({ ctx = ctx, S = snapshot, disabled = D.disabled, store = D.store })
 		history.apply_entries(entries)
+		if snapshot.leaf then
+			history.apply_entries({
+				{
+					type = "custom",
+					kind = "agent/run-end",
+					data = {
+						session_id = snapshot.id,
+						run_id = "fork",
+						leaf = snapshot.leaf,
+					},
+				},
+			})
+		end
 		snapshot.msg_count, snapshot.preview = count, preview
 		return snapshot, history.context_for(snapshot.leaf)
 	end
 	D.prepare_fork = prepare_fork
 
+	local function completed_boundary(source, before_id, keep_all)
+		local history = require("session.history")({ ctx = ctx, S = source, disabled = D.disabled, store = D.store })
+		local selected = keep_all and source.leaf or (source.entries[before_id] and source.entries[before_id].parent)
+		if not keep_all and before_id and not source.entries[before_id] then
+			error("Cannot fork: entry is absent from the observed source", 0)
+		end
+		local path, complete = history.path_to(selected), {}
+		for index, entry in ipairs(source.list) do
+			local d = entry.type == "custom" and entry.kind == "agent/run-end" and entry.data
+			if
+				type(d) == "table"
+				and d.session_id == source.id
+				and type(d.run_id) == "string"
+				and type(d.leaf) == "string"
+			then
+				complete[d.leaf] = index
+			end
+		end
+		local boundary
+		for i = #path, 1, -1 do
+			if complete[path[i].id] then
+				boundary = path[i].id
+				break
+			end
+		end
+		if not boundary then
+			error("Cannot fork: source has no recorded completed turn", 0)
+		end
+		local last = complete[boundary]
+		while source.list[last + 1] do
+			local entry = source.list[last + 1]
+			if entry.id or entry.type == "leaf" then
+				break
+			end
+			last = last + 1
+		end
+		return boundary, last
+	end
+	D.completed_fork_boundary = completed_boundary
+
+	local function completed_source(source, before_id, keep_all)
+		local boundary, last = completed_boundary(source, before_id, keep_all)
+		local trimmed = D.store.new_snapshot()
+		trimmed.path, trimmed.resume_cwd, trimmed.shell_cwd = source.path, source.resume_cwd, source.shell_cwd
+		local entries = {}
+		for i = 1, last do
+			entries[i] = source.list[i]
+		end
+		local history = require("session.history")({ ctx = ctx, S = trimmed, disabled = D.disabled, store = D.store })
+		history.apply_entries(entries, true)
+		-- The live shell cwd may have been changed by a discarded incomplete turn.
+		-- Reconstruct it only from records in this completed observation.
+		if source.shell_cwd then
+			local cwd = source.resume_cwd or mare.cwd
+			for _, entry in ipairs(entries) do
+				if
+					entry.type == "custom"
+					and entry.kind == "working-directory/change"
+					and type(entry.data) == "table"
+					and type(entry.data.to) == "string"
+				then
+					cwd = entry.data.to
+				end
+			end
+			local st = mare.fs.stat(cwd)
+			trimmed.shell_cwd = st and st.kind == "dir" and cwd or (source.resume_cwd or mare.cwd)
+		end
+		trimmed.id, trimmed.leaf = source.id, boundary
+		return trimmed
+	end
+	D.completed_fork_source = completed_source
+
+	-- A current, in-memory prompt still owns its original image bytes. Match them back to the
+	-- exact legacy attachment name recorded by the fresh disk observation. Images hydrated from
+	-- a path retain `attachment` in the live block and remain refused by prepare_fork below.
+	local image_extension = {
+		["image/png"] = "png",
+		["image/jpeg"] = "jpg",
+		["image/gif"] = "gif",
+		["image/webp"] = "webp",
+	}
+	local function reuse_memory_images(source)
+		if S.readonly or source.id ~= S.id then
+			return
+		end
+		for id, observed in pairs(source.entries) do
+			local memory = S.entries[id]
+			if
+				observed.type == "message"
+				and observed.message
+				and memory
+				and memory.type == "message"
+				and memory.message
+			then
+				for i, block in ipairs(observed.message.content or {}) do
+					local cached = memory.message.content and memory.message.content[i]
+					if
+						block.type == "image"
+						and block.attachment
+						and cached
+						and cached.type == "image"
+						and type(cached.data) == "string"
+						and cached.data ~= ""
+						and not cached.attachment
+					then
+						local bytes = mare.crypto.base64_decode(cached.data)
+						local name = mare.crypto.sha256(bytes):sub(1, 16)
+							.. "."
+							.. (image_extension[cached.mime or ""] or "bin")
+						if name ~= block.attachment then
+							error("Cannot fork safely: the in-memory image no longer matches its source attachment", 0)
+						end
+						block.data, block.attachment = cached.data, nil
+					end
+				end
+			end
+		end
+	end
+
 	function session.fork(_, _, before_id, keep_all, opts)
 		local lease <close> = D.store.begin_switch()
+		lease.defer_source_close = S.file
 		D.store.require_idle()
-		if S.readonly and S.path then
-			error(
-				S.lenient and "Cannot fork a damaged read-only view; back up or repair the source first"
-					or "Cannot fork a read-only session safely; close the other writer and reopen the session",
-				0
-			)
+		if S.readonly and S.lenient then
+			error("Cannot fork a damaged read-only view; back up or repair the source first", 0)
 		end
 		local owner = S.id
 		local drained, err = D.store.drain_side(nil, owner)
@@ -140,31 +307,25 @@ return function(D)
 		end
 		local revision = D.store.revision()
 		local source = S
-		if S.partial and S.path then
-			if not S.file then
-				error(
-					"Cannot fork a partial read-only session safely; close the other writer and reopen the session",
-					0
-				)
-			end
-			lease.source_file, lease.source_path = S.file, S.path
-			if not S.file:matches_path(S.path) then
-				error("Cannot fork: the source file changed before it was read", 0)
-			end
-			local tail = mare.store._read_tail_snapshot(S.file)
-			lease.source_revision = tail._revision
-			local entries = mare.store._read_snapshot(S.file, lease.source_revision)
-			if lease.source_file and not lease.source_file:matches_path(lease.source_path) then
-				error("Cannot fork: the source file changed while it was read", 0)
-			end
+		if S.path then
+			local entries = mare.store._read_fork_snapshot(S.path, S.id)
+			validate_source(entries, S.path)
 			source = D.store.new_snapshot()
 			source.path = S.path
 			local history =
 				require("session.history")({ ctx = ctx, S = source, disabled = D.disabled, store = D.store })
 			history.apply_entries(entries, true)
-			source.leaf = revision.leaf
+			-- An active writable session can navigate its in-memory tree. A read-only
+			-- view can contain unsaved turns, so use the observed on-disk leaf.
+			if not S.readonly then
+				source.leaf = revision.leaf
+			end
 			source.resume_cwd, source.shell_cwd = S.resume_cwd, S.shell_cwd
 		end
+		source = completed_source(source, before_id, keep_all)
+		reuse_memory_images(source)
+		before_id, keep_all = nil, true
+
 		local snapshot, msgs = prepare_fork(source, before_id, keep_all, opts)
 		D.store.prepare_file(snapshot, lease)
 		D.store.publish(lease, snapshot, revision, msgs)

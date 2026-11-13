@@ -367,7 +367,8 @@ return function(D)
 					0
 				)
 			end
-			local deferred_old = lease.source_file and rawequal(lease.source_file, S.file) and S.file or nil
+			local old_source = lease.defer_source_close or lease.source_file
+			local deferred_old = old_source and rawequal(old_source, S.file) and S.file or nil
 			if deferred_old then
 				-- A source that is also the active writer must retain its lock until the
 				-- new state is installed; retire that writer immediately afterwards.
@@ -631,9 +632,7 @@ return function(D)
 				end
 				if wrote then
 					local c = {}
-					for k, v in pairs(b) do
-						c[k] = v
-					end
+					for k, v in pairs(b) do c[k] = v end
 					c.data, c.attachment = nil, name
 					content[i], moved = c, true
 				end
@@ -780,7 +779,9 @@ return function(D)
 			-- a `started` record is the call's durable start: `ack` lets the host admit that
 			-- call into execution once it is fsynced (SPEC §3.6, mare.exec.run)
 			local ack = entry.type == "tool_state" and entry.state == "started" and entry.call_id or nil
-			local ok, err = pcall(S.file.append, S.file, stored_form(entry), { sync = durable, ack = ack })
+			local ok, err = pcall(function()
+				return S.file:append(stored_form(entry), { sync = durable, ack = ack })
+			end)
 			if not ok then
 				table.remove(S.list)
 				forget()

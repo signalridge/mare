@@ -16,6 +16,18 @@ return function(D)
 		return session and type(session.switching) == "function" and session:switching()
 	end
 
+	-- Keep the run busy until its completed boundary is persisted, so a switch
+	-- cannot publish a different owner while the marker is being written.
+	local function complete_run(ok, res)
+		if ok and not res.error then
+			local written, err = persist({ kind = "run-end", payload = { run_id = A.turn_id }, durable = true })
+			if not written then
+				res.error = "session write failed: " .. tostring(err)
+			end
+		end
+		return ok, res
+	end
+
 	--- prompt(text, opts) -> {text, messages, usage, error}
 	--- opts: {images=, system=, tools={names}, messages={history to start from}, source=}
 	function agent.prompt(_, _, text, opts)
@@ -50,6 +62,7 @@ return function(D)
 		-- message) — listeners that count user turns (jobs' wake-up limit) skip those
 		ctx:emit("agent/start", { text = text, turn_id = A.turn_id, source = opts.source })
 		local ok, res = pcall(run, build_user(text, opts.images), opts)
+		ok, res = complete_run(ok, res)
 		A.busy = false
 		wake_if_noted()
 		if not ok then
@@ -93,6 +106,7 @@ return function(D)
 		A.turn_id = (opts and opts.turn_id) or mare.crypto.random_hex(8)
 		ctx:emit("agent/start", { text = nil, continue = true, turn_id = A.turn_id })
 		local ok, res = pcall(run, nil, opts or {})
+		ok, res = complete_run(ok, res)
 		A.busy = false
 		wake_if_noted()
 		if not ok then
@@ -148,6 +162,7 @@ return function(D)
 		local ok, res = pcall(function()
 			return run(note_message(drain(A.notes)), {})
 		end)
+		ok, res = complete_run(ok, res)
 		A.busy = false
 		if not ok then
 			res = { text = "", messages = {}, usage = {}, error = tostring(res) }
