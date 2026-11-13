@@ -2212,7 +2212,7 @@ end
 
 - **核心选项**照 Neovim 的 `vim.o`：`mare.o.model`、`mare.o.theme`、`mare.o.notify`、`mare.o.scroll_lines`（**已弃用**：这两个选项登记过、可以读写，但没有任何代码读取它们；通知的实际行为由 `notify` 插件的 `plugins.notify.*` 控制。照“先弃用、再删除”：在 `init.lua` 里设置时，每次加载配置只警告一次“option X is unused and will be removed”，`MARE_NOTIFY` / `MARE_SCROLL_LINES` 也在环境变量层的警告里报；值照样生效，以后的版本再删掉，删掉之后就按拼错的选项报警告。参考：Codex 对旧配置键发 `DeprecationNotice`（“`X` is deprecated and will be removed soon”，`features/src/lib.rs:582-629`，会话开始时发出，`core/src/session/session.rs:800-808`）；Claude Code 先标记弃用、几个版本后才删除（CHANGELOG 里 Windows managed settings 路径先弃用、后来的 Breaking change 才移除）；dsh 删除后的键在加载时直接报错，如 `team/tool-agent-team/src/index.ts:93-97`）、`mare.o.editor`（Ctrl+G 用的编辑器）等。读写都用 `mare.o.xxx`，写入后立即生效；
 - **插件选项**放在每个插件的 `opts` 里，类型和默认值写进 `types/`，写配置时有补全和类型检查。`mare.plugin(name, opts)` 做深度合并（照 lazy.nvim 的 `opts` 合并规则：表递归合并，列表整体替换）；
-- **不做强制的 schema 校验**（照 pi 和 dsh），但类型不对、名字拼错（不存在的选项）时给出警告，并提示最接近的正确名字；
+- **不做强制的 schema 校验**（照 pi 和 dsh），但类型不对、名字拼错（不存在的选项）时给出警告，并提示最接近的正确名字。Lua 文件 API、环境变量、CLI 覆盖和运行时 `mare.o` / RPC `options.set` 共用选项注册表及插件默认 opts 的软检查；env/CLI 警告带来源，覆盖不改变六层优先级。普通启动保留警告并继续，`--strict-config` 遇到这些启动警告以状态码 2 拒绝启动；`watchdog_ms` 的 CLI/env 写入合法，文件写入仍警告其不生效；
 - **`/config`**：列出所有选项的当前值，以及这个值是从哪一层来的（默认值、用户配置、项目配置、命令行、运行时）。照 Neovim 的 `:verbose set`，能看到是哪个文件的哪一行设置的。 列表、详情和筛选共用脱敏：递归遮盖凭据字段、通用 headers 和 query 参数；插件可用 `mare.config_sensitive("plugins.<name>.<path>")` 标记自定义敏感值。不能声称这会自动清理任意插件输出或外部日志。
 
 **二、配置分层，优先级从低到高**

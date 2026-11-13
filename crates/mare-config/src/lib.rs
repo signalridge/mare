@@ -39,6 +39,7 @@ pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 /// Every registered core option (the `mare.options` registry in [`CONFIG_API`]; a test keeps the
 /// two in sync), for the `MARE_<NAME>` environment layer (SPEC §9.1 layer 5).
 pub const CORE_OPTIONS: &[&str] = &[
+    "effort",
     "model",
     "agents",
     "theme",
@@ -89,7 +90,6 @@ pub fn env_overrides() -> Vec<(String, Value)> {
     CORE_OPTIONS
         .iter()
         .copied()
-        .chain(std::iter::once("effort"))
         .filter_map(|name| {
             let v = std::env::var(format!("MARE_{}", name.to_uppercase())).ok()?;
             Some((name.to_string(), parse_value(&v).ok()?))
@@ -97,21 +97,17 @@ pub fn env_overrides() -> Vec<(String, Value)> {
         .collect()
 }
 
-/// Problems in the `MARE_<OPTION>` layer (values that look like JSON but don't parse, deprecated
-/// options), for the warnings headless runs print and `--strict-config` refuses.
+/// Syntax problems in the `MARE_<OPTION>` layer (values that look like JSON but do not parse).
+/// Option names, types and deprecations use the shared Lua registry checker during evaluation.
 pub fn env_warnings() -> Vec<String> {
     CORE_OPTIONS
         .iter()
         .copied()
-        .chain(std::iter::once("effort"))
         .filter_map(|name| {
             let var = format!("MARE_{}", name.to_uppercase());
             let v = std::env::var(&var).ok()?;
             match parse_value(&v) {
                 Err(e) => Some(format!("{var}: {e} (ignored)")),
-                Ok(_) if DEPRECATED_OPTIONS.contains(&name) => {
-                    Some(format!("{var}: option `{name}` is unused and will be removed"))
-                }
                 Ok(_) => None,
             }
         })

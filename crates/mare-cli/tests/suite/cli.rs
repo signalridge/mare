@@ -225,6 +225,88 @@ fn headless_prints_config_warnings_and_strict_config_refuses() {
     assert!(err.contains("--strict-config") && err.contains("scrol_lines"), "{err}");
 }
 
+/// Invocation overrides obey the same soft contract as Lua files, including strict exit 2.
+#[test]
+fn invocation_config_overrides_warn_and_strict_config_refuses() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(home.path().join("config/init.lua"), "mare.options.custom_switch = { type = 'boolean' }\n").unwrap();
+    for (key, value, warning) in [
+        ("modle", "typo", "unknown option `modle`"),
+        ("custom_switch", "oops", "option `custom_switch` expects a boolean, got string"),
+        ("reduce_motion", "oops", "option `reduce_motion` expects a boolean, got string"),
+        ("editor", "42", "option `editor` expects a string, got number"),
+        ("plugins", r#"{"probe":{"count":"oops"}}"#, "plugin `probe` option `count` expects a number"),
+        ("plugins", r#"{"probe":{"coutn":3}}"#, "plugin `probe` has no option `coutn`"),
+    ] {
+        let dir = home.path().join("config/plugins/probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("init.lua"), "return { name='probe', config={count=1}, apply=function() end }")
+            .unwrap();
+        for strict in [false, true] {
+            let mut cmd = Command::new(mare_bin());
+            cmd.args(["-p", "--model", "faux/echo", "--no-session"])
+                .env("MARE_HOME", home.path())
+                .current_dir(home.path())
+                .stdin(Stdio::null());
+            if strict {
+                cmd.arg("--strict-config");
+            }
+            cmd.args(["--set", &format!("{key}={value}"), "hi"]);
+            let output = cmd.output().unwrap();
+            let err = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(if strict { 2 } else { 0 }), "{key}: {err}");
+            assert!(err.contains(warning) && err.contains("cli"), "{key}: {err}");
+        }
+    }
+    let (code, out, err) = headless(
+        home.path(),
+        &["--strict-config", "--set", "custom_switch=true", "--set", "watchdog_ms=10000", "hi"],
+        None,
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: hi");
+    assert!(!err.contains("config warning"), "{err}");
+    for strict in [false, true] {
+        let mut cmd = Command::new(mare_bin());
+        cmd.args(["-p", "--model", "faux/echo", "--no-session"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_REDUCE_MOTION", "oops")
+            .current_dir(home.path())
+            .stdin(Stdio::null());
+        if strict {
+            cmd.arg("--strict-config");
+        }
+        let output = cmd.arg("hi").output().unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(if strict { 2 } else { 0 }), "{err}");
+        assert!(err.contains("expects a boolean") && err.contains("MARE_REDUCE_MOTION"), "{err}");
+    }
+}
+
+#[test]
+fn strict_config_rpc_startup_rejects_invocation_type_warnings() {
+    let home = tempfile::tempdir().unwrap();
+    let output = Command::new(mare_bin())
+        .args(["--rpc", "--strict-config", "--model", "faux/echo", "--set", "editor=42", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{err}");
+    assert!(err.contains("expects a string") && err.contains("cli") && err.contains("--strict-config"), "{err}");
+}
+
+#[test]
+fn strict_config_clean_startup_checks_cli_overrides() {
+    let home = tempfile::tempdir().unwrap();
+    let (code, _, err) = headless(home.path(), &["--clean", "--strict-config", "--set", "modle=typo", "hi"], None);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("unknown option `modle`") && err.contains("cli"), "{err}");
+}
+
 /// SPEC §3.6 part two.6: a mare started from a tool's shell inherits the outer session's
 /// `MARE_SESSION_MODEL`; that is a fact for the child, not the `MARE_<OPTION>` config layer, so
 /// the nested mare keeps its own init.lua model (with the old `MARE_MODEL` name it took the

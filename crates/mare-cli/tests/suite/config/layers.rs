@@ -257,3 +257,46 @@ async fn watchdog_ms_in_init_lua_warns_but_is_not_a_typo() {
     })
     .await
 }
+
+#[tokio::test]
+async fn valid_invocation_layers_keep_precedence_and_share_runtime_checks() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_REDUCE_MOTION", "true");
+        env.set_var("MARE_WATCHDOG_MS", "10000");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.o.reduce_motion = false").unwrap();
+        let h = env
+            .host()
+            .user_config(true)
+            .config(json!({"model": "faux/echo", "reduce_motion": false, "effort": "high"}))
+            .no_session()
+            .build()
+            .await;
+        assert_eq!(h.kernel.config()["reduce_motion"], false);
+        let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(eval::<String>(&h, "return mare.config_sources().reduce_motion.layer").await, "cli");
+        exec(&h, "mare.o.reduce_motion = 'oops'").await;
+        let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        assert!(warnings.iter().any(|w| w.contains("expects a boolean")), "{warnings:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn diagnostic_config_loader_checks_environment_values_too() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_REDUCE_MOTION", "oops");
+        let cfg = mare_plugin::config_load::load(&env.cwd, false).await.unwrap();
+        assert_eq!(cfg.value["reduce_motion"], "oops");
+        assert!(
+            cfg.warnings.iter().any(|w| w.contains("expects a boolean") && w.contains("MARE_REDUCE_MOTION")),
+            "{:?}",
+            cfg.warnings
+        );
+    })
+    .await
+}

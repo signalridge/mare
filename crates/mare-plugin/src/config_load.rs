@@ -252,8 +252,13 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
     let warnings: Vec<String> = mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default();
     let mut cfg = Config { value: if value.is_object() { value } else { Value::Object(Map::new()) }, warnings };
     cfg.apply_state_defaults();
+    let check: mlua::Function = mare.get("_check_config")?;
     for (k, v) in mare_config::env_overrides() {
+        let values = serde_json::json!({ k.clone(): v.clone() });
+        check
+            .call::<()>((mare_shared::lua::config_to_lua(&lua, &values)?, format!("env MARE_{}", k.to_uppercase())))?;
         cfg.set_dotted(&k, v);
     }
+    cfg.warnings = mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default();
     Ok(cfg)
 }

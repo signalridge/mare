@@ -22,6 +22,7 @@ end
 mare.options = mare.options or {
   model = { type = "string", desc = "model as provider/id" },
   agents = { type = "table", default = { max_active = 16, max_depth = 4 }, desc = "root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation" },
+  effort = { invocation_only = true, type = "string", desc = "invocation-only model effort override" },
   theme = { type = "table", desc = "named style overrides { MareX = spec }" },
   -- deprecated: registered but read by nothing (notifications are `plugins.notify.*`); setting
   -- one warns once, and a later release removes them (SPEC §9.1)
@@ -58,7 +59,7 @@ mare.options = mare.options or {
   working_indicator = { default = "spinner", desc = "the working line: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots) optionally followed by element overrides \"combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot\"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion" },
   favorite_models = { type = "table", desc = "models (provider/id or alias) the model-cycle key steps through; without it, the recently used models" },
   trust_default = { type = "string", default = "ask", desc = "project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust" },
-  watchdog_ms = { type = "number", default = 10000, desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)" },
+  watchdog_ms = { invocation_only = true, invocation_note = "the watchdog starts before init.lua", type = "number", default = 10000, desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {
@@ -108,8 +109,9 @@ local function where()
   return mare._where and mare._where() or nil
 end
 
+local validation_layer
 local function warn(msg)
-  local at = where()
+  local at = validation_layer or where()
   if at then msg = msg .. " (" .. at .. ")" end
   table.insert(mare._warnings, msg)
   if mare.log then pcall(mare.log, "warn", "config: " .. msg) end
@@ -123,9 +125,8 @@ local function luatype(v)
 end
 
 local function check_option(name, value)
-  local o = mare.options[name]
+  local o = mare.options[name] or (STRUCT[name] and { type = "table" })
   if not o then
-    if STRUCT[name] then return true end
     local near = mare._closest(name, mare.options)
     warn(("unknown option `%s`%s"):format(name, near and (" — did you mean `" .. near .. "`?") or ""))
     return false
@@ -142,8 +143,9 @@ local function check_option(name, value)
     end
     if not seen then warn(msg) end
   end
-  if name == "watchdog_ms" and value ~= nil then
-    warn("watchdog_ms only takes effect via --set or MARE_WATCHDOG_MS (the watchdog starts before init.lua)")
+  if o.invocation_only and value ~= nil and not validation_layer then
+    local note = o.invocation_note and (" (" .. o.invocation_note .. ")") or ""
+    warn(name .. " only takes effect via --set or MARE_" .. name:upper() .. note)
   end
   return true
 end
@@ -173,21 +175,24 @@ local function merge(dst, src)
 end
 mare._merge = merge
 
+local check_options
+
 --- mare.setup { model = ..., keys = {...}, theme = {...}, models = {...} }
 function mare.setup(t)
   guard_option_write()
   local at = where()
   for k, v in pairs(t) do
-    check_option(k, v)
     record(k, nil, at)
   end
+  check_options(t)
   merge(C, t)
 end
 
---- mare.plugin(name, opts): deep-merge over the plugin's default opts
-function mare.plugin(name, t)
-  guard_option_write()
-  local at = where()
+local function check_plugin(name, t)
+  if t ~= nil and type(t) ~= "table" then
+    warn(("plugin `%s` expects a table, got %s"):format(name, luatype(t)))
+    return
+  end
   local defaults = mare._plugin_defaults[name]
   if next(mare._plugin_defaults) ~= nil and defaults == nil then
     local near = mare._closest(name, mare._plugin_defaults)
@@ -202,6 +207,30 @@ function mare.plugin(name, t)
       end
     end
   end
+end
+
+-- Shared soft contract for file APIs, invocation layers, and runtime option writes.
+check_options = function(t)
+  for name, value in pairs(t) do
+    check_option(name, value)
+    if name == "plugins" and type(value) == "table" then
+      for plugin, opts in pairs(value) do check_plugin(plugin, opts) end
+    end
+  end
+end
+function mare._check_config(t, layer)
+  local previous = validation_layer
+  validation_layer = layer
+  local ok, err = pcall(check_options, t)
+  validation_layer = previous
+  if not ok then error(err, 0) end
+end
+
+--- mare.plugin(name, opts): deep-merge over the plugin's default opts
+function mare.plugin(name, t)
+  guard_option_write()
+  local at = where()
+  check_plugin(name, t)
   C.plugins = C.plugins or {}
   C.plugins[name] = C.plugins[name] or {}
   merge(C.plugins[name], t or {})
@@ -759,7 +788,7 @@ mare.o = setmetatable({}, {
 	end,
 	__newindex = function(_, name, value)
 		guard_option_write()
-		check_option(name, value)
+		check_options({ [name] = value })
 		C[name] = value
 		record(name, mare._layer_runtime or nil, where())
 		if mare._option_changed then

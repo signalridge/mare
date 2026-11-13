@@ -147,7 +147,11 @@ pub(crate) async fn evaluate_config(
     for k in cfg.apply_state_defaults() {
         src(&k, "state")?;
     }
+    let check: Function = mare.get("_check_config")?;
     for (k, v) in mare_config::env_overrides() {
+        let layer = format!("env MARE_{}", k.to_uppercase());
+        let values = serde_json::json!({ k.clone(): v.clone() });
+        check.call::<()>((mare_shared::lua::config_to_lua(lua, &values)?, layer))?;
         cfg.set_dotted(&k, v);
         src(&k, &format!("env MARE_{}", k.to_uppercase()))?;
     }
@@ -156,6 +160,7 @@ pub(crate) async fn evaluate_config(
             src(k, "cli")?;
         }
     }
+    check.call::<()>((mare_shared::lua::config_to_lua(lua, cli)?, "cli"))?;
     mare_config::merge_json(&mut cfg.value, cli.clone());
     // refill the table the config API closures write into (no second evaluation of plugin defs)
     let keys: Vec<Value> = c.pairs::<Value, Value>().filter_map(|kv| kv.ok().map(|(k, _)| k)).collect();

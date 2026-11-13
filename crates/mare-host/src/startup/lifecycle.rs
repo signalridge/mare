@@ -106,6 +106,9 @@ impl Host {
             evaluate_config(&lua, &mare, &opts.cwd, opts.project_trusted, &opts.config, Some(&mut config_errors))
                 .await?
         } else {
+            // --clean / --no-plugins still use the option registry for invocation overrides.
+            let check: mlua::Function = mare.get("_check_config")?;
+            check.call::<()>((mare_shared::lua::config_to_lua(&lua, &opts.config)?, "cli"))?;
             opts.config.clone()
         };
         mare_shared::profile::record("init.lua", t_init.elapsed());
