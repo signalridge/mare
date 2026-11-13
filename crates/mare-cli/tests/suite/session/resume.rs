@@ -612,6 +612,10 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
             let h = env.host().build().await;
             expose(&h);
             fake_ui(&h).await;
+            // The app reconciles the session index in the background on startup. Let that
+            // independent scan finish before replacing the source, so this assertion isolates
+            // the cancelled load's publication path rather than racing the normal index repair.
+            exec(&h, "mare.store.index_reconcile()").await;
             global(&h, "TARGET", path.to_string_lossy().to_string());
             global(&h, "REPLACEMENT", replacement.to_string_lossy().to_string());
             let rows_before = index_rows();
