@@ -573,12 +573,12 @@ mod tests {
                 }
                 let lua = host.lua();
                 let call = mare_shared::lua::json_to_lua(
-                    &lua,
+                    lua,
                     &json!({"id":"c1","name":"bash","arguments":{"command":"true"}}),
                 )
                 .unwrap();
-                let info = mare_shared::lua::json_to_lua(&lua, &json!({"side_effect":"write"})).unwrap();
-                let verdict = mare_shared::lua::json_to_lua(&lua, &json!({"reason":"must be refused"})).unwrap();
+                let info = mare_shared::lua::json_to_lua(lua, &json!({"side_effect":"write"})).unwrap();
+                let verdict = mare_shared::lua::json_to_lua(lua, &json!({"reason":"must be refused"})).unwrap();
                 let vote =
                     host.kernel.policy("tool/before", MultiValue::from_vec(vec![call, info, verdict])).await.unwrap();
                 assert_eq!(vote.get::<String>("decision").unwrap(), "deny", "{vote:?}");
