@@ -20,7 +20,7 @@ use mare_kernel::Kernel;
 /// So does a failure of a plugin declaring `required = true` or one belonging to an enabled
 /// package. Any other failure only warns, except that the llm plugin refuses requests for the
 /// selected model while its provider plugin is failed.
-pub const ESSENTIAL_SERVICES: &[&str] = &["agent", "llm", "tools", "permissions", "session"];
+pub const ESSENTIAL_SERVICES: &[&str] = &["agent", "llm", "tools", "permissions", "approvals", "session"];
 
 /// What fixes a startup failure: the escape hatch (`nvim --clean`, `wezterm --skip-config`).
 pub(crate) const STARTUP_FIX_HINT: &str = "fix it and /reload (or start clean: mare --clean)";

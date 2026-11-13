@@ -11,6 +11,7 @@
 ---@field session mare.SessionService
 ---@field jobs mare.JobsService
 ---@field context mare.ContextService
+---@field approvals mare.ApprovalsService
 ---@field commands mare.CommandsService
 ---@field compact mare.CompactService
 ---@field usage mare.UsageService
@@ -19,6 +20,7 @@
 ---@field [string] any other injected services
 ---@class mare.PolicyVote
 ---@field decision "allow"|"deny"|"ask"
+---@field category? string with ask: independent approval policy category (default tool)
 ---@field reason? string
 ---@field grant? "allow"|"allow_session"|"allow_amend" with allow: the approval decision (SPEC §3.6)
 ---@field abort? boolean with deny: also end the turn

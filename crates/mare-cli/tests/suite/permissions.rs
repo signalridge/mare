@@ -6,6 +6,7 @@ use crate::common::*;
 use mare_shared::ui::Mode;
 use serde_json::{Value, json};
 
+mod approval_policy;
 mod presets;
 mod protected_paths;
 mod rules;

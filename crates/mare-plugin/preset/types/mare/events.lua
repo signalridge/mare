@@ -24,7 +24,7 @@
 --   args + the tool/before verdict: answers an "ask" with allow | allow_session | allow_amend
 --   (+ amendment) | deny | abort; without listeners the TUI asks, headless denies; an RPC host
 --   with capabilities.approvals answers via approval.request),
--- tool/approval-result {call, info, decision, amendment?, source = "policy"|"user"|"none"|"rule",
+-- tool/approval-result {call, info, decision, outcome?, amendment?, source = "policy"|"user"|"none"|"rule",
 --   rule_token? (a sub-agent's remembered rule: see mare.agent.take_rule)}
 --   (what was decided — the permissions plugin caches allow_session / persists amendments;
 --   source "error" = a sub-agent's dialog answered outside the choices below),
@@ -153,3 +153,7 @@ mare.status = {}
 --- state and message are unchanged; a run is killed after timeout_ms; failures are only logged.
 ---@param def {on?: ("status"|"session"|"exit")[], cmd: string[]|fun(s: mare.Status): string[], throttle_ms?: integer, timeout_ms?: integer}
 function mare.status.hook(def) end
+
+-- approval/changed {policy,revision}: independent policy state invalidates frozen grants/prompts.
+-- approval/review-result {category,snapshot?,result}: automatic reviewer outcome (no raw history).
+-- approval/policy, approval/asked and approval/decided are durable custom session records.

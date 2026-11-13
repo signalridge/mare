@@ -44,6 +44,7 @@ return function(D)
 		-- the kernel validates votes strictly (SPEC §3.2): only the vote fields go out
 		return {
 			decision = v.decision,
+			category = v.decision == "ask" and v.category or nil,
 			reason = v.reason,
 			abort = v.decision == "deny" and v.abort or nil,
 			sandbox_grant = v.decision ~= "deny" and v.sandbox or nil,
@@ -52,6 +53,13 @@ return function(D)
 		}
 	end)
 
+	-- Switching independent policy/reviewer revokes remembered transient approvals.
+	-- Explicit persisted rules remain user configuration, rather than cached decisions.
+	ctx:on("approval/changed", function()
+		P.session_cache = {}
+		P.approved = { session = {}, turn = {} }
+		P.streak = { key = nil, n = 0 }
+	end)
 	-- approvals for "this turn" end with the turn
 	ctx:on("agent/end", function()
 		P.approved.turn = {}

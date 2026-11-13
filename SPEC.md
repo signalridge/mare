@@ -1135,6 +1135,11 @@ mare.tool.command {
 
 ### 5.9 权限插件 `permissions`（内置插件，默认启用；两层：沙箱加审批；沙箱实现照 dsh，功能照 dsh 和 Cursor CLI）
 
+**独立审批服务**：内置 `approvals` 服务与 sandbox preset 分开。`approval_policy`（默认 ask）支持 ask/never/untrusted 以及 `{mode="granular",categories={...}}`；never 在工具的 custom approve、人工/RPC answerer 之前拒绝新申请，不能靠注册顺序绕过。`ctx.approvals:set(value)` 先确认 `approval/policy` 会话记录写入成功，再发布状态；恢复重放最后 override，新会话使用配置默认。`approval/changed` 使提示和冻结批准失效，并清除权限插件的临时 session/turn 批准。untrusted 对受沙箱约束的 read 元数据工具不追加询问，其他操作 ask；它是保守模式，不声称已有 Codex safe shell argv 白名单。granular 对未列出或 false 的类别拒绝；每个工具申请要求 tool 类别以及所有 ask vote 的 category（默认 tool）开启，内置沙箱申请用 sandbox，prompt 规则用 rules，permission_request 工具元数据额外要求 request_permissions 类别。
+
+`ctx.approvals:request(category, action, answer, cancel?)` 是统一入口，action 是 call/schema/history 的快照。`register_reviewer(name, review, {admit?})` 按调用 ctx 拥有注册和 dispose，重复名字拒绝；reviewer 仅返回 `{decision="allow"|"deny",reason?}`，每个申请单独审查，不能生成 session/持久规则批准。`plugins.approvals.reviewer` 默认 user，其他名字必须有注册；缺失、错误、非法回答按 unavailable 拒绝。review_timeout_ms 默认 30000（正整数，最多一小时）；超时、取消、卸载及审查中策略变更拒绝。fallback=true 仅在 unavailable 时调用普通 answerer，deny/timeout/cancel 不 fallback。review_all=true 对所有工具追加 ask，并在 request/ready 检查 reviewer admission；admit 是同步检查。approval/asked 与 approval/decided 记录关联 id、类别、快照和结果，history 不重复写入；公开 approval/review-result 不包含原始 history。Lua API 与事件见类型定义。
+
+
 权限是一个 Lua 插件（决定用什么策略），**随二进制内置、默认启用**；已选策略由核心强制执行（第 3.6 节第一、二部分），默认预设 `auto`（第 1 节的例外）。可以在 `init.lua` 里禁用或替换；禁用后 mare 的行为等于 `full-access`，**危险命令清单也随之消失**：胶囊显示 `PERMISSIONS OFF`，每次启动在界面上给出报错级提示，headless 写到 stderr。插件只用公开接口实现：进程沙箱选项（核心原语）、`tool/before`（policy）、`ui.confirm`、RPC 回调、会话记录。原来单独的 `sandbox` 插件并进这里。
 
 #### 一、两层

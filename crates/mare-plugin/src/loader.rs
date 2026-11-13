@@ -32,6 +32,7 @@ macro_rules! builtins {
             "agent",
             "repeat-guard",
             "permissions",
+            "approvals",
             "agent-approvals",
             "commands",
             "review",
@@ -149,6 +150,7 @@ pub const MINIMAL: &[&str] = &[
     "commands",
     "theme-default",
     "permissions",
+    "approvals",
     "agent-approvals",
 ];
 

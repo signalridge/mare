@@ -195,7 +195,7 @@ return function(D)
 			and SHELL_TOOLS[call.name]
 			and is_network_partial()
 			and "network is not controlled; this command may access the network"
-		local function ask(reason)
+		local function ask(reason, category)
 			if net_note then
 				reason = reason and (reason .. " · " .. net_note) or net_note
 			end
@@ -246,6 +246,7 @@ return function(D)
 			record("request", { tool = call.name, command = args.command, scope = scope, justification = why })
 			return {
 				decision = "ask",
+				category = category or "sandbox",
 				reason = text,
 				sandbox = sandbox,
 				amendment = amendment,
@@ -285,10 +286,10 @@ return function(D)
 			return auto_allow("session approval", sandbox)
 		end
 		if rule and rule.decision == "prompt" then
-			return ask("a rule asks before this command")
+			return ask("a rule asks before this command", "rules")
 		end
 		if info.unconfined then
-			return ask("not confined by the local sandbox")
+			return ask("not confined by the local sandbox", "tool")
 		end
 		if needs or net_note then
 			return ask()

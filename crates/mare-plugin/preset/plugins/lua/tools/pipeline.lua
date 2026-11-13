@@ -150,6 +150,7 @@ return function(D)
 					arguments = clone(snap.arguments),
 					snapshot = snap.hash,
 					approval_key = approval_key,
+					schema = schema:value(),
 					cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
 				}
 				if not definition_current(def) then
@@ -180,6 +181,7 @@ return function(D)
 						call = frozen,
 						info = info,
 						decision = a.decision,
+						outcome = a.outcome,
 						amendment = a.amendment,
 						source = a.source,
 						reason = a.reason,
@@ -312,7 +314,12 @@ return function(D)
 		if not def then
 			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
 		end
-		local info = { side_effect = def.side_effect, idempotent = def.idempotent, unconfined = def.unconfined }
+		local info = {
+			side_effect = def.side_effect,
+			idempotent = def.idempotent,
+			unconfined = def.unconfined,
+			permission_request = def.permission_request == true,
+		}
 		local function persisted(state, c)
 			if not opts.on_state then
 				return true
@@ -400,6 +407,7 @@ return function(D)
 			tool = call.name,
 			call_id = call.id,
 			approval_key = approval_key,
+			schema = schema:value(),
 			approval_snapshot = approved_hash,
 			cwd = mare.cwd,
 			sandbox = sandbox,

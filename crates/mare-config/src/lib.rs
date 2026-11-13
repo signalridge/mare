@@ -67,6 +67,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "char_widths",
     "prompt",
     "permission",
+    "approval_policy",
     "update_check",
     "news",
     "pkg",

@@ -63,6 +63,7 @@ impl Kernel {
         // an `ask` vote may propose an amendment (a rule the approval dialog can offer to keep)
         let mut ask_amendment = Value::Nil;
         let mut ask_reasons = Vec::new();
+        let mut categories: Vec<String> = Vec::new();
         // Every sandbox vote is a restriction; an explicit grant is a separate baseline.
         let sandboxes = lua.create_table()?;
         let mut sandbox_grant: Option<Value> = None;
@@ -145,6 +146,10 @@ impl Kernel {
             }
             match vote.decision {
                 "ask" => {
+                    let category = vote.category.clone().unwrap_or_else(|| "tool".into());
+                    if !categories.contains(&category) {
+                        categories.push(category);
+                    }
                     if decision == "allow" {
                         decision = "ask";
                         reason = vote.reason;
@@ -182,6 +187,7 @@ impl Kernel {
         }
         let out = lua.create_table()?;
         out.set("decision", decision)?;
+        out.set("categories", categories)?;
         out.set("reason", reason.clone())?;
         out.set("reasons", reasons)?;
         match decision {
@@ -267,6 +273,7 @@ impl Kernel {
 /// One validated policy vote (SPEC §3.2).
 struct Vote {
     decision: &'static str,
+    category: Option<String>,
     reason: Option<String>,
     grant: &'static str,
     abort: bool,
@@ -281,6 +288,7 @@ impl Vote {
     fn of(decision: &'static str) -> Self {
         Self {
             decision,
+            category: None,
             reason: None,
             grant: "allow",
             abort: false,
@@ -326,6 +334,10 @@ fn parse_vote(v: &Value) -> Result<Vote, String> {
             for (k, val) in fields {
                 match (k.as_str(), val) {
                     ("decision", _) => {}
+                    ("category", Value::String(s)) if vote.decision == "ask" && !s.as_bytes().is_empty() => {
+                        vote.category = Some(s.to_string_lossy());
+                    }
+                    ("category", Value::Nil) => {}
                     ("reason", Value::String(s)) => vote.reason = Some(s.to_string_lossy()),
                     ("reason", Value::Nil) => {}
                     ("grant", Value::String(g)) if vote.decision == "allow" => {

@@ -7,6 +7,9 @@ return function(D)
 	-- bumped whenever the effective permission policy may have changed (preset switch, rule
 	-- edits): approvals given under an older policy are void (SPEC §3.2)
 	local policy_gen = 0
+	ctx:on("approval/changed", function()
+		policy_gen = policy_gen + 1
+	end)
 	ctx:on("permission/changed", function()
 		policy_gen = policy_gen + 1
 	end)
@@ -16,9 +19,13 @@ return function(D)
 		local reload = mare.reload_version and mare.reload_version() or ""
 		local permissions = ctx:inject("permissions")
 		local revision = permissions and permissions._policy_revision and permissions:_policy_revision() or 0
+		local approvals = ctx:inject("approvals")
+		local approval_version = approvals and approvals:version() or "disabled"
 		return tostring(policy_gen)
 			.. ":"
 			.. tostring(revision)
+			.. ":"
+			.. approval_version
 			.. ":"
 			.. tostring(mare.proc.sandbox.generation())
 			.. ":"
@@ -217,7 +224,22 @@ return function(D)
 		if version and policy_version() ~= version then
 			return { decision = "retry" }
 		end
-		local ok, a = pcall(custom or approve_now, call, info, verdict, cancel)
+		local ok, a = pcall(function()
+			local service = ctx:inject("approvals")
+			local answer = function()
+				return (custom or approve_now)(call, info, verdict, cancel)
+			end
+			if not service then
+				return answer()
+			end
+			return service:request("tool", {
+				call = call,
+				info = info,
+				verdict = verdict,
+				schema = call.schema,
+				history = ctx:inject("agent") and ctx:inject("agent"):messages() or {},
+			}, answer, cancel)
+		end)
 		if cancel and cancel:is_cancelled() then
 			return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
 		end

@@ -231,6 +231,9 @@ return {
 		end)
 		-- the sandbox section lists what the preset allows: a preset switch rebuilds the prompt
 		-- (once; the model must not keep asking for what it now has, or think it still has it)
+		ctx:on("approval/changed", function()
+			cache = nil
+		end)
 		ctx:on("permission/changed", function()
 			cache = nil
 		end)

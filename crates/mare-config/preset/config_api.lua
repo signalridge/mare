@@ -49,6 +49,7 @@ mare.options = mare.options or {
   key_conflicts = { type = "table", desc = "extra known key conflicts { { key = \"ctrl+tab\", terminal = \"ghostty\"|\"any\", by = \"…\", fix = \"…\" }, … } (appended to the built-in table)" },
   char_widths = { type = "table", desc = "display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = \"⚡\", width = 1 }, … }" },
   prompt = { type = "string", default = "❯", desc = "input prompt symbol" },
+  approval_policy = { desc = "independent approval policy: ask|never|untrusted or {mode=granular,categories={tool=true,network=true}}" },
   permission = { type = "string", desc = "permission preset: read-only|auto|full-access (default: the permissions plugin's `preset`)" },
   update_check = { type = "boolean", default = true, desc = "check GitHub releases for a newer mare (at most daily, interactive sessions; nothing else is sent)" },
   news = { type = "boolean", default = true, desc = "after mare or an enabled extra is upgraded, show its NEWS.md once in the scrollback" },
