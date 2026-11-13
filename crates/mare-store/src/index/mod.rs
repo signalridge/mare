@@ -6,7 +6,8 @@
 //!   (`scan.rs`) and the whole database can be deleted and rebuilt; no transcript content, no
 //!   full-text search — metadata only
 //! * a write is "append the JSONL first, then catch the row up": the row keeps a watermark
-//!   (`indexed_len`, `indexed_mtime`) and a catch-up parses only the bytes appended after it.
+//!   (`indexed_len`, `indexed_mtime`, and physical file identity) and a catch-up parses only the
+//!   bytes appended to that same file.
 //!   An index failure is reported to the caller, which logs it; it never fails the session
 //! * sessions sort by `seq`, a counter handed out in the same transaction (`kv.seq`) whenever a
 //!   row is new or gained messages — not by wall-clock times, which a clock step back misorders
@@ -36,7 +37,8 @@ pub use search::{content_snippet, file_contains};
 
 /// The database file's name in the sessions directory.
 pub const DB_NAME: &str = "index.sqlite";
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
+const SOURCE_CHECK_TRIES: usize = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
@@ -51,6 +53,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
   format_version INTEGER NOT NULL,
   indexed_len INTEGER NOT NULL, indexed_mtime INTEGER NOT NULL,
+  indexed_dev INTEGER NOT NULL, indexed_ino INTEGER NOT NULL,
   verified_len INTEGER, verified_mtime INTEGER,
   last_input TEXT
 );
@@ -64,7 +67,7 @@ INSERT OR IGNORE INTO kv (k, v) VALUES ('seq', 0);
 
 const COLS: &str = "id, path, kind, parent_id, run_id, cwd, project_root, title, preview, labels, archived_at, \
     model, provider, git_branch, created_at, updated_at, seq, message_count, tokens_in, tokens_out, \
-    format_version, indexed_len, indexed_mtime, verified_len, verified_mtime, last_input";
+    format_version, indexed_len, indexed_mtime, verified_len, verified_mtime, last_input, indexed_dev, indexed_ino";
 
 /// How the database was opened in this process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +198,8 @@ fn row_of(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         verified_len: r.get(23)?,
         verified_mtime: r.get(24)?,
         last_input: r.get(25)?,
+        indexed_dev: r.get(26)?,
+        indexed_ino: r.get(27)?,
     })
 }
 
@@ -203,7 +208,7 @@ fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
         &format!(
             "INSERT OR REPLACE INTO sessions ({COLS}) VALUES \
              (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, \
-              ?23, ?24, ?25, ?26)"
+              ?23, ?24, ?25, ?26, ?27, ?28)"
         ),
         params![
             r.id,
@@ -232,6 +237,8 @@ fn write_row(c: &Connection, r: &Row) -> rusqlite::Result<()> {
             r.verified_len,
             r.verified_mtime,
             r.last_input,
+            r.indexed_dev,
+            r.indexed_ino,
         ],
     )?;
     Ok(())
@@ -350,14 +357,16 @@ fn set_aside(db: &Path) -> Result<PathBuf> {
 
 /// Assign `seq` 1..n: rows the previous order knew keep their relative order; the others
 /// (never indexed) are merged in by time.
-fn assign_seq(rows: &mut [Row], prior: &[(String, i64)]) {
-    let pos: HashMap<&str, (usize, i64)> = prior.iter().enumerate().map(|(i, (p, t))| (p.as_str(), (i, *t))).collect();
+fn assign_seq(rows: &mut [Row], prior: &[Row]) {
+    let pos: HashMap<&str, (usize, &str, i64)> =
+        prior.iter().enumerate().map(|(i, r)| (r.path.as_str(), (i, r.id.as_str(), r.updated_at))).collect();
     let mut known: Vec<(usize, i64, usize)> = vec![];
     let mut new: Vec<(i64, usize)> = vec![];
     for (i, r) in rows.iter().enumerate() {
         match pos.get(r.path.as_str()) {
-            Some(&(at, t)) => known.push((at, t, i)),
+            Some(&(at, id, t)) if id == r.id => known.push((at, t, i)),
             None => new.push((r.updated_at, i)),
+            Some(_) => new.push((r.updated_at, i)),
         }
     }
     known.sort();
@@ -518,21 +527,22 @@ impl Index {
         if initial && Self::built(&tx)? {
             return Ok(0); // another process built it meanwhile
         }
-        let mut known: Vec<Row> = {
+        let known: Vec<Row> = {
             let mut st = tx.prepare(&format!("SELECT {COLS} FROM sessions ORDER BY seq"))?;
             st.query_map([], row_of)?.collect::<rusqlite::Result<_>>()?
         };
-        let prior: Vec<(String, i64)> = known.iter().map(|r| (r.path.clone(), r.updated_at)).collect();
-        assign_seq(&mut rows, &prior);
-        let known: HashMap<String, Row> = known.drain(..).map(|r| (r.path.clone(), r)).collect();
+        assign_seq(&mut rows, &known);
+        let known: HashMap<String, Row> = known.into_iter().map(|r| (r.path.clone(), r)).collect();
         for r in &mut rows {
-            if let Some(k) = known.get(&r.path) {
-                (r.verified_len, r.verified_mtime) = (k.verified_len, k.verified_mtime);
+            if let Some(k) = known.get(&r.path).filter(|k| k.id == r.id) {
                 if !k.cwd.is_empty() {
                     r.cwd = k.cwd.clone();
                     r.project_root = k.project_root.clone();
                 }
                 r.git_branch = k.git_branch.clone();
+                if k.indexed_dev == r.indexed_dev && k.indexed_ino == r.indexed_ino {
+                    (r.verified_len, r.verified_mtime) = (k.verified_len, k.verified_mtime);
+                }
             }
         }
         tx.execute("DELETE FROM sessions", [])?;
@@ -559,25 +569,41 @@ impl Index {
             tx.commit()?;
             return Ok(None);
         }
-        let (mut row, gained) = match old.clone() {
-            Some(mut r) => match scan::catch_up(&mut r, path)? {
-                scan::Progress::Grew(n) => (r, n),
-                scan::Progress::NeedFull => {
-                    let Some(mut r) = scan::parse_full(path)? else { return Ok(None) };
-                    let o = old.as_ref().expect("old row");
-                    (r.seq, r.verified_len, r.verified_mtime) = (o.seq, o.verified_len, o.verified_mtime);
-                    r.git_branch = o.git_branch.clone();
-                    if !o.cwd.is_empty() {
-                        (r.cwd, r.project_root) = (o.cwd.clone(), o.project_root.clone());
+        let mut scanned = None;
+        for _ in 0..SOURCE_CHECK_TRIES {
+            let candidate = match old.clone() {
+                Some(mut r) => match scan::catch_up(&mut r, path)? {
+                    scan::Progress::Grew(n) => (r, n),
+                    scan::Progress::NeedFull => {
+                        let Some(mut r) = scan::parse_full(path)? else {
+                            tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
+                            tx.commit()?;
+                            return Ok(None);
+                        };
+                        let o = old.as_ref().expect("old row");
+                        if r.id == o.id {
+                            r.seq = o.seq;
+                            r.git_branch = o.git_branch.clone();
+                            if !o.cwd.is_empty() {
+                                (r.cwd, r.project_root) = (o.cwd.clone(), o.project_root.clone());
+                            }
+                        }
+                        let gained = r.message_count - o.message_count;
+                        (r, gained)
                     }
-                    let gained = r.message_count - o.message_count;
-                    (r, gained)
-                }
-            },
-            None => match scan::parse_full(path)? {
-                Some(r) => (r, 1),
-                None => return Ok(None),
-            },
+                },
+                None => match scan::parse_full(path)? {
+                    Some(r) => (r, 1),
+                    None => return Ok(None),
+                },
+            };
+            if scan::source_matches(path, &candidate.0)? {
+                scanned = Some(candidate);
+                break;
+            }
+        }
+        let Some((mut row, gained)) = scanned else {
+            anyhow::bail!("session file {} changed repeatedly while it was indexed; try again", path.display());
         };
         row.path = key.clone();
         if let Some(c) = cwd.filter(|c| !c.is_empty()) {
@@ -585,19 +611,48 @@ impl Index {
             row.git_branch = git_branch(&root);
             (row.cwd, row.project_root) = (c.to_string(), Some(root));
         }
-        // the same id under another path (a copied file): the first one keeps the row while it
-        // still exists
+        let id_changed = old.as_ref().is_some_and(|old| old.id != row.id);
+        // The same id under another path is a copied file; keep the first row only while that
+        // path's current header still names the ID. A stale row must not make a changed ID vanish.
         let other: Option<String> = tx
             .query_row("SELECT path FROM sessions WHERE id = ?1 AND path <> ?2", params![row.id, key], |r| r.get(0))
             .optional()?;
         if let Some(o) = other {
-            if Path::new(&o).exists() {
+            let other_path = Path::new(&o);
+            let other_has_id = match scan::session_id(other_path) {
+                Ok(other_id) => other_id.as_deref() == Some(row.id.as_str()),
+                Err(e) => {
+                    let detail = format!("{e:#}");
+                    let unavailable_or_invalid = detail.contains(crate::UNSUPPORTED_VERSION)
+                        || detail.contains(crate::CORRUPT)
+                        || e.chain().any(|cause| {
+                            cause
+                                .downcast_ref::<std::io::Error>()
+                                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        });
+                    if unavailable_or_invalid { false } else { return Err(e) }
+                }
+            };
+            if other_has_id {
+                // The source at this path no longer owns its previous id, or is a duplicate
+                // copy. Keep the existing file's row and drop any row formerly tied to this path.
+                if !scan::source_matches(path, &row)? {
+                    anyhow::bail!(
+                        "session file {} changed while its duplicate was resolved; try again",
+                        path.display()
+                    );
+                }
+                tx.execute("DELETE FROM sessions WHERE path = ?1", [&key])?;
+                tx.commit()?;
                 return Ok(None);
             }
             tx.execute("DELETE FROM sessions WHERE path = ?1", [&o])?;
         }
-        if old.is_none() || gained > 0 {
+        if old.is_none() || id_changed || gained > 0 {
             row.seq = next_seq(&tx)?;
+        }
+        if !scan::source_matches(path, &row)? {
+            anyhow::bail!("session file {} changed before its index row was committed; try again", path.display());
         }
         if old.as_ref() != Some(&row) {
             write_row(&tx, &row)?;
@@ -667,10 +722,12 @@ impl Index {
             for row in &rows {
                 let path = Path::new(&row.path);
                 let stamp = crate::stamp(path);
-                if stamp
-                    .as_ref()
-                    .is_ok_and(|s| s.len as i64 == row.indexed_len && s.mtime_ns as i64 == row.indexed_mtime)
-                {
+                if stamp.as_ref().is_ok_and(|s| {
+                    s.len as i64 == row.indexed_len
+                        && s.mtime_ns as i64 == row.indexed_mtime
+                        && s.dev as i64 == row.indexed_dev
+                        && s.ino as i64 == row.indexed_ino
+                }) {
                     continue;
                 }
                 match self.update(path, None) {
@@ -696,10 +753,13 @@ impl Index {
         Ok(self.conn.query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))?)
     }
 
-    /// path → (indexed_len, indexed_mtime) of every row.
-    fn watermarks(&self) -> Result<HashMap<String, (i64, i64)>> {
-        let mut st = self.conn.prepare("SELECT path, indexed_len, indexed_mtime FROM sessions")?;
-        let out = st.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<rusqlite::Result<_>>()?;
+    /// path → (indexed_len, indexed_mtime, indexed_dev, indexed_ino) of every row.
+    fn watermarks(&self) -> Result<HashMap<String, (i64, i64, i64, i64)>> {
+        let mut st =
+            self.conn.prepare("SELECT path, indexed_len, indexed_mtime, indexed_dev, indexed_ino FROM sessions")?;
+        let out = st
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(out)
     }
 }
@@ -744,10 +804,10 @@ pub struct Reconciled {
     pub unsupported: Vec<String>,
 }
 
-/// Make the index agree with the session files: stat every file (never opened when its length
-/// and mtime match the row's watermark), catch up the rows of files that changed, add files the
-/// index doesn't know, drop rows whose file is gone. The index lock is taken per file, so
-/// listings in this process keep working meanwhile.
+/// Make the index agree with the session files: stat every file (never parsed when its length,
+/// mtime, and physical identity match the row's watermark), catch up rows of files that changed,
+/// add files the index doesn't know, and drop rows whose file is gone. The index lock is taken
+/// per file, so listings in this process keep working meanwhile.
 pub fn reconcile(s: &Shared) -> Result<Reconciled> {
     let lock = || s.lock().unwrap_or_else(|e| e.into_inner());
     let (root, marks) = {
@@ -762,7 +822,9 @@ pub fn reconcile(s: &Shared) -> Result<Reconciled> {
         let key = norm(&f);
         let Ok(st) = crate::stamp(&f) else { continue };
         on_disk.insert(key.clone());
-        if marks.get(&key).is_some_and(|&(len, m)| len == st.len as i64 && m == st.mtime_ns as i64) {
+        if marks.get(&key).is_some_and(|&(len, m, dev, ino)| {
+            len == st.len as i64 && m == st.mtime_ns as i64 && dev == st.dev as i64 && ino == st.ino as i64
+        }) {
             continue;
         }
         let result = { lock().update(&f, None) };

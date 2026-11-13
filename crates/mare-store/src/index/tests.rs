@@ -196,6 +196,292 @@ fn reconcile_brings_the_index_in_line_with_the_files() {
     assert_eq!(rows[0].message_count, 2);
 }
 
+#[cfg(unix)]
+#[test]
+fn reconcile_does_not_catch_up_across_an_atomically_replaced_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("aaaa", "/old"), user("1", "first", 1)]);
+    let s = ready(&root).unwrap();
+    let before = all(&s.lock().unwrap());
+    assert_eq!(ids(&before), ["aaaa"]);
+    assert_eq!(before[0].indexed_len as u64, std::fs::metadata(&path).unwrap().len());
+
+    // Keep the old prefix's byte length while replacing its id, then add a longer tail. A
+    // watermark-only catch-up reads the tail and incorrectly combines it with the old row.
+    let replacement = path.with_extension("replacement");
+    append(
+        &replacement,
+        &[
+            header("bbbb", "/new"),
+            user("1", "first", 1),
+            json!({
+                "type":"message",
+                "id":"2",
+                "timestamp":2,
+                "message":{"role":"assistant","model":"new-model","provider":"new-provider","usage":{"input":7,"output":9},"content":[]}
+            }),
+        ],
+    );
+    assert!(std::fs::metadata(&replacement).unwrap().len() > before[0].indexed_len as u64);
+    std::fs::rename(&replacement, &path).unwrap();
+
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!(reconciled.updated, 1);
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(ids(&rows), ["bbbb"]);
+    assert_eq!(rows[0].cwd, "/new");
+    assert_eq!(rows[0].message_count, 2);
+    assert_eq!(rows[0].model.as_deref(), Some("new-model"));
+    assert_eq!(rows[0].provider.as_deref(), Some("new-provider"));
+    assert_eq!((rows[0].tokens_in, rows[0].tokens_out), (7, 9));
+}
+
+#[cfg(unix)]
+#[test]
+fn reconcile_retries_when_the_source_is_replaced_during_catch_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("aaaa", "/old"), user("1", "first", 1)]);
+    let s = ready(&root).unwrap();
+    append(&path, &[user("2", "append that triggers catch-up", 2)]);
+
+    let replacement = path.with_extension("replacement");
+    append(
+        &replacement,
+        &[
+            header("bbbb", "/new"),
+            user("1", "first", 1),
+            json!({
+                "type":"message",
+                "id":"2",
+                "timestamp":2,
+                "message":{"role":"assistant","model":"new-model","provider":"new-provider","usage":{"input":7,"output":9},"content":[]}
+            }),
+        ],
+    );
+
+    let (opened_tx, opened_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    scan::after_next_read_from_open(move || {
+        opened_tx.send(()).unwrap();
+        release_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+    });
+    let source = path.clone();
+    let replacer = std::thread::spawn(move || {
+        opened_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        std::fs::rename(&replacement, &source).unwrap();
+        release_tx.send(()).unwrap();
+    });
+
+    let reconciled = reconcile(&s).unwrap();
+    replacer.join().unwrap();
+    assert_eq!(reconciled.updated, 1);
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(ids(&rows), ["bbbb"]);
+    assert_eq!(rows[0].message_count, 2);
+    assert_eq!(rows[0].cwd, "/new");
+    assert_eq!(rows[0].model.as_deref(), Some("new-model"));
+}
+
+#[cfg(unix)]
+#[test]
+fn reconcile_detects_an_aba_replacement_with_the_same_id_length_and_mtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("same-id", "/w"), user("1", "same body", 1)]);
+    let original = std::fs::read(&path).unwrap();
+    let original_stamp = crate::stamp(&path).unwrap();
+    let original_modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let s = ready(&root).unwrap();
+    let initial = all(&s.lock().unwrap()).remove(0);
+    let checkpoint = crate::Checkpoint { len: original_stamp.len, mtime_ns: original_stamp.mtime_ns };
+    s.lock().unwrap().set_checkpoint(&path, &checkpoint).unwrap();
+
+    // The path changes A -> B -> A, and the final A has the original byte length and mtime but
+    // a new inode. The indexed file identity must distinguish this from an unchanged file.
+    let between = path.with_extension("between");
+    let replacement = path.with_extension("replacement");
+    let final_a = path.with_extension("final");
+    append(&replacement, &[header("other-id", "/other"), user("1", "other body", 2)]);
+    std::fs::rename(&path, &between).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    std::fs::rename(&path, &replacement).unwrap();
+    std::fs::write(&final_a, original).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&final_a).unwrap();
+    file.set_times(std::fs::FileTimes::new().set_modified(original_modified)).unwrap();
+    std::fs::rename(&final_a, &path).unwrap();
+
+    let final_stamp = crate::stamp(&path).unwrap();
+    assert_eq!(final_stamp.len, original_stamp.len);
+    assert_eq!(final_stamp.mtime_ns, original_stamp.mtime_ns);
+    assert_ne!((final_stamp.dev, final_stamp.ino), (original_stamp.dev, original_stamp.ino));
+
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!(reconciled.updated, 1);
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(ids(&rows), ["same-id"]);
+    assert_eq!(rows[0].seq, initial.seq, "same logical session keeps its order");
+    assert_eq!(s.lock().unwrap().checkpoint(&path).unwrap(), None, "the old file's checkpoint is invalid");
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_path_with_an_existing_id_removes_its_old_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let old_path = root.join("--w--/old.jsonl");
+    let canonical_path = root.join("--w--/canonical.jsonl");
+    append(&old_path, &[header("old-id", "/w"), user("1", "old", 1)]);
+    append(&canonical_path, &[header("new-id", "/w"), user("1", "canonical", 2)]);
+    let s = ready(&root).unwrap();
+
+    let replacement = old_path.with_extension("replacement");
+    append(&replacement, &[header("new-id", "/w"), user("1", "duplicate", 3)]);
+    std::fs::rename(&replacement, &old_path).unwrap();
+    reconcile(&s).unwrap();
+
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(ids(&rows), ["new-id"]);
+    assert_eq!(rows[0].path, norm(&canonical_path));
+    assert_eq!(s.lock().unwrap().count().unwrap(), 1);
+
+    // A second physical copy of an already-indexed ID also stays out of the unique-ID index.
+    append(&old_path, &[header("new-id", "/w"), user("1", "duplicate", 3)]);
+    reconcile(&s).unwrap();
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(ids(&rows), ["new-id"]);
+    assert_eq!(rows[0].path, norm(&canonical_path));
+    assert_eq!(s.lock().unwrap().count().unwrap(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn duplicate_resolution_checks_the_other_paths_current_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let changed = root.join("--w--/z-changed.jsonl");
+    let prior_duplicate = root.join("--w--/a-prior.jsonl");
+    append(&changed, &[header("old-id", "/w"), user("1", "old", 1)]);
+    append(&prior_duplicate, &[header("new-id", "/w"), user("1", "prior", 2)]);
+    let s = ready(&root).unwrap();
+
+    // Reconcile visits z-changed first. The row at a-prior still has new-id, while its current
+    // file has already changed to other-id. Validate the duplicate path before suppressing z.
+    let changed_replacement = changed.with_extension("replacement");
+    append(&changed_replacement, &[header("new-id", "/w"), user("1", "new", 3)]);
+    std::fs::rename(&changed_replacement, &changed).unwrap();
+    let prior_replacement = prior_duplicate.with_extension("replacement");
+    append(&prior_replacement, &[header("other-id", "/w"), user("1", "other", 4)]);
+    std::fs::rename(&prior_replacement, &prior_duplicate).unwrap();
+
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!(reconciled.updated, 2);
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|row| row.id == "new-id" && row.path == norm(&changed)));
+    assert!(rows.iter().any(|row| row.id == "other-id" && row.path == norm(&prior_duplicate)));
+}
+
+#[cfg(unix)]
+#[test]
+fn rebuilding_does_not_transfer_a_checkpoint_or_writer_metadata_to_a_new_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("old-id", "/header-old"), user("1", "old", 1)]);
+    let s = ready(&root).unwrap();
+    let old_stamp = crate::stamp(&path).unwrap();
+    s.lock().unwrap().update(&path, Some("/writer-override")).unwrap();
+    s.lock()
+        .unwrap()
+        .set_checkpoint(&path, &crate::Checkpoint { len: old_stamp.len, mtime_ns: old_stamp.mtime_ns })
+        .unwrap();
+
+    let replacement = path.with_extension("replacement");
+    append(&replacement, &[header("new-id", "/header-new"), user("1", "new", 2)]);
+    std::fs::rename(&replacement, &path).unwrap();
+    assert_eq!(s.lock().unwrap().rebuild().unwrap(), 1);
+
+    let ix = s.lock().unwrap();
+    let rows = all(&ix);
+    assert_eq!(ids(&rows), ["new-id"]);
+    assert_eq!(rows[0].cwd, "/header-new");
+    assert_eq!(ix.checkpoint(&path).unwrap(), None);
+}
+
+#[test]
+fn a_schema_v3_index_is_rebuilt_with_physical_file_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let session = root.join("--w--/session.jsonl");
+    append(&session, &[header("session", "/w"), user("1", "body", 1)]);
+    let c = Connection::open(root.join(DB_NAME)).unwrap();
+    c.execute_batch("CREATE TABLE sessions (id, path, indexed_len, indexed_mtime); PRAGMA user_version = 3;").unwrap();
+    drop(c);
+
+    let s = ready(root).unwrap();
+    let mut ix = s.lock().unwrap();
+    assert!(matches!(ix.status(), Status::Rebuilt(_)));
+    assert!(ix.take_notice().unwrap().contains("schema version 3"));
+    let rows = all(&ix);
+    assert_eq!(ids(&rows), ["session"]);
+    let stamp = crate::stamp(&session).unwrap();
+    assert_eq!((rows[0].indexed_dev as u64, rows[0].indexed_ino as u64), (stamp.dev, stamp.ino));
+}
+
+#[test]
+fn a_cancelled_append_rollback_is_rebuilt_before_the_retry_is_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("session", "/w"), user("1", "first", 1)]);
+    let original = std::fs::read(&path).unwrap();
+    let s = ready(&root).unwrap();
+    let original_stamp = crate::stamp(&path).unwrap();
+    s.lock()
+        .unwrap()
+        .set_checkpoint(&path, &crate::Checkpoint { len: original_stamp.len, mtime_ns: original_stamp.mtime_ns })
+        .unwrap();
+
+    append(&path, &[user("2", "cancelled", 2)]);
+    s.lock().unwrap().update(&path, None).unwrap();
+    assert_eq!(all(&s.lock().unwrap())[0].message_count, 2);
+
+    // Model the writer truncating an uncommitted/cancelled append back to its previous boundary.
+    std::fs::write(&path, original).unwrap();
+    s.lock().unwrap().update(&path, None).unwrap();
+    let ix = s.lock().unwrap();
+    let row = all(&ix).remove(0);
+    assert_eq!(row.message_count, 1);
+    assert_eq!(row.last_input.as_deref(), Some("first"));
+    assert_eq!(ix.checkpoint(&path).unwrap(), None, "rollback invalidates the append-era checkpoint");
+    drop(ix);
+
+    append(&path, &[user("2", "retried", 3)]);
+    s.lock().unwrap().update(&path, None).unwrap();
+    let rows = all(&s.lock().unwrap());
+    assert_eq!(rows[0].message_count, 2, "the retried record is counted once");
+    assert_eq!(rows[0].last_input.as_deref(), Some("retried"));
+}
+
+#[test]
+fn reconcile_does_not_read_unchanged_session_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    append(&root.join("--w--/session.jsonl"), &[header("session", "/w"), user("1", "first", 1)]);
+    let s = ready(&root).unwrap();
+
+    scan::reset_read_from_opens();
+    let reconciled = reconcile(&s).unwrap();
+    assert_eq!(reconciled.updated, 0);
+    assert_eq!(reconciled.failed, 0);
+    assert_eq!(scan::read_from_opens(), 0, "the unchanged reconcile path must stay stat-only");
+}
+
 const ROWS_PER_WRITER: usize = 25;
 
 /// Child mode: when MARE_INDEX_CHILD is set, this "test" is a writer process.

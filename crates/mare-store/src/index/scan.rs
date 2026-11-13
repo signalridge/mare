@@ -3,7 +3,7 @@
 //! parses only the bytes appended after the row's watermark (`indexed_len`).
 
 use std::borrow::Cow;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -46,6 +46,9 @@ pub struct Row {
     /// reconcile watermark: the file's length (at a line boundary) and mtime (ns) when parsed
     pub indexed_len: i64,
     pub indexed_mtime: i64,
+    /// physical file identity at the watermark (device/inode on Unix, volume/file index on Windows)
+    pub indexed_dev: i64,
+    pub indexed_ino: i64,
     /// resume checkpoint (SPEC §3.6 part four)
     pub verified_len: Option<i64>,
     pub verified_mtime: Option<i64>,
@@ -219,30 +222,110 @@ pub enum Progress {
     NeedFull,
 }
 
-/// Bytes of `path` from `from` up to the last complete line, and the file's length / mtime.
-fn read_from(path: &Path, from: u64) -> Result<(Vec<u8>, u64, i64)> {
-    let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let st = crate::stamp(path)?;
-    if st.len < from {
-        return Ok((vec![], st.len, st.mtime_ns as i64));
-    }
-    f.seek(SeekFrom::Start(from))?;
-    let mut buf = Vec::with_capacity((st.len - from) as usize);
-    f.take(st.len - from).read_to_end(&mut buf)?;
-    // an unterminated last line (a writer mid-append, a torn tail) is left for the next parse
-    let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-    buf.truncate(end);
-    Ok((buf, st.len, st.mtime_ns as i64))
+const SOURCE_READ_TRIES: usize = 2;
+
+#[cfg(test)]
+thread_local! {
+    static READ_FROM_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static AFTER_READ_FROM_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Whether the byte before `at` is a newline (a watermark must sit on a line boundary).
-fn at_line_start(path: &Path, at: u64) -> bool {
-    if at == 0 {
-        return true;
+#[cfg(test)]
+pub(super) fn reset_read_from_opens() {
+    READ_FROM_OPENS.set(0);
+}
+
+#[cfg(test)]
+pub(super) fn read_from_opens() -> usize {
+    READ_FROM_OPENS.get()
+}
+
+#[cfg(test)]
+pub(super) fn after_next_read_from_open(hook: impl FnOnce() + 'static) {
+    AFTER_READ_FROM_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+}
+
+#[cfg(test)]
+fn read_from_opened() {
+    READ_FROM_OPENS.set(READ_FROM_OPENS.get() + 1);
+    AFTER_READ_FROM_OPEN.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().take() {
+            hook();
+        }
+    });
+}
+
+/// Read a complete header and its handle identity, retrying if the path was replaced mid-read.
+/// Like dsh `readStableJsonlFile` (`generation.ts`), bind bytes and metadata to one physical
+/// generation rather than trusting a path, size, or modification time alone.
+fn read_header_snapshot(path: &Path) -> Result<(Value, crate::FileStamp)> {
+    for _ in 0..SOURCE_READ_TRIES {
+        let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        let before = crate::stable::stamp_file(&f)?;
+        let mut line = String::new();
+        let read = {
+            let mut reader = std::io::BufReader::new(&mut f);
+            reader.read_line(&mut line)
+        };
+        let header = read.map_err(anyhow::Error::from).and_then(|_| {
+            if !line.ends_with('\n') {
+                anyhow::bail!("{}: missing complete session header in {}", crate::CORRUPT, path.display());
+            }
+            serde_json::from_str(&line)
+                .with_context(|| format!("{}: invalid session header in {}", crate::CORRUPT, path.display()))
+        });
+        let after = crate::stable::stamp_file(&f)?;
+        let named = crate::stamp(path).ok();
+        if (before.dev, before.ino) != (after.dev, after.ino)
+            || !named.is_some_and(|now| (now.dev, now.ino) == (before.dev, before.ino))
+        {
+            continue;
+        }
+        let header = header?;
+        crate::format::check_header(&header)?;
+        return Ok((header, before));
     }
-    let Ok(mut f) = std::fs::File::open(path) else { return false };
-    let mut b = [0u8; 1];
-    f.seek(SeekFrom::Start(at - 1)).is_ok() && f.read_exact(&mut b).is_ok() && b[0] == b'\n'
+    anyhow::bail!("session file {} changed while its header was read; try again", path.display())
+}
+
+/// Bytes of `path` from `from` up to the last complete line, bound to the open file identity.
+/// The path is rechecked after reading so a rename cannot splice a replacement's tail onto an
+/// older row. A concurrent append is okay: only the original handle's pre-read prefix is used.
+fn read_from(path: &Path, from: u64) -> Result<(Vec<u8>, crate::FileStamp, bool)> {
+    for _ in 0..SOURCE_READ_TRIES {
+        let mut f = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
+        #[cfg(test)]
+        read_from_opened();
+        let before = crate::stable::stamp_file(&f)?;
+        let at_line_start = if from == 0 {
+            true
+        } else if before.len < from {
+            false
+        } else {
+            f.seek(SeekFrom::Start(from - 1))?;
+            let mut previous = [0u8; 1];
+            f.read_exact(&mut previous)?;
+            previous[0] == b'\n'
+        };
+        let mut buf = Vec::with_capacity(before.len.saturating_sub(from) as usize);
+        if before.len >= from {
+            f.seek(SeekFrom::Start(from))?;
+            (&mut f).take(before.len - from).read_to_end(&mut buf)?;
+        }
+        let after = crate::stable::stamp_file(&f)?;
+        let named = crate::stamp(path).ok();
+        let same_file = (before.dev, before.ino) == (after.dev, after.ino)
+            && named.is_some_and(|now| (now.dev, now.ino) == (before.dev, before.ino));
+        let not_rewritten = after.len >= before.len && (after.len > before.len || after.mtime_ns == before.mtime_ns);
+        if !same_file || !not_rewritten {
+            continue;
+        }
+        // An unterminated final line (a writer mid-append, a torn tail) waits for the next parse.
+        let end = buf.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        buf.truncate(end);
+        return Ok((buf, before, at_line_start));
+    }
+    anyhow::bail!("session file {} changed while it was read; try again", path.display())
 }
 
 /// Apply one line to the row. Returns false for a line that needs a full parse to apply
@@ -333,17 +416,21 @@ fn apply(row: &mut Row, acc: &mut Acc, raw: &[u8], full: bool) -> bool {
 
 /// A full parse of a session file. `None`: no session header (empty or not a session).
 pub fn parse_full(path: &Path) -> Result<Option<Row>> {
-    if std::fs::metadata(path)?.len() == 0 {
+    let (buf, stamp, _) = read_from(path, 0)?;
+    let Some(header_line) = buf.split(|&b| b == b'\n').next().filter(|line| !line.is_empty()) else {
         return Ok(None);
-    }
-    crate::format::check_file_header(path)?;
-    let (buf, _, mtime) = read_from(path, 0)?;
+    };
+    let header: Value = serde_json::from_slice(header_line)
+        .with_context(|| format!("{}: invalid session header in {}", crate::CORRUPT, path.display()))?;
+    crate::format::check_header(&header)?;
     let (agent, archive_dir) = place(path);
     let mut row = Row {
         path: norm(path),
         kind: if agent { "agent".into() } else { "main".into() },
         indexed_len: buf.len() as i64,
-        indexed_mtime: mtime,
+        indexed_mtime: stamp.mtime_ns as i64,
+        indexed_dev: stamp.dev as i64,
+        indexed_ino: stamp.ino as i64,
         ..Default::default()
     };
     let mut acc = Acc::default();
@@ -357,7 +444,7 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
         row.kind = "fork".into();
     }
     row.labels = acc.labels.into_iter().map(|(_, l)| l).collect();
-    let mtime_ms = mtime / 1_000_000;
+    let mtime_ms = stamp.mtime_ns as i64 / 1_000_000;
     if row.updated_at == 0 {
         row.updated_at = if row.created_at > 0 { row.created_at } else { mtime_ms };
     }
@@ -373,18 +460,25 @@ pub fn parse_full(path: &Path) -> Result<Option<Row>> {
 
 /// Continue a row from its watermark with what was appended since.
 pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
-    crate::format::check_file_header(path)?;
-    let from = row.indexed_len.max(0) as u64;
-    if !at_line_start(path, from) {
-        return Ok(Progress::NeedFull);
-    }
-    // a replaced file may have a different header version
-    if crate::read_header(path).and_then(|h| h.get("version").and_then(Value::as_i64)).unwrap_or(-1)
-        != row.format_version
+    let (header, header_stamp) = read_header_snapshot(path)?;
+    if header.get("id").and_then(Value::as_str) != Some(row.id.as_str())
+        || header.get("version").and_then(Value::as_i64) != Some(row.format_version)
+        || header_stamp.dev as i64 != row.indexed_dev
+        || header_stamp.ino as i64 != row.indexed_ino
     {
         return Ok(Progress::NeedFull);
     }
-    let (buf, len, mtime) = read_from(path, from)?;
+    let from = row.indexed_len.max(0) as u64;
+    let (buf, stamp, at_line_start) = read_from(path, from)?;
+    if !at_line_start
+        || stamp.dev != header_stamp.dev
+        || stamp.ino != header_stamp.ino
+        || stamp.dev as i64 != row.indexed_dev
+        || stamp.ino as i64 != row.indexed_ino
+    {
+        return Ok(Progress::NeedFull);
+    }
+    let (len, mtime) = (stamp.len, stamp.mtime_ns as i64);
     // shorter, or the same length with another mtime (edited in place)
     if len < from || (len == from && mtime != row.indexed_mtime) {
         return Ok(Progress::NeedFull);
@@ -401,8 +495,25 @@ pub fn catch_up(row: &mut Row, path: &Path) -> Result<Progress> {
     }
     next.indexed_len = (from + buf.len() as u64) as i64;
     next.indexed_mtime = mtime;
+    next.indexed_dev = stamp.dev as i64;
+    next.indexed_ino = stamp.ino as i64;
     *row = next;
     Ok(Progress::Grew(acc.new_messages))
+}
+
+/// Confirm that a parsed row still belongs to the file currently named by its path. This final
+/// header/inode check narrows the interval between a stable read and committing its derived row.
+pub(super) fn source_matches(path: &Path, row: &Row) -> Result<bool> {
+    let (header, stamp) = read_header_snapshot(path)?;
+    Ok(header.get("id").and_then(Value::as_str) == Some(row.id.as_str())
+        && stamp.dev as i64 == row.indexed_dev
+        && stamp.ino as i64 == row.indexed_ino)
+}
+
+/// The supported session ID currently named by a path, read from a stable header snapshot.
+pub(super) fn session_id(path: &Path) -> Result<Option<String>> {
+    let (header, _) = read_header_snapshot(path)?;
+    Ok(header.get("id").and_then(Value::as_str).map(str::to_owned))
 }
 
 /// Every session file under the root: `<slug>/*.jsonl`, `<slug>/archive/*.jsonl` and
