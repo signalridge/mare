@@ -365,7 +365,8 @@ return function(D)
 		local active = S
 		local S = D.store.new_snapshot()
 		local history = require("session.history")({ ctx = ctx, S = S, disabled = disabled, store = D.store })
-		local path_to, context_for, apply_entries = history.path_to, history.context_for, history.apply_entries
+		local path_to, context_for, apply_entries, tail_covers_leaf =
+			history.path_to, history.context_for, history.apply_entries, history.tail_covers_leaf
 		S.path = path
 		S.lenient = lenient or nil
 		S.partial = tail.partial
@@ -450,9 +451,8 @@ return function(D)
 			end
 		end
 		apply_entries(entries, fork_it)
-		-- Inbox snapshots and their message commits can precede the compaction tail.
-		-- Reconstruct them from the complete journal before acknowledging recovery.
-		if S.partial then
+		-- The tail's current branch must include its compaction ancestry.
+		if S.partial and (readonly_opened or fork_it or not tail_covers_leaf()) then
 			S.entries, S.list = {}, {}
 			local all, _, _, st
 			if opened then
@@ -472,6 +472,18 @@ return function(D)
 				end
 			end
 		end
+		if S.partial then
+			-- Inbox snapshots and message commit identities can precede the compaction
+			-- tail. Replay a detached projection without expanding live message history.
+			local inbox = D.store.new_snapshot()
+			local all = opened and mare.store._read_snapshot(f, tail._revision) or mare.store.read(path)
+			require("session.history")({ ctx = ctx, S = inbox, disabled = disabled, store = D.store }).apply_entries(
+				all,
+				true
+			)
+			S.queue = inbox.queue
+		end
+
 		if not opened and not stable then
 			S.unstable = true
 		end

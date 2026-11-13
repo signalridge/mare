@@ -29,7 +29,7 @@ async fn resume_restores_the_sessions_model_effort_and_queued_inputs() {
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
         let (model, effort, queued): (String, String, String) =
-            eval(&h, "return L:current(nil).ref, L:raw_effort(nil), A:queued(nil).follow[1] or ''").await;
+            eval(&h, "return L:current(nil).ref, L:raw_effort(nil), (A:queued(nil).follow[1] or {}).text or ''").await;
         assert_eq!((model.as_str(), effort.as_str()), ("faux/echo", "high"));
         assert_eq!(queued, "queued while busy", "queued input restored after the restart");
         h.shutdown().await;
