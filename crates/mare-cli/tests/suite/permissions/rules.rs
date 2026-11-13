@@ -231,7 +231,15 @@ async fn wrapped_commands_do_not_borrow_allow_rules_and_denies_still_match() {
 async fn session_approval_does_not_cross_a_wrapper_or_nested_shell_boundary() {
     local(async {
         let env = TestEnv::new().await;
-        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        // Isolate command-rule proposals from the separate sandbox protection-gap choice.
+        // Explicit acceptance replaces the Windows default, so retain its network acceptance.
+        let h = host(
+            &env,
+            true,
+            json!({ "preset": "read-only", "accept_partial": ["fs_protect", "network"] }),
+            json!({ "no_session": true }),
+        )
+        .await;
         exec(&h, VOTE).await;
         let (first, same, wrapped, nested, offered): (String, String, String, String, bool) = eval(
             &h,
@@ -249,6 +257,28 @@ async fn session_approval_does_not_cross_a_wrapper_or_nested_shell_boundary() {
         .await;
         assert_eq!((first.as_str(), same.as_str(), wrapped.as_str(), nested.as_str()), ("ask", "allow", "ask", "ask"));
         assert!(!offered, "a nested shell must not offer a rule for its inner command");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn nested_shell_gap_proposal_is_not_a_command_rule() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
+        let h = host(&env, true, json!({ "preset": "read-only" }), json!({ "no_session": true })).await;
+        exec(&h, VOTE).await;
+        let (decision, kind, has_argv): (String, String, bool) = eval(
+            &h,
+            r#"local v = VOTE(BASH("bash -lc 'git status'"), { side_effect = "write" })
+               return v.decision, tostring(v.amendment and v.amendment.kind),
+                      v.amendment ~= nil and v.amendment.argv ~= nil"#,
+        )
+        .await;
+        assert_eq!(decision, "ask");
+        assert_eq!(kind, "fs_protect_session");
+        assert!(!has_argv, "the protection-gap proposal must not contain a command rule");
         h.shutdown().await;
     })
     .await
