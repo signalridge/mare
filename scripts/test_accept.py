@@ -8,13 +8,31 @@ import tempfile
 import unittest
 from pathlib import Path
 
+WINDOWS = os.name == "nt"
+
+
+def shell_path(path):
+    if WINDOWS:
+        return subprocess.check_output(["cygpath", "-u", str(path)], text=True).strip()
+    return str(path)
+
+
+def native_path(path):
+    if WINDOWS:
+        path = subprocess.check_output(["cygpath", "-w", str(path)], text=True).strip()
+    return Path(path)
+
 
 class AcceptanceTempTests(unittest.TestCase):
     def test_short_disk_tmp_and_only_new_residue_fail(self):
         with tempfile.TemporaryDirectory(
-            prefix="mare-accept-preexisting-", dir="/tmp"
+            prefix="mare-accept-preexisting-", dir=native_path("/tmp")
         ) as old:
-            for leak in ("none", "legacy", "hidden", "askpass", "symlink"):
+            leaks = ("none", "legacy", "hidden", "askpass")
+            # Creating real dangling symlinks requires optional Windows privileges.
+            if not WINDOWS:
+                leaks += ("symlink",)
+            for leak in leaks:
                 with self.subTest(leak=leak), tempfile.TemporaryDirectory() as root:
                     root = Path(root)
                     scripts = root / "scripts"
@@ -54,16 +72,16 @@ class AcceptanceTempTests(unittest.TestCase):
                     residue = f"{old}-new"
                     env = dict(
                         os.environ,
-                        HOME=str(root / "home"),
-                        PATH=f"{commands}:{os.environ['PATH']}",
+                        HOME=shell_path(root / "home"),
+                        PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
                         CARGO_TARGET_DIR=target_relative,
                         MBX_DISABLE="0",
-                        REAL_CARGO=str(commands / "cargo"),
+                        REAL_CARGO=shell_path(commands / "cargo"),
                         MARE_ACCEPT_MIN_FREE_GB="0",
-                        LOG=str(root / "log"),
-                        COMMAND_LOG=str(root / "commands"),
+                        LOG=shell_path(root / "log"),
+                        COMMAND_LOG=shell_path(root / "commands"),
                         MAKE_LEAK=leak,
-                        RESIDUE=residue,
+                        RESIDUE=shell_path(residue),
                     )
                     temp_root = root / "home" / "mare-tmp"
                     sibling = temp_root / "parallel-owned"
@@ -94,9 +112,15 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertIn("PTY cleanup selftests", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
                         self.assertIn("scripts/test_accept.py", invocations)
-                        self.assertIn(
-                            "crates/mare-cli/tests/test_pty_cleanup.py", invocations
-                        )
+                        if WINDOWS:
+                            self.assertNotIn(
+                                "crates/mare-cli/tests/test_pty_cleanup.py", invocations
+                            )
+                            self.assertIn("Unix PTY only", result.stdout)
+                        else:
+                            self.assertIn(
+                                "crates/mare-cli/tests/test_pty_cleanup.py", invocations
+                            )
                         self.assertEqual(
                             "new /tmp residue:" in result.stdout + result.stderr,
                             leak == "legacy",
@@ -105,26 +129,30 @@ class AcceptanceTempTests(unittest.TestCase):
                             target, tmp, windows_temp, windows_tmp, mbx_disable = (
                                 line.split("|")
                             )
-                            self.assertEqual(target, str(root / target_relative))
+                            self.assertEqual(
+                                native_path(target), root / target_relative
+                            )
                             self.assertGreater(len(os.fsencode(target)), 108)
-                            self.assertEqual(Path(tmp).parent, temp_root)
-                            self.assertEqual(len(Path(tmp).name), 6)
-                            self.assertFalse(Path(tmp).exists())
+                            self.assertEqual(native_path(tmp).parent, temp_root)
+                            self.assertEqual(len(native_path(tmp).name), 6)
+                            self.assertFalse(native_path(tmp).exists())
                             self.assertEqual(windows_temp, tmp)
                             self.assertEqual(windows_tmp, tmp)
                             self.assertEqual(mbx_disable, "1")
                         temp_root = root / "home" / "mare-tmp"
                         # Include a representative fixture suffix within Linux's sockaddr_un
                         # budget, even when Cargo's own target path is already over it.
-                        socket_path = Path(tmp) / "mare-peer-01234567" / "peer.sock"
-                        self.assertLess(len(os.fsencode(socket_path)), 108)
-                        if hasattr(socket, "AF_UNIX"):
+                        socket_path = (
+                            native_path(tmp) / "mare-peer-01234567" / "peer.sock"
+                        )
+                        if not WINDOWS and hasattr(socket, "AF_UNIX"):
+                            self.assertLess(len(os.fsencode(socket_path)), 108)
                             socket_path.parent.mkdir(parents=True)
                             try:
                                 with socket.socket(socket.AF_UNIX) as peer:
                                     peer.bind(str(socket_path))
                             finally:
-                                shutil.rmtree(Path(tmp))
+                                shutil.rmtree(native_path(tmp))
                         self.assertFalse((root / "target").exists())
                         self.assertFalse((root / target_relative / "tmp").exists())
                         self.assertFalse(list(temp_root.glob("mare-accept.*")))
