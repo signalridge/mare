@@ -1221,7 +1221,16 @@ async fn locked_and_damaged_initial_forks_are_refused() {
                 r#"
                 DAMAGED_PATH = ''
                 C:on('session/damaged', function(e) DAMAGED_PATH = e.path or '' end)
-                mare.ui.select = function(o) if #o.items == 1 then assert(o.items[1].label == 'View read-only'); return nil end; return 1 end
+                mare.ui.select = function(o)
+                    if #o.items == 1 then
+                        assert(o.items[1].label == 'View read-only')
+                        return nil
+                    end
+                    assert(#o.items == 2)
+                    assert(o.items[1].label == 'Fork into a new session')
+                    assert(o.items[2].label == 'View read-only')
+                    return 1
+                end
                 local ok, err = pcall(S.load, S, nil, TARGET)
                 return ok, tostring(err), S:info(nil).path or "", DAMAGED_PATH
             "#,
@@ -2128,6 +2137,40 @@ async fn unavailable_resume_settings_leave_a_usable_session() {
 }
 
 #[tokio::test]
+async fn failed_restore_warning_notification_does_not_poison_the_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "notification-failure.jsonl",
+            &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"missing-provider/model", "at":"m1"})],
+        );
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local notify = ui.notify
+            ui.notify = function(note, ...)
+                if tostring(note):find('session model not restored', 1, true) then
+                    error('warning notification unavailable')
+                end
+                return notify(note, ...)
+            end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), S:switching(nil)
+        "#,
+        )
+        .await;
+        assert!(ok && !switching, "{err}");
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn missing_sandbox_root_does_not_block_resume() {
     local(async {
         let env = TestEnv::new().await;
@@ -2154,7 +2197,7 @@ async fn missing_sandbox_root_does_not_block_resume() {
 }
 
 #[tokio::test]
-async fn model_setter_failures_warn_and_keep_the_session_usable() {
+async fn model_setter_failure_keeps_the_post_commit_barrier() {
     local(async {
         for mode in ["throw", "nil", "false"] {
             let env = TestEnv::new().await;
@@ -2180,11 +2223,10 @@ async fn model_setter_failures_warn_and_keep_the_session_usable() {
                 L.set_model = original
                 return ok, tostring(err), S:switching(nil), table.concat(EVENTS, ',')
             "#).await;
-            assert!(ok && !switching, "{mode}: {err}");
+            assert!(!ok && switching, "{mode}: {err}");
+            assert!(err.contains("session committed") && err.contains("injected model failure"), "{mode}: {err}");
             assert_eq!(events, "messages,changed,loaded");
-            assert!(notices(&h).await.contains("injected model failure"));
-            assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
-            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
             h.shutdown().await;
         }
     }).await
@@ -2211,6 +2253,184 @@ async fn invalid_existing_sandbox_root_still_blocks_resume() {
         assert!(!ok && switching && err.contains("SANDBOX_INVALID_ROOT"), "{err}");
         assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
         h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resume_setter_failure_after_mutation_must_poison() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "setter-after-mutation.jsonl",
+            &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"faux/echo2", "at":"m1"})],
+        );
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local setter = L.set_model
+            L.set_model = function(...)
+                setter(...)
+                error('setter failed after mutation')
+            end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            L.set_model = setter
+            return ok, tostring(err), S:switching(nil)
+        "#,
+        )
+        .await;
+        assert!(!ok && switching && err.contains("setter failed after mutation"), "{err}");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unavailable_record_restores_default_alias_pinned_effort() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("default-alias.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"missing-provider/model", "at":"m1"})]);
+        let h = env.host().config(json!({"model":"fast", "model_aliases":{"fast":"faux/echo"}, "model_alias_params":{"fast":{"effort":"low"}}, "plugins":{"provider-faux":{"script_json":json!([{ "text":"OK" }]).to_string()}}})).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(&h, r#"L:set_model(nil, "faux/echo", {save=false}); L:set_effort(nil, "high", {save=false}); S:load(nil, TARGET)"#).await;
+        assert_eq!(eval::<String>(&h, "return L:effort(nil)").await, "low");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn fallback_must_not_select_unavailable_provider_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "unavailable-provider.jsonl",
+            &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"faux/echo", "at":"m1"})],
+        );
+        let h = env.host().faux(json!([{ "text":"OK" }])).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (has_default, configured, selected): (bool, bool, bool) = eval(
+            &h,
+            r#"
+            local p = L:provider(nil, 'faux')
+            local current = L:current(nil)
+            local resolve = L.resolve
+            L.resolve = function(self, caller, ref)
+                if current and ref == current.ref then return nil end
+                return resolve(self, caller, ref)
+            end
+            p.unavailable_for = function() return 'route disabled' end
+            return p.default_model ~= nil, not p.is_configured or p.is_configured(), L:current(nil) ~= nil
+        "#,
+        )
+        .await;
+        assert!(has_default && configured, "fixture must have a configured default model");
+        assert!(!selected, "current() selected a configured provider's unavailable default");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn missing_root_beneath_symlink_is_not_silently_omitted() {
+    local(async {
+        let env = TestEnv::new().await;
+        let real = env.cwd.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let child = real.join("child");
+        std::fs::create_dir(&child).unwrap();
+        let link = env.cwd.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let path = env.write_session("symlink-root.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[link.join("child").join("missing")]}})]);
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching): (bool, String, bool) = eval(&h, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e), S:switching(nil)").await;
+        assert!(!ok && switching && err.contains("SANDBOX_INVALID_ROOT"), "{err}");
+        h.shutdown().await;
+    }).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn inaccessible_or_non_directory_sandbox_ancestors_are_not_omitted() {
+    local(async {
+        use std::os::unix::fs::PermissionsExt;
+
+        for inaccessible in [false, true] {
+            let env = TestEnv::new().await;
+            let parent = env.cwd.join(if inaccessible { "denied" } else { "file-parent" });
+            let root = if inaccessible {
+                std::fs::create_dir(&parent).unwrap();
+                std::fs::create_dir(parent.join("root")).unwrap();
+                std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+                parent.join("root")
+            } else {
+                std::fs::write(&parent, "not a directory").unwrap();
+                parent.join("root")
+            };
+            let path = env.write_session(
+                "invalid-root-ancestor.jsonl",
+                &[
+                    msg("m1", None, "user", "TARGET"),
+                    json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[root]}}),
+                ],
+            );
+            let h = env.host().build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, err, switching): (bool, String, bool) = eval(
+                &h,
+                "local ok, err = pcall(S.load, S, nil, TARGET); return ok, tostring(err), S:switching(nil)",
+            )
+            .await;
+            assert!(!ok && switching && err.contains("SANDBOX_INVALID_ROOT"), "{err}");
+            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            if inaccessible {
+                std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resume_model_listener_failure_poison_barrier() {
+    local(async {
+        for effort in [false, true] {
+            let env = TestEnv::new().await;
+            let record = if effort {
+                json!({"type":"model", "effort":"high", "at":"m1"})
+            } else {
+                json!({"type":"model", "model":"faux/echo2", "at":"m1"})
+            };
+            let path = env.write_session("listener-failure.jsonl", &[msg("m1", None, "user", "TARGET"), record]);
+            let h = env.host().faux(json!([{ "text":"OK" }])).build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, err, switching): (bool, String, bool) = eval(
+                &h,
+                r#"
+                C:on('llm/model-changed', function() error('listener failure') end, {priority=math.maxinteger})
+                local ok, e = pcall(S.load, S, nil, TARGET)
+                return ok, tostring(e), S:switching(nil)
+            "#,
+            )
+            .await;
+            assert!(!ok && switching && err.contains("listener failure"), "effort={effort}: {err}");
+            assert!(h.prompt("MMUST-NOT-RUN", json!({})).await.is_err());
+            h.shutdown().await;
+        }
     })
     .await
 }

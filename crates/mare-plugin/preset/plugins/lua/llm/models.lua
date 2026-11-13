@@ -202,9 +202,10 @@ return function(D)
 			for _, p in ipairs(self:providers(caller)) do
 				if p.default_model and (not p.is_configured or p.is_configured()) then
 					m = self:resolve(caller, p.name .. "/" .. p.default_model)
-					if m then
+					if m and not m.unavailable and (not p.unavailable_for or not p.unavailable_for(m)) then
 						break
 					end
+					m = nil
 				end
 			end
 		end
@@ -241,9 +242,10 @@ return function(D)
 			state.recent = recent
 			lib.save_state(ctx, "recent_models", recent, true)
 		end
-		ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
+		local emit = opts and opts.checked and ctx.emit_checked or ctx.emit
+		emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
 		-- user-facing event for per-model settings: mare.on("model/changed", fn) (SPEC §9.1)
-		ctx:emit("model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
+		emit(ctx, "model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
 		return m
 	end
 
@@ -336,12 +338,9 @@ return function(D)
 		then
 			return nil
 		end
-		if m then
-			self:reset_session_effort(caller)
-			ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
-			ctx:emit("model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
-		end
-		return m
+		self:reset_session_effort(caller)
+		return self:set_model(caller, state.default_model and self:resolve(caller, state.default_model) == m
+			and state.default_model or m.ref, { save = false, checked = true })
 	end
 	function llm.set_effort(self, caller, e, opts)
 		local m = self:current(caller)
@@ -361,7 +360,8 @@ return function(D)
 		if not (opts and opts.save == false) then
 			self:remember_param(caller, m.ref, "effort", e)
 		end
-		ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
+		local emit = opts and opts.checked and ctx.emit_checked or ctx.emit
+		emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
 	end
 
 	return { provider_failure = provider_failure }

@@ -10,6 +10,7 @@ use super::caps::{Cap, caps_override};
 use super::level::{Level, escalate};
 use super::msys::{STATUS_DLL_INIT_FAILED, is_msys_program, msys_failure};
 use super::report::{capability_summary, temp_isolation_note};
+use super::roots::root_missing;
 use super::session::{PolicyState, current, generation, set_current};
 use super::{Backend, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
 use crate::realpath::{dangling_link, expand, resolve};
@@ -113,11 +114,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(mare_shared::lua::rt_err("sandbox: cannot inspect session roots inside a tool call"));
             }
-            let path = std::path::Path::new(&path);
-            if !path.is_absolute() {
-                return Ok(false);
-            }
-            Ok(std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound))
+            Ok(root_missing(std::path::Path::new(&path)))
         })?,
     )?;
     // set_current(spec|nil, cwd?) -> normalized policy | nil; validates (errors on a bad root);

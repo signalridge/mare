@@ -6,12 +6,15 @@ return function(D)
 	local close_file, reset, changed, add = D.store.close_file, D.store.reset, D.store.changed, D.store.add
 	local restoring_model = false -- resume sets the model: not a new model record
 	local function warn(note)
-		ctx:log("warn", note)
-		if mare.ui.connected() then
-			ui.notify(note, "warning")
-		else
-			io.stderr:write("mare: " .. note .. "\n")
+		pcall(ctx.log, ctx, "warn", note)
+		local connected_ok, connected = pcall(mare.ui.connected)
+		if connected_ok and connected then
+			local shown = pcall(ui.notify, note, "warning")
+			if shown then
+				return
+			end
 		end
+		pcall(io.stderr.write, io.stderr, "mare: " .. note .. "\n")
 	end
 	-- nil alone is a legitimate success for setters; false or nil accompanied by
 	-- an error is a reported failure and must not be mistaken for restoration.
@@ -31,6 +34,7 @@ return function(D)
 			sandbox_base = mare.proc.sandbox.current() or false
 		end
 		local target = mode or sandbox_base or nil
+		local omitted = {}
 		if mode and type(mode) == "table" then
 			target = {}
 			for k, v in pairs(mode) do
@@ -41,7 +45,7 @@ return function(D)
 					local roots = {}
 					for _, path in ipairs(mode[key]) do
 						if type(path) == "string" and mare.proc.sandbox._root_missing(path) then
-							warn("sandbox additional writable directory no longer exists: " .. path)
+							omitted[#omitted + 1] = path
 						else
 							roots[#roots + 1] = path
 						end
@@ -57,6 +61,12 @@ return function(D)
 			ctx:log("warn", "sandbox mode not restored: " .. tostring(failure))
 			pcall(mare.proc.sandbox.set_current, sandbox_base or nil)
 			error("sandbox mode not restored: " .. tostring(failure), 0)
+		end
+		for _, path in ipairs(omitted) do
+			if not mare.proc.sandbox._root_missing(path) then
+				error("sandbox additional writable directory changed during restoration: " .. path, 0)
+			end
+			warn("sandbox additional writable directory no longer exists: " .. path)
 		end
 		ctx:emit("sandbox/changed", { policy = pol })
 		return pol
@@ -390,45 +400,37 @@ return function(D)
 						})
 						local model_ok = true
 						if rec.model then
-							local ok, err = pcall(function()
-								local m = ctx.llm:resolve(rec.model)
-								local provider = m and ctx.llm:provider(m.provider)
-								if
+							local m = ctx.llm:resolve(rec.model)
+							local provider = m and ctx.llm:provider(m.provider)
+							if
 									not m
 									or m.unavailable
 									or not provider
 									or (provider.is_configured and not provider.is_configured())
 									or (provider.unavailable_for and provider.unavailable_for(m))
-								then
-									error("model unavailable: " .. rec.model, 0)
-								end
-								critical_call(ctx.llm.set_model, ctx.llm, rec.model, { save = false })
-							end)
-							if not ok then
+							then
 								model_ok = false
-								warn("session model not restored: " .. tostring(err))
+								warn("session model not restored: model unavailable: " .. rec.model)
 								if not ctx.llm:reset_session_model() then
 									warn("no available default model; configure one before the next turn")
 								end
+							else
+								critical_call(ctx.llm.set_model, ctx.llm, rec.model, { save = false, checked = true })
 							end
 						end
 						if model_ok and rec.effort then
-							local ok, err = pcall(function()
-								local options = ctx.llm:effort_options() or {}
-								local found = false
-								for _, v in ipairs(options) do
-									if v == rec.effort then
-										found = true
-									end
+							local options = ctx.llm:effort_options() or {}
+							local found = false
+							for _, v in ipairs(options) do
+								if v == rec.effort then
+									found = true
 								end
-								if not found then
-									error("effort unavailable: " .. rec.effort, 0)
-								end
-								critical_call(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false })
-							end)
-							if not ok then
+							end
+							if not found then
 								ctx.llm:reset_session_effort()
-								warn("session effort not restored: " .. tostring(err))
+								warn("session effort not restored: effort unavailable: " .. rec.effort)
+							else
+								critical_call(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false, checked = true })
 							end
 						end
 					end

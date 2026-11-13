@@ -34,6 +34,38 @@ pub fn validate_root(raw: &Path) -> Result<PathBuf, String> {
     Ok(physical)
 }
 
+/// Whether an absolute extra writable root is definitely absent below a valid physical parent.
+/// Errors other than ENOENT, and missing paths below symlinked / non-directory ancestors, are
+/// left for `validate_root` to reject.
+pub(super) fn root_missing(raw: &Path) -> bool {
+    if !raw.is_absolute() {
+        return false;
+    }
+    match std::fs::symlink_metadata(raw) {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut parent = raw.parent();
+            while let Some(path) = parent {
+                match std::fs::symlink_metadata(path) {
+                    Ok(meta) => {
+                        if !meta.is_dir() {
+                            return false;
+                        }
+                        let Ok(physical) = dunce::canonicalize(path) else {
+                            return false;
+                        };
+                        return linked_component(path, &physical).is_none();
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => parent = path.parent(),
+                    Err(_) => return false,
+                }
+            }
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 /// Why `raw` isn't its own physical path (a prefix for the refusal), or `None` when it is.
 /// Unix: any spelling other than the canonical one (a symlinked ancestor such as macOS `/var`).
 /// Windows: an ancestor that is a symlink or junction (both name-surrogate reparse points, which
@@ -128,4 +160,48 @@ pub(crate) fn passthrough_dirs() -> Vec<PathBuf> {
         .and_then(|d| dunce::canonicalize(d).ok())
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::root_missing;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn only_missing_roots_under_physical_directory_ancestors_are_omittable() {
+        let temp = tempfile::tempdir().unwrap();
+        let physical = temp.path().join("physical");
+        std::fs::create_dir(&physical).unwrap();
+        assert!(root_missing(&physical.join("gone")));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            use std::os::unix::fs::symlink;
+
+            let child = physical.join("child");
+            std::fs::create_dir(&child).unwrap();
+            let link = temp.path().join("link");
+            symlink(&physical, &link).unwrap();
+            assert!(!root_missing(&link.join("gone")));
+            assert!(!root_missing(&link.join("child").join("gone")));
+
+            let file = temp.path().join("file");
+            std::fs::write(&file, "x").unwrap();
+            let not_a_directory = file.join("gone");
+            let error = std::fs::symlink_metadata(&not_a_directory).unwrap_err();
+            assert_ne!(error.kind(), ErrorKind::NotFound);
+            assert!(!root_missing(&not_a_directory));
+
+            let denied = temp.path().join("denied");
+            std::fs::create_dir(&denied).unwrap();
+            std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let inaccessible = denied.join("gone");
+            let error = std::fs::symlink_metadata(&inaccessible).unwrap_err();
+            if error.kind() == ErrorKind::PermissionDenied {
+                assert!(!root_missing(&inaccessible));
+            }
+            std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
 }
