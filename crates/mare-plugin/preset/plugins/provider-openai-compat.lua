@@ -253,8 +253,10 @@ function M.new_parser(sink, on_error)
 		-- real servers send arguments before the name, or no id at all (Kimi
 		-- chat-completions-stream.ts, MIT): buffer arguments until the name is known, synthesize an
 		-- id, take the name the first time only (never concatenate repeats)
-		for _, tc in ipairs(delta.tool_calls or {}) do
+		local lossless_calls = delta.tool_calls and mare.json.decode_lossless(data).choices[1].delta.tool_calls
+		for index, tc in ipairs(delta.tool_calls or {}) do
 			local fn = tc["function"] or {}
+			local raw_fn = lossless_calls[index]["function"] or {}
 			local cur = call_for(tc, fn)
 			if type(fn.name) == "string" and fn.name ~= "" and cur.name == "" then
 				cur.name = fn.name
@@ -262,6 +264,12 @@ function M.new_parser(sink, on_error)
 				sink({ type = "tool_call_start", id = cur.id, name = cur.name })
 				if cur.args ~= "" then
 					sink({ type = "tool_call_delta", id = cur.id, delta = cur.args })
+				end
+			end
+			if raw_fn.arguments ~= nil then
+				cur.arguments_present = true
+				if type(raw_fn.arguments) ~= "string" then
+					cur.arguments_invalid = true
 				end
 			end
 			if type(fn.arguments) == "string" and fn.arguments ~= "" then
@@ -302,7 +310,14 @@ function M.new_parser(sink, on_error)
 			if c.name == "" then
 				error({ message = "tool call without a name", kind = "malformed_response" })
 			end
-			local args, perr = require("mare_lib").parse_args(c.args)
+			local args, perr
+			if c.arguments_invalid then
+				args, perr = nil, "arguments are not a JSON string"
+			elseif c.arguments_present and c.args == "" then
+				args = {}
+			else
+				args, perr = require("mare_lib").parse_args(c.args)
+			end
 			content[#content + 1] = {
 				type = "tool_call",
 				id = c.id,

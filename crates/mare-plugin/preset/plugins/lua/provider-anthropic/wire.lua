@@ -210,9 +210,8 @@ function M.new_parser(sink, on_error)
 				if type(cb.id) ~= "string" or cb.id == "" or type(cb.name) ~= "string" or cb.name == "" then
 					malformed("tool_use block without id or name")
 				end
-				-- The official MessageStream accumulator retains the initial block when no
-				-- input_json_delta arrives. Mare rejects an empty accumulated JSON delta;
-				-- this fail-closed choice does not claim the SDK has identical semantics.
+				-- The official MessageStream accumulator retains the initial input when the
+				-- accumulated input_json_delta is empty.
 				-- https://github.com/anthropics/anthropic-sdk-typescript/blob/main/src/lib/MessageStream.ts#L2958-L3012
 				local original = mare.json.decode_lossless(ev.data).content_block.input
 				b = { type = "tool_call", id = cb.id, name = cb.name, json = "", initial_input = original }
@@ -247,7 +246,7 @@ function M.new_parser(sink, on_error)
 			local b = P.blocks[(d.index or 0) + 1]
 			if b and b.type == "tool_call" then
 				local args, perr
-				if b.input_delta then
+				if b.json ~= "" then
 					args, perr = require("mare_lib").parse_args(b.json)
 				else
 					args = b.initial_input
