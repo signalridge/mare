@@ -233,6 +233,9 @@ const SOURCE_READ_TRIES: usize = 2;
 /// lock files have revision zero. An odd revision with a live session lock is pending; an odd
 /// revision without a writer is parsed in full until the next SessionFile open repairs the marker.
 pub(super) fn rollback_revision(path: &Path) -> Result<(i64, i64, i64)> {
+    if crate::lock::rollback_pending(path)? {
+        anyhow::bail!("{}: {}", crate::ROLLBACK_IN_PROGRESS, path.display());
+    }
     let stamp = match crate::stamp(&crate::lock_path(path)) {
         Ok(stamp) if stamp.len > 0 => stamp,
         Ok(_) => return Ok((0, 0, 0)),

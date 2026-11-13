@@ -39,7 +39,7 @@ pub fn session_files(path: &Path) -> Vec<PathBuf> {
 }
 
 fn single_session_files(path: &Path) -> Vec<PathBuf> {
-    let mut out = vec![path.to_path_buf(), lock_path(path)];
+    let mut out = vec![path.to_path_buf(), lock_path(path), crate::lock::rollback_path(path)];
     out.extend(backups(path));
     // directories that belong to the session: pasted images and the file snapshot journal
     // (`<id>.attachments`, as compaction's image offload names it; `<id>.jsonl.snapshots`)

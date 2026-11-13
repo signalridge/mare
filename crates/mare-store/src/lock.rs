@@ -25,6 +25,47 @@ pub fn lock_path(path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Private rollback intent written before an odd lock revision. It preserves the append batch's
+/// start offset if the process exits before the journal truncate is durable.
+pub(crate) fn rollback_path(path: &Path) -> PathBuf {
+    let mut s = lock_path(path).into_os_string();
+    s.push(".rollback");
+    PathBuf::from(s)
+}
+
+const ROLLBACK_MAGIC: &[u8; 8] = b"MRROLL01";
+const ROLLBACK_RECORD_LEN: usize = 32;
+
+fn rollback_record(path: &Path) -> std::io::Result<Option<(u64, u64, u64)>> {
+    use std::io::Read;
+
+    let mut file = match File::open(rollback_path(path)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::with_capacity(ROLLBACK_RECORD_LEN);
+    file.read_to_end(&mut bytes)?;
+    if bytes.len() != ROLLBACK_RECORD_LEN || &bytes[..ROLLBACK_MAGIC.len()] != ROLLBACK_MAGIC {
+        return Err(std::io::Error::other("invalid session rollback marker"));
+    }
+    let read = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("fixed rollback record"));
+    Ok(Some((read(8), read(16), read(24))))
+}
+
+pub(crate) fn rollback_pending(path: &Path) -> std::io::Result<bool> {
+    Ok(rollback_record(path)?.is_some())
+}
+
+fn clear_rollback_marker(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(rollback_path(path)) {
+        Ok(()) => sync_dir(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
 /// The OS lock on a session plus its entry in the in-process registry (removed on drop).
 pub struct LockGuard {
     _file: File,
@@ -42,7 +83,15 @@ impl LockGuard {
 
     /// Begin a rollback by making the persistent per-session revision odd. While this writer holds
     /// the session lock, the index treats the odd revision as in progress and won't publish a row.
-    pub(crate) fn begin_rollback_revision(&self) -> std::io::Result<()> {
+    pub(crate) fn begin_rollback_revision(&self, session_path: &Path, file: &File, offset: u64) -> std::io::Result<()> {
+        let (dev, ino) = file_id(file)?;
+        let mut marker = Vec::with_capacity(ROLLBACK_RECORD_LEN);
+        marker.extend_from_slice(ROLLBACK_MAGIC);
+        marker.extend_from_slice(&dev.to_le_bytes());
+        marker.extend_from_slice(&ino.to_le_bytes());
+        marker.extend_from_slice(&offset.to_le_bytes());
+        mare_shared::paths::write_atomic(&rollback_path(session_path), &marker, Some(0o600))?;
+
         let next = self
             ._file
             .metadata()?
@@ -71,9 +120,26 @@ impl LockGuard {
         self._file.sync_data()
     }
 
+    pub(crate) fn clear_rollback_marker(&self, session_path: &Path) -> std::io::Result<()> {
+        clear_rollback_marker(session_path)
+    }
+
     /// Complete an odd revision after this new writer has acquired the session lock following an
     /// interrupted rollback. Only the journal writer repairs the durable lock marker.
-    pub(crate) fn recover_rollback_revision(&self) -> std::io::Result<()> {
+    pub(crate) fn recover_rollback_revision(&self, session_path: &Path) -> std::io::Result<()> {
+        if let Some((dev, ino, offset)) = rollback_record(session_path)? {
+            let session = OpenOptions::new().write(true).open(session_path)?;
+            if file_id(&session)? != (dev, ino) {
+                return Err(std::io::Error::other("session file changed during rollback recovery"));
+            }
+            if session.metadata()?.len() < offset {
+                return Err(std::io::Error::other("session file is shorter than its rollback offset"));
+            }
+            session.set_len(offset)?;
+            session.sync_data()?;
+            drop(session);
+            clear_rollback_marker(session_path)?;
+        }
         let len = self._file.metadata()?.len();
         if len % 2 != 0 {
             self._file.set_len(len + 1)?;

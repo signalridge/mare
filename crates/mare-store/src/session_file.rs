@@ -13,6 +13,8 @@ thread_local! {
     pub(crate) static BEFORE_ROLLBACK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// Runs after the JSONL truncate is durable but before the rollback revision is completed.
     pub(crate) static AFTER_ROLLBACK_TRUNCATE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// Runs after the rollback offset and odd revision are durable but before the JSONL truncate.
+    pub(crate) static AFTER_ROLLBACK_MARKER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// The next fsync on this thread fails (tests run concurrently).
     pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static BEFORE_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -70,7 +72,7 @@ impl SessionFile {
         let lock = lock_session(path)?;
         // A crash during a batch rollback leaves an odd revision. The new exclusive owner
         // completes it before validating or appending to the recovered file.
-        lock.recover_rollback_revision()?;
+        lock.recover_rollback_revision(path)?;
         let mut stats = OpenStats::default();
         let (mut len, mut torn_at) = (0u64, None);
         let existed = path.exists();
@@ -253,9 +255,13 @@ impl SessionFile {
             if let Some(hook) = BEFORE_ROLLBACK.with(|h| h.borrow_mut().take()) {
                 hook();
             }
-            if let Err(revision_error) = self._lock.begin_rollback_revision() {
+            if let Err(revision_error) = self._lock.begin_rollback_revision(&self.path, &self.file, before) {
                 self.poisoned = true;
                 anyhow::bail!("session batch failed ({e}) and rollback could not be recorded: {revision_error}");
+            }
+            #[cfg(test)]
+            if let Some(hook) = AFTER_ROLLBACK_MARKER.with(|h| h.borrow_mut().take()) {
+                hook();
             }
             let rollback = self.file.set_len(before).and_then(|_| self.file.sync_data());
             if rollback.is_err() {
@@ -267,6 +273,12 @@ impl SessionFile {
             #[cfg(test)]
             if let Some(hook) = AFTER_ROLLBACK_TRUNCATE.with(|h| h.borrow_mut().take()) {
                 hook();
+            }
+            if let Err(rollback_error) = self._lock.clear_rollback_marker(&self.path) {
+                self.poisoned = true;
+                anyhow::bail!(
+                    "session batch failed ({e}) and its rollback marker could not be cleared: {rollback_error}"
+                );
             }
             if let Err(revision_error) = self._lock.finish_rollback_revision() {
                 self.poisoned = true;

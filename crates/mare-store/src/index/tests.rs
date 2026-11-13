@@ -681,7 +681,8 @@ fn reopen_recovers_a_rollback_interrupted_between_the_two_durable_marks() {
     }));
     assert!(crashed.is_err(), "the crash seam fires after the truncated prefix was synced");
     drop(writer); // process exit releases the OS session lock; the durable revision remains pending/odd
-    assert_eq!(scan::rollback_revision(&path).unwrap().2, 1, "the index observes, but does not clear, pending state");
+    let pending = scan::rollback_revision(&path).unwrap_err().to_string();
+    assert!(pending.contains(crate::ROLLBACK_IN_PROGRESS), "the index observes, but does not clear, pending state");
 
     // Reopening under the exclusive session lock completes the pending revision before retrying.
     let mut retry = crate::SessionFile::open(&path).unwrap();
@@ -709,6 +710,48 @@ fn reopen_recovers_a_rollback_interrupted_between_the_two_durable_marks() {
     assert_eq!(rows[0].last_input.as_deref(), Some("retried??"));
     assert_eq!(rows[0].model.as_deref(), Some("retry-model"));
     assert_eq!((rows[0].tokens_in, rows[0].tokens_out), (7, 9));
+}
+
+/// Child process for `failed_batch_is_truncated_after_a_process_exit_before_rollback_truncate`.
+#[test]
+fn rollback_crash_child() {
+    let Some(path) = std::env::var_os("MARE_STORE_ROLLBACK_CRASH_PATH") else { return };
+    let path = std::path::PathBuf::from(path);
+    let mut writer = crate::SessionFile::open(&path).unwrap();
+    crate::session_file::AFTER_ROLLBACK_MARKER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|| std::process::exit(73)));
+    });
+    crate::session_file::FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+    writer.append(&json!({"type":"custom","kind":"agent/run-end","data":{"run_id":"failed"}}), true).unwrap();
+    panic!("the child must exit after persisting rollback intent");
+}
+
+#[test]
+fn failed_batch_is_truncated_after_a_process_exit_before_rollback_truncate() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("--w--/session.jsonl");
+    let mut writer = crate::SessionFile::open(&path).unwrap();
+    writer.append_batch(&[header("session", "/w"), user("1", "committed", 1)], true).unwrap();
+    drop(writer);
+
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "index::tests::rollback_crash_child"])
+        .env("MARE_STORE_ROLLBACK_CRASH_PATH", &path)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(73), "child must exit at the durable rollback intent");
+    assert!(crate::read_entries(&path).unwrap().iter().any(|entry| entry["kind"] == "agent/run-end"));
+    assert!(
+        scan::rollback_revision(&path).unwrap_err().to_string().contains(crate::ROLLBACK_IN_PROGRESS),
+        "an interrupted rollback must stay unavailable to index readers"
+    );
+
+    let recovered = crate::SessionFile::open(&path).unwrap();
+    drop(recovered);
+    let entries = crate::read_entries(&path).unwrap();
+    assert_eq!(entries.len(), 2, "reopen truncates the failed batch back to its saved start offset");
+    assert!(!entries.iter().any(|entry| entry["kind"] == "agent/run-end"));
+    assert!(!crate::lock::rollback_path(&path).exists());
 }
 
 #[test]
