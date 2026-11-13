@@ -393,7 +393,7 @@ mod tests {
     use std::task::{Context, Poll};
 
     // Host installs a process-wide network approver; concurrent hosts would steal it.
-    pub(super) static HOST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(super) use crate::HOST_TEST_LOCK as HOST_LOCK;
 
     pub(super) async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), value: J) {
         writer.write_all(format!("{value}\n").as_bytes()).await.unwrap();

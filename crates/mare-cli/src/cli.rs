@@ -305,7 +305,7 @@ pub(crate) fn parse_cli() -> Cli {
             if json && !matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion) {
                 let first = e.to_string();
                 let msg = first.lines().next().unwrap_or("invalid arguments").trim_start_matches("error: ");
-                std::process::exit(crate::headless::usage_error(true, msg));
+                mare_binding::platform::exit(crate::headless::usage_error(true, msg));
             }
             e.exit()
         }

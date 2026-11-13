@@ -194,6 +194,7 @@ mod tests {
     async fn guard_stops_listener_and_releases_its_owner() {
         tokio::task::LocalSet::new()
             .run_until(async {
+                let _host_guard = crate::HOST_TEST_LOCK.lock().await;
                 let work = tempfile::tempdir().unwrap();
                 let host = Host::new(mare_host::HostOptions {
                     cwd: work.path().to_path_buf(),

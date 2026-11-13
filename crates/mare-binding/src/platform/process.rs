@@ -118,12 +118,40 @@ impl ProcessBackend for Host {
         win::alive(pid)
     }
     fn at_exit(f: extern "C" fn()) {
-        // Job close ends process trees; filesystem cleanup still needs its callback.
-        unsafe { libc::atexit(f) };
+        // Rust's Windows process::exit uses ExitProcess and skips the CRT exit list.
+        // Register for normal return too; the explicit exit wrapper drains the same list.
+        static REGISTER: std::sync::Once = std::sync::Once::new();
+        EXIT_CALLBACKS.lock().unwrap_or_else(|e| e.into_inner()).push(f);
+        REGISTER.call_once(|| unsafe {
+            libc::atexit(run_exit_callbacks);
+        });
     }
     fn exit_signal(_status: &std::process::ExitStatus) -> Option<i32> {
         None
     }
+}
+
+#[cfg(windows)]
+static EXIT_CALLBACKS: std::sync::Mutex<Vec<extern "C" fn()>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(windows)]
+extern "C" fn run_exit_callbacks() {
+    run_callbacks(&EXIT_CALLBACKS);
+}
+
+#[cfg(windows)]
+fn run_callbacks(registry: &std::sync::Mutex<Vec<extern "C" fn()>>) {
+    let callbacks = std::mem::take(&mut *registry.lock().unwrap_or_else(|e| e.into_inner()));
+    for callback in callbacks.into_iter().rev() {
+        callback();
+    }
+}
+
+/// Exit after process-owned cleanup, including on Windows where Rust skips CRT atexit.
+pub fn exit(code: i32) -> ! {
+    #[cfg(windows)]
+    run_exit_callbacks();
+    std::process::exit(code)
 }
 
 /// Spawn a command prepared by [`crate::proc::build`] (which applied
@@ -151,4 +179,24 @@ pub fn signal_tree(pid: Option<u32>, sig: Signal) {
 /// Whether the tree started as `pid` still has live processes.
 pub fn tree_alive(pid: Option<u32>) -> bool {
     pid.is_some_and(<Process as ProcessBackend>::tree_alive)
+}
+
+#[cfg(all(test, windows))]
+mod exit_tests {
+    use super::*;
+
+    #[test]
+    fn exit_callbacks_run_once_in_reverse_order() {
+        static CALLED: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+        extern "C" fn first() {
+            CALLED.lock().unwrap().push(1);
+        }
+        extern "C" fn second() {
+            CALLED.lock().unwrap().push(2);
+        }
+        let registry = std::sync::Mutex::new(vec![first as extern "C" fn(), second as extern "C" fn()]);
+        run_callbacks(&registry);
+        run_callbacks(&registry);
+        assert_eq!(*CALLED.lock().unwrap(), [2, 1]);
+    }
 }

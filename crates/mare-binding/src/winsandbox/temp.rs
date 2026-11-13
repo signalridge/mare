@@ -77,6 +77,40 @@ mod cleanup_tests {
     use super::*;
 
     #[test]
+    fn session_exit_callback_removes_private_directory_and_container() {
+        const CHILD: &str = "MARE_TEST_SESSION_TEMP_EXIT";
+        if std::env::var_os(CHILD).is_some() {
+            let directory = session_temp_dir().unwrap();
+            std::fs::write(directory.join("owned"), "cleanup at exit").unwrap();
+            if std::env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("exit")) {
+                crate::platform::exit(0);
+            }
+            return;
+        }
+        for exit_mode in ["return", "exit"] {
+            let root = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "winsandbox::temp::cleanup_tests::session_exit_callback_removes_private_directory_and_container",
+                    "--nocapture",
+                ])
+                .env(CHILD, exit_mode)
+                .env("TMPDIR", root.path())
+                .env("TEMP", root.path())
+                .env("TMP", root.path())
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "child failed: {result:?}");
+            assert!(
+                std::fs::read_dir(root.path()).unwrap().next().is_none(),
+                "exit callback left temp resources: {result:?}"
+            );
+            root.close().unwrap();
+        }
+    }
+
+    #[test]
     fn session_cleanup_preserves_other_owners_and_removes_empty_container() {
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().join("mare-sbx");

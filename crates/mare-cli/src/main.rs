@@ -1,3 +1,7 @@
+// Host setup installs process-wide network approval and environment state.
+#[cfg(test)]
+pub(crate) static HOST_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 use std::io::IsTerminal;
 
 use anyhow::Result;
@@ -67,19 +71,19 @@ pub fn main() -> Result<()> {
     // command, like sandbox-exec / bwrap) — no runtime, no config, just start and mirror the child
     if std::env::args().nth(1).as_deref() == Some(mare_binding::winsandbox::RUNNER_ARG) {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        std::process::exit(mare_binding::winsandbox::runner_main(&args));
+        mare_binding::platform::exit(mare_binding::winsandbox::runner_main(&args));
     }
     // `mare __netns-proxy …`: inside bubblewrap's network namespace, the loopback bridge to the
     // sandbox proxy, then the confined command (Linux `net_proxy`)
     #[cfg(target_os = "linux")]
     if std::env::args().nth(1).as_deref() == Some(mare_binding::ossandbox::NETNS_ARG) {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        std::process::exit(mare_binding::ossandbox::netns_main(&args));
+        mare_binding::platform::exit(mare_binding::ossandbox::netns_main(&args));
     }
     // `mare __sandbox-selftest …`: the enhanced tier's self-test, run inside the sandbox
     if std::env::args().nth(1).as_deref() == Some(mare_binding::winsandbox_user::SELFTEST_ARG) {
         let args: Vec<String> = std::env::args().skip(2).collect();
-        std::process::exit(mare_binding::winsandbox_user::selftest_main(&args));
+        mare_binding::platform::exit(mare_binding::winsandbox_user::selftest_main(&args));
     }
     // before any thread exists: no core dumps / debugger attach / LD_* or DYLD_* injection
     hardening::apply();
@@ -99,7 +103,7 @@ pub fn main() -> Result<()> {
     let local = tokio::task::LocalSet::new();
     let code = local.block_on(&rt, run(cli))?;
     rt.shutdown_timeout(std::time::Duration::from_millis(200));
-    std::process::exit(code);
+    mare_binding::platform::exit(code);
 }
 
 async fn run(cli: Cli) -> Result<i32> {
