@@ -92,20 +92,64 @@ fn terminal_reports_exit_resizes_and_kills() {
 }
 
 #[cfg(target_os = "linux")]
-fn gone(pid: libc::pid_t) -> bool {
+#[derive(Clone, Copy, Debug)]
+struct ProcessIdentity {
+    pid: libc::pid_t,
+    start_ticks: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn proc_stat(pid: libc::pid_t) -> std::io::Result<(char, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    let rest = stat
+        .rsplit_once(") ")
+        .map(|(_, rest)| rest)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing /proc stat comm field"))?;
+    let fields: Vec<_> = rest.split_whitespace().collect();
+    let state = fields
+        .first()
+        .and_then(|s| s.chars().next())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing /proc stat state"))?;
+    // starttime is field 22; `rest` begins at field 3 (state).
+    let start_ticks = fields
+        .get(19)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "missing /proc stat starttime"))?;
+    Ok((state, start_ticks))
+}
+
+#[cfg(target_os = "linux")]
+fn process_identity(pid: libc::pid_t) -> Option<ProcessIdentity> {
+    let (_, start_ticks) = proc_stat(pid).ok()?;
+    Some(ProcessIdentity { pid, start_ticks })
+}
+
+#[cfg(target_os = "linux")]
+fn gone(process: ProcessIdentity) -> bool {
+    let pid = process.pid;
     let missing =
         || (unsafe { libc::kill(pid, 0) }) != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
     if missing() {
         return true;
     }
-    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+    match proc_stat(pid) {
         // An orphan nobody has reaped yet is dead too.
-        Ok(stat) => stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')),
+        Ok((state, start_ticks)) => state == 'Z' || start_ticks != process.start_ticks,
         // It can be reaped between kill(pid, 0) and reading /proc. Confirm it no longer exists;
-        // other read errors are not evidence that the process has ended.
+        // a different start time means this PID now names a new process. Other read errors are
+        // not evidence that the original process has ended.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(libc::ESRCH) => missing(),
         Err(_) => false,
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_reused_pid_is_not_the_original_process() {
+    let current = process_identity(unsafe { libc::getpid() }).expect("current process identity");
+    let replacement = ProcessIdentity { pid: current.pid, start_ticks: current.start_ticks.wrapping_add(1) };
+    assert!(!gone(current), "the current process is still alive");
+    assert!(gone(replacement), "a process with a different start time only reused the PID");
 }
 
 /// Linux (SPEC §8.1): `kill -9` of the process owning the terminal ends the terminal's
@@ -141,7 +185,10 @@ fn terminal_tree_dies_with_its_killed_owner() {
     while (read_pid("child").is_none() || read_pid("grandchild").is_none()) && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(20));
     }
-    let (child, grandchild) = (read_pid("child").expect("helper child"), read_pid("grandchild").expect("grandchild"));
+    let (child, grandchild) = (
+        process_identity(read_pid("child").expect("helper child")).expect("child identity"),
+        process_identity(read_pid("grandchild").expect("grandchild")).expect("grandchild identity"),
+    );
     assert!(!gone(child) && !gone(grandchild), "the tree must be running before the owner dies");
     owner.kill().unwrap(); // SIGKILL: no atexit, no Drop
     owner.wait().unwrap();
@@ -151,9 +198,11 @@ fn terminal_tree_dies_with_its_killed_owner() {
     }
     let alive: Vec<_> = [child, grandchild].into_iter().filter(|p| !gone(*p)).collect();
     for p in &alive {
-        unsafe { libc::kill(*p, libc::SIGKILL) };
+        if process_identity(p.pid).is_some_and(|current| current.start_ticks == p.start_ticks) {
+            unsafe { libc::kill(p.pid, libc::SIGKILL) };
+        }
     }
-    assert!(alive.is_empty(), "outlived their killed owner: {alive:?} (child {child}, grandchild {grandchild})");
+    assert!(alive.is_empty(), "outlived their killed owner: {alive:?}");
 }
 
 /// A polite signal to a bubblewrap sandbox reaches the command but not bwrap's monitor, which
