@@ -119,7 +119,7 @@ return function(D)
 						pcall(self.stage.close, self.stage)
 					end
 					if self.target then
-						pcall(self.target.close, self.target)
+						pcall(self.discard_target and self.target._discard or self.target.close, self.target)
 					end
 					release_switch(self)
 				end
@@ -138,7 +138,10 @@ return function(D)
 			pcall(switch_lease.stage.close, switch_lease.stage)
 		end
 		if switch_lease and switch_lease.target then
-			pcall(switch_lease.target.close, switch_lease.target)
+			pcall(
+				switch_lease.discard_target and switch_lease.target._discard or switch_lease.target.close,
+				switch_lease.target
+			)
 		end
 		switch_lease = nil
 	end)

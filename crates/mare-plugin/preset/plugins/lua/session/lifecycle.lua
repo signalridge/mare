@@ -85,7 +85,7 @@ return function(D)
 		return table.unpack(res, 2, res.n)
 	end
 	load_opened = function(path, known, opened, f, revision, reuse, lease)
-		local fork_it, readonly, lenient = false, false, false
+		local fork_it, readonly, lenient, readonly_opened = false, false, false, false
 		if not opened then
 			local msg = tostring(f)
 			local here = msg:find("session is already open in this process", 1, true) ~= nil
@@ -209,11 +209,9 @@ return function(D)
 				if pick == "View read-only" then
 					readonly = true
 					if opened then
-						opened = false
-						if not reuse then
-							lease.target = nil
-							f:close()
-						end
+						readonly_opened = true
+						lease.source_file, lease.source_path, lease.source_revision = f, path, tail._revision
+						lease.discard_target = not reuse
 					end
 				elseif pick == "Use the session's directory" then
 					S.resume_cwd = rec
@@ -257,7 +255,7 @@ return function(D)
 		-- the current leaf's path (e.g. a compaction on another branch). Check that the leaf's
 		-- ancestry is complete back to a compaction on its own path (and that compaction's
 		-- first kept entry); otherwise read the whole file.
-		if S.partial and (fork_it or not tail_covers_leaf()) then
+		if S.partial and (readonly_opened or fork_it or not tail_covers_leaf()) then
 			S.entries, S.list = {}, {}
 			local all, _, _, st
 			if opened then
@@ -292,12 +290,20 @@ return function(D)
 		else
 			msgs = context_for(S.leaf)
 		end
+		if readonly_opened then
+			opened = false
+		end
 		S.file = opened and f or nil
 		S.readonly = readonly or nil
 		S.crashed = opened and not made_fork and S.last_state ~= "closed" or nil
 		D.store.publish(lease, S, revision, msgs)
 		S = active
 		return D.store.finish_switch(lease, function(attempt)
+			if readonly_opened and not reuse then
+				attempt(function()
+					critical_call(f._discard, f)
+				end, true)
+			end
 			attempt(function()
 				for _, note in ipairs(preparation_warnings) do
 					ctx:log("warn", note)

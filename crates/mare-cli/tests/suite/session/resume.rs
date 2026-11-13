@@ -238,6 +238,120 @@ async fn resuming_a_session_from_another_directory_asks_and_never_switches_silen
 }
 
 #[tokio::test]
+async fn readonly_choice_for_other_directory_keeps_complete_bound_history() {
+    local(async {
+        for covers_leaf in [true, false] {
+            let env = TestEnv::new().await;
+            let elsewhere = tempfile::tempdir().unwrap();
+            let other = dunce::canonicalize(elsewhere.path()).unwrap();
+            let last = if covers_leaf { Some("c1") } else { Some("m1") };
+            let path = env.write_session(
+                "other-readonly.jsonl",
+                &[
+                    msg("m1", None, "user", "ORIGINAL"),
+                    msg("m2", Some("m1"), "assistant", "ANSWER"),
+                    json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                    msg("m3", last, "user", "LATEST"),
+                ],
+            );
+            let body = std::fs::read_to_string(&path).unwrap().replacen(
+                &serde_json::to_string(&env.cwd).unwrap(),
+                &serde_json::to_string(&other).unwrap(),
+                1,
+            );
+            std::fs::write(&path, body).unwrap();
+            let h = env.host().build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            let rows_before = index_rows();
+            let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
+            let checkpoint_before = ix.lock().unwrap().checkpoint(&path).unwrap();
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, entries): (bool, String) = eval(
+                &h,
+                r#"
+                mare.ui.select = function() return 3 end
+                S:load(nil, TARGET)
+                local ok, e = pcall(S.entries, S, nil)
+                return ok, ok and mare.json.encode(e) or tostring(e)
+            "#,
+            )
+            .await;
+            assert!(
+                ok && entries.contains("ORIGINAL") && entries.contains("LATEST"),
+                "covers={covers_leaf}: {entries}"
+            );
+            assert!(eval::<bool>(&h, "return S:info(nil).readonly == true").await);
+            assert_eq!(index_rows(), rows_before, "read-only conversion must not write the index");
+            assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn readonly_choice_rejects_source_replacement_during_full_read() {
+    local(async {
+        for covers_leaf in [true, false] {
+            let env = TestEnv::new().await;
+            let elsewhere = tempfile::tempdir().unwrap();
+            let other = dunce::canonicalize(elsewhere.path()).unwrap();
+            let last = if covers_leaf { Some("c1") } else { Some("m1") };
+            let path = env.write_session(
+                "other-readonly-race.jsonl",
+                &[
+                    msg("m1", None, "user", "ORIGINAL"),
+                    msg("m2", Some("m1"), "assistant", "ANSWER"),
+                    json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                    msg("m3", last, "user", "LATEST"),
+                ],
+            );
+            let body = std::fs::read_to_string(&path).unwrap().replacen(
+                &serde_json::to_string(&env.cwd).unwrap(),
+                &serde_json::to_string(&other).unwrap(),
+                1,
+            );
+            std::fs::write(&path, &body).unwrap();
+            let replacement = path.with_extension("replacement");
+            std::fs::write(&replacement, body.replace("ORIGINAL", "FORGED")).unwrap();
+            let h = env.host().build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(&h, "REPLACEMENT", replacement.to_string_lossy().to_string());
+            let rows_before = index_rows();
+            let ix = mare_store::index::ready(&mare_shared::paths::sessions_dir()).unwrap();
+            let checkpoint_before = ix.lock().unwrap().checkpoint(&path).unwrap();
+            let before: String = eval(&h, "return S:info(nil).id").await;
+            let (ok, error, after): (bool, String, String) = eval(
+                &h,
+                r#"
+                mare.ui.select = function() return 3 end
+                local read = mare.store._read_snapshot
+                mare.store._read_snapshot = function(...)
+                    mare.fs.rename(TARGET, TARGET .. '.moved')
+                    mare.fs.rename(REPLACEMENT, TARGET)
+                    return read(...)
+                end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                mare.store._read_snapshot = read
+                return ok, tostring(err), S:info(nil).id
+            "#,
+            )
+            .await;
+            assert!(!ok && error.contains("changed"), "covers={covers_leaf}: {error}");
+            assert_eq!(after, before);
+            assert_eq!(index_rows(), rows_before, "discarding the unactivated target must not write the index");
+            assert_eq!(ix.lock().unwrap().checkpoint(&path).unwrap(), checkpoint_before);
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
 async fn resuming_a_missing_file_or_a_stale_index_line_creates_nothing() {
     local(async {
         let env = TestEnv::new().await;

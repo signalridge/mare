@@ -283,6 +283,13 @@ impl UserData for LuaSessionFile {
             this.file.close(!this.journal.is_poisoned());
             Ok(())
         });
+        // A prepared target never became the active journal; do not write its checkpoint.
+        m.add_method("_discard", |lua, this, ()| {
+            host_only(lua, "close")?;
+            this.journal.release();
+            this.file.close(false);
+            Ok(())
+        });
         // Transfer prepared attachments into a newly-created session's exclusive directory.
         m.add_method("_install_staged_attachments", |lua, this, stage: mlua::AnyUserData| {
             host_only(lua, "install_staged_attachments")?;
