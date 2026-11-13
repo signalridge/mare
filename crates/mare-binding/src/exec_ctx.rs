@@ -481,6 +481,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         rawset(io, "output", function(f) if type(f) == "string" or type(f) == "number" then exec.check_process_path("write", f) end return output(f) end)
         rawset(os, "remove", function(path) exec.check_process_path("write", path) return remove(path) end)
         rawset(os, "rename", function(a, b)
+            exec.reject_nul_path(a) exec.reject_nul_path(b)
             exec.check_process_path("read", a) exec.check_process_path("read", b)
             exec.check_process_path("write", a) exec.check_process_path("write", b)
             return rename(a, b)
