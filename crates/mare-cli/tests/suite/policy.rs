@@ -520,9 +520,26 @@ async fn rename_cannot_move_an_unreadable_file_into_a_readable_root() {
 
 #[tokio::test]
 async fn native_lua_file_apis_check_the_process_cwd() {
+    const CHILD_CWD: &str = "MARE_NATIVE_LUA_CWD_CHILD";
+    if std::env::var_os(CHILD_CWD).is_none() {
+        // Process cwd is global. Re-exec this test alone, with a cwd outside the
+        // workspace and default temp grants, even when the caller runs in /tmp.
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).expect("test home");
+        let cwd = tempfile::Builder::new().prefix("mare-native-cwd-").tempdir_in(home).unwrap();
+        let cwd_path = dunce::canonicalize(cwd.path()).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "suite::policy::native_lua_file_apis_check_the_process_cwd", "--nocapture"])
+            .env(CHILD_CWD, &cwd_path)
+            .current_dir(&cwd_path)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "isolated cwd test failed: {output:?}");
+        return;
+    }
     local(async {
         let env = TestEnv::new().await;
-        let process_cwd = std::env::current_dir().unwrap();
+        let process_cwd = dunce::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        assert_eq!(process_cwd, std::path::PathBuf::from(std::env::var_os(CHILD_CWD).unwrap()));
         let outside = tempfile::tempdir_in(&process_cwd).unwrap();
         let source = outside.path().join("secret.lua");
         std::fs::write(&source, "return 'secret'").unwrap();
@@ -556,6 +573,9 @@ async fn native_lua_file_apis_check_the_process_cwd() {
         "#,
         )
         .await;
+        let policy = mare_binding::ossandbox::current(h.lua()).unwrap();
+        assert!(!policy.can_read(&process_cwd), "fixture cwd is inside allowed read roots: {process_cwd:?}");
+        assert!(!policy.can_write(&process_cwd), "fixture cwd is inside allowed write roots: {process_cwd:?}");
         let dump = h.prompt("go", json!({})).await.unwrap().to_string();
         assert!(dump.contains("false,false,false,false,false,false,false,false"), "{dump}");
         assert!(source.exists());
