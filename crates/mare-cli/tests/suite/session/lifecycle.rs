@@ -1243,7 +1243,7 @@ async fn partial_fork_refuses_source_modified_after_held_read() {
 #[tokio::test]
 async fn partial_fork_retires_source_and_contains_retirement_failures() {
     local(async {
-        for mode in ["success", "append", "close"] {
+        for mode in ["success", "append", "close", "both"] {
             let env = TestEnv::new().await;
             let path = env.write_session(
                 "fork-retire.jsonl",
@@ -1264,23 +1264,27 @@ async fn partial_fork_retires_source_and_contains_retirement_failures() {
             global(&h, "TARGET", path.to_string_lossy().to_string());
             exec(&h, "S:load(nil, TARGET)").await;
             let append = mode == "append";
-            let close = mode == "close";
+            let close = mode == "close" || mode == "both";
+            let fail_discard = mode == "both";
             let fail = h
                 .lua()
                 .create_function(move |lua, ()| {
                     mare_binding::exec_gate::fail_session_journal_ops(lua, 0, append, close);
+                    if fail_discard {
+                        mare_binding::exec_gate::fail_next_discard_before_release(lua);
+                    }
                     Ok(())
                 })
                 .unwrap();
             global(&h, "FAIL_RETIRE", fail);
-            let (ok, err, switching, fork_path): (bool, String, bool, String) = eval(
+            let (ok, err, switching, fork_path, barrier): (bool, String, bool, String, String) = eval(
                 &h,
                 r#"
                 local check = A.check_session_revision
                 A.check_session_revision = function(...) FAIL_RETIRE(); return check(...) end
                 local ok, err = pcall(S.fork, S, nil, nil, true)
                 A.check_session_revision = check
-                return ok, tostring(err), S:switching(nil), S:info(nil).path or ''
+                return ok, tostring(err), S:switching(nil), S:info(nil).path or '', tostring(mare.task._session_poison_reason())
             "#,
             )
             .await;
@@ -1292,8 +1296,17 @@ async fn partial_fork_retires_source_and_contains_retirement_failures() {
             } else {
                 assert!(!ok && switching && err.contains("old session close failed"), "{mode}: {err}");
                 assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+                if fail_discard {
+                    assert!(err.contains("discard failure before release"), "{err}");
+                    assert!(barrier.contains("fallback discard failed") && barrier.contains("before release"), "{barrier}");
+                }
             }
-            assert!(mare_store::SessionFile::open_existing(&path, None).is_ok(), "{mode}: source lock remains held");
+            if !fail_discard {
+                assert!(
+                    mare_store::SessionFile::open_existing(&path, None).is_ok(),
+                    "{mode}: source lock remains held"
+                );
+            }
             h.shutdown().await;
         }
     })

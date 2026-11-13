@@ -407,12 +407,22 @@ return function(D)
 				)
 				local retired, retire_err = pcall(checked_call, deferred_old.close, deferred_old)
 				if not marked or not retired then
+					local fallback_error
 					if not retired then
-						pcall(deferred_old._discard, deferred_old)
+						local discarded, err = pcall(function()
+							checked_call(deferred_old._discard, deferred_old)
+						end)
+						if not discarded then
+							fallback_error = err
+						end
 					end
 					local err = not marked and marker_err or retire_err
-					poison("session publication failed: old session close failed: " .. tostring(err))
-					error("session publication failed: old session close failed: " .. tostring(err), 0)
+					local message = "session publication failed: old session close failed: " .. tostring(err)
+					if fallback_error then
+						message = message .. "; fallback discard failed: " .. tostring(fallback_error)
+					end
+					poison(message)
+					error(message, 0)
 				end
 			end
 			-- Keep the source lock until the new live state is installed, then discard

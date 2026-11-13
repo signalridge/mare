@@ -294,6 +294,10 @@ impl UserData for LuaSessionFile {
         // A prepared target never became the active journal; do not write its checkpoint.
         m.add_method("_discard", |lua, this, ()| {
             host_only(lua, "close")?;
+            #[cfg(debug_assertions)]
+            if crate::exec_gate::take_discard_before_release_failure(lua) {
+                return Err(rt_err("injected discard failure before release"));
+            }
             this.journal.release();
             this.file.close(false);
             #[cfg(debug_assertions)]

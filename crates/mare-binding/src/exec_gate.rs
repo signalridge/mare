@@ -25,6 +25,8 @@ struct State {
     fail_append: bool,
     #[cfg(debug_assertions)]
     fail_close: bool,
+    #[cfg(debug_assertions)]
+    fail_discard_before_release: bool,
 }
 
 pub struct Gate {
@@ -86,6 +88,16 @@ pub(crate) fn take_append_failure(lua: &Lua) -> bool {
 #[cfg(debug_assertions)]
 pub(crate) fn take_close_failure(lua: &Lua) -> bool {
     std::mem::take(&mut gate(lua).state.borrow_mut().fail_close)
+}
+
+#[cfg(debug_assertions)]
+pub fn fail_next_discard_before_release(lua: &Lua) {
+    gate(lua).state.borrow_mut().fail_discard_before_release = true;
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn take_discard_before_release_failure(lua: &Lua) -> bool {
+    std::mem::take(&mut gate(lua).state.borrow_mut().fail_discard_before_release)
 }
 
 #[cfg(debug_assertions)]
