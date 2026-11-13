@@ -108,7 +108,11 @@ return function(D)
 		if level == "danger-full-access" then
 			return false
 		elseif level == "read-only" then
-			return with_common({ level = "read-only", readable = def.readable or cfg.readable, deny_read = def.deny_read })
+			return with_common({
+				level = "read-only",
+				readable = def.readable or cfg.readable,
+				deny_read = def.deny_read,
+			})
 		end
 		local network = def.network
 		if network == nil then
