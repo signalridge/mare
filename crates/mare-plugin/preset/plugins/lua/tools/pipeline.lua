@@ -2,6 +2,7 @@
 -- (tools.execute); part of the `tools` plugin (plugins/tools.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
+	local protected_call = pcall
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 	local tools, registry = D.registry.tools, D.registry.registry
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
@@ -78,7 +79,7 @@ return function(D)
 		return ok and current == true
 	end
 
-	local function guarded(call, opts, def, info)
+	local function guarded(call, opts, def, info, lease)
 		if not definition_current(def) then
 			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
 		end
@@ -108,144 +109,183 @@ return function(D)
 		local pristine = clone(args)
 		local requested = opts.sandbox
 		for _ = 1, 3 do
-			if not definition_current(def) then
-				return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
-			end
-			local rewritten, rerr =
-				ctx:rewrite("tool/rewrite", { id = call.id, name = call.name, arguments = clone(pristine) })
-			if rerr then
-				return { content = "Tool call blocked: " .. tostring(rerr), is_error = true, refused = true }
-			end
-			local valid, verr = pcall(schema.validate, schema, rewritten)
-			if not valid then
-				return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
-			end
-			local snap = {
-				name = call.name,
-				arguments = clone(rewritten), -- what runs: never handed to listeners
-				cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
-				sandbox = requested,
-				policy_version = policy_version(),
-				tool_version = def._version,
-				schema = schema_fingerprint,
-			}
-			snap.hash = snapshot_hash(snap)
-			-- the same call independent of policy changes: a sub-agent's approved escalation
-			-- (answered by the parent) is recorded against it by the host (SPEC §5.9 part six)
-			local approval_key = snapshot_hash({
-				name = snap.name,
-				arguments = snap.arguments,
-				cwd = snap.cwd,
-				sandbox = snap.sandbox,
-				policy_version = "",
-				tool_version = snap.tool_version,
-				schema = schema_fingerprint,
-			})
-			-- the frozen call: one table for the vote, the approval and its result event
-			local frozen = {
-				id = call.id,
-				name = call.name,
-				arguments = clone(snap.arguments),
-				snapshot = snap.hash,
-				approval_key = approval_key,
-				cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
-			}
-			if not definition_current(def) then
-				return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
-					frozen
-			end
-			local verdict = ctx:policy("tool/before", frozen, info)
-			if not definition_current(def) then
-				return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
-					frozen
-			end
-			-- Approval callbacks see `verdict`; keep the effective grant detached from it.
-			local sandbox = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
-			for _, constraint in ipairs(verdict.sandboxes or {}) do
-				sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
-			end
-			if requested ~= nil then
-				-- a caller can only narrow what the vote decided (nil = the session's current
-				-- policy); "off" never wins an intersection
-				sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
-			end
-			if verdict.decision == "ask" then
-				local a = approve(frozen, info, verdict, opts.approve, opts.cancel)
-				ctx:emit("tool/approval-result", {
-					call = frozen,
-					info = info,
-					decision = a.decision,
-					amendment = a.amendment,
-					source = a.source,
-					reason = a.reason,
-					snapshot = snap.hash,
+			do
+				if not definition_current(def) then
+					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
+				end
+				local rewritten, rerr =
+					ctx:rewrite("tool/rewrite", { id = call.id, name = call.name, arguments = clone(pristine) })
+				if rerr then
+					return { content = "Tool call blocked: " .. tostring(rerr), is_error = true, refused = true }
+				end
+				local valid, verr = pcall(schema.validate, schema, rewritten)
+				if not valid then
+					return { content = "Invalid arguments: " .. tostring(verr), is_error = true, refused = true }
+				end
+				local gap_version = D.approval.gap_version()
+				local snap = {
+					name = call.name,
+					arguments = clone(rewritten), -- what runs: never handed to listeners
+					cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
+					sandbox = requested,
+					policy_version = policy_version(),
+					tool_version = def._version,
+					schema = schema_fingerprint,
+				}
+				snap.hash = snapshot_hash(snap)
+				-- the same call independent of policy changes: a sub-agent's approved escalation
+				-- (answered by the parent) is recorded against it by the host (SPEC §5.9 part six)
+				local approval_key = snapshot_hash({
+					name = snap.name,
+					arguments = snap.arguments,
+					cwd = snap.cwd,
+					sandbox = snap.sandbox,
+					policy_version = "",
+					tool_version = snap.tool_version,
+					schema = schema_fingerprint,
 				})
-				if a.decision == "unavailable" then
-					local session = ctx:inject("session")
-					if session then
-						pcall(session.record, session, "approval/unavailable", {
-							call_id = call.id,
-							tool = call.name,
-							arguments = snap.arguments,
-							reason = a.reason,
-						})
+				-- the frozen call: one table for the vote, the approval and its result event
+				local frozen = {
+					id = call.id,
+					name = call.name,
+					arguments = clone(snap.arguments),
+					snapshot = snap.hash,
+					approval_key = approval_key,
+					cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
+				}
+				if not definition_current(def) then
+					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
+						frozen
+				end
+				local gap_service = ctx:service("permissions")
+				local gap_validator = type(gap_service) == "table" and rawget(gap_service, "_validate_gap") or nil
+				local verdict = ctx:policy("tool/before", frozen, info)
+				if not definition_current(def) then
+					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
+						frozen
+				end
+				-- Approval callbacks see `verdict`; keep the effective grant detached from it.
+				local sandbox = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
+				local gap_scope = verdict.sandbox_grant ~= nil and clone(verdict.sandbox_grant) or nil
+				for _, constraint in ipairs(verdict.sandboxes or {}) do
+					sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
+				end
+				if requested ~= nil then
+					-- a caller can only narrow what the vote decided (nil = the session's current
+					-- policy); "off" never wins an intersection
+					sandbox = mare.proc.sandbox.intersect(sandbox, requested) or sandbox
+				end
+				local accepted_gap
+				if verdict.decision == "ask" then
+					local a =
+						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, gap_version)
+					if a.decision == "retry" then
+						goto retry
 					end
-				end
-				if a.decision == "abort" and opts.cancel then
-					opts.cancel:cancel()
-				end
-				if not granted(a.decision) then
+					if a.release_gap_queue then
+						lease.release = a.release_gap_queue
+					end
+					ctx:emit("tool/approval-result", {
+						call = frozen,
+						info = info,
+						decision = a.decision,
+						amendment = a.amendment,
+						source = a.source,
+						reason = a.reason,
+						snapshot = snap.hash,
+					})
+					if a.decision == "unavailable" then
+						local session = ctx:inject("session")
+						if session then
+							pcall(session.record, session, "approval/unavailable", {
+								call_id = call.id,
+								tool = call.name,
+								arguments = snap.arguments,
+								reason = a.reason,
+							})
+						end
+					end
+					if a.decision == "abort" and opts.cancel then
+						opts.cancel:cancel()
+					end
+					if not granted(a.decision) then
+						return {
+							content = denied_text(a.reason or verdict.reason),
+							is_error = true,
+							refused = true,
+						},
+							frozen
+					end
+					if
+						a.decision == "allow_amend"
+						and type(a.amendment) == "table"
+						and a.amendment.kind == "fs_protect_session"
+						and type(verdict.amendment) == "table"
+						-- The parent snapshots proposals without their presentation-only description.
+						and verdict.amendment.kind == "fs_protect_session"
+					then
+						accepted_gap = a
+					end
+					if a.sandbox ~= nil then
+						sandbox = mare.proc.sandbox.intersect(sandbox, a.sandbox) or sandbox
+					end
+					for _, constraint in ipairs(a.sandbox_constraints or {}) do
+						sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
+					end
+				elseif verdict.decision ~= "allow" then
+					if verdict.abort and opts.cancel then
+						opts.cancel:cancel()
+					end
 					return {
-						content = denied_text(a.reason or verdict.reason),
+						content = "Tool call blocked: "
+							.. tostring(verdict.reason or verdict.block or "denied by policy"),
+						is_error = true,
+						refused = true,
+					},
+						frozen
+				elseif sandbox ~= nil and mare.agent and mare.agent.rule_lift then
+					-- a sub-agent: a call its parent's rules allow escalates past the inherited
+					-- ceiling, like the main agent's (decided host-side, SPEC §5.9 part six)
+					mare.agent.rule_lift(frozen, info)
+				end
+				-- re-check right before running: an approval binds this exact snapshot
+				local cur = {
+					name = call.name,
+					arguments = frozen.arguments, -- a listener that mutated the table changes the hash
+					cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
+					sandbox = requested,
+					policy_version = policy_version(),
+					tool_version = registry[call.name] and registry[call.name]._version,
+					schema = schema_fingerprint,
+				}
+				if snapshot_hash(cur) == snap.hash and registry[call.name] == def and definition_current(def) then
+					return nil,
+						frozen,
+						sandbox,
+						snap.arguments,
+						snap.hash,
+						approval_key,
+						schema_fingerprint,
+						accepted_gap,
+						gap_scope,
+						gap_service,
+						gap_validator
+				end
+				if accepted_gap and accepted_gap.release_gap_queue then
+					accepted_gap.release_gap_queue()
+				end
+				if registry[call.name] ~= def or not definition_current(def) then
+					return {
+						content = "Tool call blocked: declared tool definition changed",
 						is_error = true,
 						refused = true,
 					},
 						frozen
 				end
-				if a.sandbox ~= nil then
-					sandbox = mare.proc.sandbox.intersect(sandbox, a.sandbox) or sandbox
-				end
-				for _, constraint in ipairs(a.sandbox_constraints or {}) do
-					sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
-				end
-			elseif verdict.decision ~= "allow" then
-				if verdict.abort and opts.cancel then
-					opts.cancel:cancel()
-				end
-				return {
-					content = "Tool call blocked: " .. tostring(verdict.reason or verdict.block or "denied by policy"),
-					is_error = true,
-					refused = true,
-				},
-					frozen
-			elseif sandbox ~= nil and mare.agent and mare.agent.rule_lift then
-				-- a sub-agent: a call its parent's rules allow escalates past the inherited
-				-- ceiling, like the main agent's (decided host-side, SPEC §5.9 part six)
-				mare.agent.rule_lift(frozen, info)
+				-- something changed while voting / waiting for approval: start over from the rewrite
+				ctx:emit("tool/snapshot-void", { call = frozen, reason = "the call changed before it ran" })
 			end
-			-- re-check right before running: an approval binds this exact snapshot
-			local cur = {
-				name = call.name,
-				arguments = frozen.arguments, -- a listener that mutated the table changes the hash
-				cwd = def.uses_shell_cwd and tools.cwd() or mare.cwd,
-				sandbox = requested,
-				policy_version = policy_version(),
-				tool_version = registry[call.name] and registry[call.name]._version,
-				schema = schema_fingerprint,
-			}
-			if snapshot_hash(cur) == snap.hash and registry[call.name] == def and definition_current(def) then
-				return nil, frozen, sandbox, snap.arguments, snap.hash, approval_key, schema_fingerprint
-			end
-			if registry[call.name] ~= def or not definition_current(def) then
-				return {
-					content = "Tool call blocked: declared tool definition changed",
-					is_error = true,
-					refused = true,
-				},
-					frozen
-			end
-			-- something changed while voting / waiting for approval: start over from the rewrite
-			ctx:emit("tool/snapshot-void", { call = frozen, reason = "the call changed before it ran" })
+			::retry::
 		end
 		return {
 			content = "Tool call blocked: its arguments, working directory or permission policy kept changing before it could run",
@@ -278,6 +318,16 @@ return function(D)
 	--- The tool runs inside a core execution context: every mare.fs / proc / http / net call
 	--- it makes is checked against the sandbox policy.
 	function tools.execute(_, _, call, opts)
+		local lease <close> = setmetatable({}, {
+			__close = function(self)
+				if self.ticket then
+					pcall(mare.proc.sandbox._gap_discard, self.ticket)
+				end
+				if self.release then
+					self.release()
+				end
+			end,
+		})
 		opts = opts or {}
 		-- A normal session must not silently skip the prepared/started persistence barrier
 		-- when a replacement agent calls this service directly. Ephemeral sessions (including
@@ -327,8 +377,8 @@ return function(D)
 		if not pok then
 			return perr, call
 		end
-		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint =
-			pcall(guarded, call, opts, def, info)
+		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, accepted_gap, gap_scope, gap_service, gap_validator =
+			pcall(guarded, call, opts, def, info, lease)
 		if not ok then
 			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
 		end
@@ -336,17 +386,66 @@ return function(D)
 			return refused, frozen or call
 		end
 		if opts.cancel and opts.cancel:is_cancelled() then
+			if accepted_gap and accepted_gap.release_gap_queue then
+				accepted_gap.release_gap_queue()
+			end
 			return { content = "Tool call cancelled", is_error = true, cancelled = true }, frozen
 		end
+		local gap_ticket
+		if accepted_gap then
+			if
+				not gap_service
+				or type(gap_validator) ~= "function"
+				or ctx:service("permissions") ~= gap_service
+				or rawget(gap_service, "_validate_gap") ~= gap_validator
+			then
+				return { content = "Tool call blocked: its permission service changed", is_error = true, refused = true },
+					frozen
+			end
+			gap_ticket = mare.proc.sandbox._gap_prepare(
+				call.id,
+				approval_key,
+				approved_hash,
+				gap_scope,
+				sandbox,
+				gap_service,
+				gap_validator,
+				mare.cwd
+			)
+			if not gap_ticket then
+				return {
+					content = "Tool call blocked: its gap approval is no longer valid",
+					is_error = true,
+					refused = true,
+				},
+					frozen
+			end
+			lease.ticket = gap_ticket
+		end
 		def = registry[call.name]
+		local execute = def.execute
+		if type(execute) ~= "function" then
+			return { content = "Tool call blocked: tool implementation is unavailable", is_error = true, refused = true },
+				frozen
+		end
 		-- `started` must be on disk before the call runs (crash recovery must know it may have run)
-		local sok, serr = persisted("started", frozen)
+		local state_ok, sok, serr = pcall(persisted, "started", frozen)
+		if not state_ok then
+			if accepted_gap and accepted_gap.release_gap_queue then
+				accepted_gap.release_gap_queue()
+			end
+			error(sok)
+		end
 		if not sok then
+			if accepted_gap and accepted_gap.release_gap_queue then
+				accepted_gap.release_gap_queue()
+			end
 			return serr, frozen
 		end
 		local function approval_current()
 			return registry[call.name] == def
 				and definition_current(def)
+				and def.execute == execute
 				and snapshot_hash({
 						name = call.name,
 						arguments = frozen.arguments,
@@ -366,6 +465,9 @@ return function(D)
 			}
 		end
 		if not approval_current() then
+			if accepted_gap and accepted_gap.release_gap_queue then
+				accepted_gap.release_gap_queue()
+			end
 			return changed_refusal(), frozen
 		end
 		-- per-call token: cancelled by the caller (Esc) or by the tool's owner being disposed
@@ -383,6 +485,8 @@ return function(D)
 			tool = call.name,
 			call_id = call.id,
 			approval_key = approval_key,
+			approval_snapshot = approved_hash,
+			__mare_gap_ticket = gap_ticket,
 			cwd = mare.cwd,
 			sandbox = sandbox,
 			unconfined = def.unconfined,
@@ -427,7 +531,43 @@ return function(D)
 				local effective = mare.exec.current()
 				local policy = effective and effective.sandbox
 				deny_read_partial = type(policy) == "table" and #(policy.deny_read or {}) > 0
-				return pcall(def.execute, args, tctx)
+				if not mare.exec._check_gap_reuse() then
+					return true, changed_refusal()
+				end
+				if accepted_gap then
+					if accepted_gap.release_gap_queue then
+						accepted_gap.release_gap_queue()
+					end
+					-- Both fallible steps occur before publication; observers read current state.
+					mare.task.spawn(function()
+						local permissions = ctx:inject("permissions")
+						ctx:emit(
+							"permission/gap-changed",
+							{ partial = permissions and permissions:_is_partial() or false }
+						)
+					end)
+					local committed = mare.exec._commit_gap(
+						gap_ticket,
+						ctx:service("permissions"),
+						rawget(gap_service, "_validate_gap"),
+						function()
+							if
+								ctx:service("permissions") ~= gap_service
+								or rawget(gap_service, "_validate_gap") ~= gap_validator
+							then
+								return false
+							end
+							return gap_validator(gap_service, ctx, frozen) == true
+								and approval_current()
+								and ctx:service("permissions") == gap_service
+								and rawget(gap_service, "_validate_gap") == gap_validator
+						end
+					)
+					if not committed then
+						return true, changed_refusal()
+					end
+				end
+				return protected_call(execute, args, tctx)
 			end)
 			if entered then
 				return a, b
@@ -443,6 +583,9 @@ return function(D)
 			end
 			mare.task.sleep(cfg.cancel_grace_ms)
 		end)
+		if accepted_gap and accepted_gap.release_gap_queue then
+			accepted_gap.release_gap_queue()
+		end
 		if running then
 			running[tok] = nil
 		end

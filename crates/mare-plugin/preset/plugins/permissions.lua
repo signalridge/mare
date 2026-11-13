@@ -89,6 +89,15 @@ return {
 			session_rules = {}, -- rules with expires = "session"
 			streak = { key = nil, n = 0 },
 		}
+		local D
+		local function revoke_gap()
+			mare.proc.sandbox._gap_clear()
+			mare.task.spawn(function()
+				if D and D.presets then
+					ctx:emit("permission/gap-changed", { partial = D.presets.is_partial() })
+				end
+			end)
+		end
 
 		---------------------------------------------------------------------------
 		-- small helpers
@@ -97,8 +106,9 @@ return {
 		-- writes go through lib.save_state (never from a child, failures logged)
 		-- rules file (the shared "always allow" table): locked read-merge-write and change
 		-- detection live in permissions.rules_file (SPEC §5.9 part six)
-		local shared = require("permissions.rules_file")(rules_file)
+		local shared = require("permissions.rules_file")(rules_file, revoke_gap)
 		local function persist_rule(rule)
+			revoke_gap()
 			local ok, err = shared.add(rule)
 			if not ok then
 				ctx:log("warn", "permissions: could not save the rule: " .. tostring(err))
@@ -156,7 +166,7 @@ return {
 		end)
 
 		-- structural submodules (plugins/lua/permissions/), loaded here in dependency order
-		local D = {
+		D = {
 			ctx = ctx,
 			cfg = cfg,
 			lib = lib,
@@ -165,6 +175,7 @@ return {
 			copy = copy,
 			shared = shared,
 			persist_rule = persist_rule,
+			revoke_gap = revoke_gap,
 			plugin_rules = plugin_rules,
 			all_rules = all_rules,
 			quiet = quiet,

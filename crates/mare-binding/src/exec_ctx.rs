@@ -26,6 +26,7 @@ const PARENT_KEY: &str = "__mare_parent_context";
 struct FrozenPolicy {
     policy: Option<Policy>,
     cwd: PathBuf,
+    reuse: Option<crate::ossandbox::GapReuse>,
 }
 impl mlua::UserData for FrozenPolicy {}
 
@@ -33,6 +34,7 @@ pub struct Active {
     pub ctx: Table,
     pub policy: Policy,
     pub cwd: PathBuf,
+    reuse: Option<crate::ossandbox::GapReuse>,
 }
 
 fn ctx_cwd(lua: &Lua, ctx: &Table) -> PathBuf {
@@ -52,7 +54,7 @@ pub fn active(lua: &Lua) -> mlua::Result<Option<Active>> {
     let Some(ctx) = exec_ctx::current(lua) else { return Ok(None) };
     if let Some(frozen) = ctx.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? {
         let frozen = frozen.borrow::<FrozenPolicy>()?.clone();
-        return Ok(frozen.policy.map(|policy| Active { ctx, policy, cwd: frozen.cwd }));
+        return Ok(frozen.policy.map(|policy| Active { ctx, policy, cwd: frozen.cwd, reuse: None }));
     }
     resolve(lua, ctx)
 }
@@ -79,25 +81,38 @@ fn resolve(lua: &Lua, ctx: Table) -> mlua::Result<Option<Active>> {
         }
         _ => None,
     };
-    let policy = match lift {
+    let (policy, reuse) = match lift {
         Some(limit) => match (policy, limit) {
-            (p, None) => p,
-            (Some(p), Some(l)) => Some(l.intersect(&p)),
-            (None, Some(l)) => Some(l),
+            (p, None) => (p, None),
+            (Some(p), Some(l)) => (Some(l.intersect(&p)), None),
+            (None, Some(l)) => (Some(l), None),
         },
-        None => crate::ossandbox::enforce_ceiling(lua, policy),
+        None => crate::ossandbox::enforce_ceiling_with_gap(lua, policy),
     };
     // the session's denied reads hold whatever was approved: an escalation stays sandboxed
     // (Codex `sandboxing.rs:247-252`; [`crate::deny_read`])
     let policy = crate::deny_read::keep(lua, policy);
-    Ok(policy.map(|policy| Active { ctx, policy, cwd }))
+    Ok(policy.map(|policy| Active { ctx, policy, cwd, reuse }))
 }
 
 /// Copy the caller-owned context and freeze the effective policy before the tool starts.
 fn freeze(lua: &Lua, ctx: Table) -> mlua::Result<Table> {
     let cwd = ctx_cwd(lua, &ctx);
-    let policy = resolve(lua, ctx.clone())?.map(|a| a.policy);
-    freeze_policy(lua, ctx, cwd, policy, None)
+    let resolved = resolve(lua, ctx.clone())?;
+    let (mut policy, reuse) = match resolved {
+        Some(active) => (Some(active.policy), active.reuse),
+        None => (None, None),
+    };
+    if let Some(ticket) = ctx.raw_get::<Option<mlua::AnyUserData>>("__mare_gap_ticket")? {
+        let ticket = ticket.borrow::<crate::ossandbox::GapTicket>()?;
+        if !ticket.is_current(lua) {
+            return Err(rt_err("sandbox: stale gap approval"));
+        }
+        let mut limit = ticket.effective();
+        limit.accept_partial.retain(|cap| *cap != crate::ossandbox::Cap::FsProtect);
+        policy = crate::deny_read::keep(lua, Some(limit));
+    }
+    freeze_policy(lua, ctx, cwd, policy, None, reuse)
 }
 
 /// A nested call can narrow the already frozen outer policy; it cannot use its own context or
@@ -120,7 +135,7 @@ fn freeze_nested(lua: &Lua, ctx: Table, outer: Table) -> mlua::Result<Table> {
         (Some(a), Some(b)) => Some(a.intersect(&b)),
         (a, b) => a.or(b),
     };
-    freeze_policy(lua, ctx, cwd, policy, Some(outer))
+    freeze_policy(lua, ctx, cwd, policy, Some(outer), None)
 }
 
 fn freeze_policy(
@@ -129,11 +144,9 @@ fn freeze_policy(
     cwd: PathBuf,
     policy: Option<Policy>,
     parent: Option<Table>,
+    reuse: Option<crate::ossandbox::GapReuse>,
 ) -> mlua::Result<Table> {
-    if policy
-        .as_ref()
-        .is_some_and(|p| !p.deny_read.is_empty() && !p.accept_partial.contains(&crate::ossandbox::Cap::FsDenyRead))
-    {
+    if missing_deny_read_acceptance(&policy) {
         return Err(rt_err(format!(
             "{}: in-process tools cannot fully enforce fs_deny_read (including aliases); explicitly accept fs_deny_read as PARTIAL to run",
             crate::ossandbox::SANDBOX_INSUFFICIENT
@@ -147,8 +160,17 @@ fn freeze_policy(
     // Keep the denial sink private: the pipeline reads it only after a refusal occurs.
     snapshot.raw_set(SOURCE_KEY, ctx)?;
     snapshot.raw_set(PARENT_KEY, parent)?;
-    snapshot.raw_set(FROZEN_KEY, lua.create_userdata(FrozenPolicy { policy, cwd })?)?;
-    Ok(snapshot)
+    snapshot.raw_set(FROZEN_KEY, lua.create_userdata(FrozenPolicy { policy, cwd, reuse: reuse.clone() })?)?;
+    match reuse {
+        Some(reuse) => reuse.finish(|| snapshot).ok_or_else(|| rt_err("sandbox: stale gap approval")),
+        None => Ok(snapshot),
+    }
+}
+
+fn missing_deny_read_acceptance(policy: &Option<Policy>) -> bool {
+    policy
+        .as_ref()
+        .is_some_and(|p| !p.deny_read.is_empty() && !p.accept_partial.contains(&crate::ossandbox::Cap::FsDenyRead))
 }
 
 /// The tool receives a detached read-only view, never the internal execution tag.
@@ -361,6 +383,61 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 let _ = exec_ctx::bind(&lua, &th, None);
                 r
             }
+        })?,
+    )?;
+    // Validate and publish a gap ticket without yielding or calling Lua after publication.
+    t.set(
+        "_commit_gap",
+        lua.create_function(|lua, (ud, service, validator, validate): (Value, Value, Value, Value)| {
+            let Some(ctx) = exec_ctx::current(lua) else { return Ok(false) };
+            let Some(bound) = ctx.raw_get::<Option<mlua::AnyUserData>>("__mare_gap_ticket")? else { return Ok(false) };
+            let ticket = bound.borrow::<crate::ossandbox::GapTicket>()?.clone();
+            if !matches!(&ud, Value::UserData(ud) if bound.to_pointer() == ud.to_pointer()) {
+                ticket.poison_if_validating();
+                return Ok(false);
+            }
+            if !matches!((&service, &validator), (Value::Table(service), Value::Function(validator)) if ticket.matches_service(service, validator)) {
+                ticket.spend();
+                return Ok(false);
+            }
+            let Value::Function(validate) = validate else {
+                ticket.poison_if_validating();
+                return Ok(false);
+            };
+            let id = ctx.raw_get::<Option<String>>("call_id")?.unwrap_or_default();
+            let key = ctx.raw_get::<Option<String>>("approval_key")?.unwrap_or_default();
+            let snapshot = ctx.raw_get::<Option<String>>("approval_snapshot")?.unwrap_or_default();
+            if !ticket.matches(&id, &key, &snapshot) || !ticket.begin(lua) {
+                return Ok(false);
+            }
+            let validation = validate.call::<Value>(());
+            let accepted = matches!(validation, Ok(Value::Boolean(true)));
+            if !accepted {
+                ticket.spend();
+                return Ok(false);
+            }
+            let policy = crate::deny_read::keep(lua, Some(ticket.effective()));
+            if missing_deny_read_acceptance(&policy) {
+                ticket.spend();
+                return Ok(false);
+            }
+            let Some(frozen) = ctx.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? else {
+                ticket.spend();
+                return Ok(false);
+            };
+            let mut frozen = frozen.borrow_mut::<FrozenPolicy>()?;
+            let published = ticket.publish(lua, || frozen.policy = policy);
+            ticket.spend();
+            Ok(published)
+        })?,
+    )?;
+    t.set(
+        "_check_gap_reuse",
+        lua.create_function(|lua, ()| {
+            let Some(ctx) = exec_ctx::current(lua) else { return Ok(false) };
+            let Some(frozen) = ctx.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? else { return Ok(false) };
+            let frozen = frozen.borrow::<FrozenPolicy>()?;
+            Ok(frozen.reuse.as_ref().is_none_or(|reuse| reuse.finish(|| ()).is_some()))
         })?,
     )?;
     t.set("current", lua.create_function(|lua, ()| public_current(lua))?)?;

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use mlua::{MultiValue, Table};
+use mlua::{Function, MultiValue, ObjectLike, Table, Value};
 
 use crate::config::eval::evaluate_config;
 use crate::plugins::defs::wanted_defs;
@@ -24,7 +24,7 @@ impl Host {
     }
 
     pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, None, None).await
+        Self::with_ui_inherited(opts, ui, None, None, None, None).await
     }
 
     /// For the interactive frontend: signal when package installation would start, then wait for
@@ -34,15 +34,16 @@ impl Host {
         ui: Arc<UiShared>,
         before_install: tokio::sync::oneshot::Sender<InstallStart>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, Some(before_install), None).await
+        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None).await
     }
 
     pub(crate) async fn new_child(
         opts: HostOptions,
         ceiling: Option<mare_binding::ossandbox::Policy>,
         carried: mare_shared::carry::Carried,
+        parent_authority: Option<mare_binding::ossandbox::GapAuthority>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried)).await
+        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried), parent_authority).await
     }
 
     async fn with_ui_inherited(
@@ -51,6 +52,7 @@ impl Host {
         ceiling: Option<Option<mare_binding::ossandbox::Policy>>,
         before_install: Option<tokio::sync::oneshot::Sender<InstallStart>>,
         carried: Option<mare_shared::carry::Carried>,
+        parent_authority: Option<mare_binding::ossandbox::GapAuthority>,
     ) -> Result<Arc<Self>> {
         let lua = lua::new_lua()?;
         let env = Env {
@@ -62,6 +64,7 @@ impl Host {
         };
         mare_shared::profile::mark("host: before lua install");
         let mare = lua::install(&lua, &env)?;
+        mare_binding::ossandbox::set_parent_gap_authority(&lua, parent_authority);
         if let Some(ceiling) = ceiling {
             mare_binding::ossandbox::set_inherited_ceiling(&lua, ceiling);
         }
@@ -255,6 +258,17 @@ impl Host {
             host.install_net_approver();
         }
         host.install_wait_hook()?;
+        // Revoke child approval authority even when the permissions service is replaced.
+        let clear = host.lua().create_function(|lua, _: Value| {
+            mare_binding::ossandbox::clear_child_gap(lua);
+            Ok(())
+        })?;
+        let on: Function = host.root.get("on")?;
+        let listener_opts = host.lua().create_table()?;
+        listener_opts.set("priority", i64::MAX)?;
+        for event in ["session/new", "session/loaded", "permission/changed", "sandbox/changed"] {
+            on.call::<Value>((host.root.clone(), event, clear.clone(), listener_opts.clone()))?;
+        }
         host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
         // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).

@@ -103,9 +103,11 @@ pub use report::{capability_summary, net_proxy_line, temp_isolation_note};
 pub use roots::validate_root;
 pub(crate) use roots::{SYSTEM_READ_ROOTS, passthrough_dirs};
 pub use session::{
-    ceiling, check_current, current, enforce_ceiling, generation, lift_ceiling, lifted, set_current,
-    set_inherited_ceiling,
+    GapAuthority, ceiling, check_current, child_gap_epoch, clear_child_gap, current, discard_child_gap,
+    enforce_ceiling, gap_authority, generation, lift_ceiling, lifted, parent_gap_revision, set_current,
+    set_inherited_ceiling, set_parent_gap_authority, stage_child_gap,
 };
+pub(crate) use session::{GapReuse, GapTicket, enforce_ceiling_with_gap};
 pub use spec::PolicyUd;
 
 pub use crate::realpath::{canonical_path_key, dangling_link, expand, gitdir_from_file, path_within, resolve};

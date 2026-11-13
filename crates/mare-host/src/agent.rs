@@ -193,6 +193,16 @@ fn bridge_approvals(
     if shares_rules {
         crate::approvals::shared_rule::install(lua, tx.clone())?;
     }
+    let agent: Table = lua.globals().get::<Table>("mare")?.get("agent")?;
+    agent.set(
+        "discard_pending_gap",
+        lua.create_function(|lua, (id, key): (Option<String>, Option<String>)| {
+            if let (Some(id), Some(key)) = (id, key) {
+                mare_binding::ossandbox::discard_child_gap(lua, &id, &key);
+            }
+            Ok(())
+        })?,
+    )?;
     let f = lua.create_async_function(move |lua, args: MultiValue| {
         let tx = tx.clone();
         let origin = origin.clone();
@@ -218,6 +228,9 @@ fn bridge_approvals(
                     "reason": "approval required but the parent session can't answer" })
             };
             let (call, verdict) = (req.call.clone(), req.verdict.clone());
+            let gap_epoch = mare_binding::ossandbox::child_gap_epoch(&lua);
+            let parent_revision = mare_binding::ossandbox::parent_gap_revision(&lua);
+            let gap_backend = mare_binding::ossandbox::backend();
             let mut vote = if tx.send(ChildEvent::Approval(Box::new(req))).is_ok() {
                 if let Some(cancel) = cancel {
                     tokio::select! {
@@ -234,11 +247,40 @@ fn bridge_approvals(
             // resolved by a parent rule (no dialog): lifted like a fresh call the rule allows
             let rule_lift = vote.as_object_mut().and_then(|o| o.remove("rule_lift"));
             if vote.get("decision").and_then(|d| d.as_str()) == Some("allow") {
-                match rule_lift {
-                    Some(spec) => {
-                        crate::approvals::shared_rule::lift(&lua, &call, &spec)?;
+                let gap = vote.get("grant").and_then(|g| g.as_str()) == Some("allow_amend")
+                    && vote.pointer("/amendment/kind").and_then(|k| k.as_str()) == Some("fs_protect_session")
+                    && verdict.pointer("/amendment/kind").and_then(|k| k.as_str()) == Some("fs_protect_session");
+                if gap
+                    && mare_binding::ossandbox::backend() == gap_backend
+                    && let (Some(id), Some(key), Some(snapshot), Some(spec)) = (
+                        call.get("id").and_then(|v| v.as_str()),
+                        call.get("approval_key").and_then(|v| v.as_str()),
+                        call.get("snapshot").and_then(|v| v.as_str()),
+                        verdict.get("sandbox_grant"),
+                    )
+                {
+                    let cwd = lua.globals().get::<Table>("mare")?.get::<String>("cwd").map(PathBuf::from)?;
+                    if let Some(policy) =
+                        mare_binding::ossandbox::Policy::from_lua(&lua, &json_to_lua(&lua, spec)?, &cwd)?
+                    {
+                        mare_binding::ossandbox::stage_child_gap(
+                            &lua,
+                            gap_epoch,
+                            parent_revision,
+                            id,
+                            key,
+                            snapshot,
+                            &policy,
+                        );
                     }
-                    None => lift_approved(&lua, &call, &verdict, vote.get("grant").and_then(|g| g.as_str()))?,
+                }
+                if !gap {
+                    match rule_lift {
+                        Some(spec) => {
+                            crate::approvals::shared_rule::lift(&lua, &call, &spec)?;
+                        }
+                        None => lift_approved(&lua, &call, &verdict, vote.get("grant").and_then(|g| g.as_str()))?,
+                    }
                 }
             }
             json_to_lua(&lua, &vote)
@@ -332,6 +374,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
         }
     }
     inherit_params(lua, &mut spec, &config);
+    let parent_gap_authority = mare_binding::ossandbox::gap_authority(lua);
     let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
     let (res_tx, res_rx) = oneshot::channel();
     let child_id = NEXT_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -424,6 +467,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                     },
                     parent_policy,
                     carried,
+                    parent_gap_authority,
                 )
                 .await
                 .map_err(|e| e.to_string())?;

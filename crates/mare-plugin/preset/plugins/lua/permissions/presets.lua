@@ -153,6 +153,9 @@ return function(D)
 		if not cur then
 			return false
 		end
+		if P.has_session_gap and P.has_session_gap() then
+			return true
+		end
 		local accepted = {}
 		for _, cap in ipairs(cur.accept_partial or {}) do
 			accepted[cap] = true

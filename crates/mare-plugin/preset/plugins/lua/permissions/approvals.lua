@@ -10,6 +10,41 @@ return function(D)
 
 	-- the agent stores the last vote per call so the result handler knows the cache key
 	local pending = setmetatable({}, { __mode = "k" })
+	-- Ephemeral and private to this plugin VM; never restored or shared with children.
+	-- The host owns the only authoritative gap state; no Lua cache can be half-committed.
+	D.gap_revision = function()
+		return mare.proc.sandbox._gap_revision()
+	end
+	local function gap_key_for(policy)
+		if not policy then
+			return nil
+		end
+		local roots = {}
+		for _, root in ipairs(policy.roots or {}) do
+			roots[#roots + 1] = root
+		end
+		table.sort(roots)
+		return mare.json.encode({
+			backend = mare.proc.sandbox.capabilities().mechanism,
+			cwd = policy.cwd,
+			roots = roots,
+		})
+	end
+	P.has_session_gap = function()
+		local current = mare.proc.sandbox.current()
+		return current and mare.proc.sandbox._gap_has(current) or false
+	end
+	local function clear_gaps()
+		mare.proc.sandbox._gap_clear()
+		ctx:emit("permission/gap-changed", { partial = D.presets.is_partial() })
+	end
+	ctx:on("session/loaded", clear_gaps)
+	ctx:on("session/new", clear_gaps)
+	ctx:on("permission/changed", clear_gaps)
+	ctx:on("sandbox/changed", clear_gaps)
+	ctx:on_dispose(function()
+		mare.proc.sandbox._gap_clear()
+	end)
 	ctx:on("tool/before", function(call, info)
 		shared.refresh() -- rules another session or this session's parent saved since
 		local v = vote(call, info or {})
@@ -55,7 +90,21 @@ return function(D)
 					policy.accept_partial = policy.accept_partial or {}
 					policy.accept_partial[#policy.accept_partial + 1] = "fs_protect"
 					v.sandbox = policy
-					if v.decision ~= "allow" or not P.session_cache[key] then
+					-- The policy's roots are already canonicalized by the sandbox. Include every
+					-- root, backend and sandbox generation; never infer identity from command text.
+					local gap_key = gap_key_for(policy)
+					key = key
+						.. "|"
+						.. gap_key
+						.. "|"
+						.. tostring(D.gap_revision())
+						.. "|"
+						.. tostring(mare.proc.sandbox.generation())
+					local epoch, generation = D.gap_revision(), mare.proc.sandbox.generation()
+					local backend = mare.proc.sandbox._gap_backend()
+					if
+						not mare.proc.sandbox._gap_has(policy) and (v.decision ~= "allow" or not P.session_cache[key])
+					then
 						local reason =
 							"This sandbox cannot protect .mare or existing .git paths; this command may modify them"
 						if protection_detail then
@@ -64,8 +113,11 @@ return function(D)
 						v.reason = v.reason and (v.reason .. " · " .. reason) or reason
 						v.decision = "ask"
 						v.original_key, v.key = v.key, key
-						-- A normal saved argv rule does not express acceptance of this capability gap.
-						v.amendment = nil
+						-- A distinct offered amendment is session memory, never an argv rule.
+						v.amendment =
+							{ kind = "fs_protect_session", description = "Accept this protection gap for this session" }
+						v.gap_key, v.gap_epoch, v.gap_generation = gap_key, epoch, generation
+						v.gap_backend = backend
 					end
 				end
 			end
@@ -83,9 +135,10 @@ return function(D)
 				source = "permission/verdict",
 				reason = v.reason,
 			})
-		elseif extra.decision == "ask" and v.decision == "allow" then
+		elseif extra.decision == "ask" and v.decision ~= "deny" then
 			v.decision = "ask"
-			v.reason = extra.reason or v.reason or "a policy plugin asks before this call"
+			local reason = extra.reason or "a policy plugin asks before this call"
+			v.reason = v.reason and (v.reason .. " · " .. reason) or reason
 			v.key = v.key or (call.name .. "|=" .. tostring(call.arguments and call.arguments.command or ""))
 		end
 		if v.key then
@@ -101,6 +154,18 @@ return function(D)
 			amendment = v.decision ~= "deny" and v.amendment or nil,
 		}
 	end)
+
+	-- Invoked through the internal synchronous publication boundary after final revalidation.
+	-- No listener or I/O runs between this update and the tool's execution.
+	D.validate_gap = function(call)
+		local v = call and pending[call]
+		return v
+				and v.gap_key
+				and v.gap_epoch == D.gap_revision()
+				and v.gap_generation == mare.proc.sandbox.generation()
+				and v.gap_backend == mare.proc.sandbox._gap_backend()
+			or false
+	end
 
 	-- approvals for "this turn" end with the turn
 	ctx:on("agent/end", function()
@@ -120,7 +185,10 @@ return function(D)
 			P.streak = { key = nil, n = 0 }
 			return
 		end
-		if v and (d == "allow_session" or d == "allow_amend") then
+		local gap_choice = d == "allow_amend"
+			and type(ev.amendment) == "table"
+			and ev.amendment.kind == "fs_protect_session"
+		if v and not gap_choice and (d == "allow_session" or d == "allow_amend") then
 			P.session_cache[v.key] = true
 			if v.original_key then
 				P.session_cache[v.original_key] = true
@@ -130,7 +198,7 @@ return function(D)
 		-- intersected with the request first; "allow" alone covers this call only
 		-- `all` (unsandboxed) is never stored: it would turn one approved command into a
 		-- full-access session; repeating that exact command is covered by the session key
-		if v and v.request and not v.request.all then
+		if v and v.request and not v.request.all and not gap_choice then
 			local granted = inc_narrow(v.request, ev.permissions)
 			if d == "allow_session" or d == "allow_amend" then
 				P.approved.session = inc_union(P.approved.session, granted)
@@ -147,12 +215,13 @@ return function(D)
 		-- approved amendment as proposed); a rule arriving any other way is not saved. A
 		-- session-scoped rule stays with the agent whose call it was, like "allow for this
 		-- session" (SPEC §5.9 part six).
-		if d == "allow_amend" and type(ev.amendment) == "table" then
+		if d == "allow_amend" and type(ev.amendment) == "table" and not gap_choice then
 			local rule = copy(ev.amendment)
 			rule.description = nil
 			local own = not (call and call.origin)
 			if rule.expires == "session" then
 				if own then
+					D.revoke_gap()
 					P.session_rules[#P.session_rules + 1] = rule
 				end
 			elseif not child then

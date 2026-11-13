@@ -36,7 +36,7 @@ local function same(a, b)
 	return true
 end
 
-return function(path)
+return function(path, revoke_gap)
 	local S = { rules = {}, stamp = nil }
 
 	local function stamp()
@@ -68,6 +68,10 @@ return function(path)
 		local st = stamp()
 		if st == S.stamp then
 			return
+		end
+		-- A newly observed shared rule file invalidates in-flight session gap approvals.
+		if S.stamp ~= nil then
+			revoke_gap()
 		end
 		local ok, doc = pcall(load)
 		if ok and doc then

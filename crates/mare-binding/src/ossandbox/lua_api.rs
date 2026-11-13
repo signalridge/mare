@@ -103,6 +103,55 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
     )?;
     // generation() -> integer, changes whenever the current policy changes
     t.set("generation", lua.create_function(|lua, ()| Ok(generation(lua)))?)?;
+    t.set("_gap_backend", lua.create_function(|_, ()| Ok(format!("{:?}", backend())))?)?;
+    t.set("_gap_revision", lua.create_function(|lua, ()| Ok(super::session::gap_revision(lua)))?)?;
+    t.set(
+        "_gap_clear",
+        lua.create_function(|lua, ()| {
+            // Revocation is safe even if disposal is initiated from a tool context.
+            super::session::clear_child_gap(lua);
+            Ok(())
+        })?,
+    )?;
+    let gap_cwd = cwd_of.clone();
+    t.set(
+        "_gap_has",
+        lua.create_function(move |lua, (spec, cwd): (Value, Option<String>)| {
+            let policy = Policy::from_lua(lua, &spec, &gap_cwd(cwd))?;
+            Ok(policy.as_ref().is_some_and(|p| super::session::has_gap(lua, p)))
+        })?,
+    )?;
+    let gap_cwd = cwd_of.clone();
+    t.set(
+        "_gap_prepare",
+        lua.create_function(
+            move |lua,
+                  (id, key, snapshot, scope, spec, service, validator, cwd): (
+                String,
+                String,
+                String,
+                Value,
+                Value,
+                mlua::Table,
+                mlua::Function,
+                Option<String>,
+            )| {
+                let cwd = gap_cwd(cwd);
+                let Some(scope) = Policy::from_lua(lua, &scope, &cwd)? else { return Ok(None) };
+                let Some(policy) = Policy::from_lua(lua, &spec, &cwd)? else { return Ok(None) };
+                super::session::prepare_gap(lua, id, key, snapshot, scope, policy, (service, validator))
+                    .map(|ticket| lua.create_userdata(ticket))
+                    .transpose()
+            },
+        )?,
+    )?;
+    t.set(
+        "_gap_discard",
+        lua.create_function(|_, ticket: mlua::UserDataRef<super::session::GapTicket>| {
+            ticket.spend();
+            Ok(())
+        })?,
+    )?;
     // current() -> the session policy enforced inside tool calls | nil (unconfined)
     t.set("current", lua.create_function(|lua, ()| current(lua).map(|p| p.to_lua(lua)).transpose())?)?;
     // set_current(spec|nil, cwd?) -> normalized policy | nil; validates (errors on a bad root);

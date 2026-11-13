@@ -59,6 +59,8 @@ impl Kernel {
         let mut amendment = Value::Nil;
         // an `ask` vote may propose an amendment (a rule the approval dialog can offer to keep)
         let mut ask_amendment = Value::Nil;
+        let mut gap_amendment = None;
+        let mut ask_reasons = Vec::new();
         // Every sandbox vote is a restriction; an explicit grant is a separate baseline.
         let sandboxes = lua.create_table()?;
         let mut sandbox_grant: Option<Value> = None;
@@ -90,6 +92,9 @@ impl Kernel {
                 e.set("plugin", plugin.clone())?;
                 e.set("decision", vote.decision)?;
                 e.set("reason", vote.reason.clone())?;
+                // Preserve each proposal, even when an earlier ask owns the dialog's single
+                // amendment. Security consumers must not infer a proposal from display text.
+                e.set("amendment", vote.amendment.clone())?;
                 reasons.push(e)?;
             }
             if vote.decision == "deny" {
@@ -128,6 +133,15 @@ impl Kernel {
                 }
                 sandbox_grant = Some(freeze(sb)?);
             }
+            if (event == "tool/before" || event == "permission/verdict") && vote.decision == "ask" {
+                ask_reasons.push(vote.reason.clone().unwrap_or_else(|| format!("{plugin} requires approval")));
+                if event == "tool/before"
+                    && let Some(Value::Table(proposal)) = &vote.amendment
+                    && proposal.raw_get::<Option<String>>("kind")?.as_deref() == Some("fs_protect_session")
+                {
+                    gap_amendment = Some(freeze(Value::Table(proposal.clone()))?);
+                }
+            }
             match vote.decision {
                 "ask" => {
                     if decision == "allow" {
@@ -154,6 +168,17 @@ impl Kernel {
                     }
                 }
             }
+        }
+        if decision == "ask" && event == "permission/verdict" {
+            reason = Some(ask_reasons.join(" · "));
+        }
+        if decision == "ask"
+            && let Some(gap) = gap_amendment
+        {
+            // The gap option remembers only that capability; every other ask still needs
+            // informed approval for this call and appears in the same prompt.
+            ask_amendment = gap;
+            reason = Some(ask_reasons.join(" · "));
         }
         let out = lua.create_table()?;
         out.set("decision", decision)?;

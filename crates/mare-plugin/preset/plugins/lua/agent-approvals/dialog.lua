@@ -70,7 +70,8 @@ end
 --- asks why, and the reason reaches the child's tool result; no choice = dismissed.
 function M.ask(ev)
 	local call, info, verdict = ev.call or {}, ev.info, ev.verdict
-	local rule = ev.rule and M.describe(ev.rule)
+	local gap = ev.rule and ev.rule.kind == "fs_protect_session"
+	local rule = ev.rule and not gap and M.describe(ev.rule)
 	local o = call.origin or {}
 	-- the source agent (Codex names the thread an approval comes from): label, the run it
 	-- belongs to (a workflow's run / phase) and its task
@@ -99,10 +100,12 @@ function M.ask(ev)
 	}
 	local by_key = { y = "allow", a = "allow_session", n = "deny" }
 	-- the proposed rule as its own fields say (never the child's description)
-	if rule then
-		items[#items + 1] = "Allow and remember (A): " .. rule
+	if rule or gap then
+		items[#items + 1] = gap
+				and "Accept the .mare / .git protection gap for this sub-agent session and allow this call (A)"
+			or ("Allow and remember (A): " .. rule)
 		choices[#choices + 1] = "allow_amend"
-		keys[#keys + 1] = { key = "A", label = "remember" }
+		keys[#keys + 1] = { key = "A", label = gap and "accept gap this session" or "remember" }
 		by_key.A = "allow_amend"
 	end
 	keys[#keys + 1] = { key = "n", label = "deny" }
