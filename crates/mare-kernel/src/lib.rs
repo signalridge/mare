@@ -26,7 +26,7 @@ mod problems;
 mod resources;
 mod source;
 
-pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_reset};
+pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
 pub use dispatch::events::recent_events;
 pub use dispatch::tap::{TAP_CAPACITY, TapEvent};
 pub use dispatch::timing::{SLOW_CALLBACK, timed};

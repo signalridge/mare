@@ -208,7 +208,8 @@ impl Host {
             }
         }
         // the bytecode cache drops entries that can't be used again (at most daily, off-thread)
-        tokio::task::spawn_blocking(mare_kernel::loader_prune_if_due);
+        let cache = mare_shared::paths::cache_dir().join("luac");
+        mare_binding::blocking::spawn(kernel.lua(), move || mare_kernel::loader_prune_if_due_at(&cache))?;
         // Host lives on the single-threaded actor runtime; Arc (not Rc) so frontends can share it
         // the same way across modes. It is intentionally !Send.
         let reload = ReloadInfo {
@@ -277,6 +278,7 @@ impl Host {
         self.cancel.cancel();
         self.kernel.emit("app/shutdown", MultiValue::new()).await;
         self.kernel.shutdown().await;
+        mare_binding::blocking::close_and_wait(self.lua()).await;
         // every process tree this host started and its plugins left running (or Lua still holds
         // until garbage collection) ends now: nothing outlives the host (SPEC §8.1), and on
         // Windows a survivor holding a child's output pipes would keep the runtime from shutting

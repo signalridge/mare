@@ -23,7 +23,7 @@ mare-edit.workspace = true
 mare-store.workspace = true
 mlua.workspace = true
 tokio.workspace = true
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
 futures-util.workspace = true
 reqwest.workspace = true
 # MCP client: the official Rust SDK (SPEC §2; Codex pins it too) — client features only

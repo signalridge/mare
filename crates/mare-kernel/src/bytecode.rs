@@ -73,9 +73,13 @@ pub fn loader_reset(path: Option<&std::path::Path>) -> usize {
 /// gone or changed (Neovim `vim.loader` keeps its cache from growing the same way). Returns how
 /// many were removed.
 pub fn loader_prune() -> usize {
+    loader_prune_at(&luac_dir())
+}
+
+fn loader_prune_at(directory: &std::path::Path) -> usize {
     use std::io::BufRead;
     let mut n = 0;
-    for e in std::fs::read_dir(luac_dir()).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(directory).into_iter().flatten().flatten() {
         let p = e.path();
         if p.extension().is_none_or(|x| x != "luac") {
             // a temporary file of an interrupted write — only an old one: a fresh temp file is
@@ -125,16 +129,21 @@ pub fn loader_prune() -> usize {
 
 /// [`loader_prune`] at most once a day (a `.pruned` stamp in the cache directory).
 pub fn loader_prune_if_due() -> usize {
-    let stamp = luac_dir().join(".pruned");
+    loader_prune_if_due_at(&luac_dir())
+}
+
+/// Prune a cache directory captured by the host before submitting background work.
+pub fn loader_prune_if_due_at(directory: &std::path::Path) -> usize {
+    let stamp = directory.join(".pruned");
     let due = std::fs::metadata(&stamp)
         .and_then(|m| m.modified())
         .ok()
         .and_then(|t| t.elapsed().ok())
         .is_none_or(|age| age > std::time::Duration::from_secs(24 * 3600));
-    if !due || !luac_dir().is_dir() {
+    if !due || !directory.is_dir() {
         return 0;
     }
-    let n = loader_prune();
+    let n = loader_prune_at(directory);
     let _ = std::fs::write(&stamp, b"");
     n
 }

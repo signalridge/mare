@@ -27,11 +27,19 @@ struct SessionState {
     file: Mutex<Option<SessionFile>>,
     closed: AtomicBool,
     generation: AtomicU64,
+    root: PathBuf,
+    blocking: crate::blocking::Scope,
 }
 
 impl SessionState {
-    fn new(file: SessionFile) -> Self {
-        Self { file: Mutex::new(Some(file)), closed: AtomicBool::new(false), generation: AtomicU64::new(0) }
+    fn new(file: SessionFile, root: PathBuf, blocking: crate::blocking::Scope) -> Self {
+        Self {
+            file: Mutex::new(Some(file)),
+            closed: AtomicBool::new(false),
+            generation: AtomicU64::new(0),
+            root,
+            blocking,
+        }
     }
 
     fn lock(&self) -> anyhow::Result<MutexGuard<'_, Option<SessionFile>>> {
@@ -50,10 +58,11 @@ impl SessionState {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
+        let root = self.root.clone();
         let finish = move |mut file: Option<SessionFile>| {
             if let Some(f) = file.as_mut()
                 && checkpoint
-                && record_checkpoint(f).is_err()
+                && record_checkpoint(f, &root).is_err()
             {
                 let _ = f.flush();
             }
@@ -61,10 +70,18 @@ impl SessionState {
         match self.file.try_lock() {
             Ok(mut guard) => finish(guard.take()),
             Err(TryLockError::WouldBlock) => {
-                // Detached blocking tasks retain the file lock. Keep their session exclusively
+                // Non-cancellable blocking tasks retain the file lock. Keep their session exclusively
                 // owned through checkpointing, without blocking Lua's cancellation cleanup.
                 let state = Arc::clone(self);
+                let token = match self.blocking.token() {
+                    Ok(token) => token,
+                    Err(error) => {
+                        tracing::error!("session close after blocking scope shutdown: {error}");
+                        return;
+                    }
+                };
                 std::thread::spawn(move || {
+                    let _token = token;
                     let file = state.file.lock().unwrap_or_else(|e| e.into_inner()).take();
                     finish(file);
                 });
@@ -187,7 +204,7 @@ impl UserData for AttachmentStage {
                 if !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
                     return Err(rt_err("invalid staged attachment name"));
                 }
-                tokio::task::spawn_blocking(move || write_staged_attachment(stage, name, bytes))
+                crate::blocking::spawn(&lua, move || write_staged_attachment(stage, name, bytes))?
                     .await
                     .map_err(rt_err)?
                     .map_err(rt_err)?;
@@ -271,10 +288,10 @@ impl UserData for LuaSessionFile {
             let file = this.file.clone();
             async move {
                 allowed?;
-                tokio::task::spawn_blocking(move || match file.lock()?.as_mut() {
-                    Some(f) => record_checkpoint(f),
+                crate::blocking::spawn(&lua, move || match file.lock()?.as_mut() {
+                    Some(f) => record_checkpoint(f, &file.root),
                     None => Ok(false),
-                })
+                })?
                 .await
                 .map_err(rt_err)?
                 .map_err(rt_err)
@@ -392,7 +409,7 @@ impl LuaSessionFile {
 
 /// fsync, then record the file's resume checkpoint and source generation in the session index
 /// (which also catches the session's row up with what was appended).
-fn record_checkpoint(f: &mut SessionFile) -> anyhow::Result<bool> {
+fn record_checkpoint(f: &mut SessionFile, root: &Path) -> anyhow::Result<bool> {
     match f.checkpoint()? {
         Some(c) => {
             let path = f.path().to_path_buf();
@@ -403,7 +420,7 @@ fn record_checkpoint(f: &mut SessionFile) -> anyhow::Result<bool> {
             if !f.matches_path(&path) {
                 return Ok(false);
             }
-            let ix = mare_store::index::shared(&sessions_root())?;
+            let ix = mare_store::index::shared(root)?;
             ix.lock().unwrap_or_else(|e| e.into_inner()).set_checkpoint_for_generation(&path, &c, generation)?;
             Ok(true)
         }
@@ -432,8 +449,15 @@ fn take_unwarned_unsupported(paths: Vec<String>) -> Vec<String> {
 }
 
 /// The session index, built from session files on first use.
-fn ready_index() -> anyhow::Result<mare_store::index::Shared> {
-    mare_store::index::ready(&sessions_root())
+#[cfg(test)]
+static BEFORE_INDEX_WORK: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+fn ready_index(root: &Path) -> anyhow::Result<mare_store::index::Shared> {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_INDEX_WORK.lock().unwrap().take() {
+        hook();
+    }
+    mare_store::index::ready(root)
 }
 
 /// The resume checkpoint of a session file (none when the index can't be read: a full scan).
@@ -515,7 +539,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             } else {
                 SessionFile::open_with(Path::new(&p), cp.as_ref())
             };
-            let file = Arc::new(SessionState::new(f.map_err(rt_err)?));
+            let file = Arc::new(SessionState::new(f.map_err(rt_err)?, sessions_root(), crate::blocking::scope(lua)));
             let defer_activation = opts
                 .as_ref()
                 .map(|o| o.get::<Option<bool>>("defer_activation"))
@@ -543,7 +567,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             async move {
                 let p = path?;
                 let lenient = opts.and_then(|o| o.get::<Option<bool>>("lenient").ok().flatten()).unwrap_or(false);
-                let (entries, skipped, intact, stable) = tokio::task::spawn_blocking(move || {
+                let (entries, skipped, intact, stable) = crate::blocking::spawn(&lua, move || {
                     if lenient {
                         mare_store::read_entries_lenient_stable(&p)
                     } else {
@@ -552,7 +576,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                             (e, 0, n, stable)
                         })
                     }
-                })
+                })?
                 .await
                 .map_err(rt_err)?
                 .map_err(rt_err)?;
@@ -567,7 +591,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             async move {
                 allowed?;
                 let (entries, skipped) =
-                    tokio::task::spawn_blocking(move || mare_store::read_entries_bound(Path::new(&p), lenient))
+                    crate::blocking::spawn(&lua, move || mare_store::read_entries_bound(Path::new(&p), lenient))?
                         .await
                         .map_err(rt_err)?
                         .map_err(rt_err)?;
@@ -582,9 +606,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let allowed = host_only(&lua, "read_snapshot");
             async move {
                 allowed?;
-                let entries = tokio::task::spawn_blocking(move || {
+                let entries = crate::blocking::spawn(&lua, move || {
                     mare_store::read_fork_snapshot(Path::new(&path), id.as_deref())
-                })
+                })?
                 .await
                 .map_err(rt_err)?
                 .map_err(rt_err)?;
@@ -608,11 +632,11 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 if revision.as_ref().is_some_and(|(owner, _, _)| !Arc::ptr_eq(owner, &file)) {
                     return Err(rt_err("session snapshot belongs to another file"));
                 }
-                let (entries, _) = tokio::task::spawn_blocking(move || {
+                let (entries, _) = crate::blocking::spawn(&lua, move || {
                     read_session(&file, revision.as_ref().map(|(_, _, generation)| *generation), |f| {
                         f.read_snapshot(revision.map(|(_, stamp, _)| stamp))
                     })
-                })
+                })?
                 .await
                 .map_err(rt_err)?
                 .map_err(rt_err)?;
@@ -630,7 +654,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 let file = file?;
                 let work_file = file.clone();
                 let ((tail, header, stamp), generation) =
-                    tokio::task::spawn_blocking(move || read_session(&work_file, None, |f| f.read_tail_snapshot()))
+                    crate::blocking::spawn(&lua, move || read_session(&work_file, None, |f| f.read_tail_snapshot()))?
                         .await
                         .map_err(rt_err)?
                         .map_err(rt_err)?;
@@ -689,7 +713,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let allowed = host_only(&lua, "delete");
             async move {
                 allowed?;
-                let r = tokio::task::spawn_blocking(move || mare_store::delete_session(Path::new(&p)))
+                let r = crate::blocking::spawn(&lua, move || mare_store::delete_session(Path::new(&p)))?
                     .await
                     .map_err(rt_err)?;
                 Ok(match r {
@@ -707,7 +731,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             async move {
                 allowed?;
                 let (sessions, unsupported) =
-                    tokio::task::spawn_blocking(move || list_sessions_with_unsupported(Path::new(&p)))
+                    crate::blocking::spawn(&lua, move || list_sessions_with_unsupported(Path::new(&p)))?
                         .await
                         .map_err(rt_err)?;
                 let out = lua.create_table()?;
@@ -744,11 +768,11 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
             async move {
                 let p = path?;
-                let (tail, header) = tokio::task::spawn_blocking(move || {
+                let (tail, header) = crate::blocking::spawn(&lua, move || {
                     let tail = mare_store::reverse::read_from_compaction(&p)?;
                     let header = mare_store::read_header(&p);
                     anyhow::Ok((tail, header))
-                })
+                })?
                 .await
                 .map_err(rt_err)?
                 .map_err(rt_err)?;
@@ -770,7 +794,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
             async move {
                 let p = path?;
-                let v = tokio::task::spawn_blocking(move || mare_store::reverse::read_tail(&p, n))
+                let v = crate::blocking::spawn(&lua, move || mare_store::reverse::read_tail(&p, n))?
                     .await
                     .map_err(rt_err)?
                     .map_err(rt_err)?;
@@ -793,8 +817,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 let id: Option<String> = entry.get("id")?;
                 let cwd: Option<String> = entry.get("cwd")?;
                 let deleted = entry.get::<Option<bool>>("deleted")?.unwrap_or(false);
-                let row = tokio::task::spawn_blocking(move || {
-                    let ix = mare_store::index::shared(&sessions_root())?;
+                let root = sessions_root();
+                let row = crate::blocking::spawn(&lua, move || {
+                    let ix = mare_store::index::shared(&root)?;
                     let mut ix = ix.lock().unwrap_or_else(|e| e.into_inner());
                     if deleted {
                         ix.remove(id.as_deref(), path.as_deref().map(Path::new))?;
@@ -802,7 +827,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     }
                     let path = path.ok_or_else(|| anyhow::anyhow!("index_append: no path"))?;
                     ix.update(Path::new(&path), cwd.as_deref())
-                })
+                })?
                 .await
                 .map_err(rt_err)?
                 .map_err(rt_err)?;
@@ -825,11 +850,12 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 // The normal index read may build or repair the SQLite database. Diagnostics
                 // after poison must scan files without initiating a new write.
                 let scan_only = crate::exec_gate::poison_reason(&lua).is_some();
-                let (rows, total, unsupported) = tokio::task::spawn_blocking(move || {
+                let root = sessions_root();
+                let (rows, total, unsupported) = crate::blocking::spawn(&lua, move || {
                     if scan_only {
-                        return mare_store::index::scan_list_with_unsupported(&sessions_root(), &q);
+                        return mare_store::index::scan_list_with_unsupported(&root, &q);
                     }
-                    match ready_index() {
+                    match ready_index(&root) {
                         Ok(ix) => {
                             let mut index = ix.lock().unwrap_or_else(|e| e.into_inner());
                             let (rows, total) = index.list_checked(&q)?;
@@ -841,10 +867,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                                 anyhow::bail!("{detail}");
                             }
                             tracing::warn!("session index unavailable, scanning session files: {detail}");
-                            mare_store::index::scan_list_with_unsupported(&sessions_root(), &q)
+                            mare_store::index::scan_list_with_unsupported(&root, &q)
                         }
                     }
-                })
+                })?
                 .await
                 .map_err(rt_err)?
                 .map_err(rt_err)?;
@@ -870,7 +896,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let allowed = host_only(&lua, "index_reconcile");
             async move {
                 allowed?;
-                let r = tokio::task::spawn_blocking(|| mare_store::index::reconcile(&ready_index()?))
+                let root = sessions_root();
+                let r = crate::blocking::spawn(&lua, move || mare_store::index::reconcile(&ready_index(&root)?))?
                     .await
                     .map_err(rt_err)?
                     .map_err(rt_err)?;
@@ -908,10 +935,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let allowed = host_only(&lua, "index_rebuild");
             async move {
                 allowed?;
-                tokio::task::spawn_blocking(|| ready_index()?.lock().unwrap_or_else(|e| e.into_inner()).rebuild())
-                    .await
-                    .map_err(rt_err)?
-                    .map_err(rt_err)
+                let root = sessions_root();
+                crate::blocking::spawn(&lua, move || {
+                    ready_index(&root)?.lock().unwrap_or_else(|e| e.into_inner()).rebuild()
+                })?
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)
             }
         })?,
     )?;
@@ -922,7 +952,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
             async move {
                 let p = path?;
-                tokio::task::spawn_blocking(move || mare_store::index::file_contains(&p, &q)).await.map_err(rt_err)
+                crate::blocking::spawn(&lua, move || mare_store::index::file_contains(&p, &q))?.await.map_err(rt_err)
             }
         })?,
     )?;
@@ -933,7 +963,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let path = crate::exec_ctx::checked_process_path(&lua, "read", &p);
             async move {
                 let p = path?;
-                tokio::task::spawn_blocking(move || mare_store::index::content_snippet(&p, &q)).await.map_err(rt_err)
+                crate::blocking::spawn(&lua, move || mare_store::index::content_snippet(&p, &q))?.await.map_err(rt_err)
             }
         })?,
     )?;
@@ -947,6 +977,55 @@ mod staged_attachment_tests {
     use super::*;
 
     #[test]
+    fn queued_index_work_keeps_its_submitted_home() {
+        const CHILD: &str = "MARE_TEST_INDEX_HOME_SWITCH";
+        if let Some(directory) = std::env::var_os(CHILD) {
+            let directory = PathBuf::from(directory);
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(
+                tokio::task::LocalSet::new().run_until(async {
+                    let lua = Lua::new();
+                    let mare = lua.create_table().unwrap();
+                    install(&lua, &mare).unwrap();
+                    let store: Table = mare.get("store").unwrap();
+                    let reconcile: mlua::Function = store.get("index_reconcile").unwrap();
+                    let (started, start) = tokio::sync::oneshot::channel();
+                    let (release, released) = std::sync::mpsc::channel();
+                    *BEFORE_INDEX_WORK.lock().unwrap() = Some(Box::new(move || {
+                        started.send(()).unwrap();
+                        released.recv().unwrap();
+                    }));
+                    let pending = tokio::task::spawn_local(async move { reconcile.call_async::<Table>(()).await });
+                    start.await.unwrap();
+                    // SAFETY: this branch runs in an isolated child process; the worker has
+                    // reached the barrier after capturing its submitted root.
+                    unsafe { std::env::set_var("MARE_HOME", directory.join("other")) };
+                    release.send(()).unwrap();
+                    pending.await.unwrap().unwrap();
+                    crate::blocking::close_and_wait(&lua).await;
+                    let root = directory.join("original/state/sessions");
+                    assert!(root.join("index.sqlite").is_file());
+                    assert!(!directory.join("other").exists());
+                    mare_store::index::close_idle(&root).unwrap();
+                }),
+            );
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "store::staged_attachment_tests::queued_index_work_keeps_its_submitted_home",
+                "--nocapture",
+            ])
+            .env(CHILD, directory.path())
+            .env("MARE_HOME", directory.path().join("original"))
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "isolated index work failed: {result:?}");
+        directory.close().unwrap();
+    }
+
+    #[test]
     fn active_read_does_not_block_close_marker_or_identity_check() {
         use std::sync::mpsc;
         use std::time::{Duration, Instant};
@@ -954,7 +1033,7 @@ mod staged_attachment_tests {
         let path = dir.path().join("session.jsonl");
         let mut writer = SessionFile::create_new(&path).unwrap();
         writer.append(&serde_json::json!({"type":"session", "version":2, "id":"old"}), true).unwrap();
-        let file = Arc::new(SessionState::new(writer));
+        let file = Arc::new(SessionState::new(writer, dir.path().to_path_buf(), crate::blocking::Scope::default()));
         let lua = Lua::new();
         let handle = lua
             .create_userdata(LuaSessionFile {
@@ -1007,7 +1086,11 @@ mod staged_attachment_tests {
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.jsonl");
-        let file = Arc::new(SessionState::new(SessionFile::create_new(&path).unwrap()));
+        let file = Arc::new(SessionState::new(
+            SessionFile::create_new(&path).unwrap(),
+            dir.path().to_path_buf(),
+            crate::blocking::Scope::default(),
+        ));
         let lua = Lua::new();
         let handle = lua
             .create_userdata(LuaSessionFile {
