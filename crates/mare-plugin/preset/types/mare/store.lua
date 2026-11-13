@@ -49,7 +49,8 @@ mare.store.root = ""
 --- assumes only mare appends; `mare doctor` parses every session in full. Appends are plain
 --- writes; `sync = true` (semantic boundaries) fsyncs, and a failed write or fsync truncates back
 --- to before it. `append_batch` writes several entries at once; `checkpoint()` records a
---- checkpoint (also done on close); `close()` releases the session now.
+--- checkpoint (also done on close); `close()` invalidates the handle immediately. An active
+--- snapshot read retains the session lock until that read and any deferred cleanup finish.
 --- `existing = true` (resume): a missing file fails with "session file not found" and nothing
 --- is created — a stale path never becomes a new, headerless session.
 --- The first ordinary handle becomes the active journal; after opening another ordinary handle,
@@ -71,7 +72,7 @@ function mare.store.open(path, opts) end
 --- ("session file is corrupt"). `lenient = true` (read-only views of a damaged file)
 --- skips bad lines and returns how many. Never migrates or rewrites the file. The file is
 --- stat'ed (inode, length, mtime) before and after; if it changed it is read once more —
---- `stable = false` means it still changed: mark the read-only view unstable, never fork from it.
+--- `stable = false` means it still changed, so the result may be incomplete.
 ---@async
 ---@param path string
 ---@param opts? {lenient?: boolean}
