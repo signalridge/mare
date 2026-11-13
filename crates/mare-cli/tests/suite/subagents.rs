@@ -566,10 +566,9 @@ async fn spawn_time_permission_rules_stay_capped() {
     .await
 }
 
-/// Two children ask for the same call; the first answer saves a rule. When the queued request's
-/// turn comes the parent evaluates it like a fresh call: covered by the new rule it runs without
-/// a dialog; a deny rule that arrived meanwhile refuses it (not Kimi's "same action, approve the
-/// rest", `approval/controller.ts:14-25`).
+/// Two children ask for the same call. A remembered allow resolves the queued request like a
+/// fresh call; a deny arriving while the first dialog is open voids that approval and also denies
+/// the queued request (not Kimi's "same action, approve the rest", `approval/controller.ts:14-25`).
 #[tokio::test]
 async fn a_queued_child_request_is_resolved_like_a_fresh_call() {
     for deny in [false, true] {
@@ -604,8 +603,8 @@ async fn a_queued_child_request_is_resolved_like_a_fresh_call() {
             )
             .await;
             assert_eq!(dialogs, 1, "{results}");
-            let second = if deny { "rule:deny" } else { "rule:allow" };
-            assert_eq!(results, format!("user:allow_amend {second}"));
+            let results_expected = if deny { "user:deny rule:deny" } else { "user:allow_amend rule:allow" };
+            assert_eq!(results, results_expected);
             h.shutdown().await;
         })
         .await
