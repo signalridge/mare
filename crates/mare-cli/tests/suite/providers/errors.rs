@@ -329,12 +329,17 @@ async fn streamed_function_calls_handle_empty_and_missing_json_arguments() {
             let h = provider_host(&mut env, &server, json!({"model":model})).await;
             expose(&h);
             exec(&h, &format!(r#"RAN, VOTES = 0, 0
-                T:register(C, "root_args_probe", {{ description = "probe", parameters = {{ type = "object", required = {} }}, execute = function(args) RAN = RAN + 1 ARG_X = args.x return "ran" end }})
+                T:register(C, "root_args_probe", {{ description = "probe", parameters = {{ type = "object", required = {} }}, execute = function(args) RAN = RAN + 1 ARG_X = args.x ARG_JSON = mare.json.encode_strict(args) return "ran" end }})
                 C:on("tool/before", function(call) if call.name == "root_args_probe" then VOTES = VOTES + 1 end end)"#, if kind == "required" { "{\"x\"}" } else { "mare.json.array()" })).await;
             let result = h.prompt("go", json!({})).await.unwrap();
             let (ran, votes): (i64, i64) = eval(&h, "return RAN, VOTES").await;
             let expected = i64::from(explicit_empty);
             assert_eq!((ran, votes), (expected, expected), "{model}, {kind}: {result}");
+            if route == "/compat" && kind == "empty" {
+                let received: String = eval(&h, "return ARG_JSON").await;
+                assert_eq!(serde_json::from_str::<Value>(&received).unwrap(), json!({}), "{model}: {received}");
+                assert_eq!(received, "{}", "compat empty arguments must reach the tool as an empty JSON object");
+            }
             if kind == "nonempty" { assert_eq!(eval::<i64>(&h, "return ARG_X").await, 1); }
             if kind == "initial" { assert_eq!(eval::<i64>(&h, "return ARG_X").await, 7); }
             if !explicit_empty && kind != "required" { assert!(result.to_string().contains("arguments"), "{model}, {kind}: {result}"); }

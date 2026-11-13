@@ -210,9 +210,10 @@ function M.new_parser(sink, on_error)
 				if type(cb.id) ~= "string" or cb.id == "" or type(cb.name) ~= "string" or cb.name == "" then
 					malformed("tool_use block without id or name")
 				end
-				-- The official MessageStream accumulator retains the initial input when the
-				-- accumulated input_json_delta is empty.
-				-- https://github.com/anthropics/anthropic-sdk-typescript/blob/main/src/lib/MessageStream.ts#L2958-L3012
+				-- The pinned Anthropic Python SDK copies the initial content block and only
+				-- overwrites its input when the accumulated JSON buffer is nonempty. This
+				-- reference supports Anthropic behavior only.
+				-- https://github.com/anthropics/anthropic-sdk-python/blob/5139cf2e7d07aa618a6c30b7e0c712f10ccb5ad9/src/anthropic/lib/streaming/_messages.py#L451-L475
 				local original = mare.json.decode_lossless(ev.data).content_block.input
 				b = { type = "tool_call", id = cb.id, name = cb.name, json = "", initial_input = original }
 				sink({ type = "tool_call_start", id = cb.id, name = cb.name })
