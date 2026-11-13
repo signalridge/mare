@@ -24,6 +24,13 @@ pub struct LuaSessionFile {
     created_new: bool,
 }
 
+struct SnapshotRevision {
+    file: Arc<Mutex<Option<SessionFile>>>,
+    stamp: mare_store::FileStamp,
+}
+
+impl UserData for SnapshotRevision {}
+
 fn attachment_dir(path: &Path) -> PathBuf {
     let mut name = path.with_extension("").into_os_string();
     name.push(".attachments");
@@ -437,6 +444,77 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .map_err(rt_err)?;
                 Ok((json_to_lua(&lua, &serde_json::Value::Array(entries))?, skipped, intact, stable))
             }
+        })?,
+    )?;
+    // Read through the already locked writer rather than reopening a mutable pathname.
+    t.set(
+        "_read_snapshot",
+        lua.create_async_function(|lua, (file, revision): (mlua::AnyUserData, Option<mlua::AnyUserData>)| {
+            let allowed = host_only(&lua, "read_snapshot");
+            let file = file.borrow::<LuaSessionFile>().map(|f| f.file.clone());
+            let revision =
+                revision.map(|r| r.borrow::<SnapshotRevision>().map(|r| (r.file.clone(), r.stamp))).transpose();
+            async move {
+                allowed?;
+                let file = file?;
+                let revision = revision?;
+                if revision.as_ref().is_some_and(|(owner, _)| !Arc::ptr_eq(owner, &file)) {
+                    return Err(rt_err("session snapshot belongs to another file"));
+                }
+                let entries = tokio::task::spawn_blocking(move || {
+                    file.lock()
+                        .unwrap()
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("session file is closed"))?
+                        .read_snapshot(revision.map(|(_, stamp)| stamp))
+                })
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)?;
+                json_to_lua(&lua, &serde_json::Value::Array(entries))
+            }
+        })?,
+    )?;
+    t.set(
+        "_read_tail_snapshot",
+        lua.create_async_function(|lua, file: mlua::AnyUserData| {
+            let allowed = host_only(&lua, "read_snapshot");
+            let file = file.borrow::<LuaSessionFile>().map(|f| f.file.clone());
+            async move {
+                allowed?;
+                let file = file?;
+                let work_file = file.clone();
+                let (tail, header, stamp) = tokio::task::spawn_blocking(move || {
+                    work_file
+                        .lock()
+                        .unwrap()
+                        .as_mut()
+                        .ok_or_else(|| anyhow::anyhow!("session file is closed"))?
+                        .read_tail_snapshot()
+                })
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)?;
+                let out = lua.create_table()?;
+                out.set("header", json_to_lua(&lua, &header)?)?;
+                out.set("entries", json_to_lua(&lua, &serde_json::Value::Array(tail.entries))?)?;
+                out.set("partial", tail.partial)?;
+                out.set("stable", true)?;
+                out.set("_revision", lua.create_userdata(SnapshotRevision { file, stamp })?)?;
+                Ok(out)
+            }
+        })?,
+    )?;
+    t.set(
+        "_snapshot_matches",
+        lua.create_function(|lua, (file, revision): (mlua::AnyUserData, mlua::AnyUserData)| {
+            host_only(lua, "read_snapshot")?;
+            let file = file.borrow::<LuaSessionFile>()?;
+            let revision = revision.borrow::<SnapshotRevision>()?;
+            if !Arc::ptr_eq(&file.file, &revision.file) {
+                return Ok(false);
+            }
+            Ok(file.file.lock().unwrap().as_ref().is_some_and(|f| f.matches_snapshot(revision.stamp)))
         })?,
     )?;
     // A private, exclusively-created staging directory for a not-yet-published fork.

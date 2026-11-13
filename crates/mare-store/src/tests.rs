@@ -51,6 +51,65 @@ fn checkpoint_refuses_replacement_even_with_the_same_length() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn snapshot_reads_the_held_file_through_a_path_replacement_and_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let moved = dir.path().join("original.jsonl");
+    let replacement = dir.path().join("replacement.jsonl");
+    let mut writer = SessionFile::open(&path).unwrap();
+    writer.append(&json!({"type":"session","version":2,"id":"original"}), true).unwrap();
+    std::fs::write(&replacement, "{\"type\":\"session\",\"version\":2,\"id\":\"forged\"}\n").unwrap();
+    let (a, b, c) = (path.clone(), moved.clone(), replacement.clone());
+    crate::session_file::BEFORE_SNAPSHOT_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&a, &b).unwrap();
+            std::fs::rename(&c, &a).unwrap();
+        }))
+    });
+    let (a, b, c) = (path.clone(), moved.clone(), replacement.clone());
+    crate::session_file::AFTER_SNAPSHOT_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&a, &c).unwrap();
+            std::fs::rename(&b, &a).unwrap();
+        }))
+    });
+    let entries = writer.read_snapshot(None).unwrap();
+    assert_eq!(entries[0]["id"], "original");
+    assert!(writer.matches_path(&path));
+    let (a, b, c) = (path.clone(), moved.clone(), replacement.clone());
+    crate::session_file::BEFORE_SNAPSHOT_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&a, &b).unwrap();
+            std::fs::rename(&c, &a).unwrap();
+        }))
+    });
+    let (a, b, c) = (path.clone(), moved.clone(), replacement.clone());
+    crate::session_file::AFTER_SNAPSHOT_READ.with(|h| {
+        *h.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&a, &c).unwrap();
+            std::fs::rename(&b, &a).unwrap();
+        }))
+    });
+    let (tail, header, stamp) = writer.read_tail_snapshot().unwrap();
+    assert_eq!(header["id"], "original");
+    assert_eq!(tail.entries[0]["id"], "original");
+    assert_eq!(writer.read_snapshot(Some(stamp)).unwrap()[0]["id"], "original");
+}
+
+#[test]
+fn held_tail_revision_refuses_a_file_changed_before_full_read_or_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let mut writer = SessionFile::open(&path).unwrap();
+    writer.append(&json!({"type":"session","version":2,"id":"s"}), true).unwrap();
+    let (_, _, stamp) = writer.read_tail_snapshot().unwrap();
+    writer.append(&json!({"type":"message","id":"later"}), true).unwrap();
+    assert!(!writer.matches_snapshot(stamp));
+    assert!(writer.read_snapshot(Some(stamp)).unwrap_err().to_string().contains("changed"));
+}
+
 #[test]
 fn session_lock_is_exclusive_across_handles() {
     // a child forked by another test inherits our fds until it execs, keeping the flock alive

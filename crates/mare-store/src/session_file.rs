@@ -9,6 +9,8 @@ thread_local! {
     /// test seam: the next fsync on this thread fails (per thread: tests run concurrently)
     pub(crate) static AFTER_VALIDATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static BEFORE_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static AFTER_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
 pub struct SessionFile {
@@ -126,6 +128,83 @@ impl SessionFile {
     pub fn matches_path(&self, path: &Path) -> bool {
         self._lock.matches_path(path)
             && matches!((crate::lock::file_id(&self.file), crate::lock::path_id(path)), (Ok(a), Ok(b)) if a == b)
+    }
+
+    /// Read the frozen complete lines from this locked handle, never by reopening its path.
+    /// Refuse if either handle's path identity or the file's metadata changes during the read.
+    pub fn read_snapshot(&mut self, expected: Option<FileStamp>) -> Result<Vec<Value>> {
+        use std::io::Read;
+        if !self.matches_path(&self.path) {
+            anyhow::bail!("session source file changed before it was read");
+        }
+        let before = crate::stable::stamp_file(&self.file)?;
+        if expected.is_some_and(|stamp| stamp != before) {
+            anyhow::bail!("session source file changed since the tail was read");
+        }
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        self.file.seek(SeekFrom::Start(0))?;
+        let mut reader = BufReader::new((&mut self.file).take(before.len));
+        let mut line = Vec::new();
+        let mut out = Vec::new();
+        let mut line_no = 0;
+        loop {
+            line.clear();
+            let n = reader.read_until(b'\n', &mut line)?;
+            if n == 0 || line.last() != Some(&b'\n') {
+                break;
+            }
+            line_no += 1;
+            let bytes = &line[..n - 1];
+            if line_no > 1 && crate::validate::blank(bytes) {
+                continue;
+            }
+            let value = parse_line(bytes).ok_or_else(|| anyhow::anyhow!("{CORRUPT}: line {line_no} does not parse"))?;
+            if line_no == 1 {
+                crate::format::check_header(&value)?;
+            }
+            out.push(value);
+        }
+        drop(reader);
+        #[cfg(test)]
+        if let Some(hook) = AFTER_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        if out.is_empty() {
+            anyhow::bail!("{CORRUPT}: missing complete session header");
+        }
+        if crate::stable::stamp_file(&self.file)? != before || !self.matches_path(&self.path) {
+            anyhow::bail!("session source file changed while it was read");
+        }
+        Ok(out)
+    }
+
+    /// Read a header and compaction tail through this same held file description.
+    pub fn read_tail_snapshot(&mut self) -> Result<(crate::reverse::Tail, Value, FileStamp)> {
+        if !self.matches_path(&self.path) {
+            anyhow::bail!("session source file changed before it was read");
+        }
+        let before = crate::stable::stamp_file(&self.file)?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        let (tail, header) = crate::reverse::read_from_compaction_held(&mut self.file, &self.path)?;
+        #[cfg(test)]
+        if let Some(hook) = AFTER_SNAPSHOT_READ.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
+        if crate::stable::stamp_file(&self.file)? != before || !self.matches_path(&self.path) {
+            anyhow::bail!("session source file changed while it was read");
+        }
+        Ok((tail, header, before))
+    }
+
+    /// Confirm that the handle, lock and recorded bytes have not changed since a held read.
+    pub fn matches_snapshot(&self, stamp: FileStamp) -> bool {
+        self.matches_path(&self.path) && crate::stable::stamp_file(&self.file).ok() == Some(stamp)
     }
 
     /// A resume checkpoint of everything written so far (fsyncs pending writes first). `None`

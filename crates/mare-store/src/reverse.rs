@@ -26,7 +26,10 @@ pub struct ReverseLines {
 
 impl ReverseLines {
     pub fn open(path: &Path) -> Result<Self> {
-        let file = File::open(path)?;
+        Self::from_file(File::open(path)?)
+    }
+
+    fn from_file(file: File) -> Result<Self> {
         let pos = file.metadata()?.len();
         Ok(Self { file, pos, carry: Vec::new(), pending: Vec::new(), done: false })
     }
@@ -111,7 +114,25 @@ pub fn read_from_compaction(path: &Path) -> Result<Tail> {
 
 fn read_from_compaction_once(path: &Path) -> Result<Tail> {
     crate::format::check_file_header(path)?;
-    let mut lines = ReverseLines::open(path)?;
+    tail_from_lines(ReverseLines::open(path)?, path)
+}
+
+/// Read the header and reverse tail from the same already-open file handle.
+pub(crate) fn read_from_compaction_held(file: &mut File, path: &Path) -> Result<(Tail, Value)> {
+    use std::io::BufRead;
+    file.seek(SeekFrom::Start(0))?;
+    let mut header_line = String::new();
+    std::io::BufReader::new(&mut *file).read_line(&mut header_line)?;
+    if !header_line.ends_with('\n') {
+        anyhow::bail!("{}: missing complete session header", crate::CORRUPT);
+    }
+    let header: Value = serde_json::from_str(&header_line)?;
+    crate::format::check_header(&header)?;
+    let tail = tail_from_lines(ReverseLines::from_file(file.try_clone()?)?, path)?;
+    Ok((tail, header))
+}
+
+fn tail_from_lines(mut lines: ReverseLines, path: &Path) -> Result<Tail> {
     // drop an unterminated final entry: back the frozen end up to just after the last '\n'
     lines.pos = complete_end(&mut lines.file, lines.pos)?;
     let mut out: Vec<Value> = Vec::new();
