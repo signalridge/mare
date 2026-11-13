@@ -12,6 +12,7 @@ use super::msys::{STATUS_DLL_INIT_FAILED, is_msys_program, msys_failure};
 use super::report::{capability_summary, temp_isolation_note};
 use super::roots::root_missing;
 use super::session::{PolicyState, current, generation, set_current};
+use super::spec::PolicyUd;
 use super::{Backend, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
 use crate::realpath::{dangling_link, expand, resolve};
 
@@ -106,6 +107,67 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
     t.set("generation", lua.create_function(|lua, ()| Ok(generation(lua)))?)?;
     // current() -> the session policy enforced inside tool calls | nil (unconfined)
     t.set("current", lua.create_function(|lua, ()| current(lua).map(|p| p.to_lua(lua)).transpose())?)?;
+    // _snapshot_current() -> normalized policy spec, opaque host policy, and omitted missing roots.
+    // Session recovery uses the userdata with its captured host setter to restore the exact
+    // validated policy without reparsing a replaceable Lua table.
+    t.set(
+        "_snapshot_current",
+        lua.create_function(|lua, ()| {
+            if mare_shared::exec_ctx::current(lua).is_some() {
+                return Err(rt_err("sandbox: cannot snapshot the session policy inside a tool call"));
+            }
+            let Some(mut policy) = current(lua) else {
+                return Ok((Value::Boolean(false), Value::Boolean(false), lua.create_table()?));
+            };
+            let mut omitted = Vec::new();
+            policy.extra.retain(|root| {
+                if root_missing(root) {
+                    omitted.push(root.to_string_lossy().into_owned());
+                    false
+                } else {
+                    true
+                }
+            });
+            policy.writable = policy.compute_writable();
+            let spec = Value::Table(policy.to_lua(lua)?);
+            let snapshot = Value::UserData(lua.create_userdata(PolicyUd(policy))?);
+            Ok((spec, snapshot, lua.create_sequence_from(omitted)?))
+        })?,
+    )?;
+    // _restore_snapshot(snapshot) -> normalized policy | false, omitted missing roots. Session
+    // recovery passes its opaque PolicyUd, so this host path revalidates/filter roots and applies
+    // the policy without calling a replaceable Lua `set_current` function.
+    t.set(
+        "_restore_snapshot",
+        lua.create_function(|lua, snapshot: Value| {
+            if mare_shared::exec_ctx::current(lua).is_some() {
+                return Err(rt_err("sandbox: cannot restore the session policy inside a tool call"));
+            }
+            let Some(mut policy) = Policy::from_lua(lua, &snapshot, Path::new("."))? else {
+                let policy = set_current(lua, None);
+                let spec = policy.as_ref().map(|p| p.to_lua(lua)).transpose()?.map(Value::Table).unwrap_or(Value::Nil);
+                return Ok((spec, lua.create_table()?, Value::Boolean(false)));
+            };
+            let mut omitted = Vec::new();
+            policy.extra.retain(|root| {
+                if root_missing(root) {
+                    omitted.push(root.to_string_lossy().into_owned());
+                    false
+                } else {
+                    true
+                }
+            });
+            policy.writable = policy.compute_writable();
+            policy.revalidate().map_err(rt_err)?;
+            let policy = set_current(lua, Some(policy));
+            let spec = policy.as_ref().map(|p| p.to_lua(lua)).transpose()?.map(Value::Table).unwrap_or(Value::Nil);
+            let snapshot = match policy {
+                Some(policy) => Value::UserData(lua.create_userdata(PolicyUd(policy))?),
+                None => Value::Boolean(false),
+            };
+            Ok((spec, lua.create_sequence_from(omitted)?, snapshot))
+        })?,
+    )?;
     // Session recovery may omit only roots that have actually disappeared.  Do not turn
     // permission errors or other invalid roots into missing paths.
     t.set(

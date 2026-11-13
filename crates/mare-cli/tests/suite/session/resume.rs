@@ -2000,7 +2000,7 @@ async fn pre_mutation_sandbox_restore_failure_falls_back_and_keeps_the_session_u
 }
 
 #[tokio::test]
-async fn double_pre_mutation_sandbox_failure_continues_only_on_the_known_default() {
+async fn double_pre_mutation_sandbox_failure_reestablishes_the_known_default() {
     local(async {
         for (default_is_current, mode) in
             [(true, "throw"), (true, "nil"), (true, "false"), (false, "throw"), (false, "nil"), (false, "false")]
@@ -2041,16 +2041,15 @@ async fn double_pre_mutation_sandbox_failure_continues_only_on_the_known_default
             "#,
             )
             .await;
+            assert!(ok && !switching, "default_current={default_is_current}, {mode}: {err}");
+            assert_eq!(level, "read-only", "the safe baseline was reasserted");
+            let notices = notices(&h).await;
             if default_is_current {
-                assert!(ok && !switching, "{mode}: {err}");
-                assert_eq!(level, "read-only");
-                assert!(notices(&h).await.contains("retained the known default policy"));
-                assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+                assert!(notices.contains("retained the known default policy"), "{notices}");
             } else {
-                assert!(!ok && switching && err.contains("not the known default"), "{mode}: {err}");
-                assert_eq!(level, "workspace-write", "the unsafe policy remains observable");
-                assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+                assert!(notices.contains("captured host setter"), "{notices}");
             }
+            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
             h.shutdown().await;
         }
     })

@@ -4,6 +4,9 @@
 return function(D)
 	local ctx, cfg, S, disabled, session = D.ctx, D.cfg, D.S, D.disabled, D.session
 	local close_file, reset, changed, add = D.store.close_file, D.store.reset, D.store.changed, D.store.add
+	-- Capture the host binding before plugins can replace the public Lua table field. The opaque
+	-- PolicyUd snapshot bypasses Lua-table parsing when restoring the session baseline.
+	local restore_sandbox_base = mare.proc.sandbox._restore_snapshot
 	local restoring_model = false -- resume sets the model: not a new model record
 	local function warn(note)
 		pcall(ctx.log, ctx, "warn", note)
@@ -88,10 +91,20 @@ return function(D)
 	-- from the next call and comes back on resume; a session without one uses the policy that
 	-- was current before any session switched (the permissions plugin's default).
 	local sandbox_base -- false = unconfined; nil = not captured yet
-	local function sandbox_apply(mode)
-		if sandbox_base == nil then
-			sandbox_base = mare.proc.sandbox.current() or false
+	local sandbox_base_snapshot
+	local function capture_sandbox_base()
+		if sandbox_base ~= nil then
+			return
 		end
+		local policy, snapshot, omitted = mare.proc.sandbox._snapshot_current()
+		sandbox_base = policy or false
+		sandbox_base_snapshot = snapshot or false
+		for _, path in ipairs(omitted) do
+			warn("sandbox additional writable directory no longer exists: " .. path)
+		end
+	end
+	local function sandbox_apply(mode)
+		capture_sandbox_base()
 		local target = mode or sandbox_base or nil
 		local omitted = {}
 		if mode and type(mode) == "table" then
@@ -139,20 +152,63 @@ return function(D)
 						0
 					)
 				end
-				if not same_state(current, sandbox_base or nil) then
-					error(
-						"sandbox default policy restore failed and the current policy is not the known default: " .. tostring(fallback),
-						0
+				if same_state(current, sandbox_base or nil) then
+					pol = current
+					emit_changed = false
+					warn(
+						"session sandbox mode not restored: "
+							.. tostring(failure)
+							.. "; default setter failed before mutation; retained the known default policy: "
+							.. tostring(fallback)
 					)
+				else
+					local host_generation = mare.proc.sandbox.generation()
+					local host_policy = mare.proc.sandbox.current()
+					local host_restored, host_fallback, omitted_default, host_snapshot =
+						pcall(restore_sandbox_base, sandbox_base_snapshot or false)
+					if not host_restored then
+						local after = mare.proc.sandbox.current()
+						if
+							mare.proc.sandbox.generation() ~= host_generation
+							or not same_state(host_policy, after)
+						then
+							error(
+								"host sandbox default restore failed after changing policy: " .. tostring(host_fallback),
+								0
+							)
+						end
+						if
+							not same_state(after, sandbox_base or nil)
+							or tostring(host_fallback):find("SANDBOX_INVALID_ROOT", 1, true)
+						then
+							error(
+								"sandbox default policy cannot be confirmed after both restore paths failed: " .. tostring(host_fallback),
+								0
+							)
+						end
+						pol = after
+						emit_changed = false
+						warn(
+							"session sandbox mode not restored: "
+								.. tostring(failure)
+								.. "; Lua and host setters failed before mutation; retained the known default policy: "
+								.. tostring(host_fallback)
+						)
+					else
+						pol = host_fallback
+						sandbox_base = host_fallback or false
+						sandbox_base_snapshot = host_snapshot or false
+						warn(
+							"session sandbox mode not restored: "
+								.. tostring(failure)
+								.. "; restored the default policy through the captured host setter after Lua fallback failed: "
+								.. tostring(fallback)
+						)
+						for _, path in ipairs(omitted_default or {}) do
+							warn("sandbox additional writable directory no longer exists: " .. path)
+						end
+					end
 				end
-				pol = current
-				emit_changed = false
-				warn(
-					"session sandbox mode not restored: "
-						.. tostring(failure)
-						.. "; default setter failed before mutation; retained the known default policy: "
-						.. tostring(fallback)
-				)
 			else
 				pol = fallback
 				warn("session sandbox mode not restored: " .. tostring(failure) .. "; using the default policy")
@@ -666,9 +722,7 @@ return function(D)
 	--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next
 	--- call, restored on resume. Errors on an invalid spec (e.g. a bad extra root).
 	function session.set_sandbox_mode(_, _, spec)
-		if sandbox_base == nil then
-			sandbox_base = mare.proc.sandbox.current() or false
-		end
+		capture_sandbox_base()
 		local pol = mare.proc.sandbox.set_current(spec)
 		S.sandbox_mode = pol or { level = "danger-full-access" }
 		add(
