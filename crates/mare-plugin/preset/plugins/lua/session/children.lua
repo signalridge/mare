@@ -52,7 +52,7 @@ return function(D)
 				id = id,
 				cwd = mare.cwd,
 				created = mare.task.now(),
-				parent_session = owner,
+				parent_session = owner.id,
 				run_id = run_id,
 				label = original_label,
 				meta = meta,
