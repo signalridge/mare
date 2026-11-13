@@ -105,10 +105,6 @@ pub(super) fn visible_proc() -> io::Result<()> {
     validate_proc(&mounts()?)
 }
 
-fn supported(fs: &[u8]) -> bool {
-    matches!(fs, b"tmpfs" | b"btrfs" | b"ext2" | b"ext3" | b"ext4" | b"xfs" | b"f2fs" | b"zfs" | b"vfat" | b"exfat")
-}
-
 /// All mount views containing `path`, including hidden overmounts: false positives are safe.
 fn addresses<'a>(table: &'a [Mount], path: &Path) -> io::Result<Vec<(&'a [u8], PathBuf)>> {
     let out: Vec<_> = table
@@ -125,53 +121,26 @@ fn overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-fn supported_at(table: &[Mount], path: &Path) -> io::Result<bool> {
-    let depth = table
-        .iter()
-        .filter(|m| path.starts_with(&m.target))
-        .map(|m| m.target.components().count())
-        .max()
-        .ok_or_else(invalid)?;
-    // Do not guess which of several mounts stacked at one path is visible.
-    Ok(!table
-        .iter()
-        .any(|m| path.starts_with(&m.target) && m.target.components().count() == depth && !supported(&m.filesystem)))
-}
-
-/// Reject nested mounts, ambiguous filesystems and aliases between writable roots or registry.
+/// Reject writable access to the protection registry, including through nested bind mounts.
 pub(super) fn writable_mounts_safe(roots: &[PathBuf], registry: Option<&Path>) -> io::Result<bool> {
+    if registry.is_none() {
+        return Ok(true);
+    }
     let table = mounts()?;
     validate_proc(&table)?;
-    let registry_addresses = if let Some(registry) = registry {
-        if !supported_at(&table, registry)? {
-            return Ok(false);
-        }
-        addresses(&table, registry)?
-    } else {
-        vec![]
-    };
+    writable_mounts_safe_in(&table, roots, registry)
+}
+
+fn writable_mounts_safe_in(table: &[Mount], roots: &[PathBuf], registry: Option<&Path>) -> io::Result<bool> {
+    let registry_addresses = if let Some(registry) = registry { addresses(table, registry)? } else { vec![] };
     for root in roots {
-        if !supported_at(&table, root)? {
-            return Ok(false);
-        }
-        if table.iter().any(|m| m.target != *root && m.target.starts_with(root)) {
-            return Ok(false);
-        }
-        let root_addresses = addresses(&table, root)?;
+        let mut root_addresses = addresses(table, root)?;
+        // A bind mount below a writable root is writable too, even if the root's own
+        // backing address is unrelated to the registry.
+        root_addresses
+            .extend(table.iter().filter(|m| m.target.starts_with(root)).map(|m| (m.device.as_slice(), m.root.clone())));
         if root_addresses.iter().any(|(d, p)| registry_addresses.iter().any(|(r, q)| d == r && overlap(p, q))) {
             return Ok(false);
-        }
-    }
-    for (i, first) in roots.iter().enumerate() {
-        for second in &roots[i + 1..] {
-            if overlap(first, second) {
-                continue;
-            }
-            let a = addresses(&table, first)?;
-            let b = addresses(&table, second)?;
-            if a.iter().any(|(d, p)| b.iter().any(|(e, q)| d == e && overlap(p, q))) {
-                return Ok(false);
-            }
         }
     }
     Ok(true)
@@ -194,19 +163,23 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsupported_registry_and_ambiguous_stacked_filesystems() {
-        let mount = |target: &str, filesystem: &[u8]| Mount {
-            device: b"0:1".to_vec(),
-            root: PathBuf::from("/"),
-            target: PathBuf::from(target),
-            filesystem: filesystem.to_vec(),
-            options: vec![],
-        };
-        let table = vec![mount("/", b"ext4"), mount("/tmp", b"fuse.test")];
-        assert!(supported_at(&table, Path::new("/workspace")).unwrap());
-        assert!(!supported_at(&table, Path::new("/tmp/registry")).unwrap());
-        let stacked = vec![mount("/", b"ext4"), mount("/workspace", b"tmpfs"), mount("/workspace", b"overlay")];
-        assert!(!supported_at(&stacked, Path::new("/workspace/project")).unwrap());
+    fn filesystem_type_does_not_create_a_gap() {
+        for fs in [b"overlay".as_slice(), b"fuse.test", b"nfs", b"9p"] {
+            let table = vec![Mount {
+                device: b"0:1".to_vec(),
+                root: PathBuf::from("/"),
+                target: PathBuf::from("/"),
+                filesystem: fs.to_vec(),
+                options: vec![],
+            }];
+            assert!(
+                writable_mounts_safe_in(&table, &[PathBuf::from("/workspace")], Some(Path::new("/tmp/registry")))
+                    .unwrap()
+            );
+            assert!(
+                !writable_mounts_safe_in(&table, &[PathBuf::from("/tmp")], Some(Path::new("/tmp/registry"))).unwrap()
+            );
+        }
     }
 
     #[test]
@@ -335,31 +308,22 @@ mod tests {
             bind(&registry, &nested.join("alias"));
             assert!(!writable_mounts_safe(std::slice::from_ref(&nested), Some(&registry)).unwrap());
             bind(&self_alias, &self_alias.join("alias"));
-            assert!(!writable_mounts_safe(std::slice::from_ref(&self_alias), Some(&registry)).unwrap());
-            let mut policy = super::super::Policy::build(
+            assert!(writable_mounts_safe(std::slice::from_ref(&self_alias), Some(&registry)).unwrap());
+            let policy = super::super::Policy::build(
                 super::super::Level::WorkspaceWrite,
                 &self_alias,
                 None,
                 &mlua::Value::Boolean(true),
             )
             .unwrap();
-            assert!(policy.bwrap_metadata_gap(), "a real workspace mount alias must be a protection gap");
-            eprintln!("alias regression backend: {}", super::super::backend().name());
+            assert!(!policy.bwrap_metadata_gap(), "a workspace alias must not itself create a gap");
             if super::super::backend() == super::super::Backend::Bwrap {
-                assert!(
-                    super::super::Prepared::from_policy(policy.clone(), &self_alias).is_err(),
-                    "strict mode must refuse"
-                );
-                policy.accept_partial.push(super::super::caps::Cap::FsProtect);
                 let prepared = super::super::Prepared::from_policy(policy, &self_alias).unwrap();
                 let lua = mlua::Lua::new();
-                assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "partial");
-                let wrapped = prepared.wrap("sh", &["-c".into(), "printf ok > ordinary".into()]);
-                assert!(Command::new(wrapped.prog).args(wrapped.args).status().unwrap().success());
-                assert_eq!(std::fs::read_to_string(self_alias.join("ordinary")).unwrap(), "ok");
+                assert_eq!(prepared.report(&lua).unwrap().get::<String>("enforcement").unwrap(), "full");
             }
             bind(&normal, &extra_alias);
-            assert!(!writable_mounts_safe(&[normal, extra_alias], Some(&registry)).unwrap());
+            assert!(writable_mounts_safe(&[normal, extra_alias], Some(&registry)).unwrap());
             return;
         }
         if !capable(&["--user", "--map-root-user", "--mount"]) {
