@@ -465,7 +465,7 @@ return function(D)
 		return true
 	end)
 	ctx:on("frontend/follow-up", function(req)
-		agent.follow_up(agent, ctx, req.text)
+		agent.follow_up(agent, ctx, req.text, req.opts)
 		return true
 	end)
 	ctx:on("frontend/abort", function()

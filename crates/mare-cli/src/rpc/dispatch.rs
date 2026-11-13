@@ -177,7 +177,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let (extra, images) = attachments(&pp.attachments, &host.cwd).map_err(internal)?;
             let text = format!("{}{extra}", pp.text);
             if host.is_busy().await {
-                host.follow_up(&text).await.map_err(internal)?;
+                host.follow_up_with(&text, json!({ "images": images })).await.map_err(internal)?;
                 let v =
                     serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null);
                 remember(&v);

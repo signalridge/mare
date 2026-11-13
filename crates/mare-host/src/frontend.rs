@@ -60,7 +60,12 @@ impl Host {
     }
 
     pub async fn follow_up(&self, text: &str) -> Result<()> {
-        self.frontend("frontend/follow-up", serde_json::json!({ "text": text })).await.map(|_| ())
+        self.follow_up_with(text, serde_json::json!({})).await
+    }
+
+    /// Queue a complete follow-up, including image blocks in `opts.images`.
+    pub async fn follow_up_with(&self, text: &str, opts: serde_json::Value) -> Result<()> {
+        self.frontend("frontend/follow-up", serde_json::json!({ "text": text, "opts": opts })).await.map(|_| ())
     }
 
     pub async fn abort(&self) -> Result<()> {

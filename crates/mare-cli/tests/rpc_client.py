@@ -9,11 +9,14 @@ models -> prompt + abort -> state -> shutdown; disconnect during a policy hook; 
 `approval.request` (allow_session runs the call, abort ends the turn).
 """
 
+import http.server
 import json
 import os
+import queue
 import subprocess
 import sys
 import tempfile
+import threading
 
 SCRIPT = [
     {"tool_calls": [{"name": "lookup", "arguments": {"q": "answer", "n": None, "a": [], "o": {}}}]},
@@ -117,6 +120,82 @@ class Client:
                     self.events.remove(e)
                     return e
             self.dispatch(self.read())
+
+
+def queued_image_prompt(mare, env, work):
+    """Hold the first HTTP request open so busy admission cannot race completion."""
+    requests = queue.Queue()
+    release = threading.Event()
+
+    class Provider(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.put((self.path, body))
+            assert release.wait(15), "first provider request was never released"
+            payload = (
+                'event: response.output_text.delta\n'
+                'data: {"type":"response.output_text.delta","item_id":"msg","delta":"done"}\n\n'
+                'event: response.output_item.done\n'
+                'data: {"type":"response.output_item.done","item":{"id":"msg","type":"message",'
+                '"role":"assistant","content":[{"type":"output_text","text":"done"}]}}\n\n'
+                'event: response.completed\n'
+                'data: {"type":"response.completed","response":{"id":"test",'
+                '"status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":0}}}\n\n'
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    c = None
+    try:
+        rpc_env = dict(env, OPENAI_API_KEY="test-key")
+        c = Client([
+            mare, "--rpc", "--yolo", "--no-session", "--model", "openai/gpt-6.1-terra",
+            "--set", f"plugins.provider-openai.base_url=http://127.0.0.1:{server.server_port}",
+            "--set", "plugins.provider-openai.transport=http",
+        ], rpc_env, work)
+        c.call("initialize", {"protocolVersion": "1.3"})
+        started = c.call("prompt", {"text": "first turn"})
+        assert started["started"] and not started["queued"], started
+        _, first = requests.get(timeout=15)
+        assert "first turn" in json.dumps(first), first
+        image = {"data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC", "mime": "image/png"}
+        second_image = {"data": "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "mime": "image/gif"}
+        queued = c.call("prompt", {
+            "text": "queued image", "attachments": [image, second_image], "wait": True,
+        })
+        assert queued["queued"] is True and not queued.get("started", False), queued
+        release.set()
+        path, body = requests.get(timeout=15)
+        assert path == "/responses", path
+        users = [item for item in body["input"] if item.get("role") == "user"]
+        assert len(users) == 2, body
+        assert users[-1]["content"] == [
+            {"type": "input_text", "text": "queued image"},
+            {"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC", "detail": "auto"},
+            {"type": "input_image", "image_url": "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "detail": "auto"},
+        ], body
+        for attachment in (image, second_image):
+            assert sum(json.dumps(item).count(attachment["data"]) for item in body["input"]) == 1, body
+        c.wait_event("agent/end")
+        assert c.call("shutdown")["ok"]
+        c.p.stdin.close()
+        assert c.p.wait(timeout=20) == 0
+        assert requests.empty(), "queued prompt caused duplicate provider requests"
+    finally:
+        release.set()
+        if c is not None and c.p.poll() is None:
+            c.p.kill()
+            c.p.wait(timeout=10)
+        server.shutdown()
+        server.server_close()
 
 
 def main():
@@ -312,6 +391,7 @@ def main():
         assert c.call("shutdown")["ok"]
         c.p.stdin.close()
         assert c.p.wait(timeout=20) == 0
+        queued_image_prompt(mare, env, work)
     print("rpc_client: ok")
 
 
