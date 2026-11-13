@@ -64,9 +64,8 @@ fn iterm2_and_sixel_sequences() {
 fn placeholder_without_protocol_and_rows_with_one() {
     let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let t = Theme::default();
-    let dir = std::env::temp_dir().join(format!("mare-img-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let p = dir.join("t.png");
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("t.png");
     std::fs::write(&p, tiny()).unwrap();
     let src = Source::Path(p.to_string_lossy().to_string());
     set_protocol(Protocol::None);
