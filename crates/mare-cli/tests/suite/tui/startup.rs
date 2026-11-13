@@ -272,3 +272,70 @@ async fn the_welcome_banner_is_shown_once_with_the_model() {
     })
     .await
 }
+
+/// A startup refusal can remain in scrollback while a retry Enter is already completing a
+/// different, config-blocked request. A channel holds that request's real agent/end boundary.
+#[tokio::test]
+async fn a_startup_refusal_is_not_the_retried_config_refusal() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "error('BROKEN config line')").unwrap();
+        let mut opts = env.host().user_config(false).faux(json!([])).config(json!({ "logo": false })).opts;
+        opts.mode = Mode::Tui;
+        let mut vt = OwnedVt::new(env, opts, 100, 30).await;
+        expose(&vt.host);
+        exec(
+            &vt.host,
+            r#"
+            END_ENTERED_TX, END_ENTERED_RX = mare.task.channel()
+            END_RELEASE_TX, END_RELEASE_RX = mare.task.channel()
+            C:on("agent/end", function(res)
+                if res.not_sent then
+                    assert(END_ENTERED_TX:send(true))
+                    assert(END_RELEASE_RX:recv())
+                end
+            end, { priority = 10000 })
+        "#,
+        )
+        .await;
+        vt.type_str("hello");
+        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        let mut parser = vt100::Parser::new(nz(30), nz(100), 2000);
+        pump_until(&mut vt, &mut parser, "startup and its refusal", |vt, s| {
+            !vt.starting() && s.contains("not sent: startup is still")
+        })
+        .await;
+        assert_eq!(vt.editor_text(), "hello");
+        // This is p.prompt's retry Enter after startup finishes, while its old notice is
+        // still sufficient for the previous contains("not sent:") predicate.
+        vt.key(KeyEvent::new(KeyCode::Enter, Modifiers::NONE));
+        assert!(
+            tokio::time::timeout(WAIT, eval::<bool>(&vt.host, "return END_ENTERED_RX:recv()"))
+                .await
+                .expect("the retried request did not reach agent/end")
+        );
+        vt.frame().await;
+        parser.process(&vt.output());
+        let stale = parser.screen().contents();
+        assert!(stale.contains("not sent:"), "the previous observation was already satisfied");
+        assert!(!crate::suite::tui_pty::config_refusal_restored(&stale));
+        assert!(vt.busy(), "the new request has not published its end state");
+        assert_eq!(vt.editor_text(), "");
+        // The current config refusal is held by a channel, so the old startup notice cannot
+        // let the fixture start its quit keys. Releasing it publishes the actual restored state.
+        exec(&vt.host, "assert(END_RELEASE_TX:send(true))").await;
+        pump_until(&mut vt, &mut parser, "the config refusal and restored draft", |_, s| {
+            crate::suite::tui_pty::config_refusal_restored(s)
+        })
+        .await;
+        assert!(!vt.busy());
+        assert_eq!(vt.editor_text(), "hello");
+        // The unchanged three-key contract: clear the restored draft, arm, then quit.
+        vt.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL));
+        vt.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL));
+        vt.key(KeyEvent::new(KeyCode::Char('c'), Modifiers::CONTROL));
+        assert!(vt.quit_requested(), "the original three presses did not quit");
+    })
+    .await;
+}

@@ -450,11 +450,21 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
 }
 
 /// The output as the terminal shows it (for failure messages).
-#[cfg(unix)]
 fn screen(out: &str) -> String {
     let mut p = vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(100).unwrap(), 0);
     p.process(out.as_bytes());
     p.screen().contents()
+}
+
+/// A startup refusal may already be in the transcript while a retry Enter is still being
+/// refused by the host. Observe this config refusal and its restored editor on the live screen.
+pub(super) fn config_refusal_restored(screen: &str) -> bool {
+    let refused = screen.split("not sent:").skip(1).any(|tail| {
+        let paragraph = tail.split("\n\n").next().unwrap_or_default();
+        let message = paragraph.split_whitespace().collect::<Vec<_>>().join(" ");
+        message.starts_with("init.lua has an error") && message.contains("BROKEN config line")
+    });
+    refused && screen.lines().any(|line| line.starts_with("│ ❯ hello ") && line.trim_end().ends_with('│'))
 }
 
 fn walk(dir: &Path) -> Vec<PathBuf> {
@@ -574,7 +584,7 @@ fn a_broken_init_lua_asks_before_the_ui() {
     assert!(!shown.contains("Ask mare anything"), "the dialog comes before the main UI");
     p.send(b"3");
     p.wait_for("the main UI", |s| s.contains("Ask mare anything"));
-    p.prompt("hello", "the refusal", |s| s.contains("not sent:"));
+    p.prompt("hello", "the config refusal and restored draft", |s| config_refusal_restored(&screen(s)));
     // the refused text is back in the input box: one Ctrl+C clears it, two more quit
     p.send(b"\x03");
     std::thread::sleep(Duration::from_millis(200));
