@@ -339,6 +339,17 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
             config[key] = serde_json::Value::String(v.into());
         }
     }
+    // A child's independent approval gate cannot relax its parent's live override.
+    // Pin the inherited gate separately from overridable plugin configuration.
+    if let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade())
+        && let Some(approvals) = host.service_table("approvals")
+    {
+        let policy: mlua::Function = approvals.get("inheritance")?;
+        let inherited: Value = policy.call((approvals.clone(), Value::Nil))?;
+        spec["approval_policy_ceilings"] = lua_to_json(lua, inherited)?;
+        let required: mlua::Function = approvals.get("review_required")?;
+        spec["approval_review_required"] = required.call::<bool>((approvals, Value::Nil))?.into();
+    }
     inherit_params(lua, &mut spec, &config);
     // Forked history must be priced before the child switches from its source model.
     // This is runtime state: the parent may have selected a session-only model.

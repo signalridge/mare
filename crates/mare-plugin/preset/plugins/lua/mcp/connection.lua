@@ -260,7 +260,7 @@ return function(D)
 					break
 				end
 				if ev.type == "elicit" then
-					ctx:spawn(elicit, e, client, ev)
+					ctx:spawn(elicit, e, client, ev, ctx)
 				else
 					local rok, err = true, nil
 					if ev.type ~= "reconnected" then

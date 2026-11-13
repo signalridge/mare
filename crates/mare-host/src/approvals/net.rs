@@ -35,7 +35,20 @@ impl Host {
                         _ => None,
                     })
                     .unwrap_or_default();
-                let key = (sid, ask.host.clone(), ask.port);
+                let revision = match h.service_table("approvals") {
+                    Some(service) => match service
+                        .get::<mlua::Function>("version")
+                        .and_then(|f| f.call::<String>((service, Value::Nil)))
+                    {
+                        Ok(version) => version,
+                        Err(_) => {
+                            let _ = ask.reply.send(false);
+                            continue;
+                        }
+                    },
+                    None => "disabled".into(),
+                };
+                let key = (format!("{sid}:{revision}"), ask.host.clone(), ask.port);
                 if cache.contains(&key) {
                     let _ = ask.reply.send(true);
                     continue;
@@ -79,7 +92,29 @@ impl Host {
         let req = lua.create_table()?;
         req.set("host", host)?;
         req.set("port", port)?;
-        let v = self.kernel.policy("net/approval", MultiValue::from_vec(vec![Value::Table(req)])).await?;
+        let kernel = self.kernel.clone();
+        let action = req.clone();
+        let answer = lua.create_async_function(move |_, ()| {
+            let kernel = kernel.clone();
+            let action = action.clone();
+            async move { kernel.policy("net/approval", MultiValue::from_vec(vec![Value::Table(action)])).await }
+        })?;
+        let review_action = lua.create_table()?;
+        review_action.set("host", host)?;
+        review_action.set("port", port)?;
+        let history = self
+            .call_service("agent", "messages", MultiValue::new())
+            .await
+            .ok()
+            .and_then(|values| values.into_iter().next())
+            .unwrap_or(Value::Nil);
+        review_action.set("history", history)?;
+        let v = if let Some(service) = self.service_table("approvals") {
+            let request: mlua::Function = service.get("request")?;
+            request.call_async::<mlua::Table>((service, self.root.clone(), "network", review_action, answer)).await?
+        } else {
+            answer.call_async::<mlua::Table>(()).await?
+        };
         let mut d: String = v.get("decision")?;
         if v.get::<Option<bool>>("unavailable")?.unwrap_or(false) {
             d = "unavailable".into();

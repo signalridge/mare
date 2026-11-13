@@ -74,6 +74,9 @@ pub(crate) struct Cli {
     /// Permission preset for this session: read-only | auto | full-access (SPEC §5.9)
     #[arg(long, value_parser = ["read-only", "auto", "full-access"])]
     pub(crate) permission: Option<String>,
+    /// Independent approval policy; never rejects requests without prompting
+    #[arg(long, value_parser = ["ask", "never", "untrusted"])]
+    pub(crate) approval_policy: Option<String>,
     /// Shorthand for --permission full-access
     #[arg(long, conflicts_with = "permission")]
     pub(crate) yolo: bool,

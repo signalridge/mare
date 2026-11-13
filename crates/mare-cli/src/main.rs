@@ -312,6 +312,7 @@ async fn run(cli: Cli) -> Result<i32> {
         "name": cli.name,
         "no_session": cli.no_session,
         "permission": if cli.yolo { Some("full-access".to_string()) } else { cli.permission.clone() },
+        "approval_policy": cli.approval_policy,
         "prompt": prompt,
         // "trusted" | "untrusted" | "undecided": context labels AGENTS.md of untrusted projects
         "trust": trust.state(),

@@ -2,13 +2,22 @@
 -- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
 -- ---- elicitation: a form in the UI; headless always declines (Codex, Claude Code) --
 
-local function elicit(e, client, ev)
+local function elicit(e, client, ev, ctx)
 	local p = type(ev.params) == "table" and ev.params or {}
 	local function answer(r)
 		pcall(client.respond, client, ev.id, r)
 	end
 	if not mare.ui.connected() or p.mode == "url" then
 		return answer({ action = "decline" })
+	end
+	local approvals = ctx and ctx:inject("approvals")
+	if approvals then
+		local result = approvals:request("mcp_elicitation", { server = e.name, request = p }, function()
+			return { decision = "allow" }
+		end)
+		if result.decision ~= "allow" then
+			return answer({ action = "decline" })
+		end
 	end
 	local i = mare.ui.select({
 		title = ("MCP %s asks for input"):format(e.name),

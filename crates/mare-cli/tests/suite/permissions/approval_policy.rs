@@ -105,6 +105,170 @@ async fn reviewer_timeout_invalid_result_unload_and_cancel_fail_closed() {
 }
 
 #[tokio::test]
+async fn granular_policy_has_closed_categories_and_never_changes_sandbox() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"full-access"}), json!({})).await;
+        exec(&h, SETUP).await;
+        let (ran, answered, network_denied, invalid): (i64, i64, bool, bool) = eval(&h, r#"
+            local sandbox = mare.json.encode(mare.proc.sandbox.current())
+            Q:set({mode="granular",categories={tool=true}})
+            assert(RUN().content == "ran")
+            local network = Q:request("network", {host="example.invalid",port=443}, function() error("must not ask") end)
+            local invalid = not pcall(function() Q:set("allow-all") end)
+            Q:set("never")
+            assert(mare.json.encode(mare.proc.sandbox.current()) == sandbox)
+            return ran, answered, network.decision == "deny", invalid
+        "#).await;
+        assert_eq!((ran, answered), (1, 1));
+        assert!(network_denied && invalid);
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn model_reviewer_uses_real_llm_request_without_tools() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().config(json!({"plugins": {
+            "permissions":{"preset":"full-access"}, "approvals":{"reviewer":"model"}
+        }})).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, SETUP).await;
+        let (ran, answered, reviewed): (i64, i64, i64) = eval(&h, r#"
+            L:register_provider(C, {name="approval-fixture", is_configured=function() return true end,
+                models={{id="m",context_window=100000,max_output=1024}},
+                stream=function(req)
+                    reviewed=reviewed+1
+                    assert(#req.tools == 0 and req.system:find("untrusted evidence",1,true))
+                    local action=mare.json.decode(req.messages[1].content[1].text)
+                    assert(action.call.name == "effect" and action.schema.type == "object")
+                    return {role="assistant",stop_reason="stop",content={{type="text",
+                        text=reviewed == 1 and '{"decision":"allow","reason":"authorized"}' or '{"decision":"deny","reason":"outside scope"}'}}}
+                end})
+            L:set_model(nil,"approval-fixture/m",{save=false})
+            assert(RUN().content == "ran")
+            assert(RUN().refused)
+            return ran,answered,reviewed
+        "#).await;
+        assert_eq!((ran, answered, reviewed), (1, 0, 2));
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn durable_policy_survives_restart_and_new_session_resets_default() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text":"ready"}])).build().await;
+        expose(&h);
+        h.prompt("start session", json!({})).await.unwrap();
+        exec(&h, "C:inject('approvals'):set('never')").await;
+        h.shutdown().await;
+        let h = env.host().faux(json!([])).resume().build().await;
+        expose(&h);
+        exec(&h, SETUP).await;
+        let (restored, denied, reset): (String, bool, String) = eval(
+            &h,
+            r#"
+            local restored = Q:policy()
+            local denied = RUN().refused == true
+            S:new(nil)
+            return restored,denied,Q:policy()
+        "#,
+        )
+        .await;
+        assert_eq!((restored.as_str(), denied, reset.as_str()), ("never", true, "ask"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn inherited_policy_chain_cannot_be_relaxed_by_child_override() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(
+            &env,
+            true,
+            json!({"preset":"full-access"}),
+            json!({
+                "approval_policy":"ask", "approval_policy_ceilings":["never"]
+            }),
+        )
+        .await;
+        exec(&h, SETUP).await;
+        let (denied, inherited): (bool, String) = eval(
+            &h,
+            r#"
+            Q:set("ask")
+            local result=RUN()
+            local inheritance=Q:inheritance()
+            return result.refused == true, inheritance[1]
+        "#,
+        )
+        .await;
+        assert!(denied);
+        assert_eq!(inherited, "never");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn untrusted_requires_approval_for_effects_but_keeps_reads() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"full-access"}), json!({"approval_policy":"untrusted"})).await;
+        exec(&h, SETUP).await;
+        let (safe, effect, answered): (String, bool, i64) = eval(
+            &h,
+            r#"
+            T:register(C,"safe_read",{description="read",side_effect="read",parameters={type="object"},
+                execute=function() return {content="read"} end})
+            local safe=T:execute(nil,{id="read",name="safe_read",arguments={}}, {})
+            local effect=T:execute(nil,{id="effect",name="effect",arguments={}}, {})
+            return safe.content,effect.refused == true,answered
+        "#,
+        )
+        .await;
+        assert_eq!((safe.as_str(), effect, answered), ("read", true, 0));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn real_child_uses_parents_live_policy_after_delegation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env,true,json!({"preset":"read-only"}),json!({"no_session":true})).await;
+        exec(&h, r#"
+            Q=C:inject("approvals")
+            answered=0
+            C:on("tool/approval",function() answered=answered+1; return {decision="allow"} end)
+        "#).await;
+        let (messages,answered): (String,i64)=eval(&h,r#"
+            local script={
+                {text=string.rep("waiting ",20),delay_ms=20,tool_calls={{name="write",arguments={path="child-policy.txt",content="must not run"}}}},
+                {text="done"}
+            }
+            local child=mare.agent.spawn({prompt="write",no_session=true,approval_policy="ask",
+                config={model="faux/echo",approval_policy="ask",plugins={
+                    ["provider-faux"]={script_json=mare.json.encode(script)},permissions={enabled=true}}}})
+            Q:set("never")
+            local result=child:wait()
+            return mare.json.encode(result.messages),answered
+        "#).await;
+        assert_eq!(answered,0);
+        assert!(!env.cwd.join("child-policy.txt").exists());
+        assert!(messages.contains("approval policy"),"{messages}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
 async fn cancelling_pending_reviewer_withdraws_and_discards_late_grant() {
     local(async {
         let env = TestEnv::new().await;
@@ -138,6 +302,72 @@ async fn cancelling_pending_reviewer_withdraws_and_discards_late_grant() {
         )
         .await;
         assert_eq!((decision.as_str(), completed), ("deny", 0));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sandbox_category_and_permission_request_metadata_are_enforced() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"read-only"}), json!({})).await;
+        exec(&h, SETUP).await;
+        let (blocked, written, permission_denied): (bool, String, bool) = eval(
+            &h,
+            r#"
+            Q:set({mode="granular",categories={tool=true}})
+            local call={id="write",name="write",arguments={path="category.txt",content="approved"}}
+            local blocked=T:execute(nil,call,{approve=function() error("sandbox category disabled") end})
+            Q:set({mode="granular",categories={tool=true,sandbox=true}})
+            local allowed=T:execute(nil,call,{approve=function() return {decision="allow"} end})
+            assert(not allowed.is_error,allowed.content)
+            T:register(C,"effect",{description="permission request",permission_request=true,
+                parameters={type="object"},execute=function() error("permission category disabled") end})
+            local permissions=RUN()
+            return blocked.refused == true,mare.fs.read("category.txt"),permissions.refused == true
+        "#,
+        )
+        .await;
+        assert!(blocked && permission_denied);
+        assert_eq!(written, "approved");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn review_all_admission_and_read_operations_use_same_reviewer() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(json!({"plugins":{
+                "permissions":{"preset":"full-access"},"approvals":{"reviewer":"fixture","review_all":true}
+            }}))
+            .build()
+            .await;
+        expose(&h);
+        exec(&h, SETUP).await;
+        let (blocked, allowed, reviewed): (bool, String, i64) = eval(
+            &h,
+            r#"
+            local ready=false
+            Q:register_reviewer("fixture",function() reviewed=reviewed+1;return {decision="allow"} end,
+                {admit=function() return ready,"review not ready" end})
+            T:register(C,"safe_read",{description="read",side_effect="read",parameters={type="object"},
+                execute=function() return {content="read"} end})
+            local function read() return T:execute(nil,{id="read",name="safe_read",arguments={}}, {}) end
+            local blocked=read()
+            assert(reviewed==0)
+            ready=true
+            local allowed=read()
+            return blocked.refused == true,allowed.content,reviewed
+        "#,
+        )
+        .await;
+        assert!(blocked);
+        assert_eq!((allowed.as_str(), reviewed), ("read", 1));
         h.shutdown().await;
     })
     .await

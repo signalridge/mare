@@ -1167,3 +1167,74 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
     let _ = child.wait();
     assert!(!home.path().join("should-not-run").exists());
 }
+
+#[test]
+fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("approval-policy.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"tool_calls":[{"name":"write","arguments":{"path":"blocked.txt","content":"blocked"}}]},
+            {"text":"first done"},
+            {"tool_calls":[{"name":"write","arguments":{"path":"allowed.txt","content":"allowed"}}]},
+            {"text":"second done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args([
+            "--rpc",
+            "--permission",
+            "read-only",
+            "--approval-policy",
+            "never",
+            "--model",
+            "faux/echo",
+            "--no-session",
+        ])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({"capabilities":{"approvals":true}}), |_| panic!("unexpected callback"));
+    assert!(init.get("error").is_none(), "{init}");
+    let options = rpc.call("options.get", json!({"keys":["approval_policy"]}), |_| panic!("unexpected callback"));
+    assert_eq!(options["result"]["approval_policy"], "never", "{options}");
+    let first = rpc.call("prompt", json!({"text":"first","wait":true}), |_| panic!("never must not call host"));
+    assert!(first.get("error").is_none(), "{first}");
+    assert!(!home.path().join("blocked.txt").exists());
+    let set = rpc.call("options.set", json!({"values":{"approval_policy":"ask"}}), |_| panic!("unexpected callback"));
+    assert!(set.get("error").is_none(), "{set}");
+    let mut approvals = 0;
+    let second = rpc.call("prompt", json!({"text":"second","wait":true}), |request| {
+        assert_eq!(request["method"], "approval.request", "{request}");
+        approvals += 1;
+        json!({"decision":"allow"})
+    });
+    assert!(second.get("error").is_none(), "{second}");
+    assert_eq!(approvals, 1);
+    assert_eq!(std::fs::read_to_string(home.path().join("allowed.txt")).unwrap(), "allowed");
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn headless_never_is_a_deterministic_refusal_with_normal_completion() {
+    let (code, settled) = headless_run(
+        json!([
+            {"tool_calls":[{"name":"write","arguments":{"path":"blocked.txt","content":"blocked"}}]},
+            {"text":"reported refusal"}
+        ]),
+        &["--permission", "read-only", "--approval-policy", "never", "go"],
+    );
+    assert_eq!(code, Some(0), "{settled}");
+    assert_eq!(settled["reason"], "completed", "{settled}");
+}

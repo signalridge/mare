@@ -11,6 +11,13 @@ pub(super) async fn options_get(host: &Host, keys: Option<Vec<String>>) -> Resul
             local out = {}
             local o = rawget(mare, "o")
             local function get(k)
+                if mare._rpc_approvals then
+                    if k == "approval_policy" then return mare._rpc_approvals.policy(mare._rpc_approvals, nil) end
+                    if k == "approval_constraints" then return {
+                        policies = mare._rpc_approvals.inheritance(mare._rpc_approvals, nil),
+                        review_all = mare._rpc_approvals.review_required(mare._rpc_approvals, nil),
+                    } end
+                end
                 if o then
                     local ok, v = pcall(function() return o[k] end)
                     if ok and v ~= nil then return v end
@@ -22,6 +29,10 @@ pub(super) async fn options_get(host: &Host, keys: Option<Vec<String>>) -> Resul
             else
                 for k, v in pairs(mare.config) do
                     if type(v) ~= "table" or k == "theme" or k == "keys" then out[k] = v end
+                end
+                if mare._rpc_approvals then
+                    out.approval_policy = get("approval_policy")
+                    out.approval_constraints = get("approval_constraints")
                 end
                 local llm = mare._rpc_llm
                 if llm then
@@ -48,12 +59,14 @@ pub(super) async fn options_get(host: &Host, keys: Option<Vec<String>>) -> Resul
             .call::<Table>(l.clone())?;
         mare.raw_set("_rpc_llm", wrapper)?;
     }
+    mare.raw_set("_rpc_approvals", host.service_table("approvals"))?;
     let keys = match keys {
         Some(k) => json_to_lua(lua, &json!(k))?,
         None => Value::Nil,
     };
     let v: Value = f.call_async(keys).await?;
     mare.raw_set("_rpc_llm", Value::Nil)?;
+    mare.raw_set("_rpc_approvals", Value::Nil)?;
     Ok(lua_to_json(lua, v)?)
 }
 
@@ -66,6 +79,10 @@ pub(super) async fn options_set(host: &Host, values: serde_json::Map<String, J>)
     for (k, v) in values {
         match k.as_str() {
             // model / effort go through the llm service (validation, state.json, events)
+            "approval_constraints" => anyhow::bail!("approval_constraints is read-only"),
+            "approval_policy" => {
+                call_service(host, "approvals", "set", vec![v]).await?;
+            }
             "model" => {}
             "effort" => {
                 call_service(host, "llm", "set_effort", vec![v]).await?;

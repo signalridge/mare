@@ -124,6 +124,12 @@ impl Host {
         // a rule saved since the child asked (or one only the parent has) decides it like a fresh
         // call; otherwise the parent's approval path answers (see shared_rule.rs)
         let decision = async {
+            if self.service_table("approvals").is_some() {
+                return self
+                    .review_child_approval(shares_rules, &call, &info, &verdict)
+                    .await
+                    .unwrap_or_else(|e| (serde_json::json!({"decision":"deny","reason":e.to_string()}), "error"));
+            }
             let resolved = shared_rule::resolve_request(self, shares_rules, &call, &info).await;
             match resolved {
                 Some(v) => (v, "rule"),
@@ -175,6 +181,57 @@ impl Host {
             )
             .await;
         let _ = reply.send(vote);
+    }
+
+    async fn review_child_approval(
+        self: &Arc<Self>,
+        shares_rules: bool,
+        call: &serde_json::Value,
+        info: &serde_json::Value,
+        verdict: &serde_json::Value,
+    ) -> mlua::Result<(serde_json::Value, &'static str)> {
+        let lua = self.lua();
+        let host = self.clone();
+        let (c, i, v) = (call.clone(), info.clone(), verdict.clone());
+        let answer = lua.create_async_function(move |lua, ()| {
+            let host = host.clone();
+            let (c, i, v) = (c.clone(), i.clone(), v.clone());
+            async move {
+                let vote = match shared_rule::resolve_request(&host, shares_rules, &c, &i).await {
+                    Some(vote) => vote,
+                    None => host.decide_child_approval(&c, &i, &v).await?.0,
+                };
+                mare_shared::lua::json_to_lua(&lua, &vote)
+            }
+        })?;
+        let history = self
+            .call_service("agent", "messages", MultiValue::new())
+            .await
+            .ok()
+            .and_then(|values| values.into_iter().next())
+            .map(|value| mare_shared::lua::lua_to_json(lua, value))
+            .transpose()?
+            .unwrap_or_default();
+        let action = mare_shared::lua::json_to_lua(
+            lua,
+            &serde_json::json!({
+                "call": call, "info": info, "verdict": verdict, "schema": call.get("schema"), "history": history,
+            }),
+        )?;
+        let service =
+            self.service_table("approvals").ok_or_else(|| mlua::Error::runtime("approval service disappeared"))?;
+        let request: mlua::Function = service.get("request")?;
+        let result: Value = request.call_async((service, self.root.clone(), "tool", action, answer)).await?;
+        let mut vote = mare_shared::lua::lua_to_json(lua, result)?;
+        if vote["decision"] == "unavailable" {
+            vote["decision"] = "deny".into();
+            vote["unavailable"] = true.into();
+        }
+        if let Some(object) = vote.as_object_mut() {
+            object.remove("source");
+            object.remove("outcome");
+        }
+        Ok((vote, "approval-policy"))
     }
 
     /// -> (policy vote for the child, who answered: "policy" | "user" | "none")
