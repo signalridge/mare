@@ -1188,7 +1188,7 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
 #[tokio::test]
 async fn locked_and_damaged_initial_forks_are_refused() {
     local(async {
-        for damaged in [false, true] {
+        for (locked, damaged) in [(true, false), (false, true), (true, true)] {
             let env = TestEnv::new().await;
             let path = env.write_session(
                 "fork-source.jsonl",
@@ -1200,7 +1200,7 @@ async fn locked_and_damaged_initial_forks_are_refused() {
                 original.insert_str(offset, "invalid json\n");
                 std::fs::write(&path, &original).unwrap();
             }
-            let lock = if !damaged {
+            let lock = if locked {
                 let f = std::fs::OpenOptions::new()
                     .create(true)
                     .truncate(false)
@@ -1237,7 +1237,7 @@ async fn locked_and_damaged_initial_forks_are_refused() {
             )
             .await;
             if damaged {
-                assert!(!ok && err.contains("cancelled"), "{err}");
+                assert!(!ok && err.contains("cancelled"), "locked={locked}: {err}");
             } else {
                 assert!(!ok && err.contains("close the other writer and reopen"), "{err}");
             }
@@ -1951,45 +1951,49 @@ async fn disposing_session_during_completion_poison_barrier_survives_reload() {
 }
 
 #[tokio::test]
-async fn critical_completion_failure_blocks_turns_but_delivers_events_once() {
+async fn pre_mutation_sandbox_restore_failure_falls_back_and_keeps_the_session_usable() {
     local(async {
-        for (failure, mode) in [("sandbox", "throw"), ("sandbox", "nil"), ("sandbox", "false")] {
+        for mode in ["throw", "nil", "false"] {
             let env = TestEnv::new().await;
-            let record = if failure == "model" {
-                json!({"type":"model", "model":"faux/echo", "at":"m1"})
-            } else {
-                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"read-only"}})
-            };
-            let path = env.write_session("critical-completion-error.jsonl", &[msg("m1", None, "user", "TARGET"), record]);
-            let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+            let path = env.write_session(
+                "pre-mutation-sandbox-error.jsonl",
+                &[
+                    msg("m1", None, "user", "TARGET"),
+                    json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write"}}),
+                ],
+            );
+            let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
             expose(&h);
-            global(&h, "L", h.service_table("llm").unwrap());
+            fake_ui(&h).await;
             global(&h, "TARGET", path.to_string_lossy().to_string());
-            global(&h, "FAILURE", failure);
             global(&h, "FAIL_MODE", mode);
-            let (ok, err, active, switching, events): (bool, String, String, bool, String) = eval(&h, r#"
+            let (ok, err, active, switching, events, level): (bool, String, String, bool, String, String) = eval(&h, r#"
                 EVENTS = {}
                 C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
                 C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
                 C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
-                local model, sandbox = L.set_model, mare.proc.sandbox.set_current
+                mare.proc.sandbox.set_current({level='read-only'})
+                local sandbox = mare.proc.sandbox.set_current
                 local function fail()
-                    local message = 'injected ' .. FAILURE .. ' failure'
+                    local message = 'injected sandbox failure'
                     if FAIL_MODE == 'nil' then return nil, message end
                     if FAIL_MODE == 'false' then return false, message end
                     error(message)
                 end
-                if FAILURE == 'model' then L.set_model = fail
-                else mare.proc.sandbox.set_current = fail end
+                mare.proc.sandbox.set_current = function(spec)
+                    if spec and spec.level == 'workspace-write' then return fail() end
+                    return sandbox(spec)
+                end
                 local ok, err = pcall(S.load, S, nil, TARGET)
-                L.set_model, mare.proc.sandbox.set_current = model, sandbox
-                return ok, tostring(err), S:info(nil).path, S:switching(nil), table.concat(EVENTS, ',')
+                mare.proc.sandbox.set_current = sandbox
+                return ok, tostring(err), S:info(nil).path, S:switching(nil), table.concat(EVENTS, ','), mare.proc.sandbox.current().level
             "#).await;
-            assert!(!ok && err.contains("session committed") && err.contains(&format!("injected {failure} failure")), "{err}");
+            assert!(ok && !switching, "{mode}: {err}");
             assert_eq!(active, path.to_string_lossy());
-            assert!(switching);
             assert_eq!(events, "messages,changed,loaded");
-            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            assert_eq!(level, "read-only");
+            assert!(notices(&h).await.contains("injected sandbox failure"));
+            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
             h.shutdown().await;
         }
     }).await
@@ -2197,7 +2201,7 @@ async fn missing_sandbox_root_does_not_block_resume() {
 }
 
 #[tokio::test]
-async fn model_setter_failure_keeps_the_post_commit_barrier() {
+async fn model_setter_failures_warn_and_keep_the_session_usable() {
     local(async {
         for mode in ["throw", "nil", "false"] {
             let env = TestEnv::new().await;
@@ -2223,17 +2227,101 @@ async fn model_setter_failure_keeps_the_post_commit_barrier() {
                 L.set_model = original
                 return ok, tostring(err), S:switching(nil), table.concat(EVENTS, ',')
             "#).await;
-            assert!(!ok && switching, "{mode}: {err}");
-            assert!(err.contains("session committed") && err.contains("injected model failure"), "{mode}: {err}");
+            assert!(ok && !switching, "{mode}: {err}");
             assert_eq!(events, "messages,changed,loaded");
-            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            assert!(notices(&h).await.contains("injected model failure"));
+            assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
             h.shutdown().await;
         }
     }).await
 }
 
 #[tokio::test]
-async fn invalid_existing_sandbox_root_still_blocks_resume() {
+async fn effort_setter_failures_warn_and_restore_the_model_default() {
+    local(async {
+        for mode in ["throw", "nil", "false"] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "effort-failure.jsonl",
+                &[
+                    msg("m1", None, "user", "TARGET"),
+                    json!({"type":"model", "model":"faux/echo", "effort":"high", "at":"m1"}),
+                ],
+            );
+            let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(&h, "FAIL_MODE", mode);
+            let default_effort: Option<String> = eval(&h, "return L:raw_effort(nil)").await;
+            exec(&h, r#"L:set_effort(nil, "low", {save=false})"#).await;
+            let (ok, err, switching, model): (bool, String, bool, String) = eval(
+                &h,
+                r#"
+                local setter = L.set_effort
+                L.set_effort = function(_, effort)
+                    if FAIL_MODE == 'nil' then return nil, 'injected effort failure' end
+                    if FAIL_MODE == 'false' then return false, 'injected effort failure' end
+                    error('injected effort failure')
+                end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                L.set_effort = setter
+                return ok, tostring(err), S:switching(nil), L:current(nil).ref
+            "#,
+            )
+            .await;
+            assert!(ok && !switching, "{mode}: {err}");
+            assert_eq!(model, "faux/echo");
+            assert!(notices(&h).await.contains("injected effort failure"));
+            assert_eq!(eval::<Option<String>>(&h, "return L:raw_effort(nil)").await, default_effort);
+            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unavailable_model_without_a_default_keeps_session_open_and_refuses_the_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "no-model-default.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"model", "model":"missing-provider/model", "effort":"invalid", "at":"m1"}),
+            ],
+        );
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching, model_selected): (bool, String, bool, bool) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), S:switching(nil), L:current(nil) ~= nil
+        "#,
+        )
+        .await;
+        assert!(ok && !switching && !model_selected, "{err}");
+        let notices = notices(&h).await;
+        assert!(notices.contains("session model not restored"), "{notices}");
+        assert!(notices.contains("no available default model"), "{notices}");
+        let request = h.prompt("NEXT", json!({})).await.unwrap();
+        assert_eq!(request["not_sent"], true, "{request}");
+        assert!(request["error"].as_str().unwrap().contains("no model"), "{request}");
+        assert!(!request["error"].as_str().unwrap().contains("session committed"), "{request}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn invalid_existing_sandbox_root_warns_and_falls_back_to_the_base_policy() {
     local(async {
         let env = TestEnv::new().await;
         let bad = env.cwd.join("not-a-directory");
@@ -2245,13 +2333,24 @@ async fn invalid_existing_sandbox_root_still_blocks_resume() {
                 json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[bad]}}),
             ],
         );
-        let h = env.host().faux(json!([{ "text": "NEVER" }])).build().await;
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
         expose(&h);
+        fake_ui(&h).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        let (ok, err, switching): (bool, String, bool) =
-            eval(&h, "local ok, err = pcall(S.load, S, nil, TARGET); return ok, tostring(err), S:switching(nil)").await;
-        assert!(!ok && switching && err.contains("SANDBOX_INVALID_ROOT"), "{err}");
-        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({level='read-only'})
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            local p = mare.proc.sandbox.current()
+            return ok, tostring(err), S:switching(nil), p and p.level or ''
+        "#,
+        )
+        .await;
+        assert!(ok && !switching, "{err}");
+        assert_eq!(level, "read-only");
+        assert!(notices(&h).await.contains("sandbox mode not restored"));
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
         h.shutdown().await;
     })
     .await
@@ -2351,18 +2450,27 @@ async fn missing_root_beneath_symlink_is_not_silently_omitted() {
         let link = env.cwd.join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let path = env.write_session("symlink-root.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[link.join("child").join("missing")]}})]);
-        let h = env.host().build().await;
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
         expose(&h);
+        fake_ui(&h).await;
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        let (ok, err, switching): (bool, String, bool) = eval(&h, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e), S:switching(nil)").await;
-        assert!(!ok && switching && err.contains("SANDBOX_INVALID_ROOT"), "{err}");
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(&h, r#"
+            mare.proc.sandbox.set_current({level='read-only'})
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            local p = mare.proc.sandbox.current()
+            return ok, tostring(err), S:switching(nil), p and p.level or ''
+        "#).await;
+        assert!(ok && !switching, "{err}");
+        assert_eq!(level, "read-only");
+        assert!(notices(&h).await.contains("sandbox mode not restored"));
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
         h.shutdown().await;
     }).await
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn inaccessible_or_non_directory_sandbox_ancestors_are_not_omitted() {
+async fn inaccessible_or_non_directory_sandbox_ancestors_fall_back_to_the_base_policy() {
     local(async {
         use std::os::unix::fs::PermissionsExt;
 
@@ -2385,21 +2493,63 @@ async fn inaccessible_or_non_directory_sandbox_ancestors_are_not_omitted() {
                     json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[root]}}),
                 ],
             );
-            let h = env.host().build().await;
+            let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
             expose(&h);
+            fake_ui(&h).await;
             global(&h, "TARGET", path.to_string_lossy().to_string());
-            let (ok, err, switching): (bool, String, bool) = eval(
+            let (ok, err, switching, level): (bool, String, bool, String) = eval(
                 &h,
-                "local ok, err = pcall(S.load, S, nil, TARGET); return ok, tostring(err), S:switching(nil)",
+                "mare.proc.sandbox.set_current({level='read-only'}); local ok, err = pcall(S.load, S, nil, TARGET); local p = mare.proc.sandbox.current(); return ok, tostring(err), S:switching(nil), p and p.level or ''",
             )
             .await;
-            assert!(!ok && switching && err.contains("SANDBOX_INVALID_ROOT"), "{err}");
-            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            assert!(ok && !switching, "{err}");
+            assert_eq!(level, "read-only");
+            assert!(notices(&h).await.contains("sandbox mode not restored"));
+            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
             if inaccessible {
                 std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
             }
             h.shutdown().await;
         }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sandbox_setter_failure_after_policy_mutation_keeps_the_poison_barrier() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "sandbox-setter-after-mutation.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write"}}),
+            ],
+        );
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({level='read-only'})
+            local setter = mare.proc.sandbox.set_current
+            mare.proc.sandbox.set_current = function(spec, ...)
+                local result = table.pack(setter(spec, ...))
+                if spec and spec.level == 'workspace-write' then error('setter failed after policy mutation') end
+                return table.unpack(result, 1, result.n)
+            end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            mare.proc.sandbox.set_current = setter
+            local current = mare.proc.sandbox.current()
+            return ok, tostring(err), S:switching(nil), current and current.level or ''
+        "#,
+        )
+        .await;
+        assert!(!ok && switching && err.contains("setter failed after policy mutation"), "{err}");
+        assert_eq!(level, "workspace-write", "the policy did mutate before the setter failed");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        h.shutdown().await;
     })
     .await
 }

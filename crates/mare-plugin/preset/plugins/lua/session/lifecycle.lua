@@ -25,6 +25,65 @@ return function(D)
 		end
 		return table.unpack(result, 1, result.n)
 	end
+	local function same_state(a, b)
+		if type(a) ~= type(b) then
+			return false
+		end
+		if type(a) ~= "table" then
+			return a == b
+		end
+		for k, v in pairs(a) do
+			if not same_state(v, b[k]) then
+				return false
+			end
+		end
+		for k in pairs(b) do
+			if a[k] == nil then
+				return false
+			end
+		end
+		return true
+	end
+	-- A setter error is recoverable only when the setter left its own observable state unchanged.
+	-- Its checked events happen after mutation, so a listener error must retain the poison barrier.
+	local function recoverable_llm_call(fn, ...)
+		local before = ctx.llm:_restore_snapshot()
+		local result = table.pack(pcall(fn, ...))
+		local failure
+		if not result[1] then
+			failure = result[2] or "setter failed"
+		elseif result[2] == false then
+			failure = result[3] or "restoration refused"
+		elseif result[2] == nil and result.n > 2 and result[3] ~= nil then
+			failure = result[3]
+		else
+			return true, table.unpack(result, 2, result.n)
+		end
+		if not same_state(before, ctx.llm:_restore_snapshot()) then
+			error(tostring(failure), 0)
+		end
+		return false, failure
+	end
+	local function restore_default_model()
+		local restored, model = recoverable_llm_call(ctx.llm.reset_session_model, ctx.llm)
+		if not restored then
+			warn("default model not restored: " .. tostring(model))
+			return false
+		end
+		if not model then
+			warn("no available default model; configure one before the next turn")
+			return false
+		end
+		return true
+	end
+	local function restore_default_effort(note)
+		local restored, err = recoverable_llm_call(ctx.llm.reset_session_effort, ctx.llm)
+		if restored then
+			warn(note)
+		else
+			warn(note .. "; default effort not restored: " .. tostring(err))
+		end
+	end
 	-- Sandbox level per session (SPEC §5.9): a switch is written to the session log, applies
 	-- from the next call and comes back on resume; a session without one uses the policy that
 	-- was current before any session switched (the permissions plugin's default).
@@ -54,13 +113,26 @@ return function(D)
 				end
 			end
 		end
+		local before_generation = mare.proc.sandbox.generation()
+		local before_policy = mare.proc.sandbox.current()
 		local ok, pol = pcall(critical_call, mare.proc.sandbox.set_current, target)
 		if not ok then
-			-- A remaining validation or application failure still needs the recovery barrier.
 			local failure = pol
-			ctx:log("warn", "sandbox mode not restored: " .. tostring(failure))
-			pcall(mare.proc.sandbox.set_current, sandbox_base or nil)
-			error("sandbox mode not restored: " .. tostring(failure), 0)
+			if
+				mare.proc.sandbox.generation() ~= before_generation
+				or not same_state(before_policy, mare.proc.sandbox.current())
+			then
+				error("sandbox mode restore failed after changing policy: " .. tostring(failure), 0)
+			end
+			local restored, fallback = pcall(critical_call, mare.proc.sandbox.set_current, sandbox_base or nil)
+			if not restored then
+				error(
+					"sandbox mode restore failed: " .. tostring(failure) .. "; default policy restore failed: " .. tostring(fallback),
+					0
+				)
+			end
+			pol = fallback
+			warn("session sandbox mode not restored: " .. tostring(failure) .. "; using the default policy")
 		end
 		for _, path in ipairs(omitted) do
 			if not mare.proc.sandbox._root_missing(path) then
@@ -132,9 +204,18 @@ return function(D)
 			if not (locked or corrupt) then
 				error(f, 0)
 			end
+			-- A writer lock is taken before strict validation. Inspect a lock-free, frozen read
+			-- before showing choices so a source that is both locked and damaged never offers Fork.
+			-- An unstable read is not proof of corruption; the existing locked-source choices remain.
+			if locked and not corrupt then
+				local read_ok, read_err = pcall(mare.store._read_bound, path, false)
+				if not read_ok and tostring(read_err):find("session file is corrupt", 1, true) then
+					corrupt = true
+				end
+			end
 			local hint = here and "this session is already open in this mare process (e.g. by a sub-agent)"
-				or locked and "this session is open in another mare process"
-				or ("this session file is damaged and was left untouched (" .. msg .. ")")
+				or corrupt and ("this session file is damaged and was left untouched (" .. msg .. ")")
+				or "this session is open in another mare process"
 			if not mare.ui.connected() then
 				error(
 					hint
@@ -152,7 +233,8 @@ return function(D)
 						or "nothing is written; tools with side effects won't run",
 				},
 			}
-			if locked then
+			local show_fork = locked and not corrupt
+			if show_fork then
 				table.insert(
 					items,
 					1,
@@ -166,14 +248,8 @@ return function(D)
 			if i == nil then
 				error("session switch cancelled", 0)
 			end
-			if locked and i == 1 then
-				if locked then
-					error("Cannot fork a locked session safely; close the other writer and reopen the session", 0)
-				end
-				if corrupt then
-					error("Cannot fork a damaged session safely; back up or repair the source first", 0)
-				end
-				fork_it = true
+			if show_fork and i == 1 then
+				error("Cannot fork a locked session safely; close the other writer and reopen the session", 0)
 			else
 				readonly = true
 			end
@@ -400,37 +476,63 @@ return function(D)
 						})
 						local model_ok = true
 						if rec.model then
-							local m = ctx.llm:resolve(rec.model)
-							local provider = m and ctx.llm:provider(m.provider)
-							if
-									not m
-									or m.unavailable
-									or not provider
-									or (provider.is_configured and not provider.is_configured())
-									or (provider.unavailable_for and provider.unavailable_for(m))
-							then
-								model_ok = false
-								warn("session model not restored: model unavailable: " .. rec.model)
-								if not ctx.llm:reset_session_model() then
-									warn("no available default model; configure one before the next turn")
+							local inspected, m_or_err = recoverable_llm_call(function()
+								local resolved = ctx.llm:resolve(rec.model)
+								local provider = resolved and ctx.llm:provider(resolved.provider)
+								local why = not resolved and "model is unknown"
+									or resolved.unavailable
+									or not provider and "provider is unavailable"
+									or (provider.is_configured and not provider.is_configured() and "provider is not configured")
+									or (provider.unavailable_for and provider.unavailable_for(resolved))
+								if why then
+									return nil, tostring(why)
 								end
+								return resolved
+							end)
+							if not inspected then
+								model_ok = false
+								warn("session model not restored: " .. tostring(m_or_err))
+								restore_default_model()
 							else
-								critical_call(ctx.llm.set_model, ctx.llm, rec.model, { save = false, checked = true })
+								local restored, err = recoverable_llm_call(
+									ctx.llm.set_model,
+									ctx.llm,
+									rec.model,
+									{ save = false, checked = true }
+								)
+								if not restored then
+									model_ok = false
+									warn("session model not restored: " .. tostring(err))
+									restore_default_model()
+								end
 							end
 						end
 						if model_ok and rec.effort then
-							local options = ctx.llm:effort_options() or {}
-							local found = false
-							for _, v in ipairs(options) do
-								if v == rec.effort then
-									found = true
-								end
-							end
-							if not found then
-								ctx.llm:reset_session_effort()
-								warn("session effort not restored: effort unavailable: " .. rec.effort)
+							local options_ok, options_or_err = recoverable_llm_call(function()
+								return ctx.llm:effort_options() or {}
+							end)
+							if not options_ok then
+								restore_default_effort("session effort not restored: " .. tostring(options_or_err))
 							else
-								critical_call(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false, checked = true })
+								local found = false
+								for _, v in ipairs(options_or_err) do
+									if v == rec.effort then
+										found = true
+									end
+								end
+								if not found then
+									restore_default_effort("session effort not restored: effort unavailable: " .. rec.effort)
+								else
+									local restored, err = recoverable_llm_call(
+										ctx.llm.set_effort,
+										ctx.llm,
+										rec.effort,
+										{ save = false, checked = true }
+									)
+									if not restored then
+										restore_default_effort("session effort not restored: " .. tostring(err))
+									end
+								end
 							end
 						end
 					end

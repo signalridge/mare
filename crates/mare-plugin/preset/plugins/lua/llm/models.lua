@@ -211,6 +211,36 @@ return function(D)
 		end
 		return m
 	end
+	local function clone_state(value)
+		if type(value) ~= "table" then
+			return value
+		end
+		local out = {}
+		for k, v in pairs(value) do
+			out[clone_state(k)] = clone_state(v)
+		end
+		return out
+	end
+	-- Session restoration compares this exact mutable projection before and after a setter. If a
+	-- setter emits a failing listener after changing state, the caller must poison the committed
+	-- session; a pre-mutation error can safely fall back to the default.
+	function llm._restore_snapshot()
+		return {
+			model = state.model,
+			default_model = state.default_model,
+			recent = clone_state(state.recent),
+			params = clone_state(state.params),
+		}
+	end
+	local function apply_pinned(ref, model)
+		local pinned = (mare.config.model_alias_params or {})[ref]
+		if type(pinned) == "table" then
+			for k, v in pairs(pinned) do
+				state.params[model.ref] = state.params[model.ref] or {}
+				state.params[model.ref][k] = v
+			end
+		end
+	end
 
 	--- set_model(ref, opts?) — opts.save = false: this session only (restored on resume), the
 	--- default in state.json stays as it is
@@ -222,13 +252,7 @@ return function(D)
 		state.model = m.ref
 		-- an alias with pinned parameters (`mare.model{ alias =, params = { effort = "deep" } }`)
 		-- sets them for this session
-		local pinned = (mare.config.model_alias_params or {})[ref]
-		if type(pinned) == "table" then
-			for k, v in pairs(pinned) do
-				state.params[m.ref] = state.params[m.ref] or {}
-				state.params[m.ref][k] = v
-			end
-		end
+		apply_pinned(ref, m)
 		if not (opts and opts.save == false) then
 			state.default_model = m.ref
 			lib.save_state(ctx, "model", m.ref, true)
@@ -303,6 +327,10 @@ return function(D)
 		end
 	end
 	function llm.reset_session_model(self, caller)
+		local previous = self:current(caller)
+		if previous and state.params[previous.ref] then
+			state.params[previous.ref].effort = nil
+		end
 		state.model = state.default_model
 		local m = self:current(caller)
 		local p = m and providers[m.provider]
@@ -338,9 +366,18 @@ return function(D)
 		then
 			return nil
 		end
-		self:reset_session_effort(caller)
-		return self:set_model(caller, state.default_model and self:resolve(caller, state.default_model) == m
-			and state.default_model or m.ref, { save = false, checked = true })
+		local ref = state.default_model and self:resolve(caller, state.default_model) == m and state.default_model or m.ref
+		state.model = m.ref
+		if state.params[m.ref] then
+			state.params[m.ref].effort = nil
+		end
+		apply_pinned(ref, m)
+		local emit = ctx.emit_checked
+		emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
+		-- Session restoration uses checked emission because this follows mutation in a committed
+		-- switch. A failing listener keeps the host's poison barrier intact.
+		emit(ctx, "model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
+		return m
 	end
 	function llm.set_effort(self, caller, e, opts)
 		local m = self:current(caller)

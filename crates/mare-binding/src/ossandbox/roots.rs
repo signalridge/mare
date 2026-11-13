@@ -170,7 +170,9 @@ mod tests {
     #[test]
     fn only_missing_roots_under_physical_directory_ancestors_are_omittable() {
         let temp = tempfile::tempdir().unwrap();
-        let physical = temp.path().join("physical");
+        // macOS `/var` is a symlink to `/private/var`; build the missing-root fixture from the
+        // physical temp directory so this case tests only the missing final component.
+        let physical = dunce::canonicalize(temp.path()).unwrap().join("physical");
         std::fs::create_dir(&physical).unwrap();
         assert!(root_missing(&physical.join("gone")));
 
