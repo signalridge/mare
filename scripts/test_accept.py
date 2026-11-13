@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ from pathlib import Path
 
 
 class AcceptanceTempTests(unittest.TestCase):
-    def test_target_tmp_and_only_new_residue_fail(self):
+    def test_short_disk_tmp_and_only_new_residue_fail(self):
         with tempfile.TemporaryDirectory(
             prefix="mare-accept-preexisting-", dir="/tmp"
         ) as old:
@@ -42,12 +43,13 @@ class AcceptanceTempTests(unittest.TestCase):
                         'exec "$REAL_CARGO" "$@"\n'
                     )
                     shim.chmod(0o755)
+                    target_relative = "build/" + "/".join(["long-target-component"] * 6)
                     residue = f"{old}-new"
                     env = dict(
                         os.environ,
                         HOME=str(root / "home"),
                         PATH=f"{commands}:{os.environ['PATH']}",
-                        CARGO_TARGET_DIR="build",
+                        CARGO_TARGET_DIR=target_relative,
                         MBX_DISABLE="0",
                         REAL_CARGO=str(commands / "cargo"),
                         MARE_ACCEPT_MIN_FREE_GB="0",
@@ -76,15 +78,29 @@ class AcceptanceTempTests(unittest.TestCase):
                             target, tmp, windows_temp, windows_tmp, mbx_disable = (
                                 line.split("|")
                             )
-                            self.assertEqual(target, str(root / "build"))
-                            self.assertEqual(tmp, str(root / "build" / "tmp"))
+                            self.assertEqual(target, str(root / target_relative))
+                            self.assertGreater(len(os.fsencode(target)), 108)
+                            self.assertEqual(
+                                tmp, str(root / "home" / ".cache" / "mare-dev" / "t")
+                            )
                             self.assertEqual(windows_temp, tmp)
                             self.assertEqual(windows_tmp, tmp)
                             self.assertEqual(mbx_disable, "1")
+                        temp_root = root / "home" / ".cache" / "mare-dev" / "t"
+                        # Include a representative fixture suffix within Linux's sockaddr_un
+                        # budget, even when Cargo's own target path is already over it.
+                        socket_path = temp_root / "mare-peer-01234567" / "peer.sock"
+                        self.assertLess(len(os.fsencode(socket_path)), 108)
+                        if hasattr(socket, "AF_UNIX"):
+                            socket_path.parent.mkdir()
+                            try:
+                                with socket.socket(socket.AF_UNIX) as peer:
+                                    peer.bind(str(socket_path))
+                            finally:
+                                shutil.rmtree(socket_path.parent)
                         self.assertFalse((root / "target").exists())
-                        self.assertFalse(
-                            list((root / "build" / "tmp").glob("mare-accept.*"))
-                        )
+                        self.assertFalse((root / target_relative / "tmp").exists())
+                        self.assertFalse(list(temp_root.glob("mare-accept.*")))
                     finally:
                         shutil.rmtree(residue, ignore_errors=True)
 

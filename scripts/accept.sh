@@ -24,9 +24,13 @@ target_dir=${CARGO_TARGET_DIR:-target}
 mkdir -p "$target_dir" || exit 2
 target_dir=$(cd "$target_dir" && pwd -P) || exit 2
 export CARGO_TARGET_DIR="$target_dir"
-mkdir -p "$target_dir/tmp" || exit 2
-export TMPDIR="$target_dir/tmp"
-# Rust on Windows also consults TEMP/TMP; keep every acceptance child on the build disk.
+# Socket fixtures append their own directory/name: keep this independent of potentially
+# long Cargo target paths while avoiding the system /tmp filesystem.
+temp_root="$HOME/.cache/mare-dev/t"
+mkdir -p "$temp_root" || exit 2
+TMPDIR=$(cd "$temp_root" && pwd -P) || exit 2
+export TMPDIR
+# Rust on Windows also consults TEMP/TMP; keep every acceptance child on disk.
 export TEMP="$TMPDIR" TMP="$TMPDIR"
 free_kb=$(df -Pk "$target_dir" 2>/dev/null | awk 'NR==2 {print $4}')
 if [ -n "${free_kb:-}" ] && [ "$free_kb" -lt $((min_gb * 1024 * 1024)) ]; then
