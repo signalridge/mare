@@ -10,6 +10,10 @@ fn git(args: &[&str]) -> Option<String> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // Shared CARGO_TARGET_DIRs are used by linked worktrees. Their manifest directories
+    // differ even when package name/version and the common git ref paths overlap, so Cargo
+    // must rerun this script when the build switches to a different checkout.
+    println!("cargo:rerun-if-env-changed=CARGO_MANIFEST_DIR");
     // Linked worktrees keep HEAD locally, but branch refs and packed-refs in the common git dir.
     // Ask git for each path so Cargo watches the files that actually supply the version.
     let mut paths = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
