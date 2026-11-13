@@ -1,7 +1,9 @@
 //! Regression for lifecycle observations while unrelated processes start and exit.
 
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+
+use crate::common::ChildGroup;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -43,18 +45,6 @@ impl Drop for Churn {
         for thread in self.threads.drain(..) {
             let _ = thread.join();
         }
-    }
-}
-
-struct ChildGroup(Child);
-
-impl Drop for ChildGroup {
-    fn drop(&mut self) {
-        // The direct child can exit before its descendants. The process group remains ours
-        // until teardown, so always signal it (Codex pty.rs:73; dsh spawn.ts:253).
-        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL) };
-        let _ = self.0.kill();
-        let _ = self.0.wait();
     }
 }
 

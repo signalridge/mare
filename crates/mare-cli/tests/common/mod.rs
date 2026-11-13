@@ -18,6 +18,27 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// Own a Unix child started in its own process group (`process_group(0)` or `setsid`).
+/// Descendants remain owned even when the direct child has already exited or been reaped.
+#[cfg(unix)]
+pub struct ChildGroup(pub std::process::Child);
+
+#[cfg(unix)]
+impl Drop for ChildGroup {
+    fn drop(&mut self) {
+        use mare_binding::platform::{Process, ProcessBackend, Signal};
+
+        if let Err(error) = <Process as ProcessBackend>::signal_tree(self.0.id(), Signal::Kill)
+            && error.raw_os_error() != Some(libc::ESRCH)
+        {
+            eprintln!("test child group termination: {error}");
+        }
+        if let Err(error) = self.0.wait() {
+            eprintln!("test child reap: {error}");
+        }
+    }
+}
+
 /// Lua is !Send: everything touching the VM runs on a LocalSet (actor model).
 pub async fn local<F: Future>(f: F) -> F::Output {
     tokio::task::LocalSet::new().run_until(f).await

@@ -85,6 +85,7 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
     use std::io::{Read, Write};
     use std::os::fd::{FromRawFd, RawFd};
     use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
@@ -118,13 +119,16 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
         assert!(flags >= 0);
         assert_eq!(unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&master), libc::F_SETFL, flags | libc::O_NONBLOCK) }, 0);
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-        let mut child = Command::new(mare_bin()).arg("--no-session")
+        let temporary = env.home.path().join("tmp");
+        std::fs::create_dir(&temporary).unwrap();
+        let mut child = ChildGroup(Command::new(mare_bin()).arg("--no-session")
             .env("MARE_HOME", env.home.path()).env("MARE_NO_TERM_PROBE", "1")
+            .env("TMPDIR", &temporary).env("TEMP", &temporary).env("TMP", &temporary)
             .env("MARE_TEST_GIT_STARTED", &started).env("MARE_TEST_GIT_RELEASE", &release)
             .env("PATH", path).env("TERM", "xterm-256color")
-            .current_dir(&env.cwd)
+            .current_dir(&env.cwd).process_group(0)
             .stdin(Stdio::from(slave.try_clone().unwrap())).stdout(Stdio::from(slave.try_clone().unwrap())).stderr(Stdio::from(slave))
-            .spawn().unwrap();
+            .spawn().unwrap());
         let mut parser = vt100::Parser::new(std::num::NonZeroU16::new(30).unwrap(), std::num::NonZeroU16::new(100).unwrap(), 2000);
         let mut bytes = [0u8; 8192];
         let start = Instant::now();
@@ -166,12 +170,11 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
                 }
             }
             if released && screen.contains("echo: hello") { answered = true; break; }
-            if let Some(status) = child.try_wait().unwrap() { panic!("mare exited {status}; screen: {screen}"); }
+            if let Some(status) = child.0.try_wait().unwrap() { panic!("mare exited {status}; screen: {screen}"); }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let screen = parser.screen().contents();
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(child);
         assert!(typed && released && answered, "typed={typed} released={released} answered={answered}; screen: {screen}");
     }).await
 }
