@@ -35,10 +35,10 @@ pub fn session_temp_dir() -> Result<PathBuf, String> {
             for e in rd.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 let pid = name.split('-').next().and_then(|p| p.parse::<u32>().ok());
-                if pid.is_some_and(|p| p != std::process::id() && !pid_alive(p)) {
-                    if let Err(error) = std::fs::remove_dir_all(e.path()) {
-                        eprintln!("mare: remove stale sandbox temp {}: {error}", e.path().display());
-                    }
+                if pid.is_some_and(|p| p != std::process::id() && !pid_alive(p))
+                    && let Err(error) = std::fs::remove_dir_all(e.path())
+                {
+                    eprintln!("mare: remove stale sandbox temp {}: {error}", e.path().display());
                 }
             }
         }
@@ -63,12 +63,11 @@ fn remove_session_dir(dir: &Path) {
         return;
     }
     // Another process may own a child: only remove an empty shared container.
-    if let Some(base) = dir.parent() {
-        if let Err(error) = std::fs::remove_dir(base) {
-            if !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) {
-                eprintln!("mare: remove sandbox temp container {}: {error}", base.display());
-            }
-        }
+    if let Some(base) = dir.parent()
+        && let Err(error) = std::fs::remove_dir(base)
+        && !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty)
+    {
+        eprintln!("mare: remove sandbox temp container {}: {error}", base.display());
     }
 }
 
