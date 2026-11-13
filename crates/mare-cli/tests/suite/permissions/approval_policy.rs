@@ -372,3 +372,38 @@ async fn review_all_admission_and_read_operations_use_same_reviewer() {
     })
     .await
 }
+
+#[tokio::test]
+async fn explicit_invalid_review_model_does_not_fall_back_to_main_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(json!({"plugins":{
+                "permissions":{"preset":"full-access"},"approvals":{"reviewer":"model"},
+                "approval-review-model":{"model":"missing-review-provider/unknown"}
+            }}))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, SETUP).await;
+        let (blocked, reviewed): (bool, i64) = eval(
+            &h,
+            r#"
+            L:register_provider(C,{name="main-only",is_configured=function() return true end,
+                models={{id="m",context_window=10000,max_output=1024}},stream=function()
+                    reviewed=reviewed+1
+                    return {role="assistant",stop_reason="stop",content={{type="text",text='{"decision":"allow"}'}}}
+                end})
+            L:set_model(nil,"main-only/m",{save=false})
+            return RUN().refused == true,reviewed
+        "#,
+        )
+        .await;
+        assert!(blocked);
+        assert_eq!(reviewed, 0);
+        h.shutdown().await;
+    })
+    .await
+}

@@ -11,7 +11,12 @@ return {
 				if not llm then
 					error("approval review requires an LLM service")
 				end
-				local model = cfg.model and llm:resolve(cfg.model) or llm:current()
+				local model
+				if cfg.model then
+					model = llm:resolve(cfg.model)
+				else
+					model = llm:current()
+				end
 				if not model then
 					error("approval review requires a configured model")
 				end
