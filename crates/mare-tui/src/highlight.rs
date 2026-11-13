@@ -123,8 +123,76 @@ pub fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
     })
 }
 
+// Bat/syntect ANSI theme encoding: alpha 0 carries a palette index; alpha 1 is terminal default.
 fn convert_color(c: syntect::highlighting::Color) -> Color {
-    Color::Rgb(c.r, c.g, c.b)
+    match c.a {
+        0 => Color::Ansi(c.r),
+        1 => Color::Reset,
+        _ => Color::Rgb(c.r, c.g, c.b),
+    }
+}
+
+fn selected_theme(theme: &Theme, light: bool) -> std::sync::Arc<SynTheme> {
+    static THEMES: std::sync::Mutex<Option<lru::LruCache<String, std::sync::Arc<SynTheme>>>> =
+        std::sync::Mutex::new(None);
+    let Some(document) = &theme.syntax else {
+        return std::sync::Arc::new(syn_theme(light).clone());
+    };
+    let mut cache = THEMES.lock().unwrap();
+    let cache = cache.get_or_insert_with(|| lru::LruCache::new(std::num::NonZeroUsize::new(16).unwrap()));
+    if let Some(theme) = cache.get(document) {
+        return theme.clone();
+    }
+    let parsed = syntect::highlighting::ThemeSet::load_from_reader(&mut std::io::Cursor::new(document.as_bytes()))
+        .unwrap_or_else(|_| syn_theme(light).clone());
+    let parsed = std::sync::Arc::new(parsed);
+    cache.put(document.clone(), parsed.clone());
+    parsed
+}
+
+fn identity(theme: &Theme) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    theme.syntax.hash(&mut h);
+    let mut styles: Vec<_> = theme.styles.iter().collect();
+    styles.sort_by_key(|(name, _)| *name);
+    for (name, style) in styles {
+        name.hash(&mut h);
+        style.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Resolve the first explicitly styled scope, preserving UI defaults for unspecified fields.
+pub(crate) fn scope_style(theme: &Theme, scopes: &[&str], fallback: Style) -> Style {
+    if theme.syntax.is_none() {
+        return fallback;
+    }
+    let selected = selected_theme(theme, is_light(theme));
+    let highlighter = syntect::highlighting::Highlighter::new(&selected);
+    let mut style = fallback;
+    for name in scopes {
+        let Ok(scope) = syntect::parsing::Scope::new(name) else {
+            continue;
+        };
+        let modifier = highlighter.style_mod_for_stack(&[scope]);
+        if modifier.foreground.is_none() && modifier.background.is_none() && modifier.font_style.is_none() {
+            continue;
+        }
+        if let Some(fg) = modifier.foreground {
+            style.fg = Some(convert_color(fg));
+        }
+        if let Some(bg) = modifier.background {
+            style.bg = Some(convert_color(bg));
+        }
+        if let Some(font) = modifier.font_style {
+            style.bold = font.contains(FontStyle::BOLD);
+            style.italic = font.contains(FontStyle::ITALIC);
+            style.underline = font.contains(FontStyle::UNDERLINE);
+        }
+        break;
+    }
+    style
 }
 
 /// Unified-diff fences: colored by line prefix (no grammar needed).
@@ -143,6 +211,18 @@ fn diff_lines(code: &str, theme: &Theme) -> Vec<Line> {
             } else {
                 theme.fg("MareText")
             };
+            let scopes: &[&str] = if l.starts_with("+++") || l.starts_with("---") {
+                &["meta.diff.header"]
+            } else if l.starts_with('+') {
+                &["markup.inserted", "diff.inserted"]
+            } else if l.starts_with('-') {
+                &["markup.deleted", "diff.deleted"]
+            } else if l.starts_with("@@") {
+                &["meta.diff.range"]
+            } else {
+                &["source.diff"]
+            };
+            let st = scope_style(theme, scopes, st);
             Line::styled(l, st)
         })
         .collect()
@@ -186,7 +266,7 @@ pub fn highlight(code: &str, lang: &str, theme: &Theme) -> Vec<Line> {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     code.hash(&mut h);
     lang.hash(&mut h);
-    light.hash(&mut h);
+    identity(theme).hash(&mut h);
     let key = h.finish();
     if let Some(hit) = CACHE.lock().unwrap().as_mut().and_then(|c| c.get(&key).cloned()) {
         // callers restyle / wrap the lines, so they get their own copy of the shared result
@@ -211,7 +291,8 @@ fn highlight_uncached(code: &str, lang: &str, theme: &Theme, light: bool) -> Vec
             None => return plain_lines(code, theme),
         },
     };
-    let mut h = HighlightLines::new(syntax, syn_theme(light));
+    let selected = selected_theme(theme, light);
+    let mut h = HighlightLines::new(syntax, &selected);
     code.split_inclusive('\n').map(|raw| highlight_one(&mut h, ss, raw)).collect()
 }
 
@@ -248,7 +329,7 @@ pub(crate) struct StreamingHighlight {
 
 struct HighlightCheckpoint {
     lang: String,
-    light: bool,
+    identity: u64,
     source: String,
     completed: usize,
     set: &'static SyntaxSet,
@@ -263,8 +344,10 @@ impl StreamingHighlight {
             self.active = None;
             return highlight(code, lang, theme);
         }
-        let fresh =
-            self.active.as_ref().is_some_and(|c| c.lang == lang && c.light == light && code.starts_with(&c.source));
+        let fresh = self
+            .active
+            .as_ref()
+            .is_some_and(|c| c.lang == lang && c.identity == identity(theme) && code.starts_with(&c.source));
         if !fresh {
             let (set, syntax) = match find_syntax(lang) {
                 Some(s) => (syntax_set(), s),
@@ -276,10 +359,11 @@ impl StreamingHighlight {
                     }
                 },
             };
-            let state = HighlightLines::new(syntax, syn_theme(light)).state();
+            let selected = selected_theme(theme, light);
+            let state = HighlightLines::new(syntax, &selected).state();
             self.active = Some(HighlightCheckpoint {
                 lang: lang.to_owned(),
-                light,
+                identity: identity(theme),
                 source: String::new(),
                 completed: 0,
                 set,
@@ -289,7 +373,8 @@ impl StreamingHighlight {
         }
         let c = self.active.as_mut().expect("initialized above");
         let end = code.rfind('\n').map_or(0, |n| n + 1);
-        let mut h = HighlightLines::from_state(syn_theme(light), c.state.0.clone(), c.state.1.clone());
+        let selected = selected_theme(theme, light);
+        let mut h = HighlightLines::from_state(&selected, c.state.0.clone(), c.state.1.clone());
         for raw in code[c.completed..end].split_inclusive('\n') {
             c.lines.push(highlight_one(&mut h, c.set, raw));
         }
@@ -299,7 +384,8 @@ impl StreamingHighlight {
         c.source.push_str(code);
         let mut lines = c.lines.clone();
         if end < code.len() {
-            let mut h = HighlightLines::from_state(syn_theme(light), c.state.0.clone(), c.state.1.clone());
+            let selected = selected_theme(theme, light);
+            let mut h = HighlightLines::from_state(&selected, c.state.0.clone(), c.state.1.clone());
             lines.push(highlight_one(&mut h, c.set, &code[end..]));
         }
         lines
@@ -317,6 +403,43 @@ pub fn highlight_line_for_path(line: &str, path: &str, theme: &Theme) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_background_theme_changes_invalidate_code_and_streaming_colors() {
+        let mut a = Theme::default();
+        let mut b = a.clone();
+        a.set_style("MareDiffAddText", Style::new().fg(Color::Rgb(1, 2, 3)));
+        b.set_style("MareDiffAddText", Style::new().fg(Color::Rgb(4, 5, 6)));
+        assert_ne!(highlight("+added", "diff", &a), highlight("+added", "diff", &b));
+        assert_ne!(identity(&a), identity(&b));
+        assert_eq!(convert_color(syntect::highlighting::Color { r: 42, g: 0, b: 0, a: 0 }), Color::Ansi(42));
+        assert_eq!(convert_color(syntect::highlighting::Color { r: 0, g: 0, b: 0, a: 1 }), Color::Reset);
+        let document = |fg: &str| {
+            format!(
+                r#"<?xml version="1.0"?><plist version="1.0"><dict><key>settings</key><array><dict><key>settings</key><dict><key>foreground</key><string>{fg}</string></dict></dict><dict><key>scope</key><string>keyword, storage, markup.inserted</string><key>settings</key><dict><key>foreground</key><string>{fg}</string></dict></dict></array></dict></plist>"#
+            )
+        };
+        a.syntax = Some(document("#112233"));
+        b.syntax = Some(document("#aabbcc"));
+        let code = "fn main() {}\n";
+        assert_ne!(highlight(code, "rust", &a), highlight(code, "rust", &b));
+        assert_eq!(highlight("+a", "diff", &a)[0].spans[0].style.fg, Some(Color::Rgb(0x11, 0x22, 0x33)));
+        let background_doc = document("#112233").replace("markup.inserted", "diff.inserted").replace(
+            "</string></dict></dict></array>",
+            "</string><key>background</key><string>#445566</string></dict></dict></array>",
+        );
+        let mut with_background = a.clone();
+        with_background.syntax = Some(background_doc);
+        let diff = highlight("+a", "diff", &with_background);
+        assert_eq!(diff[0].spans[0].style.bg, Some(Color::Rgb(0x44, 0x55, 0x66)));
+        let edit = crate::diff::render_diff("", "added", None, 80, &with_background);
+        assert!(edit.iter().any(|line| line.fill_bg == Some(Color::Rgb(0x44, 0x55, 0x66))));
+        let mut stream = StreamingHighlight::default();
+        let first = stream.highlight(code, "rust", &a);
+        let second = stream.highlight(code, "rust", &b);
+        assert_ne!(first, second, "same source must be replayed after a theme switch");
+        assert_eq!(stream.highlight(code, "rust", &a), first, "cancel restores syntax colors");
+    }
 
     /// Regenerate assets/ from the curated grammar sources in assets/syntaxes (sublimehq/Packages
     /// at the commit syntect's defaults use) + one theme.

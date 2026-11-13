@@ -207,7 +207,7 @@ impl App {
             }
             UiCmd::EditorHint { text } => self.hint = if text.is_empty() { None } else { Some(text) },
             UiCmd::SetBindings { layer, key, entries } => self.keymap.set(layer, key, entries),
-            UiCmd::ThemeChanged => {}
+            UiCmd::ThemeChanged => self.reflow.invalidated(Instant::now()),
             UiCmd::Clear => {
                 self.blocks.clear();
                 self.committed = 0;

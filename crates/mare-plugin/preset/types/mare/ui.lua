@@ -626,3 +626,9 @@ function ui.caps() end
 --- Frames that took longer than 16ms, newest last (128 kept): {at_ms, ms, what}.
 ---@return {at_ms: integer, ms: number, what: string}[]
 function ui.slow_frames() end
+
+--- Validate and select a tmTheme XML document; nil restores background-based syntax defaults.
+--- Invalid or >1 MiB documents throw without changing the active document.
+---@param document? string
+---@param validate_only? boolean Validate without publishing
+function ui.syntax_theme(document, validate_only) end
