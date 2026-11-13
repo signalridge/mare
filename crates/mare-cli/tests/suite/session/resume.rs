@@ -608,7 +608,8 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
                 &serde_json::to_string(&other).unwrap(),
                 1,
             );
-            body.push_str(&format!("{}\n", json!({"type":"name","name":"index-ready"})));
+            body.push_str(&json!({ "type": "name", "name": "index-ready" }).to_string());
+            body.push('\n');
             std::fs::write(&path, &body).unwrap();
             let replacement = path.with_extension("replacement");
             std::fs::write(&replacement, body.replace("ORIGINAL", "FORGED")).unwrap();
