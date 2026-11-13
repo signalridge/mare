@@ -20,6 +20,7 @@ use mare_shared::lua::rt_err;
 
 const FROZEN_KEY: &str = "__mare_frozen_policy";
 const SOURCE_KEY: &str = "__mare_denial_sink";
+const PARENT_KEY: &str = "__mare_parent_context";
 
 #[derive(Clone)]
 struct FrozenPolicy {
@@ -96,17 +97,16 @@ fn resolve(lua: &Lua, ctx: Table) -> mlua::Result<Option<Active>> {
 fn freeze(lua: &Lua, ctx: Table) -> mlua::Result<Table> {
     let cwd = ctx_cwd(lua, &ctx);
     let policy = resolve(lua, ctx.clone())?.map(|a| a.policy);
-    freeze_policy(lua, ctx, cwd, policy)
+    freeze_policy(lua, ctx, cwd, policy, None)
 }
 
 /// A nested call can narrow the already frozen outer policy; it cannot use its own context or
 /// approval key to widen it. In particular, each side that adds denies must accept its own gap.
 fn freeze_nested(lua: &Lua, ctx: Table, outer: Table) -> mlua::Result<Table> {
-    use crate::ossandbox::Cap;
     let cwd = ctx_cwd(lua, &ctx);
-    let outer = match outer.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? {
+    let outer_policy = match outer.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? {
         Some(ud) => ud.borrow::<FrozenPolicy>()?.policy.clone(),
-        None => resolve(lua, outer)?.map(|a| a.policy),
+        None => resolve(lua, outer.clone())?.map(|a| a.policy),
     };
     let requested = exec_ctx::field(&ctx, "sandbox");
     let inner = match requested {
@@ -116,24 +116,20 @@ fn freeze_nested(lua: &Lua, ctx: Table, outer: Table) -> mlua::Result<Table> {
     if inner.as_ref().is_some_and(|p| p.profile.is_some()) {
         return Err(rt_err("sandbox: raw profile is not allowed in a nested tool call"));
     }
-    let policy = match (outer, inner) {
-        (Some(a), Some(b)) => {
-            let accepts = (a.deny_read.is_empty() || a.accept_partial.contains(&Cap::FsDenyRead))
-                && (b.deny_read.is_empty() || b.accept_partial.contains(&Cap::FsDenyRead));
-            let mut p = a.intersect(&b);
-            p.accept_partial.retain(|c| *c != Cap::FsDenyRead);
-            if !p.deny_read.is_empty() && accepts {
-                p.accept_partial.push(Cap::FsDenyRead);
-                p.accept_partial.sort();
-            }
-            Some(p)
-        }
+    let policy = match (outer_policy, inner) {
+        (Some(a), Some(b)) => Some(a.intersect(&b)),
         (a, b) => a.or(b),
     };
-    freeze_policy(lua, ctx, cwd, policy)
+    freeze_policy(lua, ctx, cwd, policy, Some(outer))
 }
 
-fn freeze_policy(lua: &Lua, ctx: Table, cwd: PathBuf, policy: Option<Policy>) -> mlua::Result<Table> {
+fn freeze_policy(
+    lua: &Lua,
+    ctx: Table,
+    cwd: PathBuf,
+    policy: Option<Policy>,
+    parent: Option<Table>,
+) -> mlua::Result<Table> {
     if policy
         .as_ref()
         .is_some_and(|p| !p.deny_read.is_empty() && !p.accept_partial.contains(&crate::ossandbox::Cap::FsDenyRead))
@@ -150,6 +146,7 @@ fn freeze_policy(lua: &Lua, ctx: Table, cwd: PathBuf, policy: Option<Policy>) ->
     }
     // Keep the denial sink private: the pipeline reads it only after a refusal occurs.
     snapshot.raw_set(SOURCE_KEY, ctx)?;
+    snapshot.raw_set(PARENT_KEY, parent)?;
     snapshot.raw_set(FROZEN_KEY, lua.create_userdata(FrozenPolicy { policy, cwd })?)?;
     Ok(snapshot)
 }
@@ -197,20 +194,27 @@ fn public_current(lua: &Lua) -> mlua::Result<Option<Table>> {
 }
 
 fn record(lua: &Lua, a: &Active, d: &crate::ossandbox::Denial, op: &str) {
-    let Ok(t) = d.to_lua(lua) else { return };
-    let _ = t.set("op", op);
-    let sink = a.ctx.raw_get::<Option<Table>>(SOURCE_KEY).ok().flatten().unwrap_or_else(|| a.ctx.clone());
-    let list = match sink.get::<Value>("denials") {
-        Ok(Value::Table(l)) => l,
-        _ => match lua.create_table() {
-            Ok(l) => {
-                let _ = sink.set("denials", l.clone());
-                l
+    let mut current = Some(a.ctx.clone());
+    let (mut nodes, mut sinks) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    while let Some(ctx) = current {
+        if !nodes.insert(ctx.to_pointer() as usize) {
+            break;
+        }
+        let sink = ctx.raw_get::<Option<Table>>(SOURCE_KEY).ok().flatten().unwrap_or_else(|| ctx.clone());
+        if sinks.insert(sink.to_pointer() as usize) {
+            let list = match sink.raw_get::<Value>("denials") {
+                Ok(Value::Table(l)) => Some(l),
+                _ => lua.create_table().ok().filter(|l| sink.raw_set("denials", l.clone()).is_ok()),
+            };
+            if let Some(list) = list
+                && let Ok(t) = d.to_lua(lua)
+            {
+                let _ = t.set("op", op);
+                let _ = list.push(t);
             }
-            Err(_) => return,
-        },
-    };
-    let _ = list.push(t);
+        }
+        current = ctx.raw_get::<Option<Table>>(PARENT_KEY).ok().flatten();
+    }
 }
 
 /// Check one operation for the calling thread. `op` = "write" | "read" | "network".

@@ -6,6 +6,79 @@ use crate::common::*;
 use serde_json::json;
 
 #[tokio::test]
+async fn nested_denial_evidence_reaches_both_tool_contexts() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("secret"), "hidden").unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (direct_grand, direct_inner, direct_outer, pipeline_inner, pipeline_outer, independent): (i64, i64, i64, i64, i64, bool) = eval(&h, r#"
+            local policy = {level = "read-only", network = true, deny_read = {"secret"}, accept_partial = {"fs_deny_read"}}
+            local outer, inner, grand = {sandbox = policy}, {}, {}
+            mare.exec.run(outer, function()
+                mare.exec.run(inner, function()
+                    mare.exec.run(grand, function() pcall(mare.fs.read, "secret") end)
+                end)
+            end)
+            grand.denials[1].path = "altered-grand"
+            local grand_copy = (inner.denials or {})[1] and inner.denials[1].path ~= "altered-grand"
+            inner.denials[1].path = "altered"
+            local direct_copy = (outer.denials or {})[1] and outer.denials[1].path ~= "altered"
+            T:register(C, "nested_evidence", {description = "x", parameters = {type = "object"},
+                execute = function()
+                    INNER_CTX = {}
+                    mare.exec.run(INNER_CTX, function() pcall(mare.fs.read, "secret") end)
+                    return "done"
+                end })
+            local result = T:execute(nil, {id = "evidence", name = "nested_evidence", arguments = {}}, {sandbox = policy})
+            INNER_CTX.denials[1].path = "altered"
+            local pipeline_copy = (result.sandbox_denials or {})[1] and result.sandbox_denials[1].path ~= "altered"
+            return #(grand.denials or {}), #(inner.denials or {}), #(outer.denials or {}), #(INNER_CTX.denials or {}), #(result.sandbox_denials or {}), grand_copy and direct_copy and pipeline_copy or false
+        "#).await;
+        assert_eq!((direct_grand, direct_inner, direct_outer, pipeline_inner, pipeline_outer), (1, 1, 1, 1, 1));
+        assert!(independent, "inner evidence mutations must not rewrite outer evidence");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn nested_narrowing_retains_session_deny_acceptance() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("secret-a"), "one").unwrap();
+        std::fs::write(env.cwd.join("secret-b"), "two").unwrap();
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (ordinary, strict, same, accepted): (String, String, String, String) = eval(&h, r#"
+            local p = {level = "workspace-write", network = true, deny_read = {"secret-a"}, accept_partial = {"fs_deny_read"}}
+            mare.proc.sandbox.set_current(p)
+            T:register(C, "narrow_inner", {description = "x", parameters = {type = "object"},
+                execute = function() return "inner ran" end})
+            T:register(C, "narrow_outer", {description = "x", parameters = {type = "object", properties = {kind = {type = "string"}}},
+                execute = function(args)
+                    local spec = {level = "read-only", network = true}
+                    if args.kind == "strict" or args.kind == "accepted" then spec.deny_read = {"secret-b"} end
+                    if args.kind == "same" then spec.deny_read = {"secret-a"} end
+                    if args.kind == "accepted" then spec.accept_partial = {"fs_deny_read"} end
+                    local result = T:execute(nil, {id = "inner", name = "narrow_inner", arguments = {}}, {sandbox = spec})
+                    return tostring(result.content)
+                end})
+            local function run(kind)
+                return tostring(T:execute(nil, {id = kind, name = "narrow_outer", arguments = {kind = kind}}, {}).content)
+            end
+            local a, b, c, d = run("ordinary"), run("strict"), run("same"), run("accepted")
+            mare.proc.sandbox.set_current(nil)
+            return a, b, c, d
+        "#).await;
+        assert!(ordinary.contains("inner ran"), "inherited deny acceptance lost: {ordinary}");
+        assert!(strict.contains("fs_deny_read") && !strict.contains("inner ran"), "new strict deny was accepted: {strict}");
+        assert!(same.contains("fs_deny_read") && !same.contains("inner ran"), "explicit strict deny was accepted: {same}");
+        assert!(accepted.contains("inner ran"), "explicitly accepted new deny did not run: {accepted}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
 async fn partial_deny_read_is_visible_for_each_tool_call() {
     local(async {
         let env = TestEnv::new().await;

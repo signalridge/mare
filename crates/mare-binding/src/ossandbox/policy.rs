@@ -187,6 +187,18 @@ impl Policy {
         intersect_pinned(self, o, &mut p);
         p.unix_sockets = self.unix_sockets.iter().filter(|s| o.unix_sockets.contains(s)).cloned().collect();
         p.accept_partial = self.accept_partial.iter().filter(|c| o.accept_partial.contains(c)).copied().collect();
+        // A policy without deny-read imposes no additional deny-read requirement. Requiring it
+        // to repeat another policy's acceptance loses provenance during ordinary narrowing.
+        // If both specify denies, each must accept its own gap, even for the same path.
+        if !p.deny_read.is_empty() {
+            let accepts = (self.deny_read.is_empty() || self.accept_partial.contains(&Cap::FsDenyRead))
+                && (o.deny_read.is_empty() || o.accept_partial.contains(&Cap::FsDenyRead));
+            p.accept_partial.retain(|c| *c != Cap::FsDenyRead);
+            if accepts {
+                p.accept_partial.push(Cap::FsDenyRead);
+                p.accept_partial.sort();
+            }
+        }
         if level == Level::WorkspaceWrite {
             let roots = within(&self.workspace_roots(), &o.workspace_roots());
             p.root_writable = roots.contains(&p.root);
