@@ -540,67 +540,27 @@ return function(D)
 								restoring_model = false
 							end,
 						})
-						local model_ok = true
 						if rec.model then
-							local inspected, m_or_err = recoverable_llm_call(function()
-								local resolved = ctx.llm:resolve(rec.model)
-								local provider = resolved and ctx.llm:provider(resolved.provider)
-								local why = not resolved and "model is unknown"
-									or resolved.unavailable
-									or not provider and "provider is unavailable"
-									or (provider.is_configured and not provider.is_configured() and "provider is not configured")
-									or (provider.unavailable_for and provider.unavailable_for(resolved))
-								if why then
-									return nil, tostring(why)
-								end
-								return resolved
-							end)
-							if not inspected then
-								model_ok = false
-								warn("session model not restored: " .. tostring(m_or_err))
+							local restored, err = recoverable_llm_call(
+								ctx.llm.set_model,
+								ctx.llm,
+								rec.model,
+								{ save = false, checked = true }
+							)
+							if not restored then
+								warn("session model not restored: " .. tostring(err))
 								restore_default_model()
-							else
-								local restored, err = recoverable_llm_call(
-									ctx.llm.set_model,
-									ctx.llm,
-									rec.model,
-									{ save = false, checked = true }
-								)
-								if not restored then
-									model_ok = false
-									warn("session model not restored: " .. tostring(err))
-									restore_default_model()
-								end
 							end
 						end
-						if model_ok and rec.effort then
-							local options_ok, options_or_err = recoverable_llm_call(function()
-								return ctx.llm:effort_options() or {}
-							end)
-							if not options_ok then
-								restore_default_effort("session effort not restored: " .. tostring(options_or_err))
-							else
-								local found = false
-								for _, v in ipairs(options_or_err) do
-									if v == rec.effort then
-										found = true
-									end
-								end
-								if not found then
-									restore_default_effort(
-										"session effort not restored: effort unavailable: " .. rec.effort
-									)
-								else
-									local restored, err = recoverable_llm_call(
-										ctx.llm.set_effort,
-										ctx.llm,
-										rec.effort,
-										{ save = false, checked = true }
-									)
-									if not restored then
-										restore_default_effort("session effort not restored: " .. tostring(err))
-									end
-								end
+						if rec.effort then
+							local restored, err = recoverable_llm_call(
+								ctx.llm.set_effort,
+								ctx.llm,
+								rec.effort,
+								{ save = false, checked = true }
+							)
+							if not restored then
+								restore_default_effort("session effort not restored: " .. tostring(err))
 							end
 						end
 					end
