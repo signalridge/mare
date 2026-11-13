@@ -1149,16 +1149,16 @@ pub fn shared(root: &Path) -> Result<Shared> {
 pub fn close_idle(root: &Path) -> Result<()> {
     let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
     let Some(position) = open.iter().position(|(path, _)| path == root) else { return Ok(()) };
-    anyhow::ensure!(
-        Arc::strong_count(&open[position].1) == 1,
-        "session index {} still has active owners",
-        root.display()
-    );
     let (path, shared) = open.remove(position);
-    let index = Arc::try_unwrap(shared)
-        .unwrap_or_else(|_| unreachable!("registry locked and sole owner checked"))
-        .into_inner()
-        .unwrap_or_else(|e| e.into_inner());
+    // Weak owners can upgrade without taking OPEN's lock; try_unwrap makes the
+    // ownership decision atomically instead of relying on a prior strong_count.
+    let index = match Arc::try_unwrap(shared) {
+        Ok(index) => index.into_inner().unwrap_or_else(|e| e.into_inner()),
+        Err(shared) => {
+            open.insert(position, (path, shared));
+            anyhow::bail!("session index {} still has active owners", root.display());
+        }
+    };
     if let Err((conn, error)) = index.conn.close() {
         open.push((path, Arc::new(Mutex::new(Index { conn, ..index }))));
         return Err(error.into());
