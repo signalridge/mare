@@ -1561,11 +1561,72 @@
         "properties": {
           "content": {
             "description": "text, or content blocks (`[{\"type\": \"text\", \"text\": ...}]`)",
-            "default": null
+            "$ref": "#/$defs/ToolResultContent"
           },
           "isError": {
             "type": "boolean",
             "default": false
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "$defs": {
+          "ToolResultContent": {
+            "description": "Host tool content is lossless text or the public text/image content blocks.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/ToolResultBlock"
+                }
+              }
+            ]
+          },
+          "ToolResultBlock": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "text"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "text"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "image"
+                  },
+                  "data": {
+                    "type": "string"
+                  },
+                  "mime": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false,
+                "required": [
+                  "type",
+                  "data",
+                  "mime"
+                ]
+              }
+            ]
           }
         }
       }

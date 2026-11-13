@@ -18,9 +18,15 @@ import sys
 import tempfile
 import threading
 
+MALFORMED_RESULTS = [
+    {}, None, {"content": None}, {"content": 42}, {"content": {}},
+    {"content": [{}]}, {"content": [{"type": "text"}]},
+    {"content": "ignored", "isError": "not-a-boolean"},
+]
+
 SCRIPT = [
     {"tool_calls": [{"name": "lookup", "arguments": {"q": "answer", "n": None, "a": [], "o": {}}}]},
-    {"tool_calls": [{"name": "malformed", "arguments": {}}]},
+    {"tool_calls": [{"name": "malformed", "arguments": {}} for _ in MALFORMED_RESULTS]},
     {"tool_calls": [{"name": "bash", "arguments": {"command": "echo should-not-run"}}]},
     {"text": "done"},
     {"tool_calls": [{"name": "slow", "arguments": {}}]},
@@ -279,24 +285,35 @@ def main():
 
         # 1. prompt: a valid host tool, a malformed host response surfaced as a tool error,
         # then a hook-blocked bash call and the final answer.
+        malformed_results = iter(MALFORMED_RESULTS)
+
         def tool_result(m):
             if m["params"]["name"] == "lookup":
                 return {"content": "42"}
             if m["params"]["name"] == "malformed":
-                return {"isError": "not-a-boolean"}
+                reply = next(malformed_results)
+                if reply is None:
+                    c.send({"id": m["id"], "result": None})
+                return reply
             return None
 
         c.on_tool = tool_result
         r = c.call("prompt", {"text": "go", "wait": True})
         result = r["result"]
         assert result.get("text") == "done", result
-        assert [t["name"] for t in c.tool_calls] == ["lookup", "malformed"], c.tool_calls
+        assert [t["name"] for t in c.tool_calls] == ["lookup"] + ["malformed"] * len(MALFORMED_RESULTS), c.tool_calls
         assert c.tool_calls[0]["arguments"] == {"q": "answer", "n": None, "a": [], "o": {}}
         assert {h["args"][0]["name"] for h in c.hook_calls} == {"lookup", "malformed", "bash"}, (
             c.hook_calls
         )
         dump = json.dumps(result.get("messages", []))
         assert "42" in dump and "invalid result" in dump and "denied by host" in dump, dump
+        invalid_results = [
+            m for m in result.get("messages", [])
+            if m.get("role") == "tool_result" and m.get("tool_name") == "malformed"
+        ]
+        assert len(invalid_results) == len(MALFORMED_RESULTS), invalid_results
+        assert all(m.get("is_error") for m in invalid_results), invalid_results
         assert any(e["type"] == "agent/tool-end" for e in c.events), "no tool-end event"
         # every event of the run carries the prompt's turnId; seq strictly increases
         turn = r["turnId"]

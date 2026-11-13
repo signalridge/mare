@@ -59,9 +59,11 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
             };
             let out = lua.create_table()?;
             match r.content {
-                J::String(s) => out.set("content", s)?,
-                J::Null => out.set("content", "")?,
-                other => out.set("content", json_to_lua(&lua, &other)?)?,
+                proto::ToolResultContent::Text(s) => out.set("content", s)?,
+                proto::ToolResultContent::Blocks(blocks) => {
+                    let value = serde_json::to_value(blocks).map_err(mlua::Error::external)?;
+                    out.set("content", json_to_lua(&lua, &value)?)?;
+                }
             }
             out.set("is_error", r.is_error)?;
             Ok(out)
