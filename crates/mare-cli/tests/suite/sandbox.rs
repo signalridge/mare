@@ -1143,9 +1143,15 @@ async fn separate_hosts_keep_concurrent_sandboxes_protected() {
             let mut env = TestEnv::new().await;
             env.cwd = std::path::PathBuf::from(root);
             let label = std::env::var("MARE_S7_HOST_LABEL").unwrap();
+            let preparing = std::time::Instant::now();
+            eprintln!("S7 host {label} initializing");
             let h = host(&env).await;
+            eprintln!("S7 host {label} initialized after {:?}", preparing.elapsed());
             assert_eq!(mechanism(&h).await, "bwrap");
             global(&h, "LABEL", label.clone());
+            if std::env::var_os("MARE_S7_CHURN_STARTUP_SYNC").is_some() {
+                std::fs::write(env.cwd.join(format!("initialized-{label}")), "ready").unwrap();
+            }
             if label == "crash" {
                 let _: i64 = eval(&h, r#"
                     CRASH_CHILD = mare.proc.spawn({cmd = "sh", args = {"-c", "echo ready; sleep 2"}, sandbox = {level = "workspace-write", network = true}})
@@ -1203,6 +1209,18 @@ async fn separate_hosts_keep_concurrent_sandboxes_protected() {
             .spawn()
             .unwrap();
         children.push(child);
+        if std::env::var_os("MARE_S7_CHURN_STARTUP_SYNC").is_some() {
+            // The churn wrapper's existing 30s watchdog bounds host initialization. The
+            // original readiness budget below still bounds the actual sandbox command.
+            while !root.join(format!("initialized-{label}")).exists() {
+                if let Some(status) = children.last_mut().unwrap().try_wait().unwrap() {
+                    panic!("host {label} exited during initialization: {status}");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+        let waiting = std::time::Instant::now();
+        eprintln!("S7 parent waiting for host {label}");
         for _ in 0..500 {
             if root.join(format!("ready-{label}")).exists() {
                 break;
@@ -1212,7 +1230,8 @@ async fn separate_hosts_keep_concurrent_sandboxes_protected() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        assert!(root.join(format!("ready-{label}")).exists());
+        assert!(root.join(format!("ready-{label}")).exists(), "host {label} not ready after {:?}", waiting.elapsed());
+        eprintln!("S7 host {label} command ready after {:?}", waiting.elapsed());
     }
     std::fs::write(root.join("release-a"), "go").unwrap();
     assert!(children[0].wait().unwrap().success());
