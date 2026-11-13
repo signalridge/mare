@@ -18,6 +18,8 @@ struct State {
     #[cfg(debug_assertions)]
     fail_next_completion: bool,
     #[cfg(debug_assertions)]
+    fail_completion_wrap: bool,
+    #[cfg(debug_assertions)]
     fail_activations: usize,
     #[cfg(debug_assertions)]
     fail_append: bool,
@@ -55,6 +57,16 @@ pub fn poison_reason(lua: &Lua) -> Option<String> {
 #[cfg(debug_assertions)]
 pub fn fail_next_session_completion(lua: &Lua) {
     gate(lua).state.borrow_mut().fail_next_completion = true;
+}
+
+#[cfg(debug_assertions)]
+pub fn fail_next_session_completion_wrap(lua: &Lua) {
+    gate(lua).state.borrow_mut().fail_completion_wrap = true;
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn take_completion_wrap_failure(lua: &Lua) -> bool {
+    std::mem::take(&mut gate(lua).state.borrow_mut().fail_completion_wrap)
 }
 
 #[cfg(debug_assertions)]

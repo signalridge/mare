@@ -5,6 +5,7 @@ return function(D)
 	local ctx, S, disabled, dir = D.ctx, D.S, D.disabled, D.dir
 	local session_guard, poison, poison_reason, session_spawn =
 		mare.task._session_guard, mare.task._session_poison, mare.task._session_poison_reason, mare.task._session_spawn
+	local call_sync = mare.task._call_sync
 
 	local function new_id()
 		-- 16 hex chars (64 bits), retried on a collision with a loaded entry (pi generateId).
@@ -84,6 +85,9 @@ return function(D)
 			return
 		end
 		switch_lease = nil
+		if poison_reason() then
+			return
+		end
 		pcall(ctx.spawn, ctx, function()
 			ctx:emit("session/switch-complete", {})
 		end)
@@ -118,8 +122,14 @@ return function(D)
 			end,
 		})
 	end
+	local function poison_interrupted_completion()
+		if switch_lease and switch_lease.transferred then
+			poison("session completion was interrupted by service disposal")
+		end
+	end
 	ctx:on_dispose(function()
 		disposed = true
+		poison_interrupted_completion()
 		if switch_lease and switch_lease.stage then
 			pcall(switch_lease.stage.close, switch_lease.stage)
 		end
@@ -217,7 +227,7 @@ return function(D)
 			file = S.file,
 			state = table_revision.snapshot(S),
 			agent_provider = ctx:service("agent"),
-			agent = mare.task._call_sync(function()
+			agent = session_guard(function()
 				return ctx.agent:session_revision()
 			end),
 		}
@@ -226,7 +236,7 @@ return function(D)
 	-- Commit is non-yielding: agent adoption is a synchronous service contract, then
 	-- the journal and the shared session table are handed over in the same Lua turn.
 	local function publish(lease, snapshot, revision, messages)
-		return mare.task._call_sync(function()
+		return call_sync(function()
 			if disposed or switch_lease ~= lease then
 				error("Cannot switch sessions: session service was disposed", 0)
 			end
@@ -346,6 +356,7 @@ return function(D)
 			local finish <close> = setmetatable({}, {
 				__close = function()
 					if not sent then
+						poison("session completion was interrupted")
 						tx:send(table.pack(false, "session completion was interrupted"))
 					end
 					release_switch(lease)
@@ -365,6 +376,7 @@ return function(D)
 			if result[1] and failure then
 				result = table.pack(false, "session committed but completion failed: " .. tostring(failure))
 			elseif not result[1] then
+				poison("session completion failed unexpectedly: " .. tostring(result[2]))
 				result[2] = "session committed but completion failed: " .. tostring(result[2])
 			end
 			if not result[1] then
@@ -729,6 +741,7 @@ return function(D)
 		turn_active = turn_active,
 		switching = switching,
 		begin_switch = begin_switch,
+		poison_interrupted_completion = poison_interrupted_completion,
 		release_switch = release_switch,
 		requests_pending = requests_pending,
 		new_id = new_id,

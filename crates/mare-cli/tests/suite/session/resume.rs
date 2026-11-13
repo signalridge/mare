@@ -1249,7 +1249,14 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
         C:on('input/submit', function() INPUT_ESCAPED = true end, {priority=math.maxinteger})
         C:on('frontend/prompt', function() error('blocked event was dispatched') end, {priority=math.maxinteger})
         local proxy = C:inject('agent')
-        local proxy_ok = pcall(proxy.prompt, proxy, 'must not run')
+        local prompt_method, mt = A.prompt, getmetatable(A)
+        local looked_up = false
+        A.prompt = nil
+        setmetatable(A, {__index=function() looked_up = true; return prompt_method end})
+        local proxy_ok = pcall(function() return proxy:prompt('must not run') end)
+        setmetatable(A, mt)
+        A.prompt = prompt_method
+        assert(not looked_up, 'blocked proxy lookup reached provider')
         local event = C:bail('frontend/prompt', {text='must not run'})
         local prompt = A:prompt(nil, 'must not run')
         local lease, lease_err = mare.request_lease()
@@ -1263,6 +1270,26 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
     assert!(switching && prompt_err.contains("restart") && lease_err.contains("restart"), "{prompt_err}; {lease_err}");
     assert!(!exec_ok && !append_ok && !open_ok && !http_ok && !record_ok && !proxy_ok);
     assert!(event_error.contains("restart"), "{event_error}");
+    let (checkpoint_ok, diagnostics_ok): (bool, bool) = eval(
+        &h,
+        r#"
+        local checkpoint_ok = pcall(J.checkpoint, J)
+        local rows, total = mare.store.index_read({scope='all', kind='any', archived='any'})
+        return checkpoint_ok, type(rows) == 'table' and type(total) == 'number'
+    "#,
+    )
+    .await;
+    assert!(!checkpoint_ok && diagnostics_ok);
+    let (result, reason, unchanged): (bool, String, bool) = eval(
+        &h,
+        r#"
+        local before = mare.json.encode(mare.proc.sandbox.current())
+        local result, reason = S:set_sandbox_mode(nil, 'read-only')
+        return result ~= nil, tostring(reason), mare.json.encode(mare.proc.sandbox.current()) == before
+    "#,
+    )
+    .await;
+    assert!(!result && reason.contains("restart") && unchanged, "{reason}");
     h.submit("MUST-NOT-RUN").await;
     assert!(!eval::<bool>(&h, "return INPUT_ESCAPED").await);
     assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
@@ -1300,6 +1327,7 @@ async fn reported_agent_adoption_failure_poison_barrier_contains_mixed_context()
 #[tokio::test]
 async fn completion_spawn_failure_poison_barrier_blocks_new_work() {
     local(async {
+      for after_registration in [false, true] {
         let env = TestEnv::new().await;
         let path = env.write_session("completion-spawn-failure.jsonl", &[msg("m1", None, "user", "TARGET")]);
         let original = std::fs::read(&path).unwrap();
@@ -1313,22 +1341,73 @@ async fn completion_spawn_failure_poison_barrier_blocks_new_work() {
             C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
             C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
         "#).await;
-        mare_binding::exec_gate::fail_next_session_completion(h.lua());
+        if after_registration {
+            mare_binding::exec_gate::fail_next_session_completion_wrap(h.lua());
+        } else {
+            mare_binding::exec_gate::fail_next_session_completion(h.lua());
+        }
         let (ok, err, active, switching, events, lease_ok, exec_ok): (bool, String, String, bool, String, bool, bool) = eval(&h, r#"
             local ok, err = pcall(S.load, S, nil, TARGET)
             local lease = mare.request_lease()
             local exec_ok = pcall(mare.exec.run, {call_id='bad'}, function() error('executed') end)
             return ok, tostring(err), S:info(nil).path, S:switching(nil), table.concat(EVENTS, ','), lease ~= nil, exec_ok
         "#).await;
-        assert!(!ok && err.contains("session committed") && err.contains("spawn failure"), "{err}");
+        let expected = if after_registration { "task handle allocation failure" } else { "spawn failure" };
+        assert!(!ok && err.contains("session committed") && err.contains(expected), "{err}");
         assert_eq!(active, path.to_string_lossy());
         assert!(switching && !lease_ok && !exec_ok);
+        tokio::task::yield_now().await;
         assert!(events.is_empty(), "completion did not start: {events}");
+        assert!(eval::<String>(&h, "return table.concat(EVENTS, ',')").await.is_empty());
         assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), original);
         h.shutdown().await;
         assert_eq!(std::fs::read(&path).unwrap(), original);
+      }
     }).await
+}
+
+#[tokio::test]
+async fn disposing_session_during_completion_poison_barrier_survives_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("completion-disposed.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        h.prompt("BEFORE", json!({})).await.unwrap();
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let child_path: String = eval(&h, "local c = S:child(C, {run_id='held', seq=1}); return c.path").await;
+        let child_before = std::fs::read(&child_path).unwrap();
+        exec(
+            &h,
+            r#"
+            COMPLETION_WAITING = false
+            C:on('agent/messages-replaced', function()
+                COMPLETION_WAITING = true
+                mare.task.sleep(10000)
+            end, {priority=math.maxinteger})
+        "#,
+        )
+        .await;
+        let loader = h.clone();
+        let loading = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await
+        });
+        wait_until(5, "completion listener", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return COMPLETION_WAITING").await }
+        })
+        .await;
+        h.kernel.reload(Some("session")).await.unwrap();
+        let (ok, error) = tokio::time::timeout(std::time::Duration::from_secs(5), loading).await.unwrap().unwrap();
+        assert!(!ok && error.contains("interrupted"), "{error}");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        assert_eq!(std::fs::read(child_path).unwrap(), child_before, "child disposal must not write a clean marker");
+        let after = std::fs::read(&path).unwrap();
+        h.shutdown().await;
+        assert_eq!(std::fs::read(&path).unwrap(), after);
+    })
+    .await
 }
 
 #[tokio::test]
@@ -1374,6 +1453,33 @@ async fn critical_completion_failure_blocks_turns_but_delivers_events_once() {
             h.shutdown().await;
         }
     }).await
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn failed_running_marker_poison_barrier_blocks_turns() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("running-marker-failure.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let before = std::fs::read(&path).unwrap();
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        mare_binding::exec_gate::fail_session_journal_ops(h.lua(), 0, true, false);
+        let (ok, error, switching): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), S:switching(nil)
+        "#,
+        )
+        .await;
+        assert!(!ok && error.contains("injected journal append failure") && switching, "{error}");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        h.shutdown().await;
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    })
+    .await
 }
 
 #[cfg(debug_assertions)]

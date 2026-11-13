@@ -86,7 +86,12 @@ return function(D)
 					end
 				end)
 			end
-			ctx:on_dispose(h.close)
+			ctx:on_dispose(function()
+				-- Child disposers run before the store disposer. Mark interrupted publication
+				-- first so closing a child cannot append a misleading clean marker.
+				D.store.poison_interrupted_completion()
+				h.close()
+			end)
 			return h
 		end, owner)
 		if not handle then

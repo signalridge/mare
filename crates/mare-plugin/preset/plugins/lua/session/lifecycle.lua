@@ -298,12 +298,11 @@ return function(D)
 				if opened and not made_fork then
 					-- no clean close after the last open: that run crashed or was killed (an older
 					-- file without markers counts as one too — it can't prove otherwise)
-					local okm, merr =
-						pcall(f.append, f, { type = "state", state = "running", timestamp = mare.task.now() })
-					if not okm then
-						ctx:log("warn", "session open marker not written: " .. tostring(merr))
-					end
-				elseif readonly then
+					critical_call(f.append, f, { type = "state", state = "running", timestamp = mare.task.now() })
+				end
+			end, true)
+			attempt(function()
+				if readonly then
 					if mare.ui.connected() then
 						ui.notify(require("session.readonly")().notice, "info")
 					end

@@ -669,15 +669,39 @@ pub struct TaskHandle {
     result_rx: AsyncMutex<Option<tokio::sync::oneshot::Receiver<mlua::Result<MultiValue>>>>,
 }
 
+#[cfg(debug_assertions)]
+struct FailNextTaskWrap(std::cell::Cell<bool>);
+
+#[cfg(debug_assertions)]
+pub fn fail_next_task_wrap(lua: &Lua) {
+    lua.set_app_data(FailNextTaskWrap(std::cell::Cell::new(true)));
+}
+
 impl TaskHandle {
     pub fn wrap(lua: &Lua, h: JoinHandle<()>) -> mlua::Result<AnyUserData> {
         let abort = h.abort_handle();
-        lua.create_userdata(Self {
+        #[cfg(debug_assertions)]
+        let fail = lua.app_data_ref::<FailNextTaskWrap>().is_some_and(|fail| fail.0.replace(false));
+        #[cfg(not(debug_assertions))]
+        let fail = false;
+        let task = Self {
             handle: AsyncMutex::new(Some(h)),
-            abort,
+            abort: abort.clone(),
             result: std::sync::Mutex::new(None),
             result_rx: AsyncMutex::new(None),
-        })
+        };
+        let result = if fail {
+            drop(task);
+            Err(mlua::Error::runtime("injected task handle allocation failure"))
+        } else {
+            lua.create_userdata(task)
+        };
+        // Dropping a JoinHandle detaches its task. If allocating the Lua handle fails,
+        // a registered task must not continue without an owner able to observe it.
+        if result.is_err() {
+            abort.abort();
+        }
+        result
     }
 
     pub fn spawn(lua: &Lua, f: Function, args: MultiValue) -> mlua::Result<AnyUserData> {

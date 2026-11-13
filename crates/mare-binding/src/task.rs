@@ -183,6 +183,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 crate::exec_gate::poison(lua, err.to_string());
                 return Err(err);
             }
+            #[cfg(debug_assertions)]
+            if crate::exec_gate::take_completion_wrap_failure(lua) {
+                mare_shared::lua::fail_next_task_wrap(lua);
+            }
             match ctx.call_method::<Value>("spawn", f) {
                 Ok(task) => Ok(task),
                 Err(err) => {

@@ -85,6 +85,35 @@ return {
 		D.snapshots = require("session.snapshots")(D)
 		D.pickers = require("session.pickers")(D)
 		require("session.startup")(D)
+		-- ctx:service can expose this implementation directly, without a service proxy.
+		-- Refuse its mutating methods before they change in-memory state or policy.
+		local poison_reason = mare.task._session_poison_reason
+		local diagnostic = {
+			switching = true,
+			info = true,
+			available = true,
+			entries = true,
+			path_to = true,
+			leaf = true,
+			entry_id = true,
+			id_of = true,
+			records = true,
+			list = true,
+			children = true,
+			file_changes = true,
+			short_id = true,
+		}
+		for name, method in pairs(session) do
+			if type(method) == "function" and not diagnostic[name] then
+				session[name] = function(...)
+					local failure = poison_reason()
+					if failure then
+						return nil, failure
+					end
+					return method(...)
+				end
+			end
+		end
 
 		-- the open session in this process's peer registry entry (`plugins.session`): another
 		-- process's /resume can tell it is open here (SPEC §5.11)

@@ -125,6 +125,7 @@ fn host_only(lua: &Lua, operation: &str) -> mlua::Result<()> {
             | "install_staged_attachments"
             | "reserve_staging_attachments"
             | "write staged attachment"
+            | "checkpoint"
             | "index_append"
             | "index_reconcile"
             | "index_rebuild"
@@ -602,19 +603,27 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             async move {
                 allowed?;
                 let q = query_of(&lua, opts)?;
-                let (rows, total, unsupported) = tokio::task::spawn_blocking(move || match ready_index() {
-                    Ok(ix) => {
-                        let mut index = ix.lock().unwrap_or_else(|e| e.into_inner());
-                        let (rows, total) = index.list_checked(&q)?;
-                        Ok((rows, total, index.unsupported()))
+                // The normal index read may build or repair the SQLite database. Diagnostics
+                // after poison must scan files without initiating a new write.
+                let scan_only = crate::exec_gate::poison_reason(&lua).is_some();
+                let (rows, total, unsupported) = tokio::task::spawn_blocking(move || {
+                    if scan_only {
+                        return mare_store::index::scan_list_with_unsupported(&sessions_root(), &q);
                     }
-                    Err(e) => {
-                        let detail = format!("{e:#}");
-                        if mare_store::index::must_report_error(&e) {
-                            anyhow::bail!("{detail}");
+                    match ready_index() {
+                        Ok(ix) => {
+                            let mut index = ix.lock().unwrap_or_else(|e| e.into_inner());
+                            let (rows, total) = index.list_checked(&q)?;
+                            Ok((rows, total, index.unsupported()))
                         }
-                        tracing::warn!("session index unavailable, scanning session files: {detail}");
-                        mare_store::index::scan_list_with_unsupported(&sessions_root(), &q)
+                        Err(e) => {
+                            let detail = format!("{e:#}");
+                            if mare_store::index::must_report_error(&e) {
+                                anyhow::bail!("{detail}");
+                            }
+                            tracing::warn!("session index unavailable, scanning session files: {detail}");
+                            mare_store::index::scan_list_with_unsupported(&sessions_root(), &q)
+                        }
                     }
                 })
                 .await
@@ -654,6 +663,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "index_notice",
         lua.create_function(|lua, ()| {
             host_only(lua, "index_notice")?;
+            if crate::exec_gate::poison_reason(lua).is_some() {
+                return Ok(None);
+            }
             let ix = mare_store::index::shared(&sessions_root()).map_err(rt_err)?;
             let why = ix.lock().unwrap_or_else(|e| e.into_inner()).take_notice();
             Ok(why)
