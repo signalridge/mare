@@ -1241,17 +1241,44 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
         let h = env.host().faux(json!([{ "text": "AFTER-COMMIT" }])).build().await;
         expose(&h);
         global(&h, "TARGET", path.to_string_lossy().to_string());
-        exec(&h, r#"
+        exec(
+            &h,
+            r#"
             CHANGED_COUNT, LOADED_COUNT, CHANGED_WAITING = 0, 0, false
+            CHANGED_TX, CHANGED_RX = mare.task.channel()
+            RELEASE_TX, RELEASE_RX = mare.task.channel()
             C:on("session/changed", function(e)
-                if e.reason == "resume" then CHANGED_COUNT = CHANGED_COUNT + 1; CHANGED_WAITING = true; mare.task.sleep(250) end
+                if e.reason == "resume" then
+                    CHANGED_COUNT = CHANGED_COUNT + 1
+                    CHANGED_WAITING = true
+                    CHANGED_TX:send(true)
+                    RELEASE_RX:recv()
+                end
             end)
             C:on("session/loaded", function() LOADED_COUNT = LOADED_COUNT + 1 end)
-        "#).await;
-        let (finished, waiting, switching, active): (bool, bool, bool, String) = eval(&h, r#"
-            local finished = mare.task.timeout(80, function() S:load(nil, TARGET) end)
-            return finished, CHANGED_WAITING, S:switching(nil), S:info(nil).path
-        "#).await;
+        "#,
+        )
+        .await;
+        let (finished, waiting, switching, active): (bool, bool, bool, String) = eval(
+            &h,
+            r#"
+            local load = mare.task.spawn(function() S:load(nil, TARGET) end)
+            local ready = mare.task.timeout(2000, function() CHANGED_RX:recv() end)
+            if not ready then
+                RELEASE_TX:send(true)
+                load:abort()
+                pcall(load.wait, load)
+                return false, CHANGED_WAITING, S:switching(nil), S:info(nil).path
+            end
+            local finished = load:done()
+            load:abort()
+            pcall(load.wait, load)
+            local waiting, switching, active = CHANGED_WAITING, S:switching(nil), S:info(nil).path
+            RELEASE_TX:send(true)
+            return finished, waiting, switching, active
+        "#,
+        )
+        .await;
         assert!(!finished && waiting && switching, "finished={finished} waiting={waiting} switching={switching}");
         assert_eq!(active, path.to_string_lossy());
         let blocked = h.prompt("TOO-EARLY", json!({})).await.unwrap();
@@ -1259,14 +1286,16 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
         wait_until(5, "post-commit notifications", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return not S:switching(nil) and LOADED_COUNT == 1").await }
-        }).await;
+        })
+        .await;
         let (changed, loaded): (i64, i64) = eval(&h, "return CHANGED_COUNT, LOADED_COUNT").await;
         assert_eq!((changed, loaded), (1, 1));
         assert_eq!(h.prompt("AFTER", json!({})).await.unwrap()["text"], "AFTER-COMMIT");
         h.shutdown().await;
         let log = std::fs::read_to_string(path).unwrap();
         assert!(log.contains("AFTER") && !log.contains("TOO-EARLY"), "{log}");
-    }).await
+    })
+    .await
 }
 
 #[tokio::test]

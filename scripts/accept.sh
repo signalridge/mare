@@ -26,8 +26,8 @@ target_dir=$(cd "$target_dir" && pwd -P) || exit 2
 export CARGO_TARGET_DIR="$target_dir"
 # Socket fixtures append their own directory/name: keep this independent of potentially
 # long Cargo target paths while avoiding the system /tmp filesystem.
-temp_root="$HOME/.cache/mare-dev/t"
-mkdir -p "$temp_root" || exit 2
+temp_root="$HOME/mare-tmp"
+(umask 077; mkdir -p "$temp_root") || exit 2
 TMPDIR=$(cd "$temp_root" && pwd -P) || exit 2
 export TMPDIR
 # Rust on Windows also consults TEMP/TMP; keep every acceptance child on disk.

@@ -243,7 +243,8 @@ fn win_tmp_as_unix(l: &str) -> String {
 /// `/private/var/folders/…`, `/var/folders/…`, `/tmp/…` (possibly truncated with `…`) → `<tmp>`,
 /// and the padding / title-border fill after it collapsed (temp paths differ per platform).
 fn mask_tmp(l: &str) -> String {
-    let l = &win_tmp_as_unix(l);
+    let configured = mask_configured_tmp(l);
+    let l = &win_tmp_as_unix(&configured);
     let mut out = String::new();
     let mut rest = l.as_str();
     // a temp path shortened by `display_path` ("…/T/.tmpAbC123", "…/folders/k4/…/.tmpX")
@@ -283,6 +284,56 @@ fn mask_tmp(l: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// Mask the temp root selected by the process environment as well as the standard platform
+/// locations above. Acceptance can use a short disk-backed directory to keep Unix socket paths
+/// within `sockaddr_un` limits, so snapshots must not depend on that configured root's name.
+fn mask_configured_tmp(line: &str) -> String {
+    let temp = std::env::temp_dir();
+    let mut roots = vec![temp.to_string_lossy().into_owned()];
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        && let Ok(relative) = temp.strip_prefix(home)
+    {
+        roots.push(format!("~{}{}", std::path::MAIN_SEPARATOR, relative.display()));
+    }
+    roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+
+    for root in roots {
+        let Some(start) = line.find(&root) else { continue };
+        let tail = &line[start..];
+        let end = tail.find([' ', '│', '─']).unwrap_or(tail.len());
+        let mut masked = String::with_capacity(line.len());
+        masked.push_str(&line[..start]);
+        masked.push_str("<tmp>");
+        let mut rest = &tail[end..];
+        let spaced = rest.trim_start_matches(' ');
+        if spaced.len() != rest.len() {
+            masked.push(' ');
+            rest = spaced;
+        }
+        let bordered = rest.trim_start_matches('─');
+        if bordered.len() != rest.len() {
+            masked.push('─');
+            rest = bordered;
+        }
+        masked.push_str(rest);
+        return masked;
+    }
+    line.to_string()
+}
+
+#[test]
+fn snapshots_mask_the_configured_temporary_directory() {
+    let path = std::env::temp_dir().join("random-temp-child");
+    let raw = format!("cwd {} ─╮", path.display());
+    assert_eq!(mask_tmp(&raw), "cwd <tmp> ─╮");
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from)
+        && let Ok(relative) = path.strip_prefix(home)
+    {
+        let abbreviated = format!("cwd ~{}{} ─╮", std::path::MAIN_SEPARATOR, relative.display());
+        assert_eq!(mask_tmp(&abbreviated), "cwd <tmp> ─╮");
+    }
 }
 
 /// Draw frames until `done(vt, screen)` holds (WAIT at most).

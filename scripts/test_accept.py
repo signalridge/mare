@@ -81,12 +81,12 @@ class AcceptanceTempTests(unittest.TestCase):
                             self.assertEqual(target, str(root / target_relative))
                             self.assertGreater(len(os.fsencode(target)), 108)
                             self.assertEqual(
-                                tmp, str(root / "home" / ".cache" / "mare-dev" / "t")
+                                tmp, str(root / "home" / "mare-tmp")
                             )
                             self.assertEqual(windows_temp, tmp)
                             self.assertEqual(windows_tmp, tmp)
                             self.assertEqual(mbx_disable, "1")
-                        temp_root = root / "home" / ".cache" / "mare-dev" / "t"
+                        temp_root = root / "home" / "mare-tmp"
                         # Include a representative fixture suffix within Linux's sockaddr_un
                         # budget, even when Cargo's own target path is already over it.
                         socket_path = temp_root / "mare-peer-01234567" / "peer.sock"
