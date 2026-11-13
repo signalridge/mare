@@ -195,6 +195,7 @@ fn mark_target(path: &Path) -> Result<TargetId, String> {
 enum LeaseState {
     Active,
     Exited,
+    Orphan,
     Unknown,
 }
 
@@ -203,20 +204,6 @@ pub(super) enum ProcessWatch {
     Pidfd { fd: std::os::fd::OwnedFd, pid: u32 },
     Child { pid: u32 },
     Exited { pid: u32 },
-}
-
-#[cfg(test)]
-fn proc_identity(pid: u32) -> std::io::Result<(char, u64)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    let rest = stat.rsplit_once(") ").ok_or_else(|| std::io::Error::other("invalid process stat"))?.1;
-    let fields: Vec<_> = rest.split_whitespace().collect();
-    let state =
-        fields.first().and_then(|s| s.chars().next()).ok_or_else(|| std::io::Error::other("missing process state"))?;
-    let started = fields
-        .get(19)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| std::io::Error::other("missing process start time"))?;
-    Ok((state, started))
 }
 
 /// `None` means still running; ECHILD means this child has already been reaped. PID reuse can
@@ -377,35 +364,20 @@ fn scan_process_group(proc_root: &Path, group: u32) -> std::io::Result<bool> {
 }
 
 /// A stale lease may name a process owned by another host. Never use waitid/ECHILD here.
-#[cfg(test)]
-fn child_exited_with(pid: u32, force_proc: bool) -> bool {
-    use std::os::fd::FromRawFd;
-    let raw = if force_proc { -1 } else { unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) as i32 } };
-    if raw >= 0 {
-        let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
-        let mut p = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        return unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 };
-    }
-    match proc_identity(pid) {
-        Ok((state, _)) => state == 'Z' || state == 'X',
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => proc_identity(std::process::id()).is_ok(),
-        Err(_) => false,
-    }
-}
-
 fn state(entry: &Path, path: &Path) -> Result<LeaseState, String> {
     let Ok(record) = read_identity(entry) else { return Ok(LeaseState::Unknown) };
     let Some(id) = identity(path) else { return Ok(LeaseState::Unknown) };
     if record != format!("{} {} {}", id.0, id.1, id.2) {
         return Ok(LeaseState::Unknown);
     }
-    let mut result = LeaseState::Exited;
+    let orphan_file = entry.join("orphan");
+    let mut result = if orphan_file.exists() { LeaseState::Orphan } else { LeaseState::Exited };
     for e in std::fs::read_dir(entry).map_err(|e| e.to_string())? {
         let e = e.map_err(|e| e.to_string())?;
         if !e.file_name().to_string_lossy().starts_with("lease-") {
             continue;
         }
-        let f = OpenOptions::new()
+        let mut f = OpenOptions::new()
             .read(true)
             .write(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -418,14 +390,35 @@ fn state(entry: &Path, path: &Path) -> Result<LeaseState, String> {
             }
             return Err("sandbox: cannot inspect protection lease".into());
         }
-        // A dead owner or wrapper does not prove that its sandbox descendants exited.
-        result = LeaseState::Unknown;
+        let mut record = String::new();
+        f.read_to_string(&mut record).map_err(|e| e.to_string())?;
+        if let Some(pid) =
+            record.strip_prefix("pid ").and_then(|s| s.trim().parse::<libc::pid_t>().ok()).filter(|p| *p > 0)
+        {
+            let alive = unsafe { libc::kill(pid, 0) } == 0
+                || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+            if alive {
+                return Ok(LeaseState::Active);
+            }
+        }
+        // Persist abandonment even if another live lease is encountered later. Otherwise
+        // that last holder could delete a target that has become an ordinary existing path.
+        let marker = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&orphan_file)
+            .map_err(|e| e.to_string())?;
+        validate_file(&marker)?;
+        std::fs::remove_file(e.path()).map_err(|e| e.to_string())?;
+        result = LeaseState::Orphan;
     }
     Ok(result)
 }
 
-/// After a trusted user has confirmed that all sandbox processes ended and removed the empty
-/// target, clear only unlocked abandoned records. Never disturb a live holder.
+/// A target is absent: clear unlocked abandoned records before creating a new target.
+/// Never disturb a live holder.
 fn reset_absent_target(entry: &Path) -> Result<(), String> {
     for e in std::fs::read_dir(entry).map_err(|e| e.to_string())? {
         let e = e.map_err(|e| e.to_string())?;
@@ -443,6 +436,11 @@ fn reset_absent_target(entry: &Path) -> Result<(), String> {
             return Err("sandbox: an active sandbox still owns the missing protected target".into());
         }
         std::fs::remove_file(e.path()).map_err(|e| e.to_string())?;
+    }
+    match std::fs::remove_file(entry.join("orphan")) {
+        Ok(()) => (),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e.to_string()),
     }
     match std::fs::remove_file(entry.join("identity")) {
         Ok(()) => Ok(()),
@@ -467,7 +465,7 @@ pub(super) fn is_marked(path: &Path) -> bool {
     identity(path).is_some()
 }
 
-/// A marked temporary target is safe only while a coordinated live owner still holds it.
+/// A marked target can be mounted read-only whether actively coordinated or abandoned.
 pub(super) fn live_or_unmarked(policy: &Policy, path: &Path) -> bool {
     if identity(path).is_none() {
         return true;
@@ -491,7 +489,7 @@ pub(super) fn live_or_unmarked(policy: &Policy, path: &Path) -> bool {
         };
     }
     let Ok(dir) = entry(path) else { return false };
-    state(&dir, path).ok() == Some(LeaseState::Active)
+    matches!(state(&dir, path), Ok(LeaseState::Active | LeaseState::Exited | LeaseState::Orphan | LeaseState::Unknown))
 }
 
 /// An existing target belongs to a live call, or to a known-exited call that can be recovered.
@@ -617,18 +615,17 @@ pub(super) fn prepare_paths(policy: &Policy, paths: &[PathBuf]) -> Result<Vec<Sy
             let create = match std::fs::symlink_metadata(&path) {
                 Ok(_) => match state(&dir, &path)? {
                     LeaseState::Active => false,
-                    LeaseState::Exited => {
-                        std::fs::remove_dir(&path)
-                            .map_err(|e| format!("sandbox: cannot recover protected target: {e}"))?;
+                    LeaseState::Exited | LeaseState::Orphan | LeaseState::Unknown => {
+                        // The abandoned target is an existing path from now on. Invalidate the
+                        // identity so no subsequent holder can remove it as synthetic.
                         let _ = std::fs::remove_file(dir.join("identity"));
-                        true
+                        continue;
                     }
-                    LeaseState::Unknown => return Err("sandbox: a protected target was left by an unexpected shutdown; confirm no sandbox processes remain, then remove the empty target to recover".into()),
                 },
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     reset_absent_target(&dir)?;
                     true
-                },
+                }
                 Err(e) => return Err(e.to_string()),
             };
             if create {
@@ -1016,23 +1013,13 @@ mod tests {
     }
 
     #[test]
-    fn stale_lease_requires_manual_recovery_even_after_wrapper_exits() {
+    fn stale_leases_preserve_targets_as_existing_paths() {
         use std::process::{Command, Stdio};
-        if let Some(root) = std::env::var_os("MARE_TEST_S7_PROBE_ROOT") {
-            let root = PathBuf::from(root);
-            let pid: u32 = std::env::var("MARE_TEST_S7_CRASH_PID").unwrap().parse().unwrap();
-            // This worker is not a child of this host; ECHILD must not be used to reclaim it.
-            assert!(!child_exited_with(pid, true));
-            assert!(prepare(&policy(&root)).is_err());
-            return;
-        }
         if let Some(root) = std::env::var_os("MARE_TEST_S7_CRASH_ROOT") {
-            let root = PathBuf::from(root);
-            let guard = prepare(&policy(&root)).unwrap();
+            let guard = prepare(&policy(&PathBuf::from(root))).unwrap();
             if let Ok(pid) = std::env::var("MARE_TEST_S7_CRASH_PID") {
                 guard[0].mark_child(pid.parse().unwrap()).unwrap();
             }
-            // Exit without running guard destructors, as when the host crashes.
             std::process::exit(0);
         }
         for record_child in [true, false] {
@@ -1040,10 +1027,7 @@ mod tests {
             let mut worker = Command::new("sleep").arg("60").spawn().unwrap();
             let mut owner = Command::new(std::env::current_exe().unwrap());
             owner
-                .args([
-                    "--exact",
-                    "ossandbox::bwrap_guard::tests::stale_lease_requires_manual_recovery_even_after_wrapper_exits",
-                ])
+                .args(["--exact", "ossandbox::bwrap_guard::tests::stale_leases_preserve_targets_as_existing_paths"])
                 .env("MARE_TEST_S7_CRASH_ROOT", dir.path())
                 .stdout(Stdio::null());
             if record_child {
@@ -1052,35 +1036,58 @@ mod tests {
             assert!(owner.status().unwrap().success());
             let p = policy(dir.path());
             let target = dir.path().join(".mare");
-            assert!(!synthetic(&p, &target), "an unowned running child or unknown child must not be treated as safe");
-            assert!(target.exists());
-            assert!(prepare(&p).is_err(), "a live or unknown stale child cannot be recovered");
             if record_child {
-                let probe = Command::new(std::env::current_exe().unwrap())
-                    .args([
-                        "--exact",
-                        "ossandbox::bwrap_guard::tests::stale_lease_requires_manual_recovery_even_after_wrapper_exits",
-                    ])
-                    .env("MARE_TEST_S7_PROBE_ROOT", dir.path())
-                    .env("MARE_TEST_S7_CRASH_PID", worker.id().to_string())
-                    .stdout(Stdio::null())
-                    .status()
-                    .unwrap();
-                assert!(probe.success(), "another host must retain an active non-child lease");
+                let live = prepare(&p).unwrap();
+                assert_eq!(live.len(), 1, "live child keeps its target coordinated");
+                drop(live);
+                assert!(target.exists());
             }
-            let pid = worker.id();
             worker.kill().unwrap();
             worker.wait().unwrap();
-            assert!(child_exited_with(pid, true), "old-kernel recovery confirms exited children");
-            assert!(prepare(&p).is_err(), "a dead wrapper does not prove all descendants exited");
-            assert!(target.exists(), "abandoned targets require deliberate recovery");
-            // A trusted user first confirms all related sandbox processes have stopped.
-            std::fs::remove_dir(&target).unwrap();
-            let recovered = prepare(&p).expect("manual cleanup permits a new target");
-            assert_eq!(recovered.len(), 1);
-            drop(recovered);
-            assert!(!target.exists());
+            for _ in 0..2 {
+                let recovered = prepare(&p).unwrap();
+                assert!(recovered.is_empty(), "abandoned target becomes an ordinary existing path");
+                assert!(target.exists());
+                drop(recovered);
+                assert!(target.exists(), "ordinary targets are never removed");
+            }
+            if super::super::backend() == Backend::Bwrap {
+                let prepared = Prepared::from_policy(p, dir.path()).unwrap();
+                let wrapped = prepared.wrap("sh", &["-c".into(), "echo denied > .mare/escape".into()]);
+                assert!(!Command::new(wrapped.prog).args(wrapped.args).status().unwrap().success());
+                assert!(!target.join("escape").exists());
+                drop(prepared);
+                assert!(target.exists());
+            }
         }
+    }
+
+    #[test]
+    fn orphan_record_survives_other_live_holders() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = policy(dir.path());
+        let guard = prepare(&p).unwrap();
+        let target = dir.path().join(".mare");
+        let entry = entry(&target).unwrap();
+        let abandoned = entry.join("lease-abandoned");
+        std::fs::write(&abandoned, b"pid 2147483647\n").unwrap();
+        std::fs::set_permissions(&abandoned, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        // Temporarily remove our live entry from the scan while keeping its lock alive, to
+        // force the abandoned record to be observed before another live lease.
+        std::fs::rename(&guard[0].lease_path, entry.join("held")).unwrap();
+        {
+            let _lock = RegistryLock::acquire().unwrap();
+            assert!(state(&entry, &target).unwrap() == LeaseState::Orphan);
+        }
+        std::fs::rename(entry.join("held"), &guard[0].lease_path).unwrap();
+        {
+            let _lock = RegistryLock::acquire().unwrap();
+            assert!(state(&entry, &target).unwrap() == LeaseState::Active);
+        }
+        drop(guard);
+        assert!(target.exists(), "last live holder must preserve the abandoned target");
+        assert!(prepare(&p).unwrap().is_empty());
+        assert!(target.exists());
     }
 
     #[test]
