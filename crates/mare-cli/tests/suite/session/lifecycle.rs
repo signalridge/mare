@@ -1137,6 +1137,150 @@ async fn partial_fork_rechecks_source_at_publication() {
     .await
 }
 
+#[tokio::test]
+async fn expanding_partial_history_cannot_overwrite_a_new_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "expand-race.jsonl",
+            &[
+                msg("m1", None, "user", "ORIGINAL"),
+                msg("m2", Some("m1"), "assistant", "ANSWER"),
+                json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                msg("m3", Some("c1"), "user", "LATEST"),
+            ],
+        );
+        let h = env.host().config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            S:load(nil, TARGET)
+            WAITING = false
+            local read = mare.store._read_snapshot
+            mare.store._read_snapshot = function(...)
+                local result = table.pack(read(...))
+                WAITING = true
+                mare.task.sleep(200)
+                return table.unpack(result, 1, result.n)
+            end
+        "#,
+        )
+        .await;
+        let worker = h.clone();
+        let expanding = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(&worker, "local ok, e = pcall(S.entries, S, nil); return ok, tostring(e)").await
+        });
+        wait_until(5, "partial history read", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return WAITING").await }
+        })
+        .await;
+        let (switched, new_id): (bool, String) =
+            eval(&h, "local ok = pcall(S.new, S, nil); return ok, S:info(nil).id").await;
+        let (expanded, _) = expanding.await.unwrap();
+        let after: String = eval(&h, "return S:info(nil).id").await;
+        assert!(!switched || !expanded || after == new_id, "history expansion overwrote the new session");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn partial_fork_refuses_source_modified_after_held_read() {
+    local(async {
+        use std::io::Write;
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "fork-revision-race.jsonl",
+            &[
+                msg("m1", None, "user", "ORIGINAL"),
+                msg("m2", Some("m1"), "assistant", "ANSWER"),
+                json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                msg("m3", Some("c1"), "user", "LATEST"),
+            ],
+        );
+        let h = env.host().config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"
+            S:load(nil, TARGET)
+            WAITING = false
+            local read = mare.store._read_snapshot
+            mare.store._read_snapshot = function(...)
+                local result = table.pack(read(...))
+                WAITING = true; mare.task.sleep(200)
+                return table.unpack(result, 1, result.n)
+            end
+        "#,
+        )
+        .await;
+        let id: String = eval(&h, "return S:info(nil).id").await;
+        let worker = h.clone();
+        let forking = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(&worker, "local ok, e = pcall(S.fork, S, nil, nil, true); return ok, tostring(e)")
+                .await
+        });
+        wait_until(5, "fork source read", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return WAITING").await }
+        })
+        .await;
+        let mut external = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(external, "{{\"type\":\"name\",\"name\":\"external\"}}").unwrap();
+        let (ok, error) = forking.await.unwrap();
+        assert!(!ok && error.contains("changed"), "{error}");
+        assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, id);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelling_partial_history_expansion_keeps_the_live_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "cancel-expand.jsonl",
+            &[
+                msg("m1", None, "user", "ORIGINAL"),
+                msg("m2", Some("m1"), "assistant", "ANSWER"),
+                json!({"type":"compaction", "id":"c1", "parent":"m2", "first_kept":"m2", "summary":"sum"}),
+                msg("m3", Some("c1"), "user", "LATEST"),
+            ],
+        );
+        let h = env.host().config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(&h, "S:load(nil, TARGET)").await;
+        let (id, messages): (String, String) =
+            eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+        let (finished, count): (bool, i64) = eval(
+            &h,
+            r#"
+            local read = mare.store._read_snapshot
+            mare.store._read_snapshot = function(...)
+                local result = table.pack(read(...))
+                mare.task.sleep(200)
+                return table.unpack(result, 1, result.n)
+            end
+            local finished = mare.task.timeout(40, function() S:entries(nil) end)
+            mare.store._read_snapshot = read
+            return finished, #S:entries(nil)
+        "#,
+        )
+        .await;
+        assert!(!finished && count >= 4);
+        let after: (String, String) = eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+        assert_eq!(after, (id, messages));
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn readonly_partial_fork_refuses_before_reading_a_replaced_source() {

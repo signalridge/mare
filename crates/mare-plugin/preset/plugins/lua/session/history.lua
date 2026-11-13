@@ -201,15 +201,27 @@ return function(D)
 		if not S.partial or not S.path then
 			return
 		end
+		-- Reads and attachment hydration can yield. Build a detached history and only
+		-- install it if the live session and all of its nested state are unchanged.
+		local table_revision = require("mare_lib.table_revision")
+		local revision = table_revision.snapshot(S)
 		local leaf = S.leaf
+		local source = D.store.new_snapshot()
+		source.path = S.path
 		local entries
 		if S.file then
 			entries = mare.store._read_snapshot(S.file)
 		else
 			entries = mare.store.read(S.path, { lenient = S.lenient })
 		end
-		S.entries, S.list = {}, {}
-		apply_entries(entries)
+		local history = require("session.history")({ ctx = ctx, S = source, disabled = disabled, store = D.store })
+		history.apply_entries(entries)
+		if not table_revision.unchanged(revision) then
+			error("Cannot expand session history: the active session changed; retry", 0)
+		end
+		S.entries, S.list = source.entries, source.list
+		S.labels, S.model_recs, S.prunes, S.tool_states =
+			source.labels, source.model_recs, source.prunes, source.tool_states
 		S.leaf = leaf
 		S.partial = false
 	end

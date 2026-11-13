@@ -264,7 +264,14 @@ return function(D)
 			end
 			local target = snapshot.file
 			local function source_matches()
-				return not lease.source_file or lease.source_file:matches_path(lease.source_path)
+				return not lease.source_file
+					or (
+						lease.source_file:matches_path(lease.source_path)
+						and (
+							not lease.source_revision
+							or mare.store._snapshot_matches(lease.source_file, lease.source_revision)
+						)
+					)
 			end
 			local function target_matches()
 				return not target

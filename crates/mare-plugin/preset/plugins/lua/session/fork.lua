@@ -147,7 +147,9 @@ return function(D)
 			if not S.file:matches_path(S.path) then
 				error("Cannot fork: the source file changed before it was read", 0)
 			end
-			local entries = mare.store._read_snapshot(S.file)
+			local tail = mare.store._read_tail_snapshot(S.file)
+			lease.source_revision = tail._revision
+			local entries = mare.store._read_snapshot(S.file, lease.source_revision)
 			if lease.source_file and not lease.source_file:matches_path(lease.source_path) then
 				error("Cannot fork: the source file changed while it was read", 0)
 			end
