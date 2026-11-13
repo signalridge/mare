@@ -1313,3 +1313,76 @@ fn stale_deletion_rolls_back_if_the_source_returns_after_sql_delete() {
         assert!(shared.lock().unwrap().unsupported().is_empty());
     }
 }
+
+#[test]
+fn close_idle_refuses_active_owners_without_losing_checkpoint_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("close-idle", "/w"), user("1", "body", 1)]);
+    let index = ready(&root).unwrap();
+    let checkpoint = checkpoint(&path);
+    index.lock().unwrap().set_checkpoint(&path, &checkpoint).unwrap();
+    let generation = checkpoint_generation(&path).unwrap();
+    let identity = (generation.file_dev as u64, generation.file_ino as u64);
+    assert!(close_idle(&root).unwrap_err().to_string().contains("active owners"));
+    assert!(checkpoint_is_current(&path, &checkpoint, identity).unwrap());
+    index.lock().unwrap().conn.execute("UPDATE sessions SET verified_len = NULL", []).unwrap();
+    assert!(!checkpoint_is_current(&path, &checkpoint, identity).unwrap());
+    drop(index);
+    close_idle(&root).unwrap();
+    dir.close().unwrap();
+}
+
+#[test]
+fn close_idle_releases_cached_files_before_root_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let index = shared(&root).unwrap();
+    let weak = Arc::downgrade(&index);
+    drop(index);
+    assert!(weak.upgrade().is_some(), "the process cache owns the connection");
+    #[cfg(windows)]
+    {
+        let error =
+            std::fs::remove_dir_all(dir.path()).expect_err("cached SQLite and lock handles must block deletion");
+        eprintln!(
+            "cached index deletion proof: {}: {error}; entries: {:?}",
+            dir.path().display(),
+            std::fs::read_dir(&root).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>()
+        );
+    }
+    close_idle(&root).unwrap();
+    assert!(weak.upgrade().is_none(), "explicit close must release the cache owner");
+    dir.close().unwrap();
+}
+
+#[test]
+fn close_idle_restores_cache_when_sqlite_close_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let index = shared(&root).unwrap();
+    // SAFETY: the raw statement is kept valid by the cached connection until finalized below.
+    let statement = unsafe {
+        let connection = index.lock().unwrap();
+        let mut statement = std::ptr::null_mut();
+        let result = rusqlite::ffi::sqlite3_prepare_v2(
+            connection.conn.handle(),
+            c"SELECT 1".as_ptr(),
+            -1,
+            &mut statement,
+            std::ptr::null_mut(),
+        );
+        assert_eq!(result, rusqlite::ffi::SQLITE_OK);
+        statement
+    };
+    drop(index);
+    assert!(close_idle(&root).is_err(), "unfinalized statement must report SQLITE_BUSY");
+    let reopened = shared(&root).unwrap();
+    assert_eq!(reopened.lock().unwrap().conn.query_row("SELECT 2", [], |row| row.get::<_, i64>(0)).unwrap(), 2);
+    // SAFETY: this is the live statement created above, finalized exactly once.
+    unsafe { assert_eq!(rusqlite::ffi::sqlite3_finalize(statement), rusqlite::ffi::SQLITE_OK) };
+    drop(reopened);
+    close_idle(&root).unwrap();
+    dir.close().unwrap();
+}

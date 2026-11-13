@@ -1143,6 +1143,29 @@ pub fn shared(root: &Path) -> Result<Shared> {
     Ok(s)
 }
 
+/// Close an idle cached index before its root is removed by an embedding owner.
+/// Active users keep ownership: closing with any outstanding `Shared` fails.
+/// Callers must stop work using this root before calling; later use may reopen it.
+pub fn close_idle(root: &Path) -> Result<()> {
+    let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(position) = open.iter().position(|(path, _)| path == root) else { return Ok(()) };
+    anyhow::ensure!(
+        Arc::strong_count(&open[position].1) == 1,
+        "session index {} still has active owners",
+        root.display()
+    );
+    let (path, shared) = open.remove(position);
+    let index = Arc::try_unwrap(shared)
+        .unwrap_or_else(|_| unreachable!("registry locked and sole owner checked"))
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Err((conn, error)) = index.conn.close() {
+        open.push((path, Arc::new(Mutex::new(Index { conn, ..index }))));
+        return Err(error.into());
+    }
+    Ok(())
+}
+
 /// [`shared`], built from the session files on first use.
 pub fn ready(root: &Path) -> Result<Shared> {
     let s = shared(root)?;

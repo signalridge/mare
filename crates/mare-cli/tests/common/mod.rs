@@ -124,6 +124,19 @@ impl TestEnv {
 
 impl Drop for TestEnv {
     fn drop(&mut self) {
+        let mut cleanup_errors = Vec::new();
+        if let Err(error) = mare_store::index::close_idle(&self.home.path().join("state/sessions")) {
+            cleanup_errors.push(format!("TestEnv index cleanup: {error}"));
+        }
+        for dir in [&self.home, &self.work] {
+            if let Err(error) = std::fs::remove_dir_all(dir.path()) {
+                let entries = std::fs::read_dir(dir.path())
+                    .map(|entries| entries.filter_map(Result::ok).map(|e| e.path()).collect::<Vec<_>>());
+                let message =
+                    format!("TestEnv cleanup {}: {error}; remaining entries: {entries:?}", dir.path().display());
+                cleanup_errors.push(message);
+            }
+        }
         for k in &self.vars {
             unsafe { std::env::remove_var(k) };
         }
@@ -135,6 +148,14 @@ impl Drop for TestEnv {
                 } else {
                     std::env::remove_var(name);
                 }
+            }
+        }
+        if !cleanup_errors.is_empty() {
+            let message = cleanup_errors.join("\n");
+            if std::thread::panicking() {
+                eprintln!("{message}");
+            } else {
+                panic!("{message}");
             }
         }
     }
