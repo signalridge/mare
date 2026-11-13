@@ -85,6 +85,13 @@ def spawn(slave, *args, **kwargs):
         try:
             if _local.stack not in _active:
                 raise SystemExit("PTY cleanup already started")
+            # SIGKILL bypasses child destructors: its temporary files belong to this
+            # parent scope too. Register before process() so LIFO teardown reaps first.
+            temporary = directory("mare-ptyt-tmp-")
+            inherited = kwargs.get("env")
+            child_env = os.environ.copy() if inherited is None else dict(inherited)
+            child_env.update(TMPDIR=temporary, TEMP=temporary, TMP=temporary)
+            kwargs["env"] = child_env
             return process(subprocess.Popen(*args, **kwargs))
         finally:
             os.close(slave)

@@ -31,6 +31,34 @@ class CleanupTests(unittest.TestCase):
         self.assertFalse(Path(state["directory"]).exists())
         self.assertIsNotNone(state["child"].poll())
 
+    def test_spawn_owns_temporary_files_left_by_a_killed_child(self):
+        state = {}
+        caller_env = {"MARE_CLEANUP_SENTINEL": "preserved"}
+
+        @cleanup.scoped
+        def fail():
+            slave = os.open(os.devnull, os.O_RDONLY)
+            child = cleanup.spawn(
+                slave,
+                [sys.executable, "-c", "import tempfile,time; print(tempfile.mkdtemp(),flush=True); time.sleep(60)"],
+                env=caller_env,
+                start_new_session=True,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+            state["child"] = child
+            with child.stdout:
+                state["temporary"] = Path(child.stdout.readline().strip())
+            self.assertTrue(state["temporary"].is_dir())
+            raise TimeoutError("kill the child without running its destructors")
+
+        with self.assertRaises(TimeoutError):
+            fail()
+        self.assertEqual(state["child"].returncode, -signal.SIGKILL)
+        self.assertFalse(state["temporary"].exists())
+        self.assertFalse(state["temporary"].parent.exists())
+        self.assertEqual(caller_env, {"MARE_CLEANUP_SENTINEL": "preserved"})
+
     def test_signals_clean_worker_resources(self):
         for sig in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(signal=sig), tempfile.TemporaryDirectory() as directory:

@@ -487,6 +487,8 @@ fn a_terminal_gone_without_sighup_still_exits() {
 
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
+    let tmp = home.path().join("tmp");
+    std::fs::create_dir(&tmp).unwrap();
     let (mut master, mut slave) = (-1, -1);
     // SAFETY: openpty writes two fds into the out-params; null name/termios/winsize are allowed
     let rc = unsafe {
@@ -508,6 +510,9 @@ fn a_terminal_gone_without_sighup_still_exits() {
     cmd.args(["--model", "faux/echo"])
         .current_dir(work.path())
         .env("MARE_HOME", home.path())
+        .env("TMPDIR", &tmp)
+        .env("TMP", &tmp)
+        .env("TEMP", &tmp)
         .env("TERM", "xterm-256color")
         .env("MARE_NO_TERM_PROBE", "1")
         .stdin(Stdio::from(slave.try_clone().unwrap()))
@@ -520,7 +525,22 @@ fn a_terminal_gone_without_sighup_still_exits() {
             Ok(())
         });
     }
-    let mut child = cmd.spawn().unwrap();
+    // This raw terminal deliberately bypasses Terminal::spawn to avoid TIOCSCTTY.
+    // Keep the same parent ownership guarantee as Pty, including assertion failures.
+    struct ChildOwner(std::process::Child);
+    impl Drop for ChildOwner {
+        fn drop(&mut self) {
+            if !matches!(self.0.try_wait(), Ok(Some(_))) {
+                if let Err(error) = self.0.kill() {
+                    eprintln!("raw PTY fixture kill: {error}");
+                }
+                if let Err(error) = self.0.wait() {
+                    eprintln!("raw PTY fixture reap: {error}");
+                }
+            }
+        }
+    }
+    let mut child = ChildOwner(cmd.spawn().unwrap());
     // the Command keeps its Stdio (slave) fds open: drop it with ours, so only mare holds the tty
     drop(cmd);
     drop(slave);
@@ -544,11 +564,11 @@ fn a_terminal_gone_without_sighup_still_exits() {
     drop(file);
     let end = Instant::now() + Duration::from_secs(15);
     loop {
-        if child.try_wait().unwrap().is_some() {
+        if child.0.try_wait().unwrap().is_some() {
             break;
         }
         if Instant::now() > end {
-            let _ = child.kill();
+            let _ = child.0.kill();
             panic!("mare kept running after its terminal closed without a SIGHUP");
         }
         std::thread::sleep(Duration::from_millis(50));
