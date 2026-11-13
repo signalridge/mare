@@ -148,21 +148,24 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // begin(fingerprint) -> crashes so far (durable before the request is sent)
     t.set(
         "begin",
-        lua.create_async_function(|_, fp: String| async move {
+        lua.create_async_function(|lua, fp: String| async move {
+            crate::exec_ctx::refuse_deny_read(&lua, "mare.crash.begin")?;
             tokio::task::spawn_blocking(move || begin(&path(), &fp)).await.map_err(rt_err)?.map_err(rt_err)
         })?,
     )?;
     // finish(fingerprint): the attempt ended normally
     t.set(
         "finish",
-        lua.create_async_function(|_, fp: String| async move {
+        lua.create_async_function(|lua, fp: String| async move {
+            crate::exec_ctx::refuse_deny_read(&lua, "mare.crash.finish")?;
             tokio::task::spawn_blocking(move || finish(&path(), &fp)).await.map_err(rt_err)?.map_err(rt_err)
         })?,
     )?;
     // release(fingerprint): the request was refused, not sent (keeps its crash count)
     t.set(
         "release",
-        lua.create_async_function(|_, fp: String| async move {
+        lua.create_async_function(|lua, fp: String| async move {
+            crate::exec_ctx::refuse_deny_read(&lua, "mare.crash.release")?;
             tokio::task::spawn_blocking(move || release(&path(), &fp)).await.map_err(rt_err)?.map_err(rt_err)
         })?,
     )?;

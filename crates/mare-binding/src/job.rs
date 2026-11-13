@@ -369,9 +369,10 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
         o.stdin = true;
     }
     let cap = opts.get::<Option<usize>>("buffer_bytes")?.unwrap_or(DEFAULT_CAP);
+    let mut cmd = build(lua, &o, cwd)?;
     let spill = match opts.get::<Option<String>>("spill")? {
         Some(p) => {
-            let p = std::path::PathBuf::from(p);
+            let p = super::proc::checked_spill_path(lua, &p)?;
             if let Some(d) = p.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
@@ -379,7 +380,6 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
         }
         None => None,
     };
-    let mut cmd = build(lua, &o, cwd)?;
     let sandbox = o.prepared.take();
     let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
     let mut child = match super::platform::spawn(&mut cmd) {

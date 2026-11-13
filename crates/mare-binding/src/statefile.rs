@@ -93,6 +93,9 @@ fn corrupt_error(path: &Path, err: String) -> String {
 /// Synchronous on purpose (callable from any plugin code, not only coroutines): the lock is held
 /// for one small read-modify-write, and `fn` must not yield.
 fn update(lua: &Lua, path: PathBuf, f: Function) -> mlua::Result<Value> {
+    // Update also touches a lock, a possible corrupt backup and a temporary file. With a deny
+    // policy, refuse rather than authorizing only state.json and silently touching adjacent paths.
+    crate::exec_ctx::refuse_deny_read(lua, "mare.state.update")?;
     let guard = lock(&path).map_err(rt_err)?;
     let res = (|| {
         let cur = read(&path).map_err(|e| rt_err(corrupt_error(&path, e)))?.unwrap_or_default();
@@ -121,12 +124,16 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set(
         "read",
-        lua.create_function(|lua, ()| match read(&mare_shared::paths::state_file()) {
-            Ok(m) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua(
-                lua,
-                &serde_json::Value::Object(m.unwrap_or_default()),
-            )?])),
-            Err(e) => nil_err(lua, e),
+        lua.create_function(|lua, ()| {
+            let path = mare_shared::paths::state_file();
+            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+            match read(&path) {
+                Ok(m) => Ok(mlua::MultiValue::from_vec(vec![json_to_lua(
+                    lua,
+                    &serde_json::Value::Object(m.unwrap_or_default()),
+                )?])),
+                Err(e) => nil_err(lua, e),
+            }
         })?,
     )?;
     t.set("update", lua.create_function(|lua, f: Function| update(lua, mare_shared::paths::state_file(), f))?)?;

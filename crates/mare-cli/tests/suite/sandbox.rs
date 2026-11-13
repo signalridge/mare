@@ -158,6 +158,160 @@ async fn writes_outside_the_workspace_are_structured_denials() {
 }
 
 #[tokio::test]
+#[cfg(unix)]
+async fn deny_read_store_uses_the_process_cwd_it_opens() {
+    local(async {
+        let env = TestEnv::new().await;
+        let process_cwd = std::env::current_dir().unwrap();
+        let dir = tempfile::Builder::new().prefix("mare-s8-store-").tempdir_in(&process_cwd).unwrap();
+        let secret = dir.path().join("secret.jsonl");
+        let allowed = dir.path().join("allowed.jsonl");
+        let line = "{\"type\":\"message\",\"message\":{\"content\":\"needle\"}}\n";
+        std::fs::write(&secret, line).unwrap();
+        std::fs::write(&allowed, line).unwrap();
+        let rel = secret.strip_prefix(&process_cwd).unwrap().to_string_lossy().to_string();
+        let rel_allowed = allowed.strip_prefix(&process_cwd).unwrap().to_string_lossy().to_string();
+        let h = host(&env).await;
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        global(&h, "SECRET", secret.to_string_lossy().to_string());
+        global(&h, "REL", rel);
+        global(&h, "ALLOWED", rel_allowed);
+        let (failures, sibling, trusted): (String, bool, bool) = eval(
+            &h,
+            r#"
+            local bad, sibling = mare.exec.run({ cwd = CWD, sandbox = {
+                level = "read-only", network = true, deny_read = { SECRET }, accept_partial = { "fs_deny_read" }
+            } }, function()
+                local bad = {}
+                local probes = {
+                    read = function() return mare.store.read(REL) end,
+                    compaction = function() return mare.store.read_from_compaction(REL) end,
+                    tail = function() return mare.store.read_tail(REL, 1) end,
+                    contains = function() return mare.store.file_contains(REL, "needle") end,
+                    search = function() return mare.store.search(REL, "needle") end,
+                }
+                for name, f in pairs(probes) do
+                    local ok, e = pcall(f)
+                    if ok or not tostring(e):find("sandbox", 1, true) then bad[#bad + 1] = name end
+                end
+                local unavailable = table.concat(mare.exec.current().sandbox.unavailable, ",")
+                return table.concat(bad, ","), mare.store.file_contains(ALLOWED, "needle") and unavailable:find("fs_deny_read", 1, true) ~= nil
+            end)
+            return bad, sibling, mare.store.file_contains(REL, "needle")
+        "#,
+        )
+        .await;
+        assert_eq!(failures, "");
+        assert!(sibling && trusted);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn strict_deny_rejects_tool_before_hardlink_read() {
+    local(async {
+        let env = TestEnv::new().await;
+        let secret = env.cwd.join("secret");
+        let alias = env.cwd.join("alias");
+        std::fs::write(&secret, "sensitive").unwrap();
+        std::fs::hard_link(&secret, &alias).unwrap();
+        let h = host(&env).await;
+        global(&h, "SECRET", secret.to_string_lossy().to_string());
+        global(&h, "ALIAS", alias.to_string_lossy().to_string());
+        let (ok, error, ran): (bool, String, bool) = eval(&h, r#"
+            RAN = false
+            local ok, e = pcall(mare.exec.run, { sandbox = { level = "read-only", network = true, deny_read = { SECRET } } }, function()
+                RAN = true
+                return mare.fs.read(ALIAS)
+            end)
+            return ok, tostring(e), RAN
+        "#).await;
+        assert!(!ok && !ran && error.contains("fs_deny_read"), "{error}");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn deny_read_guards_state_workspace_locks_and_spills() {
+    local(async {
+        let env = TestEnv::new().await;
+        let private = env.cwd.join("private");
+        std::fs::create_dir(&private).unwrap();
+        let secret = private.join("secret");
+        std::fs::write(&secret, "keep me").unwrap();
+        let h = host(&env).await;
+        let state_path: String = eval(&h, "return mare.state.path").await;
+        let spill_dir = std::path::Path::new(&state_path).parent().unwrap().join("spill");
+        std::fs::create_dir_all(&spill_dir).unwrap();
+        let spill_alias = spill_dir.join(format!(
+            "bash-s8-{}-{}.log",
+            std::process::id(),
+            env.cwd.file_name().unwrap().to_string_lossy()
+        ));
+        std::os::unix::fs::symlink(&secret, &spill_alias).unwrap();
+        global(&h, "PRIVATE", private.to_string_lossy().to_string());
+        global(&h, "SECRET", secret.to_string_lossy().to_string());
+        global(&h, "SPILL_ALIAS", spill_alias.to_string_lossy().to_string());
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let (bad, strict_run, strict_job, trusted): (String, bool, bool, String) = eval(
+            &h,
+            r#"
+            mare.state.set("s8_probe", "retained")
+            local state = mare.state.path
+            local strict = { level = "read-only", network = true, deny_read = { SECRET } }
+            local strict_run = pcall(mare.proc.run, { cmd = "true", sandbox = strict, spill = SECRET })
+            local strict_job = pcall(mare.proc.start, { cmd = "true", sandbox = strict, spill = SECRET })
+            local bad = mare.exec.run({ cwd = CWD, sandbox = {
+                level = "workspace-write", network = true, deny_read = { PRIVATE, state },
+                accept_partial = { "fs_deny_read", "fs_protect" }
+            } }, function()
+                local failures = {}
+                local probes = {
+                    state_read = function() return mare.state.read() end,
+                    state_set = function() return mare.state.set("s8_probe", "changed") end,
+                    state_update = function() return mare.state.update(function(s) s.s8_probe = "changed" end) end,
+                    lock = function() return mare.lock.file(SECRET) end,
+                    workspace_add = function() return mare.workspace.add(PRIVATE) end,
+                    workspace_contains = function() return mare.workspace.contains(PRIVATE) end,
+                    peers = function() return mare.peers.list() end,
+                    crash = function() return mare.crash.begin("probe") end,
+                    mcp_credentials = function() return mare.mcp.has_credentials("x", "https://example.com") end,
+                    mcp_spill = function() return mare.mcp.spill("data") end,
+                    mcp_log = function() return mare.mcp.log("x", "info", "data") end,
+                    mcp_connect = function() return mare.mcp.connect({ name = "x", command = "true" }) end,
+                    proc_spill = function() return mare.proc.run({cmd = "true", spill = SECRET}) end,
+                    job_spill = function() return mare.proc.start({cmd = "true", spill = SECRET}) end,
+                    spill_write = function() return mare.proc.spill_write(SPILL_ALIAS, "changed") end,
+                    spill_remove = function() return mare.proc.spill_remove(SPILL_ALIAS) end,
+                    spill_alias = function() return mare.proc.run({cmd = "true", spill = SPILL_ALIAS}) end,
+                    unix_listen = function()
+                        local server = mare.net.unix.listen(SECRET, function() end)
+                        if not server then error("refused") end
+                    end,
+                }
+                for name, f in pairs(probes) do if pcall(f) then failures[#failures + 1] = name end end
+                local g = mare.lock.file(CWD .. "/allowed.lock"); g:release()
+                return table.concat(failures, ",")
+            end)
+            return bad, strict_run, strict_job, mare.state.read().s8_probe
+        "#,
+        )
+        .await;
+        assert_eq!(bad, "");
+        assert!(!strict_run && !strict_job);
+        assert_eq!(trusted, "retained");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep me");
+        assert!(spill_alias.symlink_metadata().unwrap().file_type().is_symlink());
+        std::fs::remove_file(spill_alias).unwrap();
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 #[cfg(target_os = "linux")]
 async fn explicit_deny_read_is_refused_or_partial_for_process_and_pty() {
     local(async {

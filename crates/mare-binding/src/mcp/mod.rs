@@ -144,7 +144,10 @@ impl UserData for McpClient {
         m.add_method("respond", |lua, this, (id, result): (u64, Value)| {
             Ok(this.0.respond(id, lua_to_json(lua, result)?))
         });
-        m.add_async_method("reconnect", |_, this, ()| async move { this.0.reconnect().await.map_err(rt_err) });
+        m.add_async_method("reconnect", |lua, this, ()| async move {
+            crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.reconnect")?;
+            this.0.reconnect().await.map_err(rt_err)
+        });
         m.add_async_method("close", |_, this, ()| async move {
             this.0.close().await;
             Ok(())
@@ -158,7 +161,8 @@ impl UserData for OAuthLogin {
         f.add_field_method_get("redirect", |_, this| Ok(this.redirect.clone()));
     }
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_method("finish", |_, this, timeout_ms: Option<u64>| async move {
+        m.add_async_method("finish", |lua, this, timeout_ms: Option<u64>| async move {
+            crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.oauth.finish")?;
             this.finish(Duration::from_millis(timeout_ms.unwrap_or(300_000))).await.map_err(rt_err)
         });
         m.add_method("paste", |_, this, url: String| {
@@ -188,6 +192,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "connect",
         lua.create_async_function(|lua, spec: Value| async move {
+            crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.connect")?;
             let spec = conn::Spec::parse(lua_to_json(&lua, spec)?).map_err(rt_err)?;
             let inner = conn::Inner::new(spec, Some(crate::trees::Owner::of(&lua)));
             if let Err(e) = inner.start().await {
@@ -200,23 +205,29 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "oauth_begin",
         lua.create_async_function(|lua, (url, key, opts): (String, String, Value)| async move {
+            crate::exec_ctx::refuse_deny_read(&lua, "mare.mcp.oauth_begin")?;
             let opts = oauth::OAuthOpts::from_json(Some(&lua_to_json(&lua, opts)?));
             oauth::begin(url, key, opts).await.map_err(rt_err)
         })?,
     )?;
     t.set(
         "logout",
-        lua.create_function(|_, (key, url): (String, Option<String>)| {
+        lua.create_function(|lua, (key, url): (String, Option<String>)| {
+            crate::exec_ctx::refuse_deny_read(lua, "mare.mcp.logout")?;
             oauth::logout(&key, url.as_deref()).map_err(rt_err)
         })?,
     )?;
     t.set(
         "has_credentials",
-        lua.create_function(|_, (key, url): (String, String)| Ok(oauth::oauth_file(&key, &url).exists()))?,
+        lua.create_function(|lua, (key, url): (String, String)| {
+            crate::exec_ctx::refuse_deny_read(lua, "mare.mcp.has_credentials")?;
+            Ok(oauth::oauth_file(&key, &url).exists())
+        })?,
     )?;
     t.set(
         "spill",
-        lua.create_function(|_, (data, ext): (mlua::LuaString, Option<String>)| {
+        lua.create_function(|lua, (data, ext): (mlua::LuaString, Option<String>)| {
+            crate::exec_ctx::refuse_deny_read(lua, "mare.mcp.spill")?;
             let ext: String =
                 ext.unwrap_or_else(|| "txt".into()).chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
             spill(&data.as_bytes(), if ext.is_empty() { "bin" } else { &ext })
@@ -226,7 +237,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     t.set(
         "log",
-        lua.create_function(|_, (server, level, msg): (String, String, String)| {
+        lua.create_function(|lua, (server, level, msg): (String, String, String)| {
+            crate::exec_ctx::refuse_deny_read(lua, "mare.mcp.log")?;
             conn::mcp_log(&server, &level, &msg);
             Ok(())
         })?,

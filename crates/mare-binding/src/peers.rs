@@ -199,7 +199,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     // list() -> { {name, pid, cwd, socket, mode, status, started, plugins?}, ... } (dead sessions
     // pruned; `plugins` = what plugins published, absent in older entries)
-    t.set("list", lua.create_function(|lua, ()| mare_shared::lua::json_to_lua(lua, &Value::Array(list())))?)?;
+    t.set(
+        "list",
+        lua.create_function(|lua, ()| {
+            crate::exec_ctx::refuse_deny_read(lua, "mare.peers.list")?;
+            mare_shared::lua::json_to_lua(lua, &Value::Array(list()))
+        })?,
+    )?;
     // self() -> this session's entry, or nil when it isn't registered as a peer
     t.set(
         "self",

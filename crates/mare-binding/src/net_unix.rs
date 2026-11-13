@@ -244,8 +244,14 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             if let Err(e) = crate::exec_ctx::check(lua, "network", &format!("unix:{path}")) {
                 return fail(lua, e.to_string());
             }
+            // Binding can create parents and replace an existing file. Authorize the exact
+            // process-cwd path before the platform layer touches it.
+            let path = match crate::exec_ctx::checked_process_path(lua, "write", &path) {
+                Ok(p) => p,
+                Err(e) => return fail(lua, e.to_string()),
+            };
             let mode = opts.as_ref().and_then(|t| t.get::<Option<u32>>("mode").ok().flatten()).unwrap_or(0o600);
-            match listen(lua, &path, handler, mode) {
+            match listen(lua, &path.to_string_lossy(), handler, mode) {
                 Ok(s) => Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(s)?)])),
                 Err(e) => fail(lua, e),
             }

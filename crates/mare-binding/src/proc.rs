@@ -291,6 +291,22 @@ fn spill_path(path: &str) -> mlua::Result<std::path::PathBuf> {
     }
 }
 
+/// Arbitrary spill paths obey the write policy. The dedicated housekeeping path keeps its
+/// existing exemption from writable roots, but never from an explicit deny-read subtree.
+pub(crate) fn checked_spill_path(lua: &Lua, path: &str) -> mlua::Result<std::path::PathBuf> {
+    let Some(a) = crate::exec_ctx::active(lua)? else { return Ok(path.into()) };
+    let p = std::path::PathBuf::from(path);
+    let p = if p.is_absolute() { p } else { std::env::current_dir().map_err(rt_err)?.join(p) };
+    if spill_path(&p.to_string_lossy()).is_ok() {
+        if !a.policy.can_write_deny_read(&p) {
+            return Err(rt_err("sandbox: spill path intersects deny_read"));
+        }
+    } else {
+        crate::exec_ctx::check_with(lua, &a, "write", &p.to_string_lossy())?;
+    }
+    Ok(p)
+}
+
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     let t = lua.create_table()?;
     // alive(pid) -> whether a process with this pid exists (spill-file cleanup, stale records)
@@ -302,8 +318,9 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     // (SPEC §5.9). Any other path is refused.
     t.set(
         "spill_write",
-        lua.create_function(|_, (path, data, append): (String, mlua::LuaString, Option<bool>)| {
+        lua.create_function(|lua, (path, data, append): (String, mlua::LuaString, Option<bool>)| {
             let p = spill_path(&path)?;
+            let p = checked_spill_path(lua, &p.to_string_lossy())?;
             if let Some(d) = p.parent() {
                 std::fs::create_dir_all(d).map_err(rt_err)?;
             }
@@ -321,8 +338,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
     )?;
     t.set(
         "spill_remove",
-        lua.create_function(|_, path: String| {
-            let _ = std::fs::remove_file(spill_path(&path)?);
+        lua.create_function(|lua, path: String| {
+            let p = spill_path(&path)?;
+            let p = checked_spill_path(lua, &p.to_string_lossy())?;
+            let _ = std::fs::remove_file(p);
             Ok(())
         })?,
     )?;
@@ -393,9 +412,12 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                 let max = opts.get::<Option<usize>>("max_output")?.unwrap_or(4 * 1024 * 1024);
                 // spill: stream the complete stdout(+merged stderr) to this file while reading, so a
                 // "full output" file is really complete even when the in-memory buffer drops data
+                let token = opt_token(&Some(opts.clone()));
+                let so = SpawnOpts { stdin: input.is_some(), ..o };
+                let mut cmd = build(&lua, &so, &cwd)?;
                 let mut spill = match opts.get::<Option<String>>("spill")? {
                     Some(p) => {
-                        let p = std::path::PathBuf::from(p);
+                        let p = checked_spill_path(&lua, &p)?;
                         if let Some(d) = p.parent() {
                             let _ = std::fs::create_dir_all(d);
                         }
@@ -403,9 +425,6 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                     }
                     None => None,
                 };
-                let token = opt_token(&Some(opts.clone()));
-                let so = SpawnOpts { stdin: input.is_some(), ..o };
-                let mut cmd = build(&lua, &so, &cwd)?;
                 let sandbox = so.prepared.take();
                 let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
                 let mut child = match platform::spawn(&mut cmd) {

@@ -9,7 +9,7 @@ use super::{Backend, Denial, Network, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAV
 use crate::realpath::{dangling_link, expand, path_within, resolve};
 
 impl Policy {
-    pub fn can_write(&self, path: &Path) -> bool {
+    pub fn can_write_deny_read(&self, path: &Path) -> bool {
         if !self.deny_read.is_empty() {
             if self.deny_read.iter().any(|d| d.is_dir.is_none()) {
                 return false;
@@ -23,6 +23,13 @@ impl Policy {
             if self.deny_read.iter().any(|d| path_within(&p, &d.target) || path_within(&d.target, &p)) {
                 return false;
             }
+        }
+        true
+    }
+
+    pub fn can_write(&self, path: &Path) -> bool {
+        if !self.can_write_deny_read(path) {
+            return false;
         }
         // a symlink whose target doesn't exist counts as outside the sandbox (oh-my-pi): writing
         // through it would create the target wherever it points

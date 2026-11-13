@@ -63,7 +63,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set(
         "file",
-        lua.create_async_function(|_, (path, opts): (String, Option<Table>)| async move {
+        lua.create_async_function(|lua, (path, opts): (String, Option<Table>)| async move {
+            let path = crate::exec_ctx::checked_process_path(&lua, "write", &path)?.to_string_lossy().into_owned();
             let timeout = opts
                 .as_ref()
                 .and_then(|o| o.get::<Option<f64>>("timeout_ms").ok().flatten())
