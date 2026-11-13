@@ -185,7 +185,7 @@ function AgentService:notify(text, opts) end
 --- when the session's sandbox matches no preset. Emits `permission/changed {preset, label, partial?}` (`partial = true`, label "PARTIAL": the sandbox restricts the network but the backend can not and that was accepted — Windows default tier without `mare sandbox setup`).
 ---@class mare.PermissionsService
 local PermissionsService = {}
----@return "read-only"|"auto"|"full-access"|"custom"
+---@return "off"|"read-only"|"auto"|"full-access"|"custom" sandbox preset ("off" when the host policy is unavailable)
 function PermissionsService:preset() end
 --- Switch preset (`confirm` asks before the first switch to full access).
 ---@param name "read-only"|"auto"|"full-access"|"yolo"

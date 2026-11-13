@@ -11,6 +11,12 @@ return function(D)
 	-- the agent stores the last vote per call so the result handler knows the cache key
 	local pending = setmetatable({}, { __mode = "k" })
 	ctx:on("tool/before", function(call, info)
+		if not P.sandbox_ready then
+			return {
+				decision = "deny",
+				reason = P.sandbox_error or "permission sandbox could not be restored",
+			}
+		end
 		shared.refresh() -- rules another session or this session's parent saved since
 		local v = vote(call, info or {})
 		-- other plugins (org policy…) vote on the verdict: a policy event, so they can only

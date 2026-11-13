@@ -4,6 +4,12 @@ return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local P, lib, child = D.P, D.lib, D.child
 	local record, existing_dirs = D.record, D.existing_dirs
+	local sandbox = mare.proc.sandbox
+	local sandbox_current = sandbox.current
+	local snapshot_current = sandbox._snapshot_current
+	local snapshot_policy = sandbox._snapshot_policy
+	local restore_snapshot = sandbox._restore_snapshot
+	local host_set_current = sandbox.set_current
 
 	local RANK = { ["read-only"] = 1, auto = 2, ["full-access"] = 3 }
 	local LEVEL = { ["read-only"] = "read-only", auto = "workspace-write", ["full-access"] = "danger-full-access" }
@@ -21,6 +27,35 @@ return function(D)
 			out[k] = v
 		end
 		return out
+	end
+
+	local function same_value(a, b)
+		if type(a) ~= type(b) then
+			return false
+		end
+		if type(a) ~= "table" then
+			return a == b
+		end
+		for k, v in pairs(a) do
+			if not same_value(v, b[k]) then
+				return false
+			end
+		end
+		for k in pairs(b) do
+			if a[k] == nil then
+				return false
+			end
+		end
+		return true
+	end
+	local function same_policy(a, b)
+		if a == false then
+			a = nil
+		end
+		if b == false then
+			b = nil
+		end
+		return same_value(a, b)
 	end
 
 	-- preset tables: built-ins < `presets` option
@@ -135,16 +170,46 @@ return function(D)
 	end
 
 	local function apply_sandbox(spec)
-		P.applying = true
-		local ok, err = pcall(function()
-			if ctx.session and ctx.session.set_sandbox_mode then
-				ctx.session:set_sandbox_mode(spec)
-			else
-				mare.proc.sandbox.set_current(spec)
-			end
+		local captured, previous, previous_snapshot = pcall(snapshot_current)
+		if not captured then
+			return false, "could not capture the current host sandbox policy: " .. tostring(previous)
+		end
+		local normalized, expected = pcall(function()
+			return snapshot_policy(spec)
 		end)
+		if not normalized then
+			return false, tostring(expected)
+		end
+		P.applying = true
+		local result = table.pack(pcall(function()
+			if ctx.session and ctx.session.set_sandbox_mode then
+				return ctx.session:set_sandbox_mode(spec)
+			else
+				return host_set_current(spec)
+			end
+		end))
 		P.applying = false
-		return ok, err
+		local failure
+		if not result[1] then
+			failure = tostring(result[2])
+		elseif result[2] == false or (result[2] == nil and result.n > 2 and result[3] ~= nil) then
+			failure = tostring(result[3] or "session sandbox setter refused the policy")
+		elseif not same_policy(sandbox_current(), expected) then
+			failure = "session sandbox setter returned without applying the requested policy"
+		else
+			return true
+		end
+
+		-- A replacement session provider can expose the required setter but fail to apply its
+		-- contract. Restore the last verified host policy before refusing future requests.
+		local restored, restored_policy = pcall(restore_snapshot, previous_snapshot or false)
+		if not restored then
+			return false, failure .. "; previous host sandbox restore failed: " .. tostring(restored_policy)
+		end
+		if not same_policy(sandbox_current(), restored_policy) then
+			return false, failure .. "; previous host sandbox policy could not be confirmed"
+		end
+		return false, failure .. "; previous host sandbox policy restored"
 	end
 
 	--- Network-specific gap: used for the read-only shell approval warning.
@@ -215,8 +280,13 @@ return function(D)
 		end
 		local ok, err = apply_sandbox(spec_for(name))
 		if not ok then
-			return nil, tostring(err)
+			P.sandbox_ready = false
+			P.sandbox_error = "permission sandbox could not be restored: " .. tostring(err)
+			pcall(ctx.emit, ctx, "permission/changed", { preset = "off", label = "OFF" })
+			return nil, P.sandbox_error
 		end
+		P.sandbox_ready = true
+		P.sandbox_error = nil
 		local prev = P.preset
 		P.preset = name
 		P.session_cache = {}

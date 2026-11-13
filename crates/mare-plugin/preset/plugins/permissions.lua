@@ -82,6 +82,8 @@ return {
 		local P = {
 			preset = "auto", -- current preset or "custom"
 			applying = false, -- our own sandbox change in progress (not a custom change)
+			sandbox_ready = false, -- request gate opens only after host policy matches the preset
+			sandbox_error = nil,
 			session_cache = {}, -- key -> true (allow_session)
 			-- approved escalation increments by kind (SPEC §5.9 part one); the turn store resets at
 			-- agent/end

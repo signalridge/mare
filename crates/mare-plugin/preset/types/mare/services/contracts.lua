@@ -138,7 +138,7 @@ return {
 			"fork",
 			"list",
 		},
-		optional = { "rewind_conversation" },
+		optional = { "rewind_conversation", "set_default_sandbox_mode" },
 	},
 	["status"] = { required = { "get" }, optional = {} },
 	["tools"] = {

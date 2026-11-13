@@ -2468,6 +2468,154 @@ async fn enabled_permissions_default_survives_resume_and_new_without_session_pol
 }
 
 #[tokio::test]
+async fn failed_restored_permission_preset_blocks_prompts_and_preserves_the_session_record() {
+    local(async {
+        for preset in ["read-only", "auto"] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "permission-restore-noop.jsonl",
+                &[
+                    msg("m1", None, "user", "HISTORY"),
+                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset}}),
+                ],
+            );
+            let mut builder = env
+                .host()
+                .faux(json!([{ "text": "MUST NOT BE SENT" }]))
+                .args(json!({"trust":"trusted"}))
+                .config(json!({"permission":"full-access", "plugins":{"permissions":{"enabled":true}}}));
+            builder.opts.project_trusted = true;
+            let h = builder.build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "S", h.service_table("session").unwrap());
+            global(&h, "P", h.service_table("permissions").unwrap());
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, err, current_is_full, active_preset): (bool, String, bool, String) = eval(
+                &h,
+                r#"
+                S.set_sandbox_mode = function() return nil end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                return ok, tostring(err), mare.proc.sandbox.current() == nil, P:preset()
+            "#,
+            )
+            .await;
+            assert!(ok, "session itself should load: {err}");
+            assert!(current_is_full, "fixture must expose the no-op setter hazard");
+            assert_eq!(active_preset, "off", "a failed restore must not claim a preset is active");
+            let request = h.prompt("NEXT", json!({})).await.unwrap();
+            assert_eq!(request["not_sent"], true, "unrestored {preset} must not run a prompt: {request}");
+            assert!(
+                request["error"].as_str().unwrap_or_default().contains("permission sandbox could not be restored"),
+                "the refusal needs a visible reason: {request}"
+            );
+            assert!(
+                notices(&h).await.contains("permission sandbox could not be restored"),
+                "notify the user when the persisted preset cannot be applied"
+            );
+            let (count, saved): (usize, String) =
+                eval(&h, "local rs=S:records(nil, 'permission/preset'); return #rs, rs[#rs].preset").await;
+            assert_eq!(
+                (count, saved.as_str()),
+                (1, preset),
+                "failed restoration must preserve saved permission intent"
+            );
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn replacement_session_setter_restores_saved_read_and_auto_presets() {
+    local(async {
+        for (preset, expected_level) in [("read-only", "read-only"), ("auto", "workspace-write")] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "permission-restore-replacement.jsonl",
+                &[
+                    msg("m1", None, "user", "HISTORY"),
+                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset}}),
+                ],
+            );
+            let mut builder = env
+                .host()
+                .faux(json!([{ "text": "prompt completed" }]))
+                .args(json!({"trust":"trusted"}))
+                .config(json!({"permission":"full-access", "plugins":{"permissions":{"enabled":true}}}));
+            builder.opts.project_trusted = true;
+            let h = builder.build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "S", h.service_table("session").unwrap());
+            global(&h, "P", h.service_table("permissions").unwrap());
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, err, level, active_preset): (bool, String, String, String) = eval(
+                &h,
+                r#"
+                local host_set = mare.proc.sandbox.set_current
+                S.set_sandbox_mode = function(_, _, spec) return host_set(spec) end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                local current = mare.proc.sandbox.current()
+                return ok, tostring(err), current and current.level or '', P:preset()
+            "#,
+            )
+            .await;
+            assert!(ok, "a replacement implementing set_sandbox_mode must restore {preset}: {err}");
+            assert_eq!(level, expected_level);
+            assert_eq!(active_preset, preset);
+            let request = h.prompt("NEXT", json!({})).await.unwrap();
+            assert_eq!(request["text"], "prompt completed", "a valid replacement remains usable: {request}");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn runtime_replacement_setter_mutation_restores_the_host_policy_and_blocks_prompts() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "MUST NOT BE SENT" }]))
+            .args(json!({"trust":"trusted"}))
+            .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "S", h.service_table("session").unwrap());
+        global(&h, "P", h.service_table("permissions").unwrap());
+        let (ok, err, level, preset): (bool, String, String, String) = eval(
+            &h,
+            r#"
+            local host_set = mare.proc.sandbox.set_current
+            S.set_sandbox_mode = function(_, _, _)
+                host_set(false)
+                return nil
+            end
+            local ok, err = P:set(nil, 'read-only')
+            local current = mare.proc.sandbox.current()
+            return ok ~= nil, tostring(err), current and current.level or '', P:preset()
+        "#,
+        )
+        .await;
+        assert!(!ok, "the replacement setter did not apply READ; this transition must fail: {err}");
+        assert_eq!(level, "workspace-write", "the prior host policy must be restored after the bad mutation");
+        assert_eq!(preset, "off", "failed switching must not claim READ or the prior preset is active");
+        let request = h.prompt("NEXT", json!({})).await.unwrap();
+        assert_eq!(request["not_sent"], true, "failed setter must block the next prompt: {request}");
+        assert!(
+            request["error"].as_str().unwrap_or_default().contains("permission sandbox could not be restored"),
+            "the blocked request needs a user-visible reason: {request}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn invalid_existing_sandbox_root_warns_and_falls_back_to_the_base_policy() {
     local(async {
         let env = TestEnv::new().await;

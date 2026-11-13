@@ -75,40 +75,67 @@ return function(D)
 		local recs = ctx.session:records("permission/preset") or {}
 		local last = recs[#recs]
 		if last and RANK[last.preset] then
-			set_preset(last.preset, { source = "resume" })
+			local ok, err = set_preset(last.preset, { source = "resume" })
+			if not ok then
+				return nil, err
+			end
 			return true
 		end
 		return false
+	end
+	local function permission_failure(reason)
+		P.sandbox_ready = false
+		P.sandbox_error = tostring(reason or "permission sandbox could not be restored")
+		pcall(ctx.emit, ctx, "permission/changed", { preset = "off", label = "OFF" })
+		ctx:log("warn", P.sandbox_error)
+		local connected_ok, connected = pcall(mare.ui.connected)
+		if connected_ok and connected then
+			pcall(mare.ui.notify, P.sandbox_error, "warning")
+		end
 	end
 	local function start()
 		local default_name, default_source = initial_preset()
 		local spec = spec_for(default_name)
 		local watching, watch_err = pcall(ctx.with_service, ctx, "session", function(session)
-			local captured, capture_err = pcall(function()
-				return session:_set_sandbox_default(spec)
-			end)
-			if not captured then
-				ctx:log("warn", "permissions: default sandbox baseline was not captured: " .. tostring(capture_err))
-				if default_name ~= "read-only" then
-					local safe, safe_err = pcall(function()
-						return session:_set_sandbox_default(spec_for("read-only"))
-					end)
-					if not safe then
-						ctx:log("warn", "permissions: read-only sandbox baseline was not captured: " .. tostring(safe_err))
-					end
+			if type(session.set_default_sandbox_mode) == "function" then
+				local captured, capture_err = pcall(function()
+					return session:set_default_sandbox_mode(spec)
+				end)
+				if not captured then
+					ctx:log("warn", "permissions: default sandbox baseline was not captured: " .. tostring(capture_err))
 				end
 			end
 		end)
 		if not watching then
 			ctx:log("warn", "permissions: session sandbox baseline watcher failed: " .. tostring(watch_err))
 		end
-		if restore_from_session() then
+		local restored_ok, restored, restore_err = pcall(restore_from_session)
+		if not restored_ok then
+			permission_failure("permission sandbox could not be restored from the session: " .. tostring(restored))
+			return
+		elseif restore_err then
+			permission_failure(restore_err)
+			return
+		elseif restored then
 			return
 		end
 		local ok, err = set_preset(default_name, { source = default_source })
 		if not ok then
-			ctx:log("warn", "permissions: " .. tostring(err))
-			set_preset("read-only", { source = "fallback" })
+			local warning = "permissions: " .. tostring(err) .. "; using read-only fallback"
+			ctx:log("warn", warning)
+			local connected_ok, connected = pcall(mare.ui.connected)
+			if connected_ok and connected then
+				pcall(mare.ui.notify, warning, "warning")
+			end
+			local safe, safe_err = set_preset("read-only", { source = "fallback" })
+			if not safe then
+				permission_failure(
+					"permission sandbox could not be restored: "
+						.. tostring(err)
+						.. "; read-only fallback failed: "
+						.. tostring(safe_err)
+				)
+			end
 		end
 	end
 	-- Restore this VM's previous sandbox policy when the plugin goes away (disable / reload /
@@ -139,13 +166,34 @@ return function(D)
 	end
 	start()
 	ctx:on("session/loaded", function()
-		restore_from_session()
+		local ok, restored, err = pcall(restore_from_session)
+		if not ok then
+			permission_failure("permission sandbox could not be restored from the session: " .. tostring(restored))
+		elseif err then
+			permission_failure(err)
+		elseif not restored then
+			local modes_ok, modes = pcall(function()
+				return ctx.session and ctx.session:records("sandbox/mode") or {}
+			end)
+			if not modes_ok then
+				permission_failure("permission sandbox could not be restored from the session: " .. tostring(modes))
+			elseif #modes == 0 then
+				local name = initial_preset()
+				local applied, apply_err = set_preset(name, { source = "resume" })
+				if not applied then
+					permission_failure(apply_err)
+				end
+			end
+		end
 		partial_notice_sent = false
 		notice_partial()
 	end)
 	ctx:on("session/new", function()
 		local name, src = initial_preset()
-		set_preset(name, { source = src })
+		local ok, err = set_preset(name, { source = src })
+		if not ok then
+			permission_failure(err)
+		end
 		partial_notice_sent = false
 		notice_partial()
 	end)
@@ -153,8 +201,16 @@ return function(D)
 		if ev.name == "permission" and ev.value then
 			local ok, err = set_preset(ev.value, { source = "option" })
 			if not ok then
-				ctx:log("warn", "permission: " .. tostring(err))
+				permission_failure(err)
 			end
+		end
+	end)
+	ctx:on("request/ready", function()
+		if not P.sandbox_ready then
+			return {
+				decision = "deny",
+				reason = P.sandbox_error or "permission sandbox could not be restored; request not sent",
+			}
 		end
 	end)
 

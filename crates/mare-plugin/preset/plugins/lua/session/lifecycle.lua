@@ -147,10 +147,7 @@ return function(D)
 					mare.proc.sandbox.generation() ~= fallback_generation
 					or not same_state(fallback_policy, current)
 				then
-					error(
-						"sandbox default policy restore failed after changing policy: " .. tostring(fallback),
-						0
-					)
+					error("sandbox default policy restore failed after changing policy: " .. tostring(fallback), 0)
 				end
 				local host_generation = mare.proc.sandbox.generation()
 				local host_policy = mare.proc.sandbox.current()
@@ -158,10 +155,7 @@ return function(D)
 					pcall(restore_sandbox_base, sandbox_base_snapshot or false)
 				if not host_restored then
 					local after = mare.proc.sandbox.current()
-					if
-						mare.proc.sandbox.generation() ~= host_generation
-						or not same_state(host_policy, after)
-					then
+					if mare.proc.sandbox.generation() ~= host_generation or not same_state(host_policy, after) then
 						error(
 							"host sandbox default restore failed after changing policy: " .. tostring(host_fallback),
 							0
@@ -172,7 +166,8 @@ return function(D)
 						or tostring(host_fallback):find("SANDBOX_INVALID_ROOT", 1, true)
 					then
 						error(
-							"sandbox default policy cannot be confirmed after both restore paths failed: " .. tostring(host_fallback),
+							"sandbox default policy cannot be confirmed after both restore paths failed: "
+								.. tostring(host_fallback),
 							0
 						)
 					end
@@ -592,7 +587,9 @@ return function(D)
 									end
 								end
 								if not found then
-									restore_default_effort("session effort not restored: effort unavailable: " .. rec.effort)
+									restore_default_effort(
+										"session effort not restored: effort unavailable: " .. rec.effort
+									)
 								else
 									local restored, err = recoverable_llm_call(
 										ctx.llm.set_effort,
@@ -723,7 +720,7 @@ return function(D)
 	end
 	-- Optional internal hook for the permissions plugin: set the host's configured baseline before
 	-- applying its initial preset, even when the session service was loaded first with no policy.
-	function session._set_sandbox_default(_, _, spec)
+	function session.set_default_sandbox_mode(_, _, spec)
 		local policy, snapshot, omitted = mare.proc.sandbox._snapshot_policy(spec)
 		sandbox_base = policy or false
 		sandbox_base_snapshot = snapshot or false

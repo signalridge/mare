@@ -554,10 +554,8 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
 
 /// The RPC session methods are a contract with the `session` *service*, not the built-in plugin
 /// (SPEC §5.8; dsh: consumers depend on Service Definitions, never concrete providers,
-/// `packages/README.md:99`): a user plugin replacing `session` with only the typed methods the
-/// dispatcher uses (`mare.SessionService`: info, new, list, load, fork, entries, leaf) serves
-/// `initialize`, `session.new`, `session.list`, `session.resume`, `session.fork` and
-/// `session.entries` unchanged.
+/// `packages/README.md:99`): a user plugin replacing `session` can implement the required contract
+/// and omit optional methods such as `set_default_sandbox_mode` and `rewind_conversation`.
 #[test]
 fn rpc_session_methods_work_against_a_replaced_session_service() {
     let home = tempfile::tempdir().unwrap();
@@ -575,8 +573,17 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       all[#all + 1] = cur
     end
     open("stub-")
-    ctx:provide("session", setmetatable({
+    ctx:provide("session", {
+      record = function() return true end,
+      records = function() return {} end,
+      set_sandbox_mode = function(_, _, spec) return mare.proc.sandbox.set_current(spec) end,
       info = function() return { id = cur.id, path = cur.path, count = 0 } end,
+      available = function() return true end,
+      switching = function() return false end,
+      child = function() return nil end,
+      children = function() return {} end,
+      short_id = function(_, _, id) return id end,
+      open_transcript = function() end,
       new = function() open("stub-") end,
       list = function()
         local out = {}
@@ -587,7 +594,10 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       fork = function() open("fork-") end,
       entries = function() return { { id = "e1", type = "message", from = cur.id } } end,
       leaf = function() return "e1" end,
-    }, { __index = function() return function() end end }))
+      path_to = function() return {} end,
+      set_leaf = function() return true end,
+      set_name = function() return true end,
+    })
   end,
 }"#,
     )

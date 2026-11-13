@@ -17,6 +17,10 @@ function SessionService:records(kind) end
 ---@param spec mare.SandboxSpec|nil
 ---@return mare.SandboxPolicy|nil
 function SessionService:set_sandbox_mode(spec) end
+--- Optional permissions integration: retain the configured default policy used by a new session
+--- or by a resumed session with no sandbox/mode record. This does not change the current policy.
+---@param spec mare.SandboxSpec|false
+function SessionService:set_default_sandbox_mode(spec) end
 --- `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1)
 --- `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6)
 --- `planned`: where the file is or will be (fixed per session, before the first message);

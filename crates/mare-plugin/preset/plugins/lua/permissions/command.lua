@@ -137,9 +137,12 @@ return function(D)
 		_is_partial = function()
 			return is_partial()
 		end,
-		--- preset() -> "read-only" | "auto" | "full-access" | "custom"
+		_validate_gap = function(_, _, call)
+			return D.validate_gap(call)
+		end,
+		--- preset() -> "off" | "read-only" | "auto" | "full-access" | "custom"
 		preset = function()
-			return P.preset
+			return P.sandbox_ready and P.preset or "off"
 		end,
 		--- set(name, {confirm?}) -> name | nil, err
 		set = function(_, _, name, opts)
