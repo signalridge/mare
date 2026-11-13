@@ -1,5 +1,6 @@
 //! `mare.store`: session JSONL append/read.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -10,7 +11,7 @@ use mare_store::index::{Kinds, Query};
 use mare_store::{SessionFile, list_sessions_with_unsupported};
 
 use std::sync::{
-    Arc, Mutex, MutexGuard, TryLockError,
+    Arc, Mutex, MutexGuard, OnceLock, TryLockError,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
@@ -410,6 +411,16 @@ impl Drop for LuaSessionFile {
 
 fn sessions_root() -> PathBuf {
     mare_shared::paths::sessions_dir()
+}
+
+static WARNED_UNSUPPORTED_SESSIONS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn take_unwarned_unsupported(paths: Vec<String>) -> Vec<String> {
+    let mut warned = WARNED_UNSUPPORTED_SESSIONS
+        .get_or_init(|| Mutex::new(HashSet::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    paths.into_iter().filter(|path| warned.insert(path.clone())).collect()
 }
 
 /// The session index, built from session files on first use.
@@ -831,6 +842,15 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .map_err(rt_err)?;
                 Ok((rows_to_lua(&lua, &rows)?, total, unsupported))
             }
+        })?,
+    )?;
+    // index_warn_unsupported(paths) -> paths not yet warned in this process; list and refresh
+    // share this set so the same unsupported session isn't announced twice through two routes.
+    t.set(
+        "index_warn_unsupported",
+        lua.create_function(|lua, paths: Vec<String>| {
+            host_only(lua, "index_warn_unsupported")?;
+            Ok(take_unwarned_unsupported(paths))
         })?,
     )?;
     // index_reconcile() -> {files, updated, removed, failed, pending}: make the index agree with the

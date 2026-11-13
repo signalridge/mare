@@ -3,25 +3,11 @@
 -- another, and every reconcile that changed rows bumps `changes`, so a picker that read the
 -- index before the change knows it is stale however the reconcile was started (startup,
 -- another picker, a lookup). Constructed once by the session entry.
-return function(ctx)
+return function(ctx, warn_unsupported)
 	local M = { changes = 0 }
 	local waiting -- list of channels while a reconcile runs
-	local warned_unsupported = {}
 	function M.warn_unsupported(paths)
-		local new_warnings = {}
-		for _, path in ipairs(paths or {}) do
-			if not warned_unsupported[path] then
-				warned_unsupported[path] = true
-				new_warnings[#new_warnings + 1] = path
-			end
-		end
-		if #new_warnings > 0 then
-			ui.notify(
-				"Skipped sessions with an unsupported version (use /delete <path> to delete):\n"
-					.. table.concat(new_warnings, "\n"),
-				"warning"
-			)
-		end
+		warn_unsupported(paths)
 	end
 
 	--- one notice when the index had to be rebuilt in this process (damaged, a schema change,

@@ -71,11 +71,7 @@ return function(D)
 		end
 		local function announce()
 			if #warnings > 0 then
-				ui.notify(
-					"Skipped sessions with an unsupported version (use /delete <path> to delete):\n"
-						.. table.concat(warnings, "\n"),
-					"warning"
-				)
+				D.warn_unsupported(warnings)
 			end
 		end
 		if all then

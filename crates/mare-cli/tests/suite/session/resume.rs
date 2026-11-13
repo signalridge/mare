@@ -893,29 +893,42 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         let body = std::fs::read_to_string(&bad).unwrap().replacen("\"version\":2", "\"version\":99", 1);
         std::fs::write(&bad, &body).unwrap();
 
-        let listing = env.host().build().await;
-        expose(&listing);
-        fake_ui(&listing).await;
-        let listed: String = eval(&listing, r#"return mare.json.encode(S:list(nil, false))"#).await;
-        assert!(listed.contains("good.jsonl") && !listed.contains("future.jsonl"), "{listed}");
-        assert!(notices(&listing).await.contains("future.jsonl"), "the plain list must warn");
-        listing.shutdown().await;
-
-        // Resume has its own fresh warning-deduplication state; don't erase a warning from list()
-        // and then wait for a duplicate from the same session provider.
         let h = env.host().build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
         global(&h, "BAD", bad.to_string_lossy().to_string());
-        exec(&h, r#"mare.ui.select = function() return nil end; CM:run(nil, "/resume")"#).await;
-        wait_until(WAIT_SECS, "unsupported version warning", || {
+        let listed: String = eval(&h, r#"return mare.json.encode(S:list(nil, false))"#).await;
+        assert!(listed.contains("good.jsonl") && !listed.contains("future.jsonl"), "{listed}");
+        let listed_notices = notices(&h).await;
+        assert!(listed_notices.contains("future.jsonl"), "the plain list must warn");
+        assert_eq!(listed_notices.matches("future.jsonl").count(), 1, "{listed_notices}");
+        eval::<String>(&h, "return mare.json.encode(S:list(nil, false))").await;
+        let repeated_list_notices = notices(&h).await;
+        assert_eq!(repeated_list_notices.matches("future.jsonl").count(), 1, "{repeated_list_notices}");
+        exec(
+            &h,
+            r#"RESUME_OPEN = false
+               mare.ui.select = function(o)
+                 local items = o.items or (o.tabs and o.tabs[o.tab or 1] and o.tabs[o.tab or 1].items) or {}
+                 local labels = {}
+                 for _, item in ipairs(items) do labels[#labels + 1] = type(item) == 'table' and item.label or item end
+                 RESUME_ITEMS = table.concat(labels, '\n')
+                 RESUME_OPEN = true
+                 return nil
+               end
+               CM:run(nil, "/resume")"#,
+        )
+        .await;
+        wait_until(WAIT_SECS, "the /resume picker", || {
             let h = h.clone();
-            async move { notices(&h).await.contains("future.jsonl") }
+            async move { eval::<bool>(&h, "return RESUME_OPEN").await }
         })
         .await;
-        let message = notices(&h).await;
+        let (items, message): (String, String) = eval(&h, "return RESUME_ITEMS, table.concat(N, '\\n')").await;
+        assert!(items.contains("valid") && !items.contains("future"), "the unsupported row is omitted: {items}");
         assert!(message.contains("unsupported version") && message.contains("/delete <path>"), "{message}");
+        assert_eq!(message.matches("future.jsonl").count(), 1, "the path is warned once in this Host: {message}");
         assert!(good.exists() && bad.exists(), "listing must leave session files intact");
         exec(&h, r#"CONFIRM_SEEN = false; mare.ui.confirm = function() CONFIRM_SEEN = true; return false end; CM:run(nil, "/delete " .. BAD)"#).await;
         wait_until(WAIT_SECS, "the delete confirmation", || {

@@ -58,8 +58,26 @@ return {
 		local dir = mare.store.dir(mare.cwd)
 
 		local session = {}
+		local function warn_unsupported(paths)
+			local new_warnings = mare.store.index_warn_unsupported(paths or {})
+			if #new_warnings > 0 then
+				ui.notify(
+					"Skipped sessions with an unsupported version (use /delete <path> to delete):\n"
+						.. table.concat(new_warnings, "\n"),
+					"warning"
+				)
+			end
+		end
 		-- structural submodules (plugins/lua/session/), loaded here in dependency order
-		local D = { ctx = ctx, cfg = cfg, S = S, disabled = disabled, dir = dir, session = session }
+		local D = {
+			ctx = ctx,
+			cfg = cfg,
+			S = S,
+			disabled = disabled,
+			dir = dir,
+			session = session,
+			warn_unsupported = warn_unsupported,
+		}
 		-- A resumed session may live under a different cwd's directory.
 		D.child_dir = function()
 			local path = S.path or S.planned

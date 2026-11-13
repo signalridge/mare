@@ -33,7 +33,7 @@ return function(D)
 	local browser
 	local refresher -- the index/file reconcile, shared by startup and the pickers
 	local function index_refresh()
-		refresher = refresher or require("session.refresh")(ctx)
+		refresher = refresher or require("session.refresh")(ctx, D.warn_unsupported)
 		return refresher
 	end
 	local function session_browser()

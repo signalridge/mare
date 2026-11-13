@@ -156,6 +156,9 @@ function mare.store.index_append(entry) end
 ---@return integer total
 ---@return string[] unsupported_paths
 function mare.store.index_read(opts) end
+---@param paths string[]
+---@return string[] paths not warned earlier in this process
+function mare.store.index_warn_unsupported(paths) end
 --- Make the index agree with the session files: unchanged files are only stat'ed, changed ones
 --- caught up, unknown ones added, rows of deleted files dropped (the session plugin runs it in
 --- the background at startup).
