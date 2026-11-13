@@ -161,6 +161,22 @@ pub fn capability_line(b: Backend, caps: &[Cap]) -> (bool, String) {
     }
 }
 
+/// Per-path denies are a separate dimension from an allowlist of readable roots.
+pub fn explicit_capability_line(b: Backend, caps: &[Cap]) -> (bool, String) {
+    if caps.contains(&Cap::FsDenyRead) {
+        (true, format!("{}: fs_deny_read available", b.name()))
+    } else {
+        (
+            false,
+            format!(
+                "{}: fs_deny_read unavailable — {}; strict calls are refused unless explicitly accepted as PARTIAL",
+                b.name(),
+                super::deny_path::gap_reason(b, false)
+            ),
+        )
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

@@ -39,6 +39,8 @@ fn fs_read_acceptance_does_not_accept_deny_read() {
     std::fs::create_dir(tmp.path().join("secret")).unwrap();
     let p = make(&Lua::new(), tmp.path(), &["secret"]).unwrap();
     assert!(p.missing(Backend::Landlock { partial: false }).iter().any(|c| c.name() == "fs_deny_read"));
+    let (ok, line) = deny_read::explicit_capability_line(Backend::Landlock { partial: false }, &[Cap::FsRead]);
+    assert!(!ok && line.contains("fs_deny_read") && line.contains("PARTIAL"));
 }
 
 #[test]

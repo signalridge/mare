@@ -235,6 +235,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             c.set("restrict_read", caps.contains(&Cap::FsRead))?;
             // an approved escalation under restricted reads: kept sandboxed, or refused here
             c.set("escalation_reads", crate::deny_read::capability_line(b, &caps).1)?;
+            c.set("explicit_deny_read", crate::deny_read::explicit_capability_line(b, &caps).1)?;
             // SPEC §3.6: a workspace at `cwd` that contains %TEMP% shares its write access with
             // the private temp directory (Windows)
             if let Some(note) = cwd.and_then(|d| temp_isolation_note(&[resolve(Path::new(&d))])) {
