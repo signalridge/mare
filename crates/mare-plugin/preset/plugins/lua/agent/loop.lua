@@ -164,72 +164,26 @@ return function(D)
 			-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
 			-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
 			local pend, last_emit = nil, 0
-			local native, legacy = mare._stream_coalescer(), false
+			local native = mare._stream_coalescer()
 			local function flush()
-				local ev
-				if legacy then
-					ev = pend
-					pend = nil
-				else
-					ev = native:take_pending()
-				end
+				local ev = native:take_pending()
 				if ev then
 					last_emit = mare.task.clock()
 					native:mark_emitted(last_emit)
 					ctx:emit("agent/stream", ev)
 				end
 			end
-			local function fallback()
-				pend = native:take_pending()
-				legacy = true
-			end
 			local function sink(ev)
 				local t = ev.type
 				if t == "text_delta" or t == "thinking_delta" or t == "tool_call_delta" then
-					-- Preserve Lua equality and concatenation for custom providers' unusual values.
-					if not legacy and (getmetatable(ev) ~= nil or (ev.id ~= nil and type(ev.id) ~= "string")) then
-						fallback()
-					end
-					if not legacy then
-						local delta = ev.delta or ""
-						if type(delta) ~= "string" then
-							fallback()
-						else
-							if not native:append(t, ev.id, delta) then
-								flush()
-								-- A synchronous listener may mutate this event or reenter the sink.
-								if not legacy and getmetatable(ev) ~= nil then
-									fallback()
-								end
-								if not legacy then
-									delta = ev.delta or ""
-									if (ev.id ~= nil and type(ev.id) ~= "string") or type(delta) ~= "string" then
-										fallback()
-									else
-										native:append_after_flush(t, ev.id, delta)
-									end
-								end
-								if legacy then
-									pend = pend or { type = t, id = ev.id, delta = "" }
-									pend.delta = pend.delta .. (ev.delta or "")
-								end
-							end
-							if legacy then
-								if mare.task.clock() - last_emit >= 50 then
-									flush()
-								end
-							elseif native:due(mare.task.clock()) then
-								flush()
-							end
-							return
-						end
-					end
-					if pend and (pend.type ~= t or pend.id ~= ev.id) then
+					local delta = ev.delta or ""
+					if not native:append(t, ev.id, delta) then
 						flush()
+						-- A synchronous listener may have installed a pending event while
+						-- the previous delta was dispatched.
+						native:append_after_flush(t, ev.id, delta)
 					end
-					pend = pend or { type = t, id = ev.id, delta = "" }
-					pend.delta = pend.delta .. (ev.delta or "")
-					if mare.task.clock() - last_emit >= 50 then
+					if native:due(mare.task.clock()) then
 						flush()
 					end
 				else

@@ -139,7 +139,7 @@ impl<Id: PartialEq> DeltaCoalescer<Id> {
         Some(delta)
     }
 
-    /// Transfer pending data without emitting or sampling the clock (for a caller fallback).
+    /// Transfer pending data without emitting or sampling the clock so the caller can dispatch it.
     pub fn take_pending(&mut self) -> Option<Delta<Id>> {
         let mut p = self.pending.take()?;
         Some(Delta { kind: p.kind, id: p.id, bytes: p.bytes.take() })
@@ -167,7 +167,7 @@ impl<Id: PartialEq> DeltaCoalescer<Id> {
 }
 
 /// Lua-facing coalescer for the declared string-or-nil stream-event ID contract. The caller
-/// retains a legacy path for out-of-contract Lua IDs and dispatches all callbacks itself.
+/// dispatches callbacks itself so no mutable userdata borrow is held during listener execution.
 #[derive(Default)]
 struct LuaCoalescer(DeltaCoalescer<Vec<u8>>);
 
