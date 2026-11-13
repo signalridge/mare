@@ -519,6 +519,22 @@ async fn rename_cannot_move_an_unreadable_file_into_a_readable_root() {
 #[tokio::test]
 async fn native_lua_file_apis_check_the_process_cwd() {
     local(async {
+        // workspace-write grants the system temp roots. Run this process-cwd regression
+        // outside them without changing the test runner's process-wide cwd.
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        if cwd.starts_with(&temp) || (cfg!(unix) && cwd.starts_with("/tmp")) {
+            let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+                .map(std::path::PathBuf::from).expect("a non-temporary HOME is needed for this test");
+            let home = home.canonicalize().expect("HOME must exist for this test");
+            assert!(!home.starts_with(&temp) && !(cfg!(unix) && home.starts_with("/tmp")), "HOME must be outside the system temp roots");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(home)
+                .args(["suite::policy::native_lua_file_apis_check_the_process_cwd", "--exact", "--nocapture"])
+                .output().unwrap();
+            assert!(output.status.success(), "child regression failed: {} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            return;
+        }
         let env = TestEnv::new().await;
         let process_cwd = std::env::current_dir().unwrap();
         let outside = tempfile::tempdir_in(&process_cwd).unwrap();
@@ -1607,7 +1623,8 @@ async fn native_file_apis_reject_nul_before_policy_and_io() {
         exec(
             &h,
             r#"
-            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true })
+            mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true,
+                deny_read = { SECRET }, accept_partial = { "fs_deny_read" } })
             function NUL_PROBE()
                     local p = SECRET .. "\0/../allowed"
                     local ops = { function() return io.open(p, "r") end, function() return io.open(p, "w") end,
