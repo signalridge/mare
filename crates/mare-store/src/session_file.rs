@@ -147,6 +147,20 @@ impl SessionFile {
             // generation.ts: fsync the parent after creating)
             sync_dir(path);
         }
+        let file_id = crate::lock::file_id(&file)?;
+        let lock_stamp = crate::stamp(&crate::lock_path(path))?;
+        let committed = crate::lock::read_committed_prefix(path)?;
+        let needs_commit_point = !committed.is_some_and(|point| {
+            (point.dev, point.ino) == file_id
+                && point.len <= len
+                && (point.lock_dev, point.lock_ino, point.revision) == (lock_stamp.dev, lock_stamp.ino, lock_stamp.len)
+        });
+        if needs_commit_point {
+            // The marker is a rebuildable projection. Establish a durable baseline for legacy
+            // journals before any new writer can append to them.
+            file.sync_data()?;
+            crate::lock::write_committed_prefix(path, &file, len)?;
+        }
         Ok(Self {
             path: path.to_path_buf(),
             file,
@@ -207,12 +221,16 @@ impl SessionFile {
         Ok(Some(Checkpoint { len: self.len, mtime_ns: st.mtime_ns }))
     }
 
-    fn sync(&mut self) -> std::io::Result<()> {
+    fn sync(&mut self, committed_len: u64) -> std::io::Result<()> {
         #[cfg(test)]
         if FAIL_NEXT_SYNC.with(|f| f.replace(false)) {
             return Err(std::io::Error::other("injected fsync failure"));
         }
-        self.file.sync_data()
+        self.file.sync_data()?;
+        // JSONL is authoritative. If this rebuildable projection cannot advance, retain the last
+        // known durable prefix; a fork may be refused until the next successful publication.
+        let _ = crate::lock::write_committed_prefix(&self.path, &self.file, committed_len);
+        Ok(())
     }
 
     /// Append one entry. See [`append_batch`](Self::append_batch).
@@ -236,7 +254,7 @@ impl SessionFile {
         if let Some(at) = self.torn_at {
             // cut the half-written line of an earlier crash before anything lands after it
             self.file.set_len(at)?;
-            self.sync()?;
+            self.sync(at)?;
             self.torn_at = None;
         }
         let mut buf = String::new();
@@ -249,7 +267,7 @@ impl SessionFile {
             .file
             .seek(SeekFrom::Start(before))
             .and_then(|_| self.file.write_all(buf.as_bytes()))
-            .and_then(|_| if sync { self.sync() } else { Ok(()) });
+            .and_then(|_| if sync { self.sync(before + buf.len() as u64) } else { Ok(()) });
         if let Err(e) = res {
             #[cfg(test)]
             if let Some(hook) = BEFORE_ROLLBACK.with(|h| h.borrow_mut().take()) {
@@ -286,6 +304,7 @@ impl SessionFile {
                     "session batch failed ({e}) and its rollback revision could not be recorded: {revision_error}"
                 );
             }
+            let _ = crate::lock::write_committed_prefix(&self.path, &self.file, before);
             return Err(e.into());
         }
         self.len += buf.len() as u64;
@@ -303,7 +322,7 @@ impl SessionFile {
         if !self.dirty {
             return Ok(false);
         }
-        self.sync()?;
+        self.sync(self.len)?;
         self.dirty = false;
         Ok(true)
     }

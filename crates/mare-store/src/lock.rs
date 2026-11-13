@@ -33,6 +33,13 @@ pub(crate) fn rollback_path(path: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Rebuildable durable-prefix watermark used by lock-free fork readers.
+pub(crate) fn commit_path(path: &Path) -> PathBuf {
+    let mut s = lock_path(path).into_os_string();
+    s.push(".commit");
+    PathBuf::from(s)
+}
+
 const ROLLBACK_MAGIC: &[u8; 8] = b"MRROLL01";
 const ROLLBACK_RECORD_LEN: usize = 32;
 
@@ -55,6 +62,60 @@ fn rollback_record(path: &Path) -> std::io::Result<Option<(u64, u64, u64)>> {
 
 pub(crate) fn rollback_pending(path: &Path) -> std::io::Result<bool> {
     Ok(rollback_record(path)?.is_some())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CommittedPrefix {
+    pub dev: u64,
+    pub ino: u64,
+    pub len: u64,
+    pub lock_dev: u64,
+    pub lock_ino: u64,
+    pub revision: u64,
+}
+
+const COMMIT_MAGIC: &[u8; 8] = b"MRCMIT01";
+
+pub(crate) fn read_committed_prefix(path: &Path) -> std::io::Result<Option<CommittedPrefix>> {
+    use std::io::Read;
+
+    let mut file = match File::open(commit_path(path)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut bytes = Vec::with_capacity(56);
+    file.read_to_end(&mut bytes)?;
+    if bytes.len() != 56 || &bytes[..COMMIT_MAGIC.len()] != COMMIT_MAGIC {
+        return Err(std::io::Error::other("invalid session commit marker"));
+    }
+    let read = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("fixed commit record"));
+    Ok(Some(CommittedPrefix {
+        dev: read(8),
+        ino: read(16),
+        len: read(24),
+        lock_dev: read(32),
+        lock_ino: read(40),
+        revision: read(48),
+    }))
+}
+
+pub(crate) fn write_committed_prefix(path: &Path, file: &File, len: u64) -> std::io::Result<()> {
+    let (dev, ino) = file_id(file)?;
+    let lock = match crate::stamp(&lock_path(path)) {
+        Ok(stamp) => (stamp.dev, stamp.ino, stamp.len),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (0, 0, 0),
+        Err(error) => return Err(error),
+    };
+    let mut marker = Vec::with_capacity(56);
+    marker.extend_from_slice(COMMIT_MAGIC);
+    marker.extend_from_slice(&dev.to_le_bytes());
+    marker.extend_from_slice(&ino.to_le_bytes());
+    marker.extend_from_slice(&len.to_le_bytes());
+    marker.extend_from_slice(&lock.0.to_le_bytes());
+    marker.extend_from_slice(&lock.1.to_le_bytes());
+    marker.extend_from_slice(&lock.2.to_le_bytes());
+    mare_shared::paths::write_atomic(&commit_path(path), &marker, Some(0o600))
 }
 
 fn clear_rollback_marker(path: &Path) -> std::io::Result<()> {

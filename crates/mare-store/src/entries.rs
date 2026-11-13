@@ -136,17 +136,33 @@ pub fn read_header(path: &Path) -> Option<Value> {
     serde_json::from_str(&line).ok()
 }
 
-/// Observe a fork source without acquiring its write lock. Each attempt reads one
-/// open file description, bounded by the size seen before the read. If the path
-/// or metadata changes, retry once; on a second change retain that attempt's
-/// initial-size prefix, as dsh generation.ts:262-282 does. Complete bad lines
-/// are never skipped, and the expected session identity must match.
+/// Observe a fork source from its last fsynced prefix. Each attempt reads one
+/// open file description, bounded by that durable offset. A legacy journal
+/// without a watermark is initialized once under its writer lock. If the path,
+/// lock generation, or metadata changes, retry once; on a second change retain
+/// that attempt's initial prefix, as dsh generation.ts:262-282 does. Complete
+/// bad lines are never skipped, and the expected session identity must match.
 pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<Value>> {
     use std::io::Read;
+
+    if crate::lock::read_committed_prefix(path)?.is_none() {
+        // Upgrade an older journal once under its writer lock. New writers publish this marker
+        // before returning from open, so lock-free readers never infer a boundary from file size.
+        let _writer = crate::SessionFile::open_existing(path, None)?;
+    }
+
     let mut bytes = Vec::new();
     for attempt in 0..crate::stable::STABLE_READ_TRIES {
+        let point = crate::lock::read_committed_prefix(path)?
+            .ok_or_else(|| anyhow::anyhow!("session has no durable fork boundary: {}", path.display()))?;
         let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
         let before = crate::stable::fork_stamp_file(&file)?;
+        if !commit_point_matches(path, &file, point)? || point.len > before.len {
+            if attempt + 1 == crate::stable::STABLE_READ_TRIES {
+                anyhow::bail!("session durable fork boundary no longer matches {}", path.display());
+            }
+            continue;
+        }
         #[cfg(test)]
         FORK_READ_HOOK.with(|h| {
             if let Some(hook) = h.borrow_mut().as_mut() {
@@ -154,13 +170,18 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
             }
         });
         bytes.clear();
-        (&mut file).take(before.len).read_to_end(&mut bytes)?;
+        (&mut file).take(point.len).read_to_end(&mut bytes)?;
         let stable = crate::stable::fork_stamp_file(&file).ok() == Some(before)
             && crate::stable::fork_stamp(path).ok() == Some(before)
+            && crate::lock::read_committed_prefix(path).ok().flatten() == Some(point)
+            && commit_point_matches(path, &file, point).unwrap_or(false)
             && !crate::stable::forced_unstable(path);
         if stable || attempt + 1 == crate::stable::STABLE_READ_TRIES {
             break;
         }
+    }
+    if bytes.last() != Some(&b'\n') {
+        anyhow::bail!("{CORRUPT}: durable fork boundary is not a complete line in {}", path.display());
     }
     let mut entries = Vec::new();
     for (i, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
@@ -187,6 +208,19 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
     Ok(entries)
 }
 
+fn commit_point_matches(path: &Path, file: &File, point: crate::lock::CommittedPrefix) -> Result<bool> {
+    if crate::lock::rollback_pending(path)? {
+        return Ok(false);
+    }
+    let lock = match crate::stamp(&crate::lock_path(path)) {
+        Ok(stamp) => (stamp.dev, stamp.ino, stamp.len),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (0, 0, 0),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(crate::lock::file_id(file)? == (point.dev, point.ino)
+        && lock == (point.lock_dev, point.lock_ino, point.revision))
+}
+
 #[cfg(test)]
 type ForkReadHook = Box<dyn FnMut(usize)>;
 
@@ -198,14 +232,15 @@ thread_local! {
 #[cfg(test)]
 mod fork_snapshot_tests {
     use super::*;
+    use serde_json::json;
     use std::io::Write;
 
     fn write(path: &Path, id: &str, value: &str) {
-        std::fs::write(
-            path,
-            format!("{{\"type\":\"session\",\"version\":2,\"id\":\"{id}\"}}\n{{\"value\":\"{value}\"}}\n"),
-        )
-        .unwrap();
+        let bytes = format!("{{\"type\":\"session\",\"version\":2,\"id\":\"{id}\"}}\n{{\"value\":\"{value}\"}}\n");
+        std::fs::write(path, bytes).unwrap();
+        let file = File::open(path).unwrap();
+        file.sync_data().unwrap();
+        crate::lock::write_committed_prefix(path, &file, file.metadata().unwrap().len()).unwrap();
     }
 
     #[test]
@@ -220,6 +255,9 @@ mod fork_snapshot_tests {
             *h.borrow_mut() = Some(Box::new(move |attempt| {
                 if attempt == 0 {
                     std::fs::rename(&replacement, &p).unwrap();
+                    let file = File::open(&p).unwrap();
+                    file.sync_data().unwrap();
+                    crate::lock::write_committed_prefix(&p, &file, file.metadata().unwrap().len()).unwrap();
                 }
             }))
         });
@@ -231,6 +269,36 @@ mod fork_snapshot_tests {
     }
 
     #[test]
+    fn fork_ignores_run_end_until_its_journal_sync_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut writer = crate::SessionFile::open(&path).unwrap();
+        writer.append(&json!({"type":"session","version":2,"id":"s"}), true).unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let fork_path = path.clone();
+        crate::session_file::BEFORE_ROLLBACK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                let entries =
+                    std::thread::spawn(move || read_fork_snapshot(&fork_path, Some("s")).unwrap()).join().unwrap();
+                tx.send(entries).unwrap();
+            }));
+        });
+        crate::session_file::FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+        assert!(
+            writer.append(&json!({"type":"custom","kind":"agent/run-end","data":{"run_id":"failed"}}), true,).is_err()
+        );
+
+        let observed_during_failure = rx.recv().unwrap();
+        assert!(!observed_during_failure.iter().any(|entry| entry["kind"] == "agent/run-end"));
+        assert!(!read_fork_snapshot(&path, Some("s")).unwrap().iter().any(|entry| entry["kind"] == "agent/run-end"));
+
+        writer.append(&json!({"type":"custom","kind":"agent/run-end","data":{"run_id":"successful"}}), true).unwrap();
+        let forked = read_fork_snapshot(&path, Some("s")).unwrap();
+        assert!(forked.iter().any(|entry| entry["data"]["run_id"] == "successful"));
+    }
+
+    #[test]
     fn changing_twice_uses_second_attempt_initial_size_and_rejects_corruption() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.jsonl");
@@ -239,13 +307,19 @@ mod fork_snapshot_tests {
         FORK_READ_HOOK.with(|h| {
             *h.borrow_mut() = Some(Box::new(move |attempt| {
                 writeln!(OpenOptions::new().append(true).open(&p).unwrap(), "{{\"attempt\":{attempt}}}").unwrap();
+                let file = OpenOptions::new().read(true).open(&p).unwrap();
+                file.sync_data().unwrap();
+                crate::lock::write_committed_prefix(&p, &file, file.metadata().unwrap().len()).unwrap();
             }))
         });
         let result = read_fork_snapshot(&path, Some("s")).unwrap();
         FORK_READ_HOOK.with(|h| *h.borrow_mut() = None);
         assert_eq!(result.len(), 3);
         assert_eq!(result[2]["attempt"], 0);
-        writeln!(OpenOptions::new().append(true).open(&path).unwrap(), "bad").unwrap();
+        let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "bad").unwrap();
+        file.sync_data().unwrap();
+        crate::lock::write_committed_prefix(&path, &file, file.metadata().unwrap().len()).unwrap();
         let err = read_fork_snapshot(&path, Some("s")).unwrap_err().to_string();
         assert!(err.contains(CORRUPT) && err.contains(path.to_str().unwrap()));
     }
