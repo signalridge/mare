@@ -45,6 +45,7 @@ return function(D)
 		return {
 			decision = v.decision,
 			category = v.decision == "ask" and v.category or nil,
+			categories = v.decision == "ask" and extra.decision == "ask" and extra.categories or nil,
 			reason = v.reason,
 			abort = v.decision == "deny" and v.abort or nil,
 			sandbox_grant = v.decision ~= "deny" and v.sandbox or nil,

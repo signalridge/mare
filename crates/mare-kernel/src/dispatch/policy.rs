@@ -146,9 +146,17 @@ impl Kernel {
             }
             match vote.decision {
                 "ask" => {
-                    let category = vote.category.clone().unwrap_or_else(|| "tool".into());
-                    if !categories.contains(&category) {
-                        categories.push(category);
+                    let mut required = vote.categories.clone();
+                    if let Some(category) = &vote.category {
+                        required.push(category.clone());
+                    }
+                    if required.is_empty() {
+                        required.push("tool".into());
+                    }
+                    for category in required {
+                        if !categories.contains(&category) {
+                            categories.push(category);
+                        }
                     }
                     if decision == "allow" {
                         decision = "ask";
@@ -274,6 +282,7 @@ impl Kernel {
 struct Vote {
     decision: &'static str,
     category: Option<String>,
+    categories: Vec<String>,
     reason: Option<String>,
     grant: &'static str,
     abort: bool,
@@ -289,6 +298,7 @@ impl Vote {
         Self {
             decision,
             category: None,
+            categories: Vec::new(),
             reason: None,
             grant: "allow",
             abort: false,
@@ -338,6 +348,31 @@ fn parse_vote(v: &Value) -> Result<Vote, String> {
                         vote.category = Some(s.to_string_lossy());
                     }
                     ("category", Value::Nil) => {}
+                    ("categories", Value::Table(list)) if vote.decision == "ask" => {
+                        let len = list.raw_len();
+                        let mut count = 0;
+                        for pair in list.pairs::<Value, Value>() {
+                            let (key, value) = pair.map_err(|e| e.to_string())?;
+                            let Value::Integer(key) = key else {
+                                return Err("categories must be a string array".into());
+                            };
+                            let Value::String(value) = value else {
+                                return Err("categories must be a string array".into());
+                            };
+                            if key < 1 || key as usize > len || value.as_bytes().is_empty() {
+                                return Err("categories must be a non-empty-string array".into());
+                            }
+                            count += 1;
+                        }
+                        if count != len {
+                            return Err("categories must be a dense array".into());
+                        }
+                        vote.categories = list
+                            .sequence_values::<String>()
+                            .collect::<mlua::Result<Vec<_>>>()
+                            .map_err(|e| e.to_string())?;
+                    }
+                    ("categories", Value::Nil) => {}
                     ("reason", Value::String(s)) => vote.reason = Some(s.to_string_lossy()),
                     ("reason", Value::Nil) => {}
                     ("grant", Value::String(g)) if vote.decision == "allow" => {

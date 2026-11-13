@@ -20,6 +20,7 @@
 ---@field [string] any other injected services
 ---@class mare.PolicyVote
 ---@field decision "allow"|"deny"|"ask"
+---@field categories? string[] with ask: additional required approval categories
 ---@field category? string with ask: independent approval policy category (default tool)
 ---@field reason? string
 ---@field grant? "allow"|"allow_session"|"allow_amend" with allow: the approval decision (SPEC §3.6)

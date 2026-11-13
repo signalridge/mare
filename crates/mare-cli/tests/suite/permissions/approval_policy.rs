@@ -426,3 +426,31 @@ async fn child_cannot_remove_inherited_review_by_disabling_provider() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn nested_policy_categories_are_all_required_and_invalid_arrays_deny() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env, true, json!({"preset":"read-only"}), json!({})).await;
+        exec(&h, SETUP).await;
+        let (denied, allowed, bad): (bool, bool, String) = eval(
+            &h,
+            r#"
+            C:on("permission/verdict",function() return {decision="ask",category="organization"} end)
+            Q:set({mode="granular",categories={tool=true,sandbox=true}})
+            local call={id="nested",name="write",arguments={path="nested.txt",content="approved"}}
+            local denied=T:execute(nil,call,{approve=function() error("organization category disabled") end})
+            Q:set({mode="granular",categories={tool=true,sandbox=true,organization=true}})
+            local allowed=T:execute(nil,call,{approve=function() return {decision="allow"} end})
+            C:on("test/categories",function() return {decision="ask",categories={value="invalid"}} end)
+            local bad=C:policy("test/categories",{}).decision
+            return denied.refused == true,not allowed.is_error,bad
+        "#,
+        )
+        .await;
+        assert!(denied && allowed);
+        assert_eq!(bad, "deny");
+        h.shutdown().await;
+    })
+    .await
+}
