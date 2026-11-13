@@ -190,7 +190,7 @@ async fn tree_branch_summary_carries_files_from_an_abandoned_summary() {
 async fn forking_a_session_that_is_still_being_written_is_refused() {
     local(async {
         let env = TestEnv::new().await;
-        let path = env.write_session("2026-01-01T00-00-00_busy.jsonl", &[msg("m1", None, "user", "hello")]);
+        let path = env.write_durable_session("2026-01-01T00-00-00_busy.jsonl", &[msg("m1", None, "user", "hello")]);
         // another writer holds the session and keeps appending (a real process)
         let lock = std::fs::OpenOptions::new()
             .create(true)
@@ -421,7 +421,7 @@ async fn locked_fork_copies_last_recorded_completed_turn() {
     use std::process::{Command, Stdio};
     local(async {
         let env = TestEnv::new().await;
-        let path = env.write_session("locked-fork.jsonl", &[
+        let path = env.write_durable_session("locked-fork.jsonl", &[
             msg("u1", None, "user", "finished question"),
             msg("a1", Some("u1"), "assistant", "finished answer"),
             json!({"type":"custom", "kind":"agent/run-end", "data":{"session_id":"s1", "run_id":"run1", "leaf":"a1"}}),

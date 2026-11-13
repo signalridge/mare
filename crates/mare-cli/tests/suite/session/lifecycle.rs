@@ -1006,7 +1006,7 @@ async fn fork_uses_its_observed_snapshot_after_source_path_replacement() {
     local(async {
         for stage in ["before", "after_observation"] {
             let env = TestEnv::new().await;
-            let path = env.write_session(
+            let path = env.write_durable_session(
                 "partial-source-race.jsonl",
                 &[
                     msg("m1", None, "user", "ORIGINAL"),
@@ -1016,9 +1016,8 @@ async fn fork_uses_its_observed_snapshot_after_source_path_replacement() {
                     msg("m3", Some("c1"), "user", "LATEST"),
                 ],
             );
-            let replacement = path.with_extension("replacement");
             let replaced_contents = std::fs::read_to_string(&path).unwrap().replace("ORIGINAL", "REPLACED");
-            std::fs::write(&replacement, &replaced_contents).unwrap();
+            let replacement = env.durable_replacement(&path, &replaced_contents);
             let h = env.host().config(json!({"plugins":{"usage":{"enabled":false}}})).build().await;
             expose(&h);
             global(&h, "TARGET", path.to_string_lossy().to_string());
@@ -1027,6 +1026,11 @@ async fn fork_uses_its_observed_snapshot_after_source_path_replacement() {
             if stage == "before" {
                 std::fs::rename(&path, path.with_extension("moved")).unwrap();
                 std::fs::rename(&replacement, &path).unwrap();
+                std::fs::rename(
+                    format!("{}.commit", mare_store::lock_path(&replacement).display()),
+                    format!("{}.commit", mare_store::lock_path(&path).display()),
+                )
+                .unwrap();
             }
             global(&h, "READ_STAGE", stage);
             exec(
@@ -1354,7 +1358,7 @@ async fn cancelling_partial_history_expansion_keeps_the_live_session() {
 async fn partial_readonly_fork_expands_history_but_copies_only_its_completed_snapshot() {
     local(async {
         let env = TestEnv::new().await;
-        let path = env.write_session(
+        let path = env.write_durable_session(
             "readonly-expand.jsonl",
             &[
                 msg("m1", None, "user", "ORIGINAL"),
@@ -1443,7 +1447,7 @@ async fn readonly_history_uses_bound_snapshot_after_source_replacement() {
 async fn readonly_partial_fork_uses_a_fresh_snapshot_after_source_replacement() {
     local(async {
         let env = TestEnv::new().await;
-        let path = env.write_session(
+        let path = env.write_durable_session(
             "partial-readonly-race.jsonl",
             &[
                 msg("m1", None, "user", "ORIGINAL"),
@@ -1454,6 +1458,7 @@ async fn readonly_partial_fork_uses_a_fresh_snapshot_after_source_replacement() 
             ],
         );
         let replacement = std::fs::read_to_string(&path).unwrap().replace("ORIGINAL", "REPLACED");
+        let prepared = env.durable_replacement(&path, &replacement);
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -1482,7 +1487,12 @@ async fn readonly_partial_fork_uses_a_fresh_snapshot_after_source_replacement() 
         )
         .await;
         std::fs::rename(&path, path.with_extension("moved")).unwrap();
-        std::fs::write(&path, &replacement).unwrap();
+        std::fs::rename(&prepared, &path).unwrap();
+        std::fs::rename(
+            format!("{}.commit", mare_store::lock_path(&prepared).display()),
+            format!("{}.commit", mare_store::lock_path(&path).display()),
+        )
+        .unwrap();
         let (ok, error, reads, fork_path): (bool, String, i64, String) = eval(
             &h,
             r#"
@@ -1508,7 +1518,7 @@ async fn readonly_partial_fork_uses_a_fresh_snapshot_after_source_replacement() 
 async fn initial_locked_fork_reads_a_fresh_snapshot_without_the_writer_lock() {
     local(async {
         let env = TestEnv::new().await;
-        let path = env.write_session(
+        let path = env.write_durable_session(
             "initial-locked-race.jsonl",
             &[
                 msg("m1", None, "user", "ORIGINAL"),
@@ -1519,6 +1529,7 @@ async fn initial_locked_fork_reads_a_fresh_snapshot_without_the_writer_lock() {
             ],
         );
         let replacement = std::fs::read_to_string(&path).unwrap().replace("ANSWER", "FORGED");
+        let prepared = env.durable_replacement(&path, &replacement);
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -1532,7 +1543,12 @@ async fn initial_locked_fork_reads_a_fresh_snapshot_without_the_writer_lock() {
         global(&h, "TARGET", path.to_string_lossy().to_string());
         exec(&h, "mare.ui.select = function() return 1 end").await;
         std::fs::rename(&path, path.with_extension("moved")).unwrap();
-        std::fs::write(&path, &replacement).unwrap();
+        std::fs::rename(&prepared, &path).unwrap();
+        std::fs::rename(
+            format!("{}.commit", mare_store::lock_path(&prepared).display()),
+            format!("{}.commit", mare_store::lock_path(&path).display()),
+        )
+        .unwrap();
         let fork_path: String = eval(&h, "S:load(nil, TARGET); return S:info(nil).path").await;
         let forked = std::fs::read_to_string(fork_path).unwrap();
         assert!(forked.contains("FORGED") && forked.contains("m2"), "{forked}");
@@ -1549,7 +1565,7 @@ async fn initial_locked_fork_reads_a_fresh_snapshot_without_the_writer_lock() {
 async fn locked_damaged_source_hides_fork_and_refuses_to_fork() {
     local(async {
         let env = TestEnv::new().await;
-        let path = env.write_session(
+        let path = env.write_durable_session(
             "damaged-fork-race.jsonl",
             &[msg("m1", None, "user", "ORIGINAL"), msg("m2", Some("m1"), "assistant", "ANSWER"), run_end("m2")],
         );

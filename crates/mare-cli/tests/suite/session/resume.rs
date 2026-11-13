@@ -1270,7 +1270,7 @@ async fn locked_sources_offer_fork_and_damaged_sources_hide_it() {
     local(async {
         for (locked, damaged) in [(true, false), (false, true), (true, true)] {
             let env = TestEnv::new().await;
-            let path = env.write_session(
+            let path = env.write_durable_session(
                 "fork-source.jsonl",
                 &[
                     msg("m1", None, "user", "INTACT-PREFIX"),
@@ -1684,6 +1684,7 @@ async fn locked_fork_keeps_the_selected_working_directory() {
             1,
         );
         std::fs::write(&target, &body).unwrap();
+        drop(mare_store::SessionFile::open_existing(&target, None).unwrap());
         let lock = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)

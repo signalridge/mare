@@ -137,7 +137,8 @@ pub fn read_header(path: &Path) -> Option<Value> {
 }
 
 /// Observe a fork source from its last fsynced prefix. Each attempt reads one
-/// open file description, bounded by that durable offset. A legacy journal
+/// open file description at its initial size, validating complete lines even past
+/// the durable offset, but returns only the fsynced prefix. A legacy journal
 /// without a watermark is initialized once under its writer lock. If the path,
 /// lock generation, or metadata changes, retry once; on a second change retain
 /// that attempt's initial prefix, as dsh generation.ts:262-282 does. Complete
@@ -148,10 +149,14 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
     if crate::lock::read_committed_prefix(path)?.is_none() {
         // Upgrade an older journal once under its writer lock. New writers publish this marker
         // before returning from open, so lock-free readers never infer a boundary from file size.
-        let _writer = crate::SessionFile::open_existing(path, None)?;
+        // A lock error must not hide complete corrupt lines in an older journal.
+        read_entries_bound(path, false)?;
+        let _writer = crate::SessionFile::open_existing(path, None)
+            .with_context(|| format!("session has no durable fork boundary: {}", path.display()))?;
     }
 
     let mut bytes = Vec::new();
+    let mut durable_len = 0;
     for attempt in 0..crate::stable::STABLE_READ_TRIES {
         let point = crate::lock::read_committed_prefix(path)?
             .ok_or_else(|| anyhow::anyhow!("session has no durable fork boundary: {}", path.display()))?;
@@ -170,7 +175,11 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
             }
         });
         bytes.clear();
-        (&mut file).take(point.len).read_to_end(&mut bytes)?;
+        durable_len = point.len as usize;
+        // Validate every complete line in this observation, including bytes beyond the
+        // durable boundary. Those bytes cannot be copied, but corruption there still
+        // makes the source damaged (Codex frozen tail, SPEC §3.6).
+        (&mut file).take(before.len).read_to_end(&mut bytes)?;
         let stable = crate::stable::fork_stamp_file(&file).ok() == Some(before)
             && crate::stable::fork_stamp(path).ok() == Some(before)
             && crate::lock::read_committed_prefix(path).ok().flatten() == Some(point)
@@ -180,14 +189,17 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
             break;
         }
     }
-    if bytes.last() != Some(&b'\n') {
+    if bytes.get(durable_len.wrapping_sub(1)) != Some(&b'\n') {
         anyhow::bail!("{CORRUPT}: durable fork boundary is not a complete line in {}", path.display());
     }
     let mut entries = Vec::new();
+    let mut offset = 0;
     for (i, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
         if line.last() != Some(&b'\n') {
             break;
         }
+        let in_prefix = offset < durable_len;
+        offset += line.len();
         let line = &line[..line.len() - 1];
         if i > 0 && blank(line) {
             continue;
@@ -197,7 +209,10 @@ pub fn read_fork_snapshot(path: &Path, expected_id: Option<&str>) -> Result<Vec<
         if i == 0 {
             crate::format::check_header(&value).with_context(|| format!("session header in {}", path.display()))?;
         }
-        entries.push(value);
+        // Only the fsynced prefix may become fork history.
+        if in_prefix {
+            entries.push(value);
+        }
     }
     let header = entries
         .first()
@@ -296,6 +311,35 @@ mod fork_snapshot_tests {
         writer.append(&json!({"type":"custom","kind":"agent/run-end","data":{"run_id":"successful"}}), true).unwrap();
         let forked = read_fork_snapshot(&path, Some("s")).unwrap();
         assert!(forked.iter().any(|entry| entry["data"]["run_id"] == "successful"));
+    }
+
+    #[test]
+    fn validates_complete_lines_beyond_the_durable_prefix_without_copying_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        let mut writer = crate::SessionFile::open(&path).unwrap();
+        writer.append(&json!({"type":"session","version":2,"id":"s"}), true).unwrap();
+        writer.append(&json!({"type":"name","name":"unsynced"}), false).unwrap();
+        assert_eq!(read_fork_snapshot(&path, Some("s")).unwrap().len(), 1);
+        let mut external = OpenOptions::new().append(true).open(&path).unwrap();
+        write!(external, "torn").unwrap();
+        assert_eq!(read_fork_snapshot(&path, Some("s")).unwrap().len(), 1);
+        writeln!(external, " bad line").unwrap();
+        let err = read_fork_snapshot(&path, Some("s")).unwrap_err().to_string();
+        assert!(err.contains(CORRUPT) && err.contains(path.to_str().unwrap()), "{err}");
+    }
+
+    #[test]
+    fn a_locked_legacy_source_requires_a_watermark_and_still_reports_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        std::fs::write(&path, "{\"type\":\"session\",\"version\":2,\"id\":\"s\"}\n").unwrap();
+        let _lock = crate::lock::lock_session(&path).unwrap();
+        let err = read_fork_snapshot(&path, Some("s")).unwrap_err().to_string();
+        assert!(err.contains("no durable fork boundary"), "{err}");
+        writeln!(OpenOptions::new().append(true).open(&path).unwrap(), "invalid json").unwrap();
+        let err = read_fork_snapshot(&path, Some("s")).unwrap_err().to_string();
+        assert!(err.contains(CORRUPT), "{err}");
     }
 
     #[test]

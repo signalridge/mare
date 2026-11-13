@@ -90,7 +90,23 @@ impl TestEnv {
         self.home.path().join("config")
     }
 
-    /// Write a session file for this workspace (first line: the header) and return its path.
+    /// Write a fixture and establish its durable prefix through the production writer.
+    pub fn write_durable_session(&self, name: &str, entries: &[Value]) -> PathBuf {
+        let path = self.write_session(name, entries);
+        drop(mare_store::SessionFile::open_existing(&path, None).unwrap());
+        path
+    }
+
+    /// Prepare a replacement with a real fsynced watermark in the source lock generation.
+    pub fn durable_replacement(&self, source: &Path, contents: &str) -> PathBuf {
+        let replacement = source.with_extension("replacement");
+        std::fs::write(&replacement, contents).unwrap();
+        std::fs::hard_link(mare_store::lock_path(source), mare_store::lock_path(&replacement)).unwrap();
+        drop(mare_store::SessionFile::open_existing(&replacement, None).unwrap());
+        replacement
+    }
+
+    /// Write a raw session fixture for this workspace, without a durable watermark.
     pub fn write_session(&self, name: &str, entries: &[Value]) -> PathBuf {
         let dir = self.home.path().join("state/sessions").join(mare_store::cwd_slug(&self.cwd));
         std::fs::create_dir_all(&dir).unwrap();
