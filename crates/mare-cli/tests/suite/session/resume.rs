@@ -1323,6 +1323,44 @@ async fn reported_agent_adoption_failure_poison_barrier_contains_mixed_context()
     .await
 }
 
+#[tokio::test]
+async fn reported_agent_revision_errors_poison_before_publication() {
+    local(async {
+        for method in ["session_revision", "check_session_revision"] {
+            for mode in ["nil", "false"] {
+                let env = TestEnv::new().await;
+                let path = env.write_session("revision-error.jsonl", &[msg("m1", None, "user", "TARGET")]);
+                let before = std::fs::read(&path).unwrap();
+                let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+                expose(&h);
+                h.prompt("BEFORE", json!({})).await.unwrap();
+                global(&h, "TARGET", path.to_string_lossy().to_string());
+                global(&h, "METHOD", method);
+                global(&h, "MODE", mode);
+                let (ok, error, switching): (bool, String, bool) = eval(
+                    &h,
+                    r#"
+                    local original = A[METHOD]
+                    A[METHOD] = function()
+                        if MODE == 'nil' then return nil, 'revision refused' end
+                        return false, 'revision refused'
+                    end
+                    local ok, err = pcall(S.load, S, nil, TARGET)
+                    A[METHOD] = original
+                    return ok, tostring(err), S:switching(nil)
+                "#,
+                )
+                .await;
+                assert!(!ok && error.contains("revision refused") && switching, "{method}/{mode}: {error}");
+                assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+                h.shutdown().await;
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+            }
+        }
+    })
+    .await
+}
+
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn completion_spawn_failure_poison_barrier_blocks_new_work() {

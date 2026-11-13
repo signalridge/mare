@@ -228,7 +228,11 @@ return function(D)
 			state = table_revision.snapshot(S),
 			agent_provider = ctx:service("agent"),
 			agent = session_guard(function()
-				return ctx.agent:session_revision()
+				local token, err = ctx.agent:session_revision()
+				if (token == nil or token == false) and err ~= nil then
+					error(tostring(err), 0)
+				end
+				return token
 			end),
 		}
 	end
@@ -271,7 +275,11 @@ return function(D)
 			-- Provider lookup and revision checking can execute arbitrary Lua. A throw or
 			-- yield here is ambiguous, so the Rust guard poisons before returning it.
 			local ok, valid = pcall(session_guard, function()
-				return agent:check_session_revision(ctx, revision.agent)
+				local valid, err = agent:check_session_revision(ctx, revision.agent)
+				if type(valid) ~= "boolean" or (valid == false and err ~= nil) then
+					error(tostring(err or "invalid agent revision result"), 0)
+				end
+				return valid
 			end)
 			if not ok then
 				error("agent revision check failed or yielded: " .. tostring(valid), 0)
