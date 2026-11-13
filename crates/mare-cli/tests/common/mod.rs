@@ -271,6 +271,15 @@ pub fn msg(id: &str, parent: Option<&str>, role: &str, text: &str) -> Value {
             "message": { "role": role, "content": [{ "type": "text", "text": text }] } })
 }
 
+/// A durable completion marker for a fixture whose session header uses the default `s1` id.
+pub fn run_end(leaf: &str) -> Value {
+    json!({
+        "type": "custom",
+        "kind": "agent/run-end",
+        "data": { "session_id": "s1", "run_id": "fixture-run", "leaf": leaf },
+    })
+}
+
 // ---------------------------------------------------------------------------------------------
 // Scripted HTTP server (no external crates): routes by path prefix to a queue of responses;
 // the last response of a queue repeats. Records every request.

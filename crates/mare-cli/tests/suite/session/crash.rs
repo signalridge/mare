@@ -180,7 +180,7 @@ fn killed_after_the_side_effect_resumes_as_outcome_unknown_not_replayed() {
 
 /// SPEC §3.6 part four: a resumed crashed session writes the results of its unfinished calls at
 /// once — before any prompt — so they are in the file, a second resume adds none, and a fork
-/// made right away carries them.
+/// refuses the incomplete turn until a completion boundary has been recorded.
 #[tokio::test]
 async fn resuming_a_crash_mid_tool_persists_the_missing_results_once() {
     local(async {
@@ -229,9 +229,10 @@ async fn resuming_a_crash_mid_tool_persists_the_missing_results_once() {
         global(&h, "P", path.to_string_lossy().to_string());
         let _: bool = eval(&h, "S.load(S, nil, P) return true").await;
         assert_eq!(results(&path).len(), 2, "a second resume adds nothing: {:?}", results(&path));
-        let fork: String = eval(&h, "S:fork(nil, nil, true) return S:info(nil).path").await;
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, err = pcall(S.fork, S, nil, nil, true) return ok, tostring(err)").await;
+        assert!(!ok && err.contains("no recorded completed turn"), "{err}");
         h.shutdown().await;
-        assert_eq!(results(std::path::Path::new(&fork)), r, "the fork carries the results");
     })
     .await
 }

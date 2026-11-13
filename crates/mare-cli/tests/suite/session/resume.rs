@@ -92,7 +92,7 @@ async fn session_locked_by_another_holder_is_not_resumed_writable() {
 
 /// A read-only view (the session is locked by another process) is a calm state: one notice
 /// when it opens, then turns run in memory with no write-failed error per turn; a tool with
-/// side effects is refused with a result explaining how to reopen and fork, read-only tools still run, and
+/// side effects is refused with a result explaining that a completed snapshot can be forked, read-only tools still run, and
 /// nothing reaches the file or the index.
 #[tokio::test]
 async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
@@ -129,7 +129,13 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         assert!(ok, "{err}");
         let n = notices(&h).await;
         assert_eq!(n.matches("read-only view — nothing is saved").count(), 1, "{n}");
-        assert!(n.contains("close any other writer") && n.contains("back up or repair") && !n.contains("/fork"), "{n}");
+        assert!(
+            n.contains("fork a completed snapshot")
+                && n.contains("back up or repair")
+                && !n.contains("close any other writer")
+                && !n.contains("/fork"),
+            "{n}"
+        );
         let rows_before: String =
             eval(&h, r#"return mare.json.encode((mare.store.index_read({ scope = "all", archived = "any" })))"#).await;
         for text in ["go", "and again"] {
@@ -154,7 +160,7 @@ async fn a_read_only_view_runs_turns_in_memory_and_refuses_side_effects() {
         let write = &results.iter().find(|(name, _)| name == "write").unwrap().1;
         assert!(
             write.contains("read-only view")
-                && write.contains("close any other writer")
+                && write.contains("fork a completed snapshot")
                 && write.contains("back up or repair")
                 && !write.contains("/fork"),
             "{write}"
@@ -1186,13 +1192,17 @@ async fn cancellation_after_publication_finishes_events_and_keeps_new_session() 
 }
 
 #[tokio::test]
-async fn locked_and_damaged_initial_forks_are_refused() {
+async fn locked_sources_offer_fork_and_damaged_sources_hide_it() {
     local(async {
         for (locked, damaged) in [(true, false), (false, true), (true, true)] {
             let env = TestEnv::new().await;
             let path = env.write_session(
                 "fork-source.jsonl",
-                &[msg("m1", None, "user", "INTACT-PREFIX"), msg("m2", Some("m1"), "assistant", "LATER-RECORD")],
+                &[
+                    msg("m1", None, "user", "INTACT-PREFIX"),
+                    msg("m2", Some("m1"), "assistant", "LATER-RECORD"),
+                    run_end("m2"),
+                ],
             );
             let mut original = std::fs::read_to_string(&path).unwrap();
             if damaged {
@@ -1216,32 +1226,50 @@ async fn locked_and_damaged_initial_forks_are_refused() {
             expose(&h);
             fake_ui(&h).await;
             global(&h, "TARGET", path.to_string_lossy().to_string());
-            let (ok, err, fork_path, damaged_path): (bool, String, String, String) = eval(
+            global(&h, "DAMAGED", damaged);
+            let (ok, err, fork_path, damaged_path, items, readonly, fork_ok, fork_err): (
+                bool,
+                String,
+                String,
+                String,
+                String,
+                bool,
+                bool,
+                String,
+            ) = eval(
                 &h,
                 r#"
                 DAMAGED_PATH = ''
                 C:on('session/damaged', function(e) DAMAGED_PATH = e.path or '' end)
-                mare.ui.select = function(o)
-                    if #o.items == 1 then
-                        assert(o.items[1].label == 'View read-only')
-                        return nil
-                    end
-                    assert(#o.items == 2)
-                    assert(o.items[1].label == 'Fork into a new session')
-                    assert(o.items[2].label == 'View read-only')
+                mare.ui.select = function(opts)
+                    MENU_ITEMS = {}
+                    for _, item in ipairs(opts.items) do MENU_ITEMS[#MENU_ITEMS + 1] = item.label end
                     return 1
                 end
                 local ok, err = pcall(S.load, S, nil, TARGET)
-                return ok, tostring(err), S:info(nil).path or "", DAMAGED_PATH
+                local fork_ok, fork_err = true, ''
+                if DAMAGED then fork_ok, fork_err = pcall(S.fork, S, nil, nil, true) end
+                local info = S:info(nil)
+                return ok, tostring(err), info.path or '', DAMAGED_PATH,
+                    table.concat(MENU_ITEMS, ', '), info.readonly == true, fork_ok, tostring(fork_err)
             "#,
             )
             .await;
             if damaged {
-                assert!(!ok && err.contains("cancelled"), "locked={locked}: {err}");
+                assert!(ok, "{err}");
+                assert_eq!(items, "View read-only");
+                assert!(readonly);
+                assert_eq!(fork_path, path.to_string_lossy());
+                assert!(!fork_ok && fork_err.contains("damaged"), "{fork_err}");
+                assert_eq!(damaged_path, path.to_string_lossy());
             } else {
-                assert!(!ok && err.contains("close the other writer and reopen"), "{err}");
+                assert!(ok, "{err}");
+                assert_eq!(items, "Fork into a new session, View read-only");
+                assert!(!readonly);
+                assert_ne!(fork_path, path.to_string_lossy());
+                assert!(fork_ok, "{fork_err}");
+                assert!(damaged_path.is_empty());
             }
-            assert!(fork_path.is_empty() && damaged_path.is_empty());
             h.shutdown().await;
             assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
             drop(lock);
@@ -1562,7 +1590,7 @@ async fn cancelled_resume_does_not_print_preparation_warnings() {
 }
 
 #[tokio::test]
-async fn fork_after_unlock_keeps_the_selected_working_directory() {
+async fn locked_fork_keeps_the_selected_working_directory() {
     local(async {
         let env = TestEnv::new().await;
         let elsewhere = tempfile::tempdir().unwrap();
@@ -1572,6 +1600,8 @@ async fn fork_after_unlock_keeps_the_selected_working_directory() {
             &[
                 msg("m1", None, "user", "TARGET"),
                 json!({"type":"custom", "kind":"working-directory/change", "data":{"to":other}}),
+                msg("m2", Some("m1"), "assistant", "DONE"),
+                run_end("m2"),
             ],
         );
         let body = std::fs::read_to_string(&target).unwrap().replacen(
@@ -1591,31 +1621,22 @@ async fn fork_after_unlock_keeps_the_selected_working_directory() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "TARGET", target.to_string_lossy().to_string());
-        let (ok, error): (bool, String) = eval(
-            &h,
-            r#"
-            mare.ui.select = function() return 1 end
-            local ok, err = pcall(S.load, S, nil, TARGET)
-            return ok, tostring(err)
-        "#,
-        )
-        .await;
-        assert!(!ok && error.contains("close the other writer and reopen"), "{error}");
-        drop(lock);
-        let (ok, err, shell_cwd): (bool, String, String) = eval(
+        let (ok, error, fork_path, loaded_cwd): (bool, String, String, String) = eval(
             &h,
             r#"
             LOADED_CWD = ''
             C:on('session/loaded', function(e) LOADED_CWD = e.shell_cwd or '' end)
             mare.ui.select = function() return 1 end
             local ok, err = pcall(S.load, S, nil, TARGET)
-            if ok then S:fork(nil, nil, true) end
-            return ok, tostring(err), LOADED_CWD
+            return ok, tostring(err), S:info(nil).path or '', LOADED_CWD
         "#,
         )
         .await;
-        assert!(ok, "{err}");
-        assert_eq!(shell_cwd, other.to_string_lossy());
+        assert!(ok, "{error}");
+        assert_ne!(fork_path, target.to_string_lossy());
+        assert_eq!(loaded_cwd, other.to_string_lossy());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), body);
+        drop(lock);
         h.shutdown().await;
     })
     .await

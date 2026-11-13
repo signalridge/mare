@@ -214,7 +214,7 @@ async fn forking_a_session_that_is_still_being_written_is_refused() {
                local ok, e = pcall(S.load, S, nil, PATH); return ok, tostring(e)"#,
         )
         .await;
-        assert!(!ok && err.contains("close the other writer and reopen"), "{err}");
+        assert!(!ok && err.contains("no recorded completed turn"), "{err}");
         // A read-only view whose source keeps changing is refused without switching.
         let (ok, err, readonly): (bool, String, bool) = eval(
             &h,
@@ -289,6 +289,7 @@ async fn a_fork_keeps_labels_prunes_the_model_and_the_message_count() {
                 msg("m1", None, "user", "first prompt"),
                 msg("m2", Some("m1"), "tool_result", "a very long tool output"),
                 msg("m3", Some("m2"), "assistant", "done"),
+                json!({"type":"custom", "kind":"agent/run-end", "data":{"session_id":"s1", "run_id":"r1", "leaf":"m3"}}),
                 json!({ "type": "label", "target": "m3", "label": "good point" }),
                 json!({ "type": "prune", "targets": { "m2": [{ "type": "text", "text": "[pruned]" }] } }),
                 json!({ "type": "model", "model": "faux/echo", "effort": "high", "at": "m3" }),
@@ -411,4 +412,88 @@ async fn undo_asks_to_keep_a_draft_and_without_a_count_opens_a_picker() {
         h.shutdown().await;
     })
     .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn locked_fork_copies_last_recorded_completed_turn() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("locked-fork.jsonl", &[
+            msg("u1", None, "user", "finished question"),
+            msg("a1", Some("u1"), "assistant", "finished answer"),
+            json!({"type":"custom", "kind":"agent/run-end", "data":{"session_id":"s1", "run_id":"run1", "leaf":"a1"}}),
+            msg("u2", Some("a1"), "user", "unfinished question"),
+        ]);
+        let source = std::fs::read(&path).unwrap();
+        let mut child = Command::new("flock")
+            .args(["-x", mare_store::lock_path(&path).to_str().unwrap(), "sh", "-c", "echo ready; read done || true"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut ready).unwrap();
+        assert_eq!(ready.trim(), "ready");
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "PATH", path.to_string_lossy().to_string());
+        let fork: String = eval(
+            &h,
+            r#"mare.ui.connected = function() return true end
+            mare.ui.select = function() return 1 end
+            S:load(nil, PATH); return S:info(nil).path"#,
+        )
+        .await;
+        let contents = std::fs::read_to_string(fork).unwrap();
+        assert!(contents.contains("finished answer"));
+        assert!(!contents.contains("unfinished question"));
+        assert_eq!(std::fs::read(&path).unwrap(), source);
+        h.shutdown().await;
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fork_rejects_corruption_added_after_open_and_does_not_skip_later_lines() {
+    use std::io::Write;
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "done" }])).build().await;
+        h.prompt("original", json!({})).await.unwrap();
+        expose(&h);
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "invalid json").unwrap();
+        writeln!(file, "{{\"type\":\"name\",\"name\":\"after bad line\"}}").unwrap();
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, e = pcall(S.fork, S, nil, nil, true); return ok, tostring(e)").await;
+        assert!(!ok && err.contains("session file is corrupt") && err.contains(&path), "{err}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn fork_rejects_a_completion_marker_owned_by_another_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("wrong-owner.jsonl", &[
+            msg("u", None, "user", "hello"),
+            msg("a", Some("u"), "assistant", "done"),
+            json!({"type":"custom", "kind":"agent/run-end", "data":{"session_id":"other", "run_id":"r", "leaf":"a"}}),
+        ]);
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "PATH", path.to_string_lossy().to_string());
+        let (ok, err): (bool, String) =
+            eval(&h, "S:load(nil, PATH); local ok, e = pcall(S.fork, S, nil, nil, true); return ok, tostring(e)").await;
+        assert!(!ok && err.contains("invalid completed turn") && err.contains("wrong-owner.jsonl"), "{err}");
+        h.shutdown().await;
+    })
+    .await;
 }
