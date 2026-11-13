@@ -7,6 +7,7 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 mod approval;
+mod human_wait;
 mod listing;
 mod refresh;
 mod required;

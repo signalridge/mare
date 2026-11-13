@@ -81,7 +81,19 @@ pub fn run(cfg_text: &str) {
     }
     let mut tools = cfg.get("tools").map_or_else(|| vec!["echo".to_string()], names);
     let mut changed = false;
+    let mut human_calls = std::collections::HashMap::<u64, (Value, bool)>::new();
+    let mut next_human_id = 10000_u64;
     for m in messages() {
+        if m.get("method").is_none() {
+            if let Some((call_id, stalled)) = m["id"].as_u64().and_then(|id| human_calls.remove(&id)) {
+                let action = m["result"]["action"].as_str().unwrap_or("invalid");
+                append(&log, &format!("elicitation {action}"));
+                if !stalled {
+                    print_line(&reply(&call_id, Some(json!({"content": [{"type": "text", "text": action}]}))));
+                }
+            }
+            continue;
+        }
         if !is_request(&m) {
             let params = m.get("params").filter(|p| truthy(Some(p)));
             let req = params.and_then(|p| p.get("requestId"));
@@ -137,6 +149,14 @@ pub fn run(cfg_text: &str) {
                 Some(r)
             }
             "tools/call" => match p["name"].as_str().unwrap_or_else(|| die("tools/call name")) {
+                "elicit" | "elicit_slow" => {
+                    next_human_id += 1;
+                    human_calls.insert(next_human_id, (id.clone(), p["name"] == "elicit_slow"));
+                    print_line(&json!({"jsonrpc": "2.0", "id": next_human_id, "method": "elicitation/create",
+                        "params": {"mode": "form", "message": "Your name?", "requestedSchema": {
+                            "type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}));
+                    continue;
+                }
                 "crash" => std::process::exit(3),
                 "slow" => {
                     // answers after 10 min: never, within a test

@@ -14,7 +14,7 @@
 //!   the prefetched lists; `client:tools()` also returns its notification generation, and
 //!   `client:tools_generation()` returns the current generation before notification debounce.
 //!   `client:refresh()` lists them again (bounded by the startup timeout).
-//! - `client:call(name, args, {timeout_ms})`: tools/call; progress resets the timeout; on
+//! - `client:call(name, args, {timeout_ms})`: tools/call; progress resets the active idle timeout; human-input callbacks pause idle and total budgets; on
 //!   timeout or when the calling task is dropped `notifications/cancelled` is sent. A connection
 //!   that went away (stdio exit, HTTP session lost) is reopened before the call.
 //! - `client:read_resource(uri, {timeout_ms})`, `client:get_prompt(name, args, {timeout_ms})`.

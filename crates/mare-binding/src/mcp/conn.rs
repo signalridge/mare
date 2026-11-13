@@ -117,6 +117,7 @@ pub(crate) struct Handler {
     gens: Arc<[AtomicU64; 3]>,
     dispatch_gate: Arc<Mutex<()>>,
     progress: broadcast::Sender<ProgressToken>,
+    human_waits: crate::human_wait::HumanWaits,
     #[cfg(test)]
     notification_seen: Option<mpsc::UnboundedSender<()>>,
     #[cfg(test)]
@@ -162,6 +163,7 @@ impl ClientHandler for Handler {
         request: ElicitRequestParams,
         _context: RequestContext<RoleClient>,
     ) -> Result<ElicitResult, McpError> {
+        let _wait = self.human_waits.enter();
         let cancel = || serde_json::from_value::<ElicitResult>(serde_json::json!({ "action": "cancel" }));
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
@@ -571,6 +573,7 @@ pub(crate) struct Inner {
     gens: Arc<[AtomicU64; 3]>,
     dispatch_gate: Arc<Mutex<()>>,
     progress: broadcast::Sender<ProgressToken>,
+    human_waits: crate::human_wait::HumanWaits,
     pub stderr: Arc<StdMutex<VecDeque<String>>>,
     closed: CancellationToken,
     /// the host whose shutdown ends a stdio server's tree
@@ -608,6 +611,7 @@ impl Inner {
             gens: Arc::new([AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)]),
             dispatch_gate: Arc::new(Mutex::new(())),
             progress,
+            human_waits: Default::default(),
             stderr: Default::default(),
             closed: CancellationToken::new(),
             owner,
@@ -624,6 +628,7 @@ impl Inner {
             gens: self.gens.clone(),
             dispatch_gate: self.dispatch_gate.clone(),
             progress: self.progress.clone(),
+            human_waits: self.human_waits.clone(),
             #[cfg(test)]
             notification_seen: None,
             #[cfg(test)]
@@ -819,7 +824,7 @@ impl Drop for CancelGuard {
 }
 
 /// tools/call with the call timeout; a progress notification resets it (pi `mcp.md:68`), capped
-/// at ten times the timeout in total.
+/// at ten times the timeout in active time. Human callback waits pause both budgets.
 pub(crate) async fn call_tool(
     peer: Peer<RoleClient>,
     name: String,
@@ -865,24 +870,23 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     let token = handle.progress_token.clone();
     let response = handle.await_response();
     tokio::pin!(response);
-    let idle = tokio::time::sleep(timeout);
-    tokio::pin!(idle);
-    let total = tokio::time::sleep(timeout.saturating_mul(10));
-    tokio::pin!(total);
+    let clock = &inner.human_waits;
+    let mut idle_deadline = clock.active_time() + timeout;
+    let total_deadline = clock.active_time() + timeout.saturating_mul(10);
     let res = loop {
         tokio::select! {
             biased;
             result = &mut response => break result.map_err(|e| redact_str(&e.to_string())),
-            _ = &mut idle => {
+            _ = clock.until(idle_deadline) => {
                 guard.reason = "tool request timed out";
                 return Err(format!("tools/call {name} timed out after {}ms", timeout.as_millis()));
             }
-            _ = &mut total => {
+            _ = clock.until(total_deadline) => {
                 guard.reason = "tool request exceeded its total timeout";
                 return Err(format!("tools/call {name} exceeded its total timeout after {}ms", timeout.saturating_mul(10).as_millis()));
             }
             event = progress.recv() => match event {
-                Ok(progress_token) if progress_token == token => idle.as_mut().reset(tokio::time::Instant::now() + timeout),
+                Ok(progress_token) if progress_token == token => idle_deadline = clock.active_time() + timeout,
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     guard.reason = "tool progress notifications overrun";
@@ -999,6 +1003,35 @@ mod tests {
         let response = serde_json::json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[{"type":"text","text":"ok"}]}});
         writer.write_all(format!("{response}\n").as_bytes()).await.unwrap();
         assert!(task.await.unwrap().is_ok());
+        assert_eq!(inner.progress.receiver_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn human_callback_pauses_idle_and_total_then_restores_remaining_budget() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        let (inner, service, mut writer, mut reader, _seen) = progress_test_client();
+        let (task, _request) = start_progress_test_call(&inner, &service, &mut reader).await;
+        tokio::time::advance(Duration::from_millis(40)).await;
+        let request = serde_json::json!({"jsonrpc":"2.0", "id":900, "method":"elicitation/create",
+            "params":{"mode":"form", "message":"name", "requestedSchema":{"type":"object","properties":{}}}});
+        writer.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+        let id = match inner.rx.lock().await.recv().await.unwrap() {
+            Event::Elicit { id, .. } => id,
+            other => panic!("unexpected event: {other:?}"),
+        };
+        // Longer than both the 100ms idle and 1000ms total budgets.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!task.is_finished());
+        inner.pending.lock().unwrap().remove(&id).unwrap().send(serde_json::json!({"action":"cancel"})).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(answer["result"]["action"], "cancel");
+        tokio::time::advance(Duration::from_millis(59)).await;
+        tokio::task::yield_now().await;
+        assert!(!task.is_finished(), "remaining idle budget was lost");
+        tokio::time::advance(Duration::from_millis(2)).await;
+        assert!(task.await.unwrap().unwrap_err().contains("timed out after 100ms"));
         assert_eq!(inner.progress.receiver_count(), 0);
     }
 

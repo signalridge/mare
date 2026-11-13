@@ -14,6 +14,7 @@ pub mod filelock;
 pub mod fs;
 pub mod headtail;
 pub mod http;
+mod human_wait;
 pub mod image;
 pub mod job;
 pub mod mcp;
