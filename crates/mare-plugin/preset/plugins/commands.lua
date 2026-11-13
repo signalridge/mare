@@ -5,7 +5,7 @@
 return {
 	name = "commands",
 	provide = { "commands" },
-	optional = { "llm" },
+	optional = { "llm", "theme" },
 	config = {
 		-- open the model picker without touching the input draft (Claude Code: Alt+P)
 		model_picker_key = "<M-p>",

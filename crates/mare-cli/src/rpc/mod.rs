@@ -45,6 +45,7 @@ mod host_tools;
 mod inbound;
 mod options;
 mod serve;
+mod themes;
 
 pub use serve::{run, serve_peer};
 

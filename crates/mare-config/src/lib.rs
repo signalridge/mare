@@ -58,6 +58,8 @@ pub const CORE_OPTIONS: &[&str] = &[
     "images_protocol",
     "copy",
     "flavor",
+    "flavor_dark",
+    "flavor_light",
     "logo",
     "terminal_caps",
     "paste_burst",

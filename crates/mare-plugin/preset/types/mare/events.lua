@@ -1,6 +1,8 @@
 ---@meta _
 -- LuaLS definitions: kernel events and the unified status (entry: types/mare.lua)
 
+-- theme/changed(snapshot: mare.ThemeSnapshot): selection, preview, registry or override changed.
+-- ui/background {dark: boolean, r?: integer, g?: integer, b?: integer}: terminal background observation.
 -- Events (ctx:on): app/ready, app/shutdown (every clean exit: /quit, Ctrl+D, double Ctrl+C,
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
 -- session/new {id, path}, session/loaded, session/changed {id, path, reason =

@@ -7,6 +7,9 @@
 
 ---@class mare.SetupOpts
 ---@field model? string "provider/id"
+---@field flavor? string Theme name, or auto (default) to select flavor_dark/flavor_light by terminal background
+---@field flavor_dark? string Auto dark/unknown-background theme name (default dark); unknown names use the normal dark fallback
+---@field flavor_light? string Auto light-background theme name (default light)
 ---@field theme? table<mare.StyleName, string|mare.Style>
 ---@field keys? table<string, string|false> key → action shorthand
 ---@field models? table<string, table> per-model overrides, e.g. ["openai/gpt-6.1-terra"] = { context_window = 921000 }

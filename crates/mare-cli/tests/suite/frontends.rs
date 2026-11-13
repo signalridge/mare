@@ -13,6 +13,18 @@ fn rpc_python_client_end_to_end() {
     python_helper("rpc_client.py");
 }
 
+#[cfg(unix)]
+#[test]
+fn theme_rpc_lifecycle_and_faux_continuity() {
+    python_helper("themes_rpc.py");
+}
+
+#[cfg(unix)]
+#[test]
+fn theme_pty_preview_cancel_and_persistence() {
+    python_helper("themes_pty.py");
+}
+
 /// Kitty keyboard query-first with one pop, zero bytes while idle, hostile tool output filtered
 /// (real PTY; SPEC §6.4.1, §6.5, §8.1).
 #[cfg(unix)]

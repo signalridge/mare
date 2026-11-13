@@ -14,6 +14,7 @@
 ---@field commands mare.CommandsService
 ---@field compact mare.CompactService
 ---@field usage mare.UsageService
+---@field theme mare.ThemeService
 ---@field ui mare.UiService
 ---@field status mare.StatusService
 ---@field [string] any other injected services
