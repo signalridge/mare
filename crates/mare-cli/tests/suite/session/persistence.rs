@@ -827,3 +827,46 @@ async fn tool_context_cannot_begin_or_publish_a_session_switch() {
     })
     .await
 }
+
+#[tokio::test]
+async fn tool_record_cannot_cross_a_reload_of_the_same_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        h.prompt("OPEN-OLD", json!({})).await.unwrap();
+        let (same_id, generation_changed, accepted, error, count): (bool, bool, bool, String, i64) = eval(&h, r#"
+          local before = S:info(nil)
+          local ready_tx, ready_rx = mare.task.channel()
+          local release_tx, release_rx = mare.task.channel()
+          local done_tx, done_rx = mare.task.channel()
+          assert(C:bail('agent/tool-state', {call_id='probe', name='probe', state='started', durable=true}) == true)
+          local channel = mare.task.channel
+          mare.task.channel = function(...)
+            if mare.exec.current() then
+              mare.task.channel = channel
+              ready_tx:send(true)
+              release_rx:recv()
+            end
+            return channel(...)
+          end
+          mare.task.spawn(function()
+            local ok, value, err = pcall(mare.exec.run, {tool='probe', call_id='probe'}, function()
+              return S:record(nil, 'generation-probe', {value='old'}, {persist=true})
+            end)
+            done_tx:send({ok=ok, value=value, err=err})
+          end)
+          ready_rx:recv()
+          S:load(nil, before.path)
+          local after = S:info(nil)
+          release_tx:send(true)
+          local result = done_rx:recv()
+          return before.id == after.id, before.generation ~= after.generation,
+            result.ok and result.value == true, tostring(result.err or result.value), #S:records(nil, 'generation-probe')
+        "#).await;
+        assert!(same_id && generation_changed);
+        assert!(!accepted && error.contains("originating session changed"), "{error}");
+        assert_eq!(count, 0);
+        h.shutdown().await;
+    }).await
+}

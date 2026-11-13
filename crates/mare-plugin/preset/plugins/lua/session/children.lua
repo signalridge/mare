@@ -10,7 +10,7 @@ return function(D)
 		if D.disabled or S.readonly then
 			return nil, "child transcripts require a writable saved session"
 		end
-		local owner = S.id
+		local owner = { id = S.id, generation = S.generation }
 		return D.store.run_host(function()
 			D.store.ensure_file()
 			return true
@@ -37,7 +37,7 @@ return function(D)
 		local label = tostring(spec.label or "agent"):gsub("[^%w%-_.]", "-")
 		local original_label = spec.label ~= nil and tostring(spec.label) or nil
 		local meta = D.store.copy_from_tool(spec.meta)
-		local owner = S.id
+		local owner = { id = S.id, generation = S.generation }
 		local dir = D.child_dir()
 		local handle, err = D.store.run_host(function()
 			-- Keep the parent writer lock through creation. Parent deletion holds the same

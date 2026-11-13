@@ -30,7 +30,7 @@ return function(D)
 		end
 		data = D.store.copy_from_tool(data)
 		local e = { type = "custom", kind = kind, data = data, timestamp = mare.task.now() }
-		local owner = S.id
+		local owner = { id = S.id, generation = S.generation }
 		local persist = S.file ~= nil or (type(opts) == "table" and opts.persist == true)
 		return D.store.run_host(function()
 			return add(e, persist)

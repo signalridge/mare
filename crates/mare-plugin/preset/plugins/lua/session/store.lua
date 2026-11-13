@@ -785,7 +785,7 @@ return function(D)
 			end
 			if not writer_closed and pending[req] then
 				local result
-				if req.owner and req.owner ~= S.id then
+				if req.owner and (req.owner.id ~= S.id or req.owner.generation ~= S.generation) then
 					result = table.pack(true, nil, "the originating session changed before the record was saved")
 				else
 					result = table.pack(pcall(req.run))
@@ -797,7 +797,7 @@ return function(D)
 	end)
 	local function run_host(fn, owner)
 		if not mare.exec.current() then
-			if owner and owner ~= S.id then
+			if owner and (owner.id ~= S.id or owner.generation ~= S.generation) then
 				return nil, "the originating session changed before the record was saved"
 			end
 			return fn()
