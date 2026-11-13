@@ -116,6 +116,7 @@ return function(D)
 		local before_generation = mare.proc.sandbox.generation()
 		local before_policy = mare.proc.sandbox.current()
 		local ok, pol = pcall(critical_call, mare.proc.sandbox.set_current, target)
+		local emit_changed = true
 		if not ok then
 			local failure = pol
 			if
@@ -124,15 +125,38 @@ return function(D)
 			then
 				error("sandbox mode restore failed after changing policy: " .. tostring(failure), 0)
 			end
+			local fallback_generation = mare.proc.sandbox.generation()
+			local fallback_policy = mare.proc.sandbox.current()
 			local restored, fallback = pcall(critical_call, mare.proc.sandbox.set_current, sandbox_base or nil)
 			if not restored then
-				error(
-					"sandbox mode restore failed: " .. tostring(failure) .. "; default policy restore failed: " .. tostring(fallback),
-					0
+				local current = mare.proc.sandbox.current()
+				if
+					mare.proc.sandbox.generation() ~= fallback_generation
+					or not same_state(fallback_policy, current)
+				then
+					error(
+						"sandbox default policy restore failed after changing policy: " .. tostring(fallback),
+						0
+					)
+				end
+				if not same_state(current, sandbox_base or nil) then
+					error(
+						"sandbox default policy restore failed and the current policy is not the known default: " .. tostring(fallback),
+						0
+					)
+				end
+				pol = current
+				emit_changed = false
+				warn(
+					"session sandbox mode not restored: "
+						.. tostring(failure)
+						.. "; default setter failed before mutation; retained the known default policy: "
+						.. tostring(fallback)
 				)
+			else
+				pol = fallback
+				warn("session sandbox mode not restored: " .. tostring(failure) .. "; using the default policy")
 			end
-			pol = fallback
-			warn("session sandbox mode not restored: " .. tostring(failure) .. "; using the default policy")
 		end
 		for _, path in ipairs(omitted) do
 			if not mare.proc.sandbox._root_missing(path) then
@@ -140,7 +164,9 @@ return function(D)
 			end
 			warn("sandbox additional writable directory no longer exists: " .. path)
 		end
-		ctx:emit("sandbox/changed", { policy = pol })
+		if emit_changed then
+			ctx:emit("sandbox/changed", { policy = pol })
+		end
 		return pol
 	end
 

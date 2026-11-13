@@ -1999,6 +1999,115 @@ async fn pre_mutation_sandbox_restore_failure_falls_back_and_keeps_the_session_u
     }).await
 }
 
+#[tokio::test]
+async fn double_pre_mutation_sandbox_failure_continues_only_on_the_known_default() {
+    local(async {
+        for (default_is_current, mode) in
+            [(true, "throw"), (true, "nil"), (true, "false"), (false, "throw"), (false, "nil"), (false, "false")]
+        {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "double-pre-mutation-sandbox-error.jsonl",
+                &[
+                    msg("m1", None, "user", "TARGET"),
+                    json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write"}}),
+                ],
+            );
+            let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(&h, "FAIL_MODE", mode);
+            global(&h, "DEFAULT_IS_CURRENT", default_is_current);
+            let (ok, err, switching, level): (bool, String, bool, String) = eval(
+                &h,
+                r#"
+                mare.proc.sandbox.set_current({level='read-only'})
+                if not DEFAULT_IS_CURRENT then S:set_sandbox_mode(nil, 'workspace-write') end
+                local setter = mare.proc.sandbox.set_current
+                local function fail()
+                    if FAIL_MODE == 'nil' then return nil, 'injected failure before mutation' end
+                    if FAIL_MODE == 'false' then return false, 'injected failure before mutation' end
+                    error('injected failure before mutation')
+                end
+                mare.proc.sandbox.set_current = function(spec)
+                    if spec then return fail() end
+                    return setter(spec)
+                end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                mare.proc.sandbox.set_current = setter
+                local p = mare.proc.sandbox.current()
+                return ok, tostring(err), S:switching(nil), p and p.level or ''
+            "#,
+            )
+            .await;
+            if default_is_current {
+                assert!(ok && !switching, "{mode}: {err}");
+                assert_eq!(level, "read-only");
+                assert!(notices(&h).await.contains("retained the known default policy"));
+                assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+            } else {
+                assert!(!ok && switching && err.contains("not the known default"), "{mode}: {err}");
+                assert_eq!(level, "workspace-write", "the unsafe policy remains observable");
+                assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            }
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn fallback_setter_errors_after_policy_mutation_keep_the_poison_barrier() {
+    local(async {
+        for mode in ["throw", "nil", "false"] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "fallback-sandbox-after-mutation.jsonl",
+                &[
+                    msg("m1", None, "user", "TARGET"),
+                    json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write"}}),
+                ],
+            );
+            let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(&h, "FAIL_MODE", mode);
+            let (ok, err, switching, before, after): (bool, String, bool, String, String) = eval(
+                &h,
+                r#"
+                mare.proc.sandbox.set_current({level='read-only'})
+                S:set_sandbox_mode(nil, 'workspace-write')
+                local before = mare.proc.sandbox.current().level
+                local setter, calls = mare.proc.sandbox.set_current, 0
+                mare.proc.sandbox.set_current = function(spec)
+                    calls = calls + 1
+                    if calls == 1 then error('target failed before mutation') end
+                    local result = table.pack(setter(spec))
+                    if FAIL_MODE == 'nil' then return nil, 'fallback failed after mutation' end
+                    if FAIL_MODE == 'false' then return false, 'fallback failed after mutation' end
+                    error('fallback failed after mutation')
+                    return table.unpack(result, 1, result.n)
+                end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                mare.proc.sandbox.set_current = setter
+                return ok, tostring(err), S:switching(nil), before, mare.proc.sandbox.current().level
+            "#,
+            )
+            .await;
+            assert!(
+                !ok && switching && err.contains("default policy restore failed after changing policy"),
+                "{mode}: {err}"
+            );
+            assert_eq!(before, "workspace-write");
+            assert_eq!(after, "read-only", "fallback actually changed the policy before failing");
+            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
 #[cfg(debug_assertions)]
 #[tokio::test]
 async fn failed_running_marker_poison_barrier_blocks_turns() {
@@ -2470,47 +2579,33 @@ async fn missing_root_beneath_symlink_is_not_silently_omitted() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn inaccessible_or_non_directory_sandbox_ancestors_fall_back_to_the_base_policy() {
+async fn non_directory_sandbox_ancestor_falls_back_to_the_base_policy() {
     local(async {
-        use std::os::unix::fs::PermissionsExt;
-
-        for inaccessible in [false, true] {
-            let env = TestEnv::new().await;
-            let parent = env.cwd.join(if inaccessible { "denied" } else { "file-parent" });
-            let root = if inaccessible {
-                std::fs::create_dir(&parent).unwrap();
-                std::fs::create_dir(parent.join("root")).unwrap();
-                std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
-                parent.join("root")
-            } else {
-                std::fs::write(&parent, "not a directory").unwrap();
-                parent.join("root")
-            };
-            let path = env.write_session(
-                "invalid-root-ancestor.jsonl",
-                &[
-                    msg("m1", None, "user", "TARGET"),
-                    json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[root]}}),
-                ],
-            );
-            let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
-            expose(&h);
-            fake_ui(&h).await;
-            global(&h, "TARGET", path.to_string_lossy().to_string());
-            let (ok, err, switching, level): (bool, String, bool, String) = eval(
-                &h,
-                "mare.proc.sandbox.set_current({level='read-only'}); local ok, err = pcall(S.load, S, nil, TARGET); local p = mare.proc.sandbox.current(); return ok, tostring(err), S:switching(nil), p and p.level or ''",
-            )
-            .await;
-            assert!(ok && !switching, "{err}");
-            assert_eq!(level, "read-only");
-            assert!(notices(&h).await.contains("sandbox mode not restored"));
-            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
-            if inaccessible {
-                std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-            }
-            h.shutdown().await;
-        }
+        let env = TestEnv::new().await;
+        let parent = env.cwd.join("file-parent");
+        std::fs::write(&parent, "not a directory").unwrap();
+        let root = parent.join("root");
+        let path = env.write_session(
+            "invalid-root-ancestor.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[root]}}),
+            ],
+        );
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(
+            &h,
+            "mare.proc.sandbox.set_current({level='read-only'}); local ok, err = pcall(S.load, S, nil, TARGET); local p = mare.proc.sandbox.current(); return ok, tostring(err), S:switching(nil), p and p.level or ''",
+        )
+        .await;
+        assert!(ok && !switching, "{err}");
+        assert_eq!(level, "read-only");
+        assert!(notices(&h).await.contains("sandbox mode not restored"));
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+        h.shutdown().await;
     })
     .await
 }

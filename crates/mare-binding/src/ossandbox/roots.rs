@@ -38,15 +38,19 @@ pub fn validate_root(raw: &Path) -> Result<PathBuf, String> {
 /// Errors other than ENOENT, and missing paths below symlinked / non-directory ancestors, are
 /// left for `validate_root` to reject.
 pub(super) fn root_missing(raw: &Path) -> bool {
+    root_missing_with(raw, |path| std::fs::symlink_metadata(path))
+}
+
+fn root_missing_with(raw: &Path, mut metadata: impl FnMut(&Path) -> std::io::Result<std::fs::Metadata>) -> bool {
     if !raw.is_absolute() {
         return false;
     }
-    match std::fs::symlink_metadata(raw) {
+    match metadata(raw) {
         Ok(_) => false,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if is_missing_error(&e) => {
             let mut parent = raw.parent();
             while let Some(path) = parent {
-                match std::fs::symlink_metadata(path) {
+                match metadata(path) {
                     Ok(meta) => {
                         if !meta.is_dir() {
                             return false;
@@ -56,7 +60,7 @@ pub(super) fn root_missing(raw: &Path) -> bool {
                         };
                         return linked_component(path, &physical).is_none();
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => parent = path.parent(),
+                    Err(e) if is_missing_error(&e) => parent = path.parent(),
                     Err(_) => return false,
                 }
             }
@@ -64,6 +68,10 @@ pub(super) fn root_missing(raw: &Path) -> bool {
         }
         Err(_) => false,
     }
+}
+
+fn is_missing_error(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
 }
 
 /// Why `raw` isn't its own physical path (a prefix for the refusal), or `None` when it is.
@@ -164,7 +172,7 @@ pub(crate) fn passthrough_dirs() -> Vec<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::root_missing;
+    use super::{root_missing, root_missing_with};
     use std::io::ErrorKind;
 
     #[test]
@@ -178,7 +186,6 @@ mod tests {
 
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
             use std::os::unix::fs::symlink;
 
             let child = physical.join("child");
@@ -194,16 +201,21 @@ mod tests {
             let error = std::fs::symlink_metadata(&not_a_directory).unwrap_err();
             assert_ne!(error.kind(), ErrorKind::NotFound);
             assert!(!root_missing(&not_a_directory));
-
-            let denied = temp.path().join("denied");
-            std::fs::create_dir(&denied).unwrap();
-            std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
-            let inaccessible = denied.join("gone");
-            let error = std::fs::symlink_metadata(&inaccessible).unwrap_err();
-            if error.kind() == ErrorKind::PermissionDenied {
-                assert!(!root_missing(&inaccessible));
-            }
-            std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
+    }
+
+    #[test]
+    fn permission_denied_is_not_treated_as_a_missing_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let physical = dunce::canonicalize(temp.path()).unwrap();
+        let inaccessible = physical.join("unreadable");
+        let error = std::io::Error::from(ErrorKind::PermissionDenied);
+        assert!(!root_missing_with(&inaccessible, |path| {
+            if path == inaccessible {
+                Err(std::io::Error::new(error.kind(), error.to_string()))
+            } else {
+                std::fs::symlink_metadata(path)
+            }
+        }));
     }
 }
