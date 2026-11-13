@@ -26,6 +26,11 @@ fn all(ix: &Index) -> Vec<Row> {
     ix.list(&Query { kinds: Kinds::Any, ..Default::default() }).unwrap().0
 }
 
+fn checkpoint(path: &Path) -> crate::Checkpoint {
+    let mut file = crate::SessionFile::open_existing(path, None).unwrap();
+    file.checkpoint().unwrap().unwrap()
+}
+
 /// Order is the index's own counter: a row moves up when it gains messages (whatever the
 /// clock says), a rename / label / archive changes its column without reordering, and a
 /// session written while the index was offline is caught up from its watermark.
@@ -141,8 +146,8 @@ fn rebuilding_preserves_existing_sequence_and_exact_checkpoints() {
     index.update(&b, None).unwrap();
     let expected: Vec<String> = all(&index).iter().map(|row| row.id.clone()).collect();
     assert_eq!(expected[..2], ["b", "a"]);
-    let ca = crate::Checkpoint { len: 12, mtime_ns: 34 };
-    let cb = crate::Checkpoint { len: 56, mtime_ns: 78 };
+    let ca = checkpoint(&a);
+    let cb = checkpoint(&b);
     index.set_checkpoint(&a, &ca).unwrap();
     index.set_checkpoint(&b, &cb).unwrap();
     assert!(!index.ensure_built().unwrap(), "the initial build is not repeated");
@@ -299,7 +304,7 @@ fn reconcile_detects_an_aba_replacement_with_the_same_id_length_and_mtime() {
     let original_modified = std::fs::metadata(&path).unwrap().modified().unwrap();
     let s = ready(&root).unwrap();
     let initial = all(&s.lock().unwrap()).remove(0);
-    let checkpoint = crate::Checkpoint { len: original_stamp.len, mtime_ns: original_stamp.mtime_ns };
+    let checkpoint = checkpoint(&path);
     s.lock().unwrap().set_checkpoint(&path, &checkpoint).unwrap();
 
     // The path changes A -> B -> A, and the final A has the original byte length and mtime but
@@ -420,12 +425,8 @@ fn rebuilding_does_not_transfer_a_checkpoint_or_writer_metadata_to_a_new_id() {
     let path = root.join("--w--/session.jsonl");
     append(&path, &[header("old-id", "/header-old"), user("1", "old", 1)]);
     let s = ready(&root).unwrap();
-    let old_stamp = crate::stamp(&path).unwrap();
     s.lock().unwrap().update(&path, Some("/writer-override")).unwrap();
-    s.lock()
-        .unwrap()
-        .set_checkpoint(&path, &crate::Checkpoint { len: old_stamp.len, mtime_ns: old_stamp.mtime_ns })
-        .unwrap();
+    s.lock().unwrap().set_checkpoint(&path, &checkpoint(&path)).unwrap();
 
     let replacement = path.with_extension("replacement");
     append(&replacement, &[header("new-id", "/header-new"), user("1", "new", 2)]);
@@ -437,6 +438,43 @@ fn rebuilding_does_not_transfer_a_checkpoint_or_writer_metadata_to_a_new_id() {
     assert_eq!(ids(&rows), ["new-id"]);
     assert_eq!(rows[0].cwd, "/header-new");
     assert_eq!(ix.checkpoint(&path).unwrap(), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_checkpoint_is_rechecked_against_file_identity_before_prefix_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("sessions");
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("same-id", "/w"), user("1", "old valid row", 1)]);
+    let original = std::fs::read(&path).unwrap();
+    let shared = ready(&root).unwrap();
+
+    let mut writer = crate::SessionFile::open_existing(&path, None).unwrap();
+    let checkpoint = writer.checkpoint().unwrap().unwrap();
+    drop(writer);
+    shared.lock().unwrap().set_checkpoint(&path, &checkpoint).unwrap();
+    let indexed_checkpoint = shared.lock().unwrap().checkpoint(&path).unwrap().unwrap();
+    assert_eq!(indexed_checkpoint, checkpoint);
+
+    // The checkpoint ends at a newline in both files. An old path-only lookup skips this bad
+    // prefix because the replacement is longer, even though it has a different physical file.
+    let header_len = original.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    let old_tail_len = checkpoint.len as usize - header_len;
+    let mut replacement_bytes = original[..header_len].to_vec();
+    replacement_bytes.extend(vec![b'x'; old_tail_len - 1]);
+    replacement_bytes.push(b'\n');
+    replacement_bytes.extend_from_slice(b"{\"type\":\"name\",\"name\":\"valid tail\"}\n");
+    let replacement = path.with_extension("replacement");
+    std::fs::write(&replacement, replacement_bytes).unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+
+    assert!(shared.lock().unwrap().checkpoint(&path).unwrap().is_none());
+    let error = match crate::SessionFile::open_existing(&path, Some(&indexed_checkpoint)) {
+        Ok(_) => panic!("a checkpoint from the replaced file must not skip its malformed prefix"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains(crate::CORRUPT), "{error}");
 }
 
 #[test]
@@ -484,6 +522,40 @@ fn a_schema_v4_index_is_rebuilt_with_rollback_revision_watermarks() {
 }
 
 #[test]
+fn a_schema_v5_index_is_discarded_and_rebuilt_from_session_jsonl() {
+    let _serial = crate::FORK_GUARD.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("--w--/session.jsonl");
+    append(&path, &[header("session", "/header"), user("1", "body", 1)]);
+    let mut index = Index::open(root).unwrap();
+    index.ensure_built().unwrap();
+    index.update(&path, Some("/writer-override")).unwrap();
+    index.set_checkpoint(&path, &checkpoint(&path)).unwrap();
+    assert!(index.checkpoint(&path).unwrap().is_some());
+    drop(index);
+
+    Connection::open(root.join(DB_NAME)).unwrap().execute_batch("PRAGMA user_version = 5;").unwrap();
+    let mut upgraded = Index::open(root).unwrap();
+    assert!(matches!(upgraded.status(), Status::Rebuilt(why) if why.contains("schema version 5")));
+    assert!(all(&upgraded).is_empty(), "the old projection is discarded before rebuilding");
+    assert!(upgraded.ensure_built().unwrap(), "the projection is rebuilt from session JSONL");
+    let rows = all(&upgraded);
+    assert_eq!(ids(&rows), ["session"]);
+    assert_eq!(rows[0].cwd, "/header", "writer-only metadata is not migrated");
+    assert_eq!(rows[0].message_count, 1);
+    assert_eq!(rows[0].last_input.as_deref(), Some("body"));
+    assert_eq!(upgraded.checkpoint(&path).unwrap(), None);
+    assert_eq!(
+        Connection::open(root.join(DB_NAME))
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        SCHEMA_VERSION
+    );
+}
+
+#[test]
 fn a_cancelled_append_rollback_is_rebuilt_before_the_retry_is_indexed() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("sessions");
@@ -491,11 +563,7 @@ fn a_cancelled_append_rollback_is_rebuilt_before_the_retry_is_indexed() {
     append(&path, &[header("session", "/w"), user("1", "first", 1)]);
     let original = std::fs::read(&path).unwrap();
     let s = ready(&root).unwrap();
-    let original_stamp = crate::stamp(&path).unwrap();
-    s.lock()
-        .unwrap()
-        .set_checkpoint(&path, &crate::Checkpoint { len: original_stamp.len, mtime_ns: original_stamp.mtime_ns })
-        .unwrap();
+    s.lock().unwrap().set_checkpoint(&path, &checkpoint(&path)).unwrap();
 
     append(&path, &[user("2", "cancelled", 2)]);
     s.lock().unwrap().update(&path, None).unwrap();

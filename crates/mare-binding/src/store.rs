@@ -264,7 +264,7 @@ impl UserData for LuaSessionFile {
             host_only(lua, "activate")?;
             this.journal.activate()
         });
-        // checkpoint(): fsync and record a resume checkpoint (length + mtime) in the session index
+        // checkpoint(): fsync and record a resume checkpoint in the session index
         // (SPEC §3.6) — after a compaction; a clean close records one automatically
         m.add_async_method("checkpoint", |lua, this, ()| {
             let allowed = host_only(&lua, "checkpoint");
@@ -390,13 +390,21 @@ impl LuaSessionFile {
     }
 }
 
-/// fsync, then record the file's resume checkpoint in the session index (which also catches
-/// the session's row up with what was appended).
+/// fsync, then record the file's resume checkpoint and source generation in the session index
+/// (which also catches the session's row up with what was appended).
 fn record_checkpoint(f: &mut SessionFile) -> anyhow::Result<bool> {
     match f.checkpoint()? {
         Some(c) => {
+            let path = f.path().to_path_buf();
+            if !f.matches_path(&path) {
+                return Ok(false);
+            }
+            let generation = mare_store::index::checkpoint_generation(&path)?;
+            if !f.matches_path(&path) {
+                return Ok(false);
+            }
             let ix = mare_store::index::shared(&sessions_root())?;
-            ix.lock().unwrap_or_else(|e| e.into_inner()).set_checkpoint(f.path(), &c)?;
+            ix.lock().unwrap_or_else(|e| e.into_inner()).set_checkpoint_for_generation(&path, &c, generation)?;
             Ok(true)
         }
         None => Ok(false),

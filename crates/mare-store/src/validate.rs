@@ -6,8 +6,8 @@ use super::*;
 /// A resume checkpoint (SPEC §3.6 part four; Kimi minidb `generation-loader.ts` anchor): the
 /// session file had its first `len` bytes validated, and had this modification time then.
 /// An optimization, not an integrity check: it assumes only mare appends to session files.
-/// A matching checkpoint trusts the prefix, including when the file has grown; it cannot
-/// detect a replaced or modified prefix with a forged or stale matching anchor.
+/// A matching checkpoint trusts the prefix, including when the file has grown. Its path, file
+/// identity, and rollback generation must all still match before the prefix is trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkpoint {
     pub len: u64,
@@ -104,7 +104,10 @@ pub(crate) fn validate(
         let k = c.len;
         // the anchor: not shorter, and — at the same length — not modified since (an in-place
         // edit keeps the length but moves the mtime); growing is the normal case (appends)
-        if k > 0 && now.len >= k && (now.len > k || now.mtime_ns == c.mtime_ns) {
+        let generation_matches = crate::lock::file_id(file)
+            .ok()
+            .is_some_and(|file_id| crate::index::checkpoint_is_current(path, c, file_id).unwrap_or(false));
+        if generation_matches && k > 0 && now.len >= k && (now.len > k || now.mtime_ns == c.mtime_ns) {
             let mut last = [0u8; 1];
             file.seek(SeekFrom::Start(k - 1))?;
             file.read_exact(&mut last)?;

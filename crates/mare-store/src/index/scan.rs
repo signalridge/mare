@@ -248,6 +248,27 @@ pub(super) fn rollback_revision(path: &Path) -> Result<(i64, i64, i64)> {
     Ok((stamp.dev as i64, stamp.ino as i64, stamp.len as i64))
 }
 
+/// Stable path generation used when a parse has no `Row` to carry its identity (for example an
+/// unsupported header). Bind the file stamp and rollback revision to the same observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct SourceGeneration {
+    pub stamp: crate::FileStamp,
+    pub rollback: (i64, i64, i64),
+}
+
+pub(super) fn source_generation(path: &Path) -> Result<SourceGeneration> {
+    for _ in 0..SOURCE_READ_TRIES {
+        let before = crate::stamp(path)?;
+        let rollback_before = rollback_revision(path)?;
+        let after = crate::stamp(path)?;
+        let rollback_after = rollback_revision(path)?;
+        if before == after && rollback_before == rollback_after {
+            return Ok(SourceGeneration { stamp: after, rollback: rollback_after });
+        }
+    }
+    anyhow::bail!("session file {} changed while its generation was observed; try again", path.display())
+}
+
 #[cfg(test)]
 thread_local! {
     static READ_FROM_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
