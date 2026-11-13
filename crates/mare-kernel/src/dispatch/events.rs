@@ -80,10 +80,36 @@ impl Kernel {
         let id = st.next_id;
         st.next_id += 1;
         let v = st.listeners.entry(event.to_string()).or_default();
-        v.push(Listener { id, ctx, priority, func, timeout, slot: None, once: false });
+        v.push(Listener { id, ctx, priority, func, policy_func: None, timeout, slot: None, once: false });
         // higher priority first; stable for equal priorities (registration order)
         v.sort_by_key(|l| std::cmp::Reverse(l.priority));
         Ok(id)
+    }
+
+    /// Register a transport listener with a callback selected by the dispatch category.
+    /// Policy dispatch always uses `policy_func`, even for events unknown to the host.
+    pub fn on_dispatch(
+        &self,
+        ctx: u64,
+        event: &str,
+        func: Function,
+        policy_func: Function,
+        priority: i64,
+    ) -> mlua::Result<u64> {
+        let id = self.on(ctx, event, func, priority)?;
+        let mut st = self.st();
+        let listener = st.listeners.get_mut(event).unwrap().iter_mut().find(|l| l.id == id).unwrap();
+        listener.policy_func = Some(policy_func);
+        Ok(id)
+    }
+
+    pub(crate) fn policy_function(&self, event: &str, id: u64, ordinary: Function) -> Function {
+        self.st()
+            .listeners
+            .get(event)
+            .and_then(|v| v.iter().find(|l| l.id == id))
+            .and_then(|l| l.policy_func.clone())
+            .unwrap_or(ordinary)
     }
 
     /// Put a listener in a policy decision slot (first registered listener of a slot decides).

@@ -72,6 +72,7 @@ impl Kernel {
             if losers.contains(&id) || !self.alive(event, id) {
                 continue;
             }
+            let f = self.policy_function(event, id, f);
             self.consume(event, id);
             let call = f.call_async::<Value>(MultiValue::from_vec(args.clone()));
             let r = match self.listener_timeout(event, id) {

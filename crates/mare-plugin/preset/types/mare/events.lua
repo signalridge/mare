@@ -1,6 +1,10 @@
 ---@meta _
 -- LuaLS definitions: kernel events and the unified status (entry: types/mare.lua)
 
+-- Event category is declared by the producer: ctx:policy always dispatches policy votes,
+-- including custom names. RPC listeners receive policy mode regardless of subscription mode;
+-- missing capability, timeout, disconnect or malformed answer denies. Ordinary observers
+-- retain their emit/bail/waterfall behavior.
 -- Events (ctx:on): app/ready, app/shutdown (every clean exit: /quit, Ctrl+D, double Ctrl+C,
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
 -- session/new {id, path}, session/loaded, session/changed {id, path, reason =

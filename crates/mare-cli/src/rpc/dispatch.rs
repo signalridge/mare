@@ -305,7 +305,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::HOOKS_SUBSCRIBE => {
             let hp: proto::HooksSubscribeParams = params_req(p).map_err(invalid)?;
-            if !conn.caps.borrow().hooks && hp.hooks.iter().any(|h| is_policy_hook(&h.event, h.mode)) {
+            if !conn.caps.borrow().hooks && hp.hooks.iter().any(|h| is_policy_hook(h.mode)) {
                 return Err(invalid("policy hook subscription requires capabilities.hooks".into()));
             }
             if let Some(h) = hp.hooks.iter().find(|h| mare_kernel::Kernel::is_private_event(&h.event)) {

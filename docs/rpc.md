@@ -122,7 +122,7 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `compact` | `{instructions?}` | |
 | `events.subscribe` | `{include?, exclude?}` | filter the `event` notifications by type |
 | `tools.register` | `{tools: [{name, description, parameters, readonly?, snippet?}]}` | host tools, equal to built-ins |
-| `hooks.subscribe` | `{hooks: [{event, mode: "emit"\|"bail"\|"waterfall"\|"policy", priority?}]}` | kernel events; policy subscriptions require `capabilities.hooks=true`; `tool/before`, `tool/approval` and `net/approval` are always `policy` (fail-closed) |
+| `hooks.subscribe` | `{hooks: [{event, mode: "emit"\|"bail"\|"waterfall"\|"policy", priority?}]}` | kernel events; policy subscriptions require `capabilities.hooks=true`; every event dispatched through `ctx:policy` / `Kernel::policy` invokes the callback as `policy` (fail-closed), regardless of subscription mode or event name |
 | `shutdown` | `{}` | clean exit |
 
 ## mare → host

@@ -383,16 +383,23 @@ async fn serve_inner<R, W>(
 }
 
 #[cfg(test)]
+#[path = "policy_hooks_tests.rs"]
+mod policy_hooks_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
-    async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), value: J) {
+    // Host installs a process-wide network approver; concurrent hosts would steal it.
+    pub(super) static HOST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    pub(super) async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), value: J) {
         writer.write_all(format!("{value}\n").as_bytes()).await.unwrap();
     }
 
-    async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)) -> J {
+    pub(super) async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)) -> J {
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await.unwrap().unwrap();
         serde_json::from_str(&line).unwrap()
@@ -402,6 +409,7 @@ mod tests {
     #[tokio::test]
     async fn rpc_network_approval_requires_an_explicit_affirmative_answer() {
         tokio::task::LocalSet::new().run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
             let dir = tempfile::tempdir().unwrap();
             let host = Host::new(mare_host::HostOptions {
                 cwd: dir.path().to_owned(), mode: mare_plugin::Mode::Print,
@@ -416,7 +424,7 @@ mod tests {
             let mut cr = BufReader::new(cr);
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":false},"callbackTimeoutMs":100}})).await;
             loop { if rpc_read(&mut cr).await["id"] == 1 { break; } }
-            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"hooks":[{"event":"net/approval","mode":"emit"}]}})).await;
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"hooks":[{"event":"net/approval","mode":"policy"}]}})).await;
             loop {
                 let msg = rpc_read(&mut cr).await;
                 if msg["id"] == 2 { assert!(msg.get("error").is_some(), "{msg}"); break; }
@@ -474,6 +482,7 @@ mod tests {
     async fn rpc_policy_hooks_require_the_hooks_capability_and_fail_closed_if_withdrawn() {
         tokio::task::LocalSet::new()
             .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
                 let dir = tempfile::tempdir().unwrap();
                 let host = Host::new(mare_host::HostOptions {
                     cwd: dir.path().to_owned(),
@@ -508,13 +517,13 @@ mod tests {
                 }
                 let tool_before_listeners = host.kernel.listener_count("tool/before");
 
-                // Forced-policy events are classified through the same registry as explicit
-                // policy mode; they fail registration without the capability.
+                // Explicit policy subscriptions fail registration without the capability.
+                // Other modes are classified by the actual dispatch at execution.
                 rpc_send(
                     &mut cw,
                     json!({
                         "jsonrpc":"2.0","id":2,"method":"hooks.subscribe",
-                        "params":{"hooks":[{"event":"tool/before","mode":"emit"}]}
+                        "params":{"hooks":[{"event":"tool/before","mode":"policy"}]}
                     }),
                 )
                 .await;
