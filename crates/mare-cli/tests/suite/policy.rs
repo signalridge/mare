@@ -1653,3 +1653,26 @@ async fn native_file_apis_reject_nul_before_policy_and_io() {
     })
     .await
 }
+
+#[tokio::test]
+async fn net_approval_needs_an_affirmative_vote_instead_of_an_observer() {
+    local(async {
+        let (empty, observer, approved, denied, ordinary): (String, String, String, String, String) = policy_eval(
+            r#"local empty = C:policy("net/approval", {}).decision
+               local off = C:on("net/approval", function() return nil end)
+               local observer = C:policy("net/approval", {}).decision
+               local allow = C:on("net/approval", function() return "allow" end)
+               local approved = C:policy("net/approval", {}).decision
+               C:on("net/approval", function() return "deny" end)
+               local denied = C:policy("net/approval", {}).decision
+               C:on("tool/before", function() return nil end)
+               return empty, observer, approved, denied, C:policy("tool/before", {}).decision"#,
+        )
+        .await;
+        assert_eq!(
+            (empty.as_str(), observer.as_str(), approved.as_str(), denied.as_str(), ordinary.as_str()),
+            ("deny", "deny", "allow", "deny", "allow")
+        );
+    })
+    .await
+}

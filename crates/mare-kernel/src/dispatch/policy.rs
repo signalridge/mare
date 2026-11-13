@@ -35,6 +35,8 @@ impl Kernel {
     ///   `sandbox` (a restriction), `sandbox_constraints` (additional restrictions) and
     ///   `sandbox_grant` (one explicit tool/before escalation candidate). Votes never rewrite: arguments are frozen before voting (an `arguments`
     ///   field is an invalid vote, i.e. deny) — rewriting happens earlier in [`Kernel::rewrite`];
+    /// * `net/approval` additionally requires an explicit `allow` vote: no listeners or only
+    ///   `nil` votes produce an unavailable denial; an `ask` never grants access;
     /// * stateful checks occupy one decision slot (`{slot = name}`): only the first registered
     ///   listener of a slot runs (dsh `fs-observation-policy`).
     ///
@@ -47,6 +49,7 @@ impl Kernel {
         let lua = self.lua().clone();
         let args: Vec<Value> = args.into_vec();
         let mut decision = "allow";
+        let mut explicitly_approved = false;
         let mut reason: Option<String> = None;
         let grank = |g: &str| match g {
             "allow_amend" => 2,
@@ -79,8 +82,12 @@ impl Kernel {
                 None => call.await,
             };
             let vote = match r {
-                Ok(v) => parse_vote(&v)
-                    .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}"))),
+                Ok(v) => {
+                    let vote = parse_vote(&v)
+                        .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}")));
+                    explicitly_approved |= !v.is_nil() && vote.decision == "allow";
+                    vote
+                }
                 Err(e) => {
                     self.report(event, &plugin, &e);
                     Vote::deny(format!("policy check by {plugin} failed: {e}"))
@@ -161,6 +168,13 @@ impl Kernel {
                     }
                 }
             }
+        }
+        // Approval is an affirmative grant, unlike ordinary policy's lack of objection.
+        // Empty dispatches and abstaining observers must never authorize network access.
+        if event == "net/approval" && decision == "allow" && !explicitly_approved {
+            decision = "deny";
+            reason = Some("network access requires explicit approval".into());
+            unavailable = true;
         }
         if decision == "ask" && event == "permission/verdict" {
             reason = Some(ask_reasons.join(" · "));

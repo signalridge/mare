@@ -81,7 +81,7 @@ fn err_result(lua: &mlua::Lua, msg: &str) -> mlua::Result<Table> {
 }
 
 /// Kernel events dispatched with `policy` (fail-closed) — see SPEC §3.6.
-const POLICY_EVENTS: &[&str] = &["tool/before", "tool/approval"];
+const POLICY_EVENTS: &[&str] = &["tool/before", "tool/approval", "net/approval"];
 
 /// Subscribe a host hook as a kernel listener on the connection ctx.
 pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Result<()> {
@@ -105,13 +105,18 @@ pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Resul
                 return if policy { deny(&lua, "disconnected") } else { Ok(Value::Nil) };
             };
             if !conn.caps.borrow().hooks {
-                return Ok(Value::Nil); // undeclared capability: don't intervene
+                return if event == "net/approval" {
+                    deny(&lua, "capabilities.hooks is required")
+                } else {
+                    Ok(Value::Nil)
+                };
             }
             let mut jargs = vec![];
             for a in args {
                 jargs.push(lua_to_json(&lua, a).unwrap_or(J::Null));
             }
-            let params = serde_json::to_value(proto::HookCallParams { event, mode, args: jargs }).unwrap_or(J::Null);
+            let params = serde_json::to_value(proto::HookCallParams { event: event.clone(), mode, args: jargs })
+                .unwrap_or(J::Null);
             let Some(v) = conn.call(methods::HOOK_CALL, params).await else {
                 // timeout / disconnect / error reply
                 return if policy { deny(&lua, "no answer (timeout or disconnect)") } else { Ok(Value::Nil) };
@@ -122,6 +127,9 @@ pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Resul
                 Err(_) => proto::HookCallResult::default(),
             };
             match (mode, r.value) {
+                (proto::HookMode::Policy, None | Some(J::Null)) if event == "net/approval" => {
+                    deny(&lua, "network approval requires an explicit decision")
+                }
                 (proto::HookMode::Policy, None | Some(J::Null)) => Ok(Value::Nil),
                 (proto::HookMode::Emit, _) | (_, None) | (_, Some(J::Null)) => Ok(Value::Nil),
                 (_, Some(v)) => json_to_lua(&lua, &v),

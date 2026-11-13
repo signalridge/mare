@@ -73,11 +73,8 @@ impl Host {
     }
 
     async fn ask_net(&self, host: &str, port: u16) -> mlua::Result<(String, String)> {
-        // nobody listening: nobody approved it (an empty policy would otherwise mean allow)
-        if self.kernel.listener_count("net/approval") == 0 {
-            // nobody can answer (SPEC §3.2): refused, reported as `unavailable`
-            return Ok(("unavailable".into(), String::new()));
-        }
+        // The network policy requires an affirmative grant; listener presence alone
+        // is not approval (observers can abstain or disappear before dispatch).
         let lua = self.lua();
         let req = lua.create_table()?;
         req.set("host", host)?;

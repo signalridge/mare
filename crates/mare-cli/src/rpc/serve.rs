@@ -388,6 +388,88 @@ mod tests {
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
+    async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), value: J) {
+        writer.write_all(format!("{value}\n").as_bytes()).await.unwrap();
+    }
+
+    async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)) -> J {
+        let mut line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await.unwrap().unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// Exercise network authorization -> host approver -> policy -> hook.call over the real RPC server.
+    #[tokio::test]
+    async fn rpc_network_approval_requires_an_explicit_affirmative_answer() {
+        tokio::task::LocalSet::new().run_until(async {
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(), mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                load_init: false, project_trusted: false, args: json!({"no_session":true}), no_user_plugins: true,
+            }).await.unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":false},"callbackTimeoutMs":100}})).await;
+            loop { if rpc_read(&mut cr).await["id"] == 1 { break; } }
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"hooks.subscribe","params":{"hooks":[{"event":"net/approval","mode":"emit"}]}})).await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 2 { assert!(msg.get("error").is_some(), "{msg}"); break; }
+            }
+            assert_eq!(host.kernel.listener_count("net/approval"), 0);
+            assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4000).await.is_err());
+            // A client may reinitialize capabilities; the server must still enforce policy mode.
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"hooks":true},"callbackTimeoutMs":100}})).await;
+            loop { if rpc_read(&mut cr).await["id"] == 3 { break; } }
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":4,"method":"hooks.subscribe","params":{"hooks":[{"event":"net/approval","mode":"emit"}]}})).await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 4 { assert!(msg.get("error").is_none(), "{msg}"); break; }
+            }
+            for (case, (reply, expected)) in [
+                (Some(json!({})), "deny"),
+                (Some(json!({"value":null})), "deny"),
+                (Some(json!({"value":{"decision":"maybe"}})), "deny"),
+                (Some(json!({"value":false})), "deny"),
+                (Some(json!({"value":{"decision":"deny"}})), "deny"),
+                (Some(json!({"value":{"decision":"ask"}})), "ask"),
+                (None, "deny"),
+                (Some(json!({"value":{"decision":"allow","grant":"allow_session"}})), "allow"),
+                (Some(json!({"value":"allow"})), "allow"),
+            ].into_iter().enumerate() {
+                let port = 4100 + case as u16;
+                let vote = tokio::task::spawn_local(async move {
+                    mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", port).await
+                });
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["method"] == "hook.call" {
+                        assert_eq!(msg["params"]["mode"], "policy");
+                        assert_eq!(msg["params"]["args"][0], json!({"host":"8.8.8.8","port":port}));
+                        if let Some(reply) = reply {
+                            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":reply})).await;
+                        }
+                        break;
+                    }
+                }
+                assert_eq!(vote.await.unwrap().is_ok(), expected == "allow", "case {case}: {expected}");
+            }
+            rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{"capabilities":{"hooks":false}}})).await;
+            loop { if rpc_read(&mut cr).await["id"] == 5 { break; } }
+            assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4200).await.is_err(),
+                "an existing policy listener must fail closed after capability withdrawal");
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        }).await;
+    }
+
     struct FlushFails;
     impl AsyncWrite for FlushFails {
         fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
