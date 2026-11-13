@@ -305,6 +305,11 @@ return function(D)
 		if not drained then
 			error(err, 0)
 		end
+		-- Draining can append side-request usage after the last semantic sync.
+		-- Make those records durable before observing the prefix that the fork copies.
+		if S.file and S.file:matches_path(S.path) then
+			S.file:flush()
+		end
 		local revision = D.store.revision()
 		local source = S
 		if S.path then
