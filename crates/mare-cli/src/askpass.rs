@@ -78,11 +78,17 @@ pub fn client(prompt: Option<String>) -> i32 {
 /// Removes the socket directory when the TUI exits.
 pub struct Guard {
     dir: PathBuf,
+    server: Option<tokio::task::AbortHandle>,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        if let Some(server) = &self.server {
+            server.abort();
+        }
+        if let Err(error) = std::fs::remove_dir_all(&self.dir) {
+            eprintln!("mare: remove askpass directory {}: {error}", self.dir.display());
+        }
     }
 }
 
@@ -98,8 +104,8 @@ pub fn serve(host: Arc<Host>) -> anyhow::Result<Guard> {
     use std::os::unix::fs::PermissionsExt;
     let base = std::env::temp_dir().join(format!("mare-askpass-{}-{}", std::process::id(), random_hex(4)));
     std::fs::create_dir_all(&base)?;
+    let mut guard = Guard { dir: base.clone(), server: None };
     std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700))?;
-    let guard = Guard { dir: base.clone() };
     let sock = base.join("sock");
     let token = random_hex(32);
     let exe = std::env::current_exe()?;
@@ -125,16 +131,24 @@ pub fn serve(host: Arc<Host>) -> anyhow::Result<Guard> {
         std::env::set_var("PATH", format!("{}:{path}", bin.display()));
     }
 
-    tokio::task::spawn_local(async move {
+    let server = tokio::task::spawn_local(async move {
+        let mut requests = tokio::task::JoinSet::new();
         loop {
-            let Ok((stream, _)) = listener.accept().await else { break };
-            let host = host.clone();
-            let token = token.clone();
-            tokio::task::spawn_local(async move {
-                let _ = handle(stream, &host, &token).await;
-            });
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let Ok((stream, _)) = accepted else { break };
+                    let host = host.clone();
+                    let token = token.clone();
+                    requests.spawn_local(async move {
+                        let _ = handle(stream, &host, &token).await;
+                    });
+                }
+                _ = requests.join_next(), if !requests.is_empty() => {}
+            }
         }
+        // JoinSet drop aborts pending password requests when the listener is cancelled.
     });
+    guard.server = Some(server.abort_handle());
     Ok(guard)
 }
 
@@ -170,4 +184,58 @@ async fn handle(stream: tokio::net::UnixStream, host: &Host, token: &str) -> any
     };
     w.write_all(format!("{reply}\n").as_bytes()).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn guard_stops_listener_and_releases_its_owner() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let work = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: work.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({"no_session":true}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let weak = Arc::downgrade(&host);
+                let names = ["SUDO_ASKPASS", ENV_SOCK, ENV_TOKEN, "PATH"];
+                let saved = names.map(|name| (name, std::env::var_os(name)));
+                let guard = serve(host.clone()).unwrap();
+                let dir = guard.dir.clone();
+                let sock = dir.join("sock");
+                let server = guard.server.clone().unwrap();
+                let mut client = tokio::net::UnixStream::connect(&sock).await.unwrap();
+                tokio::io::AsyncWriteExt::write_all(&mut client, b"{unfinished").await.unwrap();
+                tokio::task::yield_now().await;
+                assert!(Arc::strong_count(&host) >= 3, "server and pending request own the Host");
+                drop(host);
+                assert!(weak.upgrade().is_some());
+                drop(guard);
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                assert!(server.is_finished(), "serve listener must be cancelled");
+                assert!(weak.upgrade().is_none(), "listener must release its Host owner");
+                assert!(!dir.exists());
+                assert!(tokio::net::UnixStream::connect(sock).await.is_err());
+                for (name, value) in saved {
+                    // SAFETY: nextest isolates this test in its own process.
+                    unsafe {
+                        match value {
+                            Some(value) => std::env::set_var(name, value),
+                            None => std::env::remove_var(name),
+                        }
+                    }
+                }
+            })
+            .await;
+    }
 }
