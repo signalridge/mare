@@ -20,6 +20,7 @@ import threading
 
 SCRIPT = [
     {"tool_calls": [{"name": "lookup", "arguments": {"q": "answer", "n": None, "a": [], "o": {}}}]},
+    {"tool_calls": [{"name": "malformed", "arguments": {}}]},
     {"tool_calls": [{"name": "bash", "arguments": {"command": "echo should-not-run"}}]},
     {"text": "done"},
     {"tool_calls": [{"name": "slow", "arguments": {}}]},
@@ -266,25 +267,36 @@ def main():
                         "description": "Never answers",
                         "parameters": {"type": "object", "properties": {}},
                     },
+                    {
+                        "name": "malformed",
+                        "description": "Returns a malformed result from the host",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
                 ]
             },
         )
         c.call("hooks.subscribe", {"hooks": [{"event": "tool/before", "mode": "bail"}]})
 
-        # 1. prompt: host tool call, then a hook-blocked bash call, then the final answer
-        c.on_tool = lambda m: (
-            {"content": "42"} if m["params"]["name"] == "lookup" else None
-        )
+        # 1. prompt: a valid host tool, a malformed host response surfaced as a tool error,
+        # then a hook-blocked bash call and the final answer.
+        def tool_result(m):
+            if m["params"]["name"] == "lookup":
+                return {"content": "42"}
+            if m["params"]["name"] == "malformed":
+                return {"isError": "not-a-boolean"}
+            return None
+
+        c.on_tool = tool_result
         r = c.call("prompt", {"text": "go", "wait": True})
         result = r["result"]
         assert result.get("text") == "done", result
-        assert [t["name"] for t in c.tool_calls] == ["lookup"], c.tool_calls
+        assert [t["name"] for t in c.tool_calls] == ["lookup", "malformed"], c.tool_calls
         assert c.tool_calls[0]["arguments"] == {"q": "answer", "n": None, "a": [], "o": {}}
-        assert {h["args"][0]["name"] for h in c.hook_calls} == {"lookup", "bash"}, (
+        assert {h["args"][0]["name"] for h in c.hook_calls} == {"lookup", "malformed", "bash"}, (
             c.hook_calls
         )
         dump = json.dumps(result.get("messages", []))
-        assert "42" in dump and "denied by host" in dump, dump
+        assert "42" in dump and "invalid result" in dump and "denied by host" in dump, dump
         assert any(e["type"] == "agent/tool-end" for e in c.events), "no tool-end event"
         # every event of the run carries the prompt's turnId; seq strictly increases
         turn = r["turnId"]

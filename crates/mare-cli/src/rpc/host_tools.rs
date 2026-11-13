@@ -53,7 +53,10 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
             let Some(v) = res else {
                 return err_result(&lua, &format!("host tool `{name}` did not respond"));
             };
-            let r: proto::ToolCallResult = serde_json::from_value(v).unwrap_or_default();
+            let r: proto::ToolCallResult = match serde_json::from_value(v) {
+                Ok(r) => r,
+                Err(e) => return err_result(&lua, &format!("RPC host tool `{name}` returned an invalid result: {e}")),
+            };
             let out = lua.create_table()?;
             match r.content {
                 J::String(s) => out.set("content", s)?,
