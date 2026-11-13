@@ -130,6 +130,9 @@ return function(D)
 
 	--- Run the queued notifications as a new turn (the agent was idle).
 	local function run_notes()
+		-- A replacement provider can appear before reload completes; wait before
+		-- consuming notifications or the request readiness check can reject them.
+		ctx:reload_barrier()
 		if switching() then
 			A.wake = true
 			return

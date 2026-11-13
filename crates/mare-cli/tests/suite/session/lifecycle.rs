@@ -888,8 +888,9 @@ async fn deferred_notification_wakes_after_session_provider_is_replaced() {
             &h,
             r#"
             SELECT_WAITING = false
+            SELECT_TX, SELECT_RX = mare.task.channel()
             mare.ui.connected = function() return true end
-            mare.ui.select = function() SELECT_WAITING = true; mare.task.sleep(500); return 1 end
+            mare.ui.select = function() SELECT_WAITING = true; SELECT_RX:recv(); return 1 end
         "#,
         )
         .await;
@@ -908,6 +909,7 @@ async fn deferred_notification_wakes_after_session_provider_is_replaced() {
         wait_until(5, "wake on replacement", || { let h = h.clone(); async move {
             eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await.contains("WAKE-AFTER-RELOAD")
         }}).await;
+        exec(&h, "SELECT_TX:send(true)").await;
         assert!(!loading.await.unwrap());
         h.shutdown().await;
     })
@@ -1638,11 +1640,10 @@ async fn partial_fork_preserves_the_resumed_shell_directory() {
             1,
         );
         std::fs::write(&path, body).unwrap();
+        let pwd = if cfg!(windows) { "pwd -W" } else { "pwd -P" };
         let h = env
             .host()
-            .faux(
-                json!([{ "tool_calls": [{ "name": "bash", "arguments": { "command": "pwd" } }] }, { "text": "DONE" }]),
-            )
+            .faux(json!([{ "tool_calls": [{ "name": "bash", "arguments": { "command": pwd } }] }, { "text": "DONE" }]))
             .config(json!({"plugins":{"usage":{"enabled":false}, "session":{"resume_cwd":"session"}}}))
             .build()
             .await;
@@ -1664,7 +1665,11 @@ async fn partial_fork_preserves_the_resumed_shell_directory() {
         assert_eq!(fork_cwd, shell.to_string_lossy());
         h.prompt("check the shell directory", json!({})).await.unwrap();
         let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
-        assert!(messages.contains(&shell.to_string_lossy().to_string()), "{messages}");
+        let messages: serde_json::Value = serde_json::from_str(&messages).unwrap();
+        let result = messages.as_array().unwrap().iter().find(|m| m["role"] == "tool_result").unwrap();
+        assert_eq!(result["is_error"], false, "{result}");
+        let output = result["details"]["output"].as_str().unwrap().trim();
+        assert_eq!(dunce::canonicalize(output).unwrap(), shell, "{result}");
         h.shutdown().await;
     })
     .await
