@@ -237,3 +237,75 @@ async fn compat_tool_calls_without_index_and_interleaved_by_index() {
     })
     .await
 }
+
+#[tokio::test]
+async fn fragmented_tool_arguments_preserve_nested_null_and_empty_containers() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let expected = json!({"nested":{"n":null,"a":[],"o":{}},"list":[null,{},[]]});
+        let pieces = [r#"{"nested":{"n":"#, r#"null,"a":[],"o":{}},"list":[null,{},[]]"#, "}"];
+        let raw = pieces.concat();
+        assert_eq!(serde_json::from_str::<Value>(&raw).unwrap(), expected);
+        let sse = |d: Value| format!("data: {d}\n\n");
+        let anth = |d: Value| format!("event: {}\ndata: {d}\n\n", d["type"].as_str().unwrap());
+        let mut anthropic = anth(json!({"type":"content_block_start", "index":0,
+            "content_block":{"type":"tool_use", "id":"id", "name":"read", "input":{}}}));
+        for part in pieces {
+            anthropic += &anth(json!({"type":"content_block_delta", "index":0,
+                "delta":{"type":"input_json_delta", "partial_json":part}}));
+        }
+        anthropic += &anth(json!({"type":"content_block_stop", "index":0}));
+        anthropic += &anth(json!({"type":"message_delta", "delta":{"stop_reason":"tool_use"}}));
+        anthropic += &anth(json!({"type":"message_stop"}));
+
+        let mut responses = responses_event(json!({"type":"response.output_item.added", "item":
+            {"type":"function_call", "id":"item", "call_id":"id", "name":"read"}}));
+        for part in pieces {
+            responses += &responses_event(
+                json!({"type":"response.function_call_arguments.delta", "item_id":"item", "delta":part}),
+            );
+        }
+        responses += &responses_event(json!({"type":"response.output_item.done", "item":
+            {"type":"function_call", "call_id":"id", "name":"read", "arguments":raw}}));
+        responses += &responses_event(json!({"type":"response.completed", "response":{"usage":{}}}));
+
+        let compat_chunk = |f: Value| {
+            json!({"choices":[{"delta":{"tool_calls":[
+            {"index":0, "id":"id", "type":"function", "function":f}]}}]})
+        };
+        let mut compat = sse(compat_chunk(json!({"name":"read", "arguments":pieces[0]})));
+        for part in &pieces[1..] {
+            compat += &sse(compat_chunk(json!({"arguments":part})));
+        }
+        compat += &sse(json!({"choices":[{"delta":{}, "finish_reason":"tool_calls"}]}));
+        compat += "data: [DONE]\n\n";
+        // Google sends a complete structured functionCall, not argument deltas. Fragment its
+        // SSE bytes and include a preceding chunk to exercise the actual streaming transport.
+        let google = sse(json!({"candidates":[{"content":{"parts":[{"text":"before"}]}}]}))
+            + &sse(json!({"candidates":[{"content":{"parts":[{"functionCall":
+                {"id":"id", "name":"read", "args":expected}}]}, "finishReason":"STOP"}]}));
+        for (path, body) in
+            [("/anthropic", anthropic), ("/openai", responses), ("/compat", compat), ("/google", google)]
+        {
+            let cut = body.find("nested").unwrap();
+            server.route(path, vec![Resp::sse(body).chunked(vec![cut + 2, cut + 5], 1)]);
+        }
+        let h = provider_host(&mut env, &server, json!({})).await;
+        for model in
+            ["anthropic/claude-sonnet-5-5", "openai/gpt-6.1-terra", "deepseek/deepseek-chat", "google/gemini-2.5-pro"]
+        {
+            let msg = stream(&h, model).await;
+            let call = msg["content"].as_array().unwrap().iter().find(|b| b["type"] == "tool_call").unwrap();
+            assert_eq!(call["arguments"], expected, "{model}: {msg}");
+            assert_eq!(msg["stop_reason"], "tool_use", "{model}: {msg}");
+            let events = msg["events"].as_array().unwrap();
+            assert!(events.iter().any(|e| e == "tool_call_start"), "{model}: {msg}");
+            if !model.starts_with("google/") {
+                assert_eq!(events.iter().filter(|e| *e == "tool_call_delta").count(), 3, "{model}: {msg}");
+            }
+        }
+        h.shutdown().await;
+    })
+    .await
+}
