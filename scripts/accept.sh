@@ -6,7 +6,7 @@
 # live-model credentials are unset below. The section is also printed between marker lines so
 # `just accept-remote` can copy it back over ssh. Exit status: non-zero if any step failed.
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 2
 
 # arch Linux: cargo goes through the mbx shim when it exists (harmless elsewhere)
 [ -d "$HOME/.local/share/mbx/bin" ] && PATH="$HOME/.local/share/mbx/bin:$PATH"
@@ -17,7 +17,13 @@ export CARGO_INCREMENTAL=0
 # errors (seen on Windows as STATUS_STACK_BUFFER_OVERRUN). MARE_ACCEPT_MIN_FREE_GB overrides 8.
 min_gb=${MARE_ACCEPT_MIN_FREE_GB:-8}
 target_dir=${CARGO_TARGET_DIR:-target}
-mkdir -p "$target_dir"
+mkdir -p "$target_dir" || exit 2
+target_dir=$(cd "$target_dir" && pwd -P) || exit 2
+export CARGO_TARGET_DIR="$target_dir"
+mkdir -p "$target_dir/tmp" || exit 2
+export TMPDIR="$target_dir/tmp"
+# Rust on Windows also consults TEMP/TMP; keep every acceptance child on the build disk.
+export TEMP="$TMPDIR" TMP="$TMPDIR"
 free_kb=$(df -Pk "$target_dir" 2>/dev/null | awk 'NR==2 {print $4}')
 if [ -n "${free_kb:-}" ] && [ "$free_kb" -lt $((min_gb * 1024 * 1024)) ]; then
 	echo "accept: only $((free_kb / 1024 / 1024)) GB free under $target_dir (need $min_gb GB);" \
@@ -37,6 +43,29 @@ case "$work" in */mare-accept.*) ;; *)
 	;;
 esac
 trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+snapshot_tmp() {
+	for entry in /tmp/mare-*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		printf '%s\n' "$entry"
+	done
+}
+snapshot_tmp >"$work/tmp-before"
+# Invoked through step below.
+# shellcheck disable=SC2329
+check_tmp_leaks() {
+	leaked=0
+	for entry in /tmp/mare-*; do
+		[ -e "$entry" ] || [ -L "$entry" ] || continue
+		if ! grep -Fqx -- "$entry" "$work/tmp-before"; then
+			echo "accept: new /tmp residue: $entry" >&2
+			leaked=1
+		fi
+	done
+	return "$leaked"
+}
 
 # a tree shipped as an archive (remote acceptance) has no .git: it carries .shipped-sha instead
 sha=$(git rev-parse --short HEAD 2>/dev/null || head -c 12 .shipped-sha 2>/dev/null || echo unknown)
@@ -105,6 +134,8 @@ if have cargo-deny; then
 else
 	skip "cargo deny check" "cargo-deny not installed"
 fi
+
+step "temporary-file cleanup" check_tmp_leaks
 
 total=$(($(date +%s) - t_all))
 if [ "$failed" -eq 0 ]; then verdict=PASS; else verdict=FAIL; fi
