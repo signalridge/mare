@@ -757,9 +757,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
         lua.create_async_function(move |lua, p: String| {
             let dir = resolve(&c, &p);
             let denied = crate::exec_ctx::check(&lua, "read", &dir.to_string_lossy());
-            let policy = crate::exec_ctx::active(&lua)?.map(|a| a.policy);
+            let policy = crate::exec_ctx::active(&lua).map(|a| a.map(|a| a.policy));
             async move {
                 denied?;
+                let policy = policy?;
                 let mut v: Vec<(String, bool)> = tokio::task::spawn_blocking(move || match std::fs::read_dir(dir) {
                     Ok(rd) => rd
                         .flatten()
