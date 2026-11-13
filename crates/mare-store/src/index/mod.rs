@@ -45,7 +45,7 @@ thread_local! {
     static AFTER_BUILD_SCAN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn after_next_build_scan(hook: impl FnOnce() + 'static) {
     AFTER_BUILD_SCAN.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }

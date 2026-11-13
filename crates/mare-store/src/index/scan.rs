@@ -261,7 +261,7 @@ pub(super) fn read_from_opens() -> usize {
     READ_FROM_OPENS.get()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn after_next_read_from_open(hook: impl FnOnce() + 'static) {
     AFTER_READ_FROM_OPEN.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
 }
