@@ -1597,16 +1597,18 @@ async fn native_file_apis_reject_nul_before_policy_and_io() {
         let outside = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
         let secret = outside.path().join("secret.lua");
         std::fs::write(&secret, "return 'secret'").unwrap();
+        let good = env.cwd.join("good.lua");
+        std::fs::write(&good, "return 'good'").unwrap();
         let script = json!([{ "tool_calls": [{ "name": "nul_paths", "arguments": {} }] }, { "text": "done" }]);
         let h = env.host().faux(script).no_session().build().await;
         expose(&h);
         global(&h, "SECRET", secret.to_string_lossy().to_string());
+        global(&h, "GOOD", good.to_string_lossy().to_string());
         exec(
             &h,
             r#"
             mare.proc.sandbox.set_current({ level = "workspace-write", restrict_read = true })
-            T:register(C, "nul_paths", { description = "x", parameters = { type = "object" },
-                execute = function()
+            function NUL_PROBE()
                     local p = SECRET .. "\0/../allowed"
                     local ops = { function() return io.open(p, "r") end, function() return io.open(p, "w") end,
                         function() return io.lines(p) end, function() return io.input(p) end,
@@ -1614,20 +1616,35 @@ async fn native_file_apis_reject_nul_before_policy_and_io() {
                         function() return os.rename(p, "ok") end, function() return os.rename("ok", p) end,
                         function() return loadfile(p) end, function() return dofile(p) end }
                     local out = {}
-                    local denied = not pcall(io.open, SECRET, "r")
                     for _, op in ipairs(ops) do
                         local ok, err = pcall(op)
                         local msg = tostring(err)
                         out[#out + 1] = tostring(ok) .. ":" .. tostring(msg:match("file path contains NUL")) .. ":" .. tostring(msg:find(SECRET, 1, true) == nil)
                     end
-                    return "denied=" .. tostring(denied) .. "," .. table.concat(out, ",")
+                    return table.concat(out, ",")
+            end
+            T:register(C, "nul_child", { description = "x", parameters = { type = "object" },
+                execute = function() return NUL_PROBE() end })
+            T:register(C, "nul_paths", { description = "x", parameters = { type = "object" },
+                execute = function()
+                    local denied = not pcall(io.open, SECRET, "r")
+                    local f = assert(io.open(GOOD, "r"))
+                    local text = f:read("*a"); f:close()
+                    local loaded = assert(loadfile(GOOD))()
+                    local child = T:execute(nil, { id = "child", name = "nul_child", arguments = {} }, {})
+                    return "denied=" .. tostring(denied) .. ",normal=" .. text .. ":" .. loaded .. ",outer=" .. NUL_PROBE() .. ",child=" .. child.content
                 end })
         "#,
         )
         .await;
         let dump = h.prompt("go", json!({})).await.unwrap().to_string();
         assert!(dump.contains("denied=true"), "{dump}");
-        assert_eq!(dump.matches("false:file path contains NUL:true").count(), 10, "{dump}");
+        assert!(dump.contains("normal=return 'good':good"), "{dump}");
+        assert_eq!(dump.matches("false:file path contains NUL:true").count(), 20, "{dump}");
+        let trusted: String = eval(&h, "return NUL_PROBE()").await;
+        assert_eq!(trusted.matches("false:file path contains NUL:true").count(), 10, "{trusted}");
+        let trusted_good: String = eval(&h, "return assert(loadfile(GOOD))()").await;
+        assert_eq!(trusted_good, "good");
         assert_eq!(std::fs::read_to_string(secret).unwrap(), "return 'secret'");
         h.shutdown().await;
     })
