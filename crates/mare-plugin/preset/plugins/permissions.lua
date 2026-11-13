@@ -35,7 +35,8 @@ return {
 		-- extra writable roots for `auto` (existing absolute directories; missing ones are skipped)
 		writable = {},
 		readable = {},
-		-- Explicit paths excluded from reads. Empty by default; paths must exist and are literal.
+		-- Literal deny-read paths, empty by default. Unresolved paths require explicit partial
+		-- acceptance and are not masked, even if created later during that policy's lifetime.
 		deny_read = {},
 		-- `auto` network: true (open) | false | { default = "deny", allow = {...}, allow_local = false }
 		network = true,

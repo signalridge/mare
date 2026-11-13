@@ -131,7 +131,7 @@ function Process:kill(sig) end
 ---@field write? string[] replace the workspace root with these writable dirs
 ---@field roots? string[] (normalized output) every effective writable root
 ---@field readable? string[] extra readable dirs (matters with restrict_read)
----@field deny_read? string[] literal existing files or directories excluded from reads; their identities are rechecked at spawn
+---@field deny_read? string[] literal paths excluded from reads; unresolved entries require explicit partial acceptance and are not masked
 ---@field restrict_read? boolean only system roots + writable + readable are readable
 ---@field reads_pinned? boolean keep readable roots fixed instead of adding writable roots
 ---@field network? boolean|mare.SandboxNetwork
