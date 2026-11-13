@@ -245,6 +245,37 @@ async fn deny_read_applies_to_tool_entries_and_preserves_trusted_calls() {
 }
 
 #[tokio::test]
+async fn policy_reasons_retain_each_ask_proposal_in_either_order() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (first, second): (String, String) = eval(
+            &h,
+            r#"
+            local function add(event, kind)
+              C:on(event, function() return { decision = "ask", reason = "ask",
+                amendment = { kind = kind } } end)
+            end
+            add("test/gap-first", "fs_protect_session")
+            add("test/gap-first", "other")
+            add("test/gap-last", "other")
+            add("test/gap-last", "fs_protect_session")
+            local function kinds(event)
+              local v = C:policy(event, {})
+              return v.amendment.kind .. ":" .. v.reasons[1].amendment.kind .. ":" .. v.reasons[2].amendment.kind
+            end
+            return kinds("test/gap-first"), kinds("test/gap-last")"#,
+        )
+        .await;
+        assert_eq!(first, "fs_protect_session:fs_protect_session:other");
+        assert_eq!(second, "other:other:fs_protect_session");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn persistent_tool_execution_requires_a_state_callback() {
     local(async {
         let env = TestEnv::new().await;

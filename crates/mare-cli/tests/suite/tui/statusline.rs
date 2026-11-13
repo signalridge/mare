@@ -2,6 +2,75 @@
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn revoking_a_session_gap_clears_the_partial_badge() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket");
+        let cfg =
+            json!({ "plugins": { "permissions": { "enabled": true, "network": true, "untrusted_preset": "auto" } } });
+        let mut t = Term::in_env(env, json!([]), cfg, json!({ "no_session": true }), 120, 20).await;
+        expose(&t.vt.host);
+        global(&t.vt.host, "P", t.vt.host.service_table("permissions").unwrap());
+        exec(
+            &t.vt.host,
+            r#"
+          T:execute(nil, { id = "status-gap", name = "bash", arguments = { command = "printf ok" } }, {
+            approve = function(_, _, v) return { decision = "allow_amend", amendment = v.amendment } end,
+          })
+        "#,
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), t.until("the accepted gap badge", |s| s.contains("PARTIAL")))
+                .await
+                .is_ok(),
+            "{}",
+            t.screen()
+        );
+        exec(&t.vt.host, r#"C:emit("permission/changed", { preset = "auto", partial = true })"#).await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                t.until("the revoked gap badge to clear", |s| !s.contains("PARTIAL"))
+            )
+            .await
+            .is_ok(),
+            "{}",
+            t.screen()
+        );
+        exec(
+            &t.vt.host,
+            r#"
+          T:execute(nil, { id = "status-gap-again", name = "bash", arguments = { command = "printf again" } }, {
+            approve = function(_, _, v) return { decision = "allow_amend", amendment = v.amendment } end,
+          })
+        "#,
+        )
+        .await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), t.until("the gap badge again", |s| s.contains("PARTIAL")))
+                .await
+                .is_ok(),
+            "{}",
+            t.screen()
+        );
+        exec(&t.vt.host, r#"P:add_rules(C, { { argv = { "touch" }, decision = "forbidden" } })"#).await;
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                t.until("the rule change to clear the badge", |s| !s.contains("PARTIAL"))
+            )
+            .await
+            .is_ok(),
+            "{}",
+            t.screen()
+        );
+    })
+    .await
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_background_task_shows_in_the_task_widget() {
