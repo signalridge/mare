@@ -2308,7 +2308,6 @@ end
 | openai/codex | `5548c95d66e2` | 2026-07-31 |
 | 1jehuang/jcode | `a0e31e4d3314` | 2026-11-08 |
 | MoonshotAI/kimi-code | `f9ca33376604` | 2026-09-04 |
-| MoonshotAI/kimi-cli | `86f136422a0a` | 2026-09-01 |
 | sxyazi/yazi | `6882e1ac279b` | 2026-11-05 |
 | can1357/oh-my-pi | `06b71b9a0190` | 2026-11-07 |
 | neovim/neovim | `864f78836499` | 2026-11-07 |
