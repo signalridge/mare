@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, LuaSerdeExt, Table, Value};
 use tokio::sync::oneshot;
 
 use mare_shared::bindings::{Entry, Layer, When};
@@ -546,11 +546,21 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     ui.set(
         "set_editor",
         // set_editor(text, {keep_draft = true}): keep_draft leaves a non-empty input untouched;
-        // {prepend = true} puts the text before it (separated by a blank line)
-        lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
+        // {prepend = true} puts the text before it (separated by a blank line).
+        // images carries the complete draft attachment payload in marker order; IDs are
+        // remapped when needed to preserve attachments already in the editor.
+        lua.create_function(move |lua, (text, opts): (String, Option<Table>)| {
             let flag = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(false);
             let (keep_draft, prepend) = (flag("keep_draft"), flag("prepend"));
-            s.send(UiCmd::SetEditor { text, keep_draft, prepend });
+            let images = opts
+                .as_ref()
+                .map(|o| o.get::<Option<Value>>("images"))
+                .transpose()?
+                .flatten()
+                .map(|v| lua.from_value(v))
+                .transpose()?
+                .unwrap_or_default();
+            s.send(UiCmd::SetEditor { text, images, keep_draft, prepend });
             Ok(())
         })?,
     )?;

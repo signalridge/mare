@@ -164,7 +164,12 @@ impl App {
             }
             UiCmd::TranscriptView { title, node, keys } => self.show_plugin_transcript(title, node, keys),
             UiCmd::TranscriptClose { title } => self.close_plugin_transcript(title),
-            UiCmd::SetEditor { text, keep_draft, prepend } => {
+            UiCmd::SetEditor { text, images, keep_draft, prepend } => {
+                let text = if prepend || !keep_draft || self.editor.is_empty() {
+                    self.restore_images(&text, images)
+                } else {
+                    text
+                };
                 if prepend {
                     crate::not_sent::restore(&mut self.editor, &text);
                 } else if keep_draft && !self.editor.is_empty() {
@@ -178,6 +183,9 @@ impl App {
                     }
                 } else {
                     self.editor.set_text(&text)
+                }
+                for (marker, _) in &self.attachments {
+                    self.editor.register_token(marker, marker);
                 }
             }
             UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border, shell } => {

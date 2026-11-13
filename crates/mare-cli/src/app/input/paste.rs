@@ -19,8 +19,47 @@ impl App {
         if all.is_empty() {
             return vec![];
         }
-        self.image_counter = 0;
-        all.into_iter().filter(|(tok, _)| text.contains(tok.as_str())).map(|(_, v)| v).collect()
+        let mut selected: Vec<_> =
+            all.into_iter().filter_map(|(token, image)| text.find(&token).map(|position| (position, image))).collect();
+        selected.sort_by_key(|(position, _)| *position);
+        selected.into_iter().map(|(_, image)| image).collect()
+    }
+
+    /// Reclaim image ownership on a rejected submission. Marker IDs are never reused,
+    /// so attachments pasted during preparation remain distinct from the returned draft.
+    pub(in crate::app) fn restore_images(&mut self, text: &str, images: Vec<serde_json::Value>) -> String {
+        let mut restored = String::new();
+        let mut rest = text;
+        for image in images {
+            let found = rest.find("[Image #").and_then(|start| {
+                let end = start + rest[start..].find(']')? + 1;
+                let id = rest[start + 8..end - 1].parse::<usize>().ok()?;
+                Some((start, end, id))
+            });
+            let marker = if let Some((start, end, id)) = found {
+                restored.push_str(&rest[..start]);
+                let marker = rest[start..end].to_owned();
+                rest = &rest[end..];
+                self.image_counter = self.image_counter.max(id);
+                marker
+            } else {
+                restored.push_str(rest);
+                rest = "";
+                self.image_counter += 1;
+                restored.push(' ');
+                format!("[Image #{}]", self.image_counter)
+            };
+            let marker = if self.attachments.iter().any(|(token, _)| token == &marker) {
+                self.image_counter += 1;
+                format!("[Image #{}]", self.image_counter)
+            } else {
+                marker
+            };
+            restored.push_str(&marker);
+            self.attachments.push((marker, image));
+        }
+        restored.push_str(rest);
+        restored
     }
 
     pub(in crate::app) fn handle_paste(&mut self, text: &str) {

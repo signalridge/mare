@@ -215,3 +215,56 @@ async fn an_answer_with_more_pictures_than_the_cache_is_committed() {
     })
     .await
 }
+
+/// A denied request owns its full draft until it can be retried, including image bytes.
+#[tokio::test]
+async fn refused_image_submission_restores_text_and_attachment_for_retry() {
+    local(async {
+        let mut t = Term::new(json!([{ "text": "seen after retry" }]), 90, 30).await;
+        expose(&t.vt.host);
+        exec(
+            &t.vt.host,
+            r#"mare._veto = true
+            C:on("request/ready", function()
+                if mare._veto then return { decision = "deny", reason = "image veto" } end
+            end)"#,
+        )
+        .await;
+        let path = t._env.cwd.join("retry.png");
+        std::fs::write(&path, TINY_PNG).unwrap();
+        t.vt.type_str("inspect ");
+        t.vt.paste(&path.display().to_string());
+        assert_eq!(t.vt.editor_text(), "inspect [Image #1]");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        // A second draft and image arrive before the first request settles.
+        t.vt.type_str("new draft ");
+        t.vt.paste(&path.display().to_string());
+        t.idle().await;
+        t.until("the image refusal", |s| s.contains("not sent: image veto")).await;
+        assert_eq!(t.vt.editor_text(), "inspect [Image #1]\n\nnew draft [Image #2]");
+        let messages: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+        assert!(!messages.contains("inspect"), "a refused draft must not enter conversation: {messages}");
+        exec(&t.vt.host, "mare._veto = false").await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+        t.until("the retry answer", |s| s.contains("seen after retry")).await;
+        assert_eq!(t.vt.editor_text(), "");
+        let count: i64 = eval(
+            &t.vt.host,
+            r#"local n = 0
+            for _, m in ipairs(A:messages(nil)) do
+                for _, b in ipairs(type(m.content) == "table" and m.content or {}) do
+                    if b.type == "image" then n = n + 1; assert(b.data and #b.data > 0) end
+                end
+            end
+            return n"#,
+        )
+        .await;
+        assert_eq!(count, 2, "both original and new image bytes survive rejection and retry");
+    })
+    .await
+}

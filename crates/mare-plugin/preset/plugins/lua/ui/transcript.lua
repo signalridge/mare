@@ -158,6 +158,7 @@ return function(D)
 		interrupted_shown = false
 		-- the user's prompt, given back to the input box if it isn't sent
 		cur.prompt = type(ev) == "table" and not ev.source and ev.text or nil
+		cur.prompt_images = cur.prompt and ev.images or nil
 		cur.out_chars = 0
 		cur.started = mare.task.now()
 		working(W.verb("thinking", "Thinking"))
@@ -313,11 +314,12 @@ return function(D)
 			cur.started = nil
 			-- "not sent: <reason>" above, the prompt back in the input box, in front of
 			-- anything typed since (SPEC §3.6 part five; Claude Code, Kimi restoreInput)
-			if cur.prompt and cur.prompt ~= "" then
-				U.set_editor(cur.prompt, { prepend = true })
+			if cur.prompt and (cur.prompt ~= "" or (cur.prompt_images and #cur.prompt_images > 0)) then
+				U.set_editor(cur.prompt, { prepend = true, images = cur.prompt_images })
 			end
 		end
 		cur.prompt = nil
+		cur.prompt_images = nil
 		if cur.started then
 			local secs = (mare.task.now() - cur.started) / 1000
 			cur.started = nil

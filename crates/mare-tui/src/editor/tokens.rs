@@ -69,6 +69,13 @@ impl Editor {
         self.last_op = LastOp::Other;
     }
 
+    /// Restore an existing atomic marker without inserting duplicate text.
+    pub fn register_token(&mut self, token: &str, content: &str) {
+        if !self.pastes.iter().any(|paste| paste.token == token) {
+            self.pastes.push(Paste { token: token.to_owned(), content: content.to_owned() });
+        }
+    }
+
     /// Insert an atomic placeholder (deleted as a whole, expanded to `content` by `text()`).
     /// Used for `[Image #N]` attachment markers.
     pub fn insert_token(&mut self, token: &str, content: &str) {

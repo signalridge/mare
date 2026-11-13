@@ -60,7 +60,7 @@ return function(D)
 		A.turn_id = opts.turn_id or mare.crypto.random_hex(8)
 		-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
 		-- message) — listeners that count user turns (jobs' wake-up limit) skip those
-		ctx:emit("agent/start", { text = text, turn_id = A.turn_id, source = opts.source })
+		ctx:emit("agent/start", { text = text, images = opts.images, turn_id = A.turn_id, source = opts.source })
 		local ok, res = pcall(run, build_user(text, opts.images), opts)
 		ok, res = complete_run(ok, res)
 		A.busy = false
