@@ -386,14 +386,31 @@ return function(deps)
 		end
 		return out
 	end
-	--- select items for picker rows: day headings (not selectable), then the sessions; a
-	--- "load more" row past `limit` (the first page shows at once) or when the index holds
-	--- `more` rows beyond the page
-	--- `look` = {rows, segments?, wide, expanded = id?, short = {[id] = short id}, marks =
-	--- {current, open = {[id] = peer name}, crashed = {[path] = true}}}: each session is drawn
-	--- as the look's rows (`lines`; the preview only on a wide terminal, the highlighted one
-	--- opened up with Ctrl+E); label and detail stay the search text whatever the look
-	local function picker_items(rows, show_cwd, limit, deleting, more, look)
+	local function wrap_text(text, width)
+		local lines, chars, used = {}, {}, 0
+		width = math.max(12, math.floor(width or 72))
+		for _, cp in utf8.codes(text) do
+			local c = utf8.char(cp)
+			local w = mare.text.width(c)
+			if used > 0 and used + w > width then
+				lines[#lines + 1] = table.concat(chars)
+				chars, used = {}, 0
+			end
+			chars[#chars + 1] = c
+			used = used + w
+		end
+		if #chars > 0 then
+			lines[#lines + 1] = table.concat(chars)
+		end
+		return lines
+	end
+
+	--- select items for picker rows: day headings (not selectable), sessions, and disabled
+	--- unsupported-file diagnostics; a "load more" row follows the first page. `look` =
+	--- {rows, segments?, wide, expanded = id?, short = {[id] = short id}, marks = {current,
+	--- open = {[id] = peer name}, crashed = {[path] = true}}}. Sessions draw as their look's rows
+	--- (`lines`), with previews loaded only for the highlighted session.
+	local function picker_items(rows, show_cwd, limit, deleting, more, look, unsupported)
 		look = look or {}
 		local marks = look.marks or {}
 		local items, map = {}, {}
@@ -401,7 +418,27 @@ return function(deps)
 			items[#items + 1] = item
 			map[#items] = action
 		end
+		local function append_unsupported()
+			for _, path in ipairs(unsupported or {}) do
+				local hint = "Version unsupported — delete with /delete <path>"
+				local lines = {}
+				for _, line in ipairs(wrap_text(path, (look.width or 72) - 2)) do
+					lines[#lines + 1] = ui.Line({ ui.Span(line):hl("MareMuted") })
+				end
+				for _, line in ipairs(wrap_text(hint, (look.width or 72) - 2)) do
+					lines[#lines + 1] = ui.Line({ ui.Span(line):hl("MareDim") })
+				end
+				row({
+					id = "unsupported:" .. path,
+					label = path,
+					detail = hint,
+					disabled = true,
+					lines = lines,
+				}, { disabled = true, unsupported = path })
+			end
+		end
 		local group = nil
+		local unsupported_added = false
 		for i, r in ipairs(rows) do
 			if i > limit then
 				row({
@@ -460,6 +497,13 @@ return function(deps)
 				end
 			end
 			row(item, { session = s, current = info.current, open = info.open })
+			if i == 1 then
+				append_unsupported()
+				unsupported_added = true
+			end
+		end
+		if not unsupported_added then
+			append_unsupported()
 		end
 		if more and more > 0 and #rows <= limit then
 			row({

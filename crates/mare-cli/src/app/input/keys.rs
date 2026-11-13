@@ -353,20 +353,20 @@ impl App {
                 if !matches!(key.code, KeyCode::Char('0'..='9')) || *searching || !*vim {
                     *count = 0;
                 }
-                let reply_with =
-                    |r: &mut Option<oneshot::Sender<Option<SelectReply>>>, k: Option<char>| {
-                        if let Some(r) = r.take() {
-                            let pick = visible
-                                .get(*selected)
-                                .filter(|&&i| !items[i].header)
-                                .map(|&index| SelectReply { index, tab: *tab, key: k, filter: filter.clone() });
-                            let _ = r.send(pick);
-                        }
-                    };
-                // moving lands on the next item that isn't a group heading
-                let mv = |selected: &mut usize, to: usize, down: bool| {
-                    *selected = skip_headers(items, &visible, to, down);
+                let reply_with = |r: &mut Option<oneshot::Sender<Option<SelectReply>>>, k: Option<char>| {
+                    if let Some(r) = r.take() {
+                        let pick = visible
+                            .get(*selected)
+                            .filter(|&&i| items[i].is_selectable())
+                            .map(|&index| SelectReply { index, tab: *tab, key: k, filter: filter.clone() });
+                        let _ = r.send(pick);
+                    }
                 };
+                // moving lands on the next selectable item
+                let mv = |selected: &mut usize, to: usize, down: bool| {
+                    *selected = skip_unselectable(items, &visible, to, down);
+                };
+                let selected_is_selectable = visible.get(*selected).is_some_and(|&i| items[i].is_selectable());
                 match key.code {
                     KeyCode::Escape if *searching && !filter.is_empty() => {
                         filter.clear();
@@ -380,22 +380,26 @@ impl App {
                         close = true;
                     }
                     KeyCode::Enter => {
-                        // Enter on a heading does nothing (and keeps the search)
-                        if visible.get(*selected).is_some_and(|&i| items[i].header) {
+                        // An unselectable row stays visible but cannot complete the picker.
+                        if !selected_is_selectable {
                             return;
                         }
                         reply_with(reply, None);
                         close = true;
                     }
                     KeyCode::Char(_) if ctrl_char.is_some_and(|cc| keys.iter().any(|(k, _)| *k == cc)) => {
-                        reply_with(reply, ctrl_char);
-                        close = true;
+                        if selected_is_selectable {
+                            reply_with(reply, ctrl_char);
+                            close = true;
+                        }
                     }
                     // `keys = {"tab"}`: Tab is an action on the item (the model picker's
                     // parameters, SPEC §6.8), also while typing a filter
                     KeyCode::Tab if keys.iter().any(|(k, _)| *k == '\t') => {
-                        reply_with(reply, Some('\t'));
-                        close = true;
+                        if selected_is_selectable {
+                            reply_with(reply, Some('\t'));
+                            close = true;
+                        }
                     }
                     // an extra action key on the highlighted item (not while typing a filter)
                     KeyCode::Char(c)
@@ -403,8 +407,10 @@ impl App {
                             && !key.modifiers.contains(Modifiers::CONTROL)
                             && keys.iter().any(|(k, _)| *k == c) =>
                     {
-                        reply_with(reply, Some(c));
-                        close = true;
+                        if selected_is_selectable {
+                            reply_with(reply, Some(c));
+                            close = true;
+                        }
                     }
                     KeyCode::Char(d @ '0'..='9') if *vim && !*searching && (d != '0' || *count > 0) => {
                         *count = (*count * 10 + d.to_digit(10).unwrap_or(0) as usize).min(9999);
@@ -423,12 +429,12 @@ impl App {
                     }
                     // ↑ / ↓ wrap around, past any headings
                     KeyCode::Up => {
-                        let ok = |p: usize| visible.get(p).is_some_and(|&i| !items[i].header);
+                        let ok = |p: usize| visible.get(p).is_some_and(|&i| items[i].is_selectable());
                         let to = (0..*selected).rev().find(|&p| ok(p)).or_else(|| (0..n).rev().find(|&p| ok(p)));
                         *selected = to.unwrap_or(*selected);
                     }
                     KeyCode::Down => {
-                        let ok = |p: usize| visible.get(p).is_some_and(|&i| !items[i].header);
+                        let ok = |p: usize| visible.get(p).is_some_and(|&i| items[i].is_selectable());
                         let to = (*selected + 1..n).find(|&p| ok(p)).or_else(|| (0..n).find(|&p| ok(p)));
                         *selected = to.unwrap_or(*selected);
                     }
@@ -472,10 +478,10 @@ impl App {
                     }
                     _ => {}
                 }
-                // after a filter / tab change the first row may be a heading
+                // after a filter / tab change the first row may be unselectable
                 if !close {
                     let vis = filter_items(items, filter);
-                    *selected = skip_headers(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
+                    *selected = skip_unselectable(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
                 }
             }
             Modal::Help { items, filter, selected, .. } => {

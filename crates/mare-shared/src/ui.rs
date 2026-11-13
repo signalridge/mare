@@ -141,11 +141,19 @@ pub struct SelectItem {
     pub preview: Option<Node>,
     /// a group heading (`── Today ──`): shown, never selected; hidden while filtering
     pub header: bool,
+    /// shown and searchable, but never highlighted or returned by a select
+    pub disabled: bool,
     /// what identifies the item across [`UiCmd::SelectUpdate`]s (else its label)
     pub id: Option<String>,
     /// drawn instead of `label  detail` when not empty, one row each (a card: Kimi's session
     /// picker); the search still matches `label` + `detail` only
     pub lines: Vec<Line>,
+}
+
+impl SelectItem {
+    pub fn is_selectable(&self) -> bool {
+        !self.header && !self.disabled
+    }
 }
 
 /// One tab of a tabbed select (`Running │ All`): its own items and selection.

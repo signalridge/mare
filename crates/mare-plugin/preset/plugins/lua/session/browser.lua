@@ -9,6 +9,33 @@ return function(deps)
 	local relative_time, session_preview = R.relative_time, R.session_preview
 	local short_id -- (below) the git-style short id of a session
 	local picker_rows, picker_items, tail_cache = R.picker_rows, R.picker_items, R.tail_cache
+	local project_root -- initialized below; also used to scope unsupported paths to this project
+
+	local function unsupported_in_scope(paths, all, project)
+		if all then
+			return paths
+		end
+		local cwd = project and project_root() or dir
+		local session_dir = mare.store.dir(cwd)
+		local sessions_root = session_dir:match("^(.*)[/\\][^/\\]+$")
+		local root_slug = session_dir:match("([^/\\]+)$")
+		if not sessions_root or not root_slug then
+			return {}
+		end
+		local sep = session_dir:find("\\", 1, true) and "\\" or "/"
+		local prefix = sessions_root .. sep
+		local project_prefix = root_slug:sub(1, -3) .. "-"
+		local out = {}
+		for _, path in ipairs(paths or {}) do
+			if path:sub(1, #prefix) == prefix then
+				local slug = path:sub(#prefix + 1):match("^([^/\\]+)")
+				if slug and (slug == root_slug or (project and slug:sub(1, #project_prefix) == project_prefix)) then
+					out[#out + 1] = path
+				end
+			end
+		end
+		return out
+	end
 
 	--- index rows (newest first) of this directory (`project`: of the project root — the
 	--- nearest ancestor holding `.git`, else the directory itself; Claude Code lists the sessions
@@ -32,7 +59,13 @@ return function(deps)
 				out[#out + 1] = e
 			end
 		end
-		return out, total or #out
+		local invalid = {}
+		for _, path in ipairs(unsupported_in_scope(unsupported, all, project)) do
+			if mare.fs.exists(path) then
+				invalid[#invalid + 1] = path
+			end
+		end
+		return out, total or #out, invalid
 	end
 
 	--- the same, after a catch-up with the session files: for lookups that need the answer now
@@ -288,7 +321,7 @@ return function(deps)
 	--- the root of this project (the nearest ancestor holding `.git`, else the directory itself —
 	--- the index's `project_root` rule): "This project" rows show only where they differ from it
 	local root_cache
-	local function project_root()
+	project_root = function()
 		if root_cache == nil then
 			local d = mare.cwd
 			root_cache = d
@@ -453,20 +486,20 @@ return function(deps)
 
 		--- the rows of both tabs, one page each (`limit`), and how many more the index holds
 		local function read_lists()
-			local lists, more = {}, {}
+			local lists, more, unsupported = {}, {}, {}
 			if opts.fixed then
-				lists[1], more[1] = opts.fixed, 0
+				lists[1], more[1], unsupported[1] = opts.fixed, 0, {}
 			else
 				for t, scope_all in ipairs({ false, true }) do
-					local l, total = index_rows(scope_all, true, false, st.limit, true)
-					lists[t], more[t] = l, math.max(0, total - st.limit)
+					local l, total, invalid = index_rows(scope_all, true, false, st.limit, true)
+					lists[t], more[t], unsupported[t] = l, math.max(0, total - st.limit), invalid
 				end
 			end
-			return lists, more
+			return lists, more, unsupported
 		end
 
 		--- the select spec and the row actions for `lists`; nil when there is nothing to list
-		local function build(lists, more)
+		local function build(lists, more, unsupported)
 			local tabs, maps, rowsets = {}, {}, {}
 			st.open = st.open or open_elsewhere()
 			local look = {
@@ -482,7 +515,7 @@ return function(deps)
 			for t, l in ipairs(lists) do
 				local rows = picker_rows(l, st)
 				rowsets[t] = rows
-				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t], look)
+				local items, map = picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t], look, unsupported[t])
 				maps[t] = map
 				local sel = 1
 				for i, a in pairs(map) do
@@ -492,7 +525,13 @@ return function(deps)
 				end
 				tabs[t] = { name = t == 1 and "This project" or "All", items = items, selected = sel }
 			end
-			if #rowsets[1] == 0 and (not rowsets[2] or #rowsets[2] == 0) and not st.named then
+			if
+				#rowsets[1] == 0
+				and #(unsupported[1] or {}) == 0
+				and (not rowsets[2] or #rowsets[2] == 0)
+				and #(unsupported[2] or {}) == 0
+				and not st.named
+			then
 				return nil
 			end
 			-- until the highlight is reported, the cursor is on the first session of the tab
@@ -578,13 +617,13 @@ return function(deps)
 				return
 			end
 			local gen, sel = st.gen, cur.sel
-			local lists, more = read_lists()
+			local lists, more, unsupported = read_lists()
 			-- the user may have chosen something while the index was being read
 			if not st.in_select or st.gen ~= gen then
 				st.stale = true
 				return
 			end
-			local spec, maps = build(lists, more)
+			local spec, maps = build(lists, more, unsupported)
 			if not spec then
 				return
 			end
@@ -599,16 +638,16 @@ return function(deps)
 		while true do
 			st.stale = false
 			st.open = nil -- read the peer registry again for each list
-			local lists, more = read_lists()
-			local spec, maps = build(lists, more)
+			local lists, more, unsupported = read_lists()
+			local spec, maps = build(lists, more, unsupported)
 			if not spec and not synced then
 				-- an index that knows no sessions at all may just not have caught up: with
 				-- nothing to show yet, wait for the reconcile before saying "No sessions found"
 				synced = true
 				refresh.reconcile()
 				seen = refresh.changes
-				lists, more = read_lists()
-				spec, maps = build(lists, more)
+				lists, more, unsupported = read_lists()
+				spec, maps = build(lists, more, unsupported)
 			end
 			if not spec then
 				ui.notify(opts.fixed and "No matching sessions" or "No sessions found")
@@ -630,6 +669,9 @@ return function(deps)
 				if not a or a.header then
 					return
 				end
+				-- Only session rows perform a resume action (Codex
+				-- codex-rs/tui/src/resume_picker.rs:1139-1165). If a host does not honor `disabled`,
+				-- choosing a diagnostic just reopens the picker with its path still visible.
 				st.sel_id = a.session and a.session.id or st.sel_id
 				if a.more then
 					st.limit = st.limit + PAGE

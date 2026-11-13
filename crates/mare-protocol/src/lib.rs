@@ -22,7 +22,7 @@ use serde_json::Value;
 pub mod headless;
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "1.6";
+pub const PROTOCOL_VERSION: &str = "1.7";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -640,6 +640,9 @@ pub struct UiSelectItem {
     pub label: String,
     #[serde(default)]
     pub detail: Option<String>,
+    /// Visible and searchable, but a conforming UI must not select this item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
 }
 
 /// 0-based index, or null when cancelled

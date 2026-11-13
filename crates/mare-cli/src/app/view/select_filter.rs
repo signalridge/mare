@@ -2,10 +2,10 @@
 
 use crate::app::*;
 
-/// The nearest selectable (non-heading) position from `at` in `visible`, searching down (or up)
-/// first, then the other way; `at` itself when nothing is selectable.
-pub(crate) fn skip_headers(items: &[SelectItem], visible: &[usize], at: usize, down: bool) -> usize {
-    let ok = |p: usize| visible.get(p).is_some_and(|&i| !items[i].header);
+/// The nearest selectable position from `at` in `visible`, searching down (or up) first, then
+/// the other way; `at` itself when nothing is selectable.
+pub(crate) fn skip_unselectable(items: &[SelectItem], visible: &[usize], at: usize, down: bool) -> usize {
+    let ok = |p: usize| visible.get(p).is_some_and(|&i| items[i].is_selectable());
     if ok(at) || visible.is_empty() {
         return at;
     }

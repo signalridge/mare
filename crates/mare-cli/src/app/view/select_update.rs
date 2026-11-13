@@ -22,12 +22,12 @@ fn keep_previews(old: &mut [SelectItem], new: &mut [SelectItem]) {
 /// The position in `new` (all items, no filter) of the item at `old[at]`, if it is still there.
 fn same_item(old: &[SelectItem], at: Option<usize>, new: &[SelectItem]) -> Option<usize> {
     let k = key(old.get(at?)?);
-    new.iter().position(|n| !n.header && key(n) == k)
+    new.iter().position(|n| n.is_selectable() && key(n) == k)
 }
 
 /// Replace the active list (and, when `new_tabs` is given, every tab) of an open select.
 /// `selected` is a position in what the filter shows, and stays on the same item when the item
-/// is still shown, else on the nearest one that isn't a heading.
+/// is still shown, else on the nearest selectable item.
 pub(crate) fn apply(
     items: &mut Vec<SelectItem>,
     selected: &mut usize,
@@ -37,7 +37,7 @@ pub(crate) fn apply(
     mut new_items: Vec<SelectItem>,
     new_tabs: Vec<SelectTab>,
 ) {
-    use crate::app::{filter_items as visible, skip_headers as first_item};
+    use crate::app::{filter_items as visible, skip_unselectable as first_item};
     let shown = visible(items, filter);
     let current = shown.get(*selected).copied();
     if !new_tabs.is_empty() {

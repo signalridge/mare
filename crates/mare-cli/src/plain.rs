@@ -57,7 +57,7 @@ struct PlainBlock {
 
 /// A question waiting for the next input line.
 enum Pending {
-    Select { n: usize, default: usize, confirm: bool, reply: oneshot::Sender<Option<SelectReply>> },
+    Select { choices: Vec<usize>, default: usize, confirm: bool, reply: oneshot::Sender<Option<SelectReply>> },
     Input { reply: oneshot::Sender<Option<String>> },
 }
 
@@ -207,21 +207,35 @@ impl<W: Write> Plain<'_, W> {
                     let no = items.get(1).map(|i| i.label.clone()).unwrap_or_else(|| "No".into());
                     let _ = write!(self.out, "{yes} / {no} [y/n]> ");
                 } else {
-                    let mut n = 0;
-                    for it in &items {
+                    let choices: Vec<_> =
+                        items.iter().enumerate().filter_map(|(i, item)| item.is_selectable().then_some(i)).collect();
+                    let default = choices.iter().position(|&i| i == selected).unwrap_or(0);
+                    for (i, it) in items.iter().enumerate() {
                         if it.header {
                             self.say(&format!("  {}", it.label));
                             continue;
                         }
-                        n += 1;
                         let detail = it.detail.as_deref().map(|d| format!("  {d}")).unwrap_or_default();
-                        let mark = if n == selected + 1 { "*" } else { " " };
-                        self.say(&format!("{mark}{n:>3}. {}{detail}", it.label));
+                        if it.disabled {
+                            self.say(&format!("    {}{detail}", it.label));
+                            continue;
+                        }
+                        let n = choices.iter().position(|&choice| choice == i).unwrap_or_default();
+                        let mark = if i == selected { "*" } else { " " };
+                        self.say(&format!("{mark}{:>3}. {}{detail}", n + 1, it.label));
                     }
-                    let _ = write!(self.out, "choose 1-{n} (Enter: {}, q: cancel)> ", selected + 1);
+                    if choices.is_empty() {
+                        self.say("(no selectable items)");
+                        let _ = reply.send(None);
+                        return;
+                    }
+                    let _ = write!(self.out, "choose 1-{} (Enter: {}, q: cancel)> ", choices.len(), default + 1);
+                    let _ = self.out.flush();
+                    self.pending = Some(Pending::Select { choices, default, confirm, reply });
+                    return;
                 }
                 let _ = self.out.flush();
-                self.pending = Some(Pending::Select { n: items.len(), default: selected, confirm, reply });
+                self.pending = Some(Pending::Select { choices: vec![], default: selected, confirm, reply });
             }
             UiCmd::Input { title, secret, reply, .. } => {
                 if self.pending.is_some() {
@@ -271,11 +285,11 @@ impl<W: Write> Plain<'_, W> {
                 };
                 let _ = reply.send(pick.map(|index| SelectReply { index, ..Default::default() }));
             }
-            Pending::Select { n, default, reply, .. } => {
+            Pending::Select { choices, default, reply, .. } => {
                 let pick = if t.is_empty() {
-                    Some(default)
+                    choices.get(default).copied()
                 } else {
-                    t.parse::<usize>().ok().filter(|i| (1..=n).contains(i)).map(|i| i - 1)
+                    t.parse::<usize>().ok().and_then(|i| i.checked_sub(1)).and_then(|i| choices.get(i).copied())
                 };
                 if pick.is_none() && !matches!(t, "q" | "Q") {
                     let _ = writeln!(self.out, "(not a choice: cancelled)");

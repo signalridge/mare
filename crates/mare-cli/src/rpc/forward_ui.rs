@@ -23,12 +23,15 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 if let Some(list) = t.get::<Option<Table>>("items")? {
                     for v in list.sequence_values::<Value>() {
                         match v? {
-                            Value::String(s) => {
-                                items.push(proto::UiSelectItem { label: s.to_str()?.to_string(), detail: None })
-                            }
+                            Value::String(s) => items.push(proto::UiSelectItem {
+                                label: s.to_str()?.to_string(),
+                                detail: None,
+                                disabled: None,
+                            }),
                             Value::Table(it) => items.push(proto::UiSelectItem {
                                 label: it.get::<Option<String>>("label")?.unwrap_or_default(),
                                 detail: it.get("detail")?,
+                                disabled: it.get("disabled")?,
                             }),
                             _ => {}
                         }

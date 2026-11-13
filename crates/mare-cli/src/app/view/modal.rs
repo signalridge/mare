@@ -70,7 +70,7 @@ impl App {
         if let Some(Modal::Select { items, filter, selected, tab, highlight: Some(h), last_hl, .. }) =
             self.modal.as_mut()
             && let Some(&i) = filter_items(items, filter).get(*selected)
-            && !items[i].header
+            && items[i].is_selectable()
             && *last_hl != Some((*tab, i))
         {
             *last_hl = Some((*tab, i));
@@ -145,8 +145,9 @@ impl App {
                     .collect();
                 let n = rows.len();
                 let total: usize = rows.iter().map(|r| r.len()).sum();
+                let highlighted = visible.get(selected).filter(|&&i| items[i].is_selectable()).map(|_| selected);
                 let (list, scroll) =
-                    frame::list_items(&rows, Some(selected), true, list_height.min(total.max(1)), inner, theme);
+                    frame::list_items(&rows, highlighted, true, list_height.min(total.max(1)), inner, theme);
                 (list, scroll, n)
             };
         match &self.modal {

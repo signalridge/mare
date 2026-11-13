@@ -43,6 +43,63 @@ async fn resume_picker_headings_are_never_selected() {
     .await
 }
 
+/// An unsupported version remains visible in the real /resume picker, with its path and delete
+/// hint; filtering to it cannot select it or close the picker (Codex's action path is session-only,
+/// `codex-rs/tui/src/resume_picker.rs:1139-1165`). Supported sessions still resume as usual.
+#[tokio::test]
+async fn resume_picker_keeps_unsupported_sessions_visible_but_unselectable() {
+    local(async {
+        let mut t = Term::build(json!([]), json!({}), json!({}), 160, 30, |env| {
+            write_two_sessions(env);
+            let bad = env
+                .write_session("2026-01-03T00-00-00_future.jsonl", &[msg("future-1", None, "user", "future session")]);
+            let body = std::fs::read_to_string(&bad).unwrap().replacen("\"version\":2", "\"version\":99", 1);
+            std::fs::write(bad, body).unwrap();
+        })
+        .await;
+        let bad = t
+            ._env
+            .home
+            .path()
+            .join("state/sessions")
+            .join(mare_store::cwd_slug(&t._env.cwd))
+            .join("2026-01-03T00-00-00_future.jsonl");
+        let bad_path = bad.to_string_lossy().into_owned();
+        let path_is_visible = |screen: &str| {
+            let left = screen.lines().filter_map(|line| line.split('│').nth(1)).map(str::trim).collect::<String>();
+            left.contains(&bad_path)
+        };
+
+        t.submit("/resume").await;
+        t.until("valid sessions and the unsupported diagnostic", |s| {
+            s.contains("refactor the parser")
+                && s.contains("fix the flaky test")
+                && path_is_visible(s)
+                && s.contains("Version unsupported")
+                && s.contains("/delete <path>")
+        })
+        .await;
+
+        t.vt.type_str("future.jsonl");
+        t.until("only the unsupported row", |s| s.contains("future.jsonl") && !s.contains("refactor the parser")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("Enter leaves the disabled row visible", |s| {
+            s.contains("Resume session") && s.contains("future.jsonl")
+        })
+        .await;
+
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("the supported sessions return", |s| {
+            s.contains("refactor the parser") && s.contains("fix the flaky test") && path_is_visible(s)
+        })
+        .await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("a supported session resumes", |s| !s.contains(" of 4") && s.contains("fix the flaky test")).await;
+        assert!(bad.exists(), "opening or selecting the diagnostic never modifies its file");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn resume_lists_sessions_and_filters_by_text() {
     local(async {

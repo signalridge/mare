@@ -12,7 +12,7 @@ use mare_shared::ui::{SelectItem, SelectTab, UiCmd, UiShared};
 
 use crate::ui::{line_value, node_from};
 
-/// `{string | {label, detail?, preview?, header?, id?, lines?}}` → items (`id`: a string or a
+/// `{string | {label, detail?, preview?, header?, disabled?, id?, lines?}}` → items (`id`: a string or a
 /// number; `lines`: rows drawn instead of `label  detail`, each a `ui.Line`, spans or a string).
 pub(crate) fn parse_items(theme: &Theme, list: Option<Table>) -> mlua::Result<Vec<SelectItem>> {
     let mut items = vec![];
@@ -27,6 +27,7 @@ pub(crate) fn parse_items(theme: &Theme, list: Option<Table>) -> mlua::Result<Ve
                     v => Some(node_from(theme, v)?),
                 },
                 header: it.get::<Option<bool>>("header")?.unwrap_or(false),
+                disabled: it.get::<Option<bool>>("disabled")?.unwrap_or(false),
                 id: match it.get::<Value>("id")? {
                     Value::String(s) => Some(s.to_str()?.to_string()),
                     Value::Integer(n) => Some(n.to_string()),

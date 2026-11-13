@@ -112,7 +112,7 @@ impl App {
                     selected = t.selected;
                 }
                 // never start on a group heading
-                selected = skip_headers(&items, &filter_items(&items, &filter), selected, true);
+                selected = skip_unselectable(&items, &filter_items(&items, &filter), selected, true);
                 self.modal = Some(Modal::Select {
                     title,
                     title_right,

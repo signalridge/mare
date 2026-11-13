@@ -355,9 +355,10 @@ function ui.notify(text, level) end
 ---@return integer|nil index, integer|nil tab, string|nil key, string|nil filter
 function ui.select(t) end
 
+--- `header` rows are hidden while filtering; `disabled` rows remain searchable but cannot be selected.
 --- `lines` (rows: `ui.Line`, spans or strings) are drawn instead of `label  detail`, so one item
 --- can be a card of several rows; the search still matches `label` and `detail` only.
----@alias mare.SelectItem string|{label: string, detail?: string, preview?: mare.Node, header?: boolean, id?: string|integer, lines?: (mare.Line|string)[]}
+---@alias mare.SelectItem string|{label: string, detail?: string, preview?: mare.Node, header?: boolean, disabled?: boolean, id?: string|integer, lines?: (mare.Line|string)[]}
 
 --- The handle of an open `ui.select` (its `on_open`). Only the TUI updates in place; elsewhere
 --- (plain mode, RPC) `update` does nothing visible.

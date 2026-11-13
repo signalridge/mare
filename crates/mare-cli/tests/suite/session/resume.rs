@@ -909,26 +909,47 @@ async fn unsupported_session_warns_in_resume_and_can_be_deleted_by_path() {
         exec(
             &h,
             r#"RESUME_OPEN = false
+               RESUME_CALLS = 0
                mare.ui.select = function(o)
                  local items = o.items or (o.tabs and o.tabs[o.tab or 1] and o.tabs[o.tab or 1].items) or {}
                  local labels = {}
-                 for _, item in ipairs(items) do labels[#labels + 1] = type(item) == 'table' and item.label or item end
+                 local unsupported
+                 for i, item in ipairs(items) do
+                   if type(item) == 'table' then
+                     labels[#labels + 1] = item.label .. ' ' .. (item.detail or '')
+                     if item.disabled then unsupported = i end
+                   else
+                     labels[#labels + 1] = item
+                   end
+                 end
                  RESUME_ITEMS = table.concat(labels, '\n')
+                 RESUME_DISABLED = unsupported ~= nil
+                 RESUME_CALLS = RESUME_CALLS + 1
                  RESUME_OPEN = true
-                 return nil
+                 -- Even a host that returns a disabled row cannot resume it; it reopens the picker.
+                 return RESUME_CALLS == 1 and unsupported or nil
                end
                CM:run(nil, "/resume")"#,
         )
         .await;
         wait_until(WAIT_SECS, "the /resume picker", || {
             let h = h.clone();
-            async move { eval::<bool>(&h, "return RESUME_OPEN").await }
+            async move { eval::<i64>(&h, "return RESUME_CALLS").await >= 2 }
         })
         .await;
-        let (items, message): (String, String) = eval(&h, "return RESUME_ITEMS, table.concat(N, '\\n')").await;
-        assert!(items.contains("valid") && !items.contains("future"), "the unsupported row is omitted: {items}");
+        let (items, message, disabled, calls): (String, String, bool, i64) = eval(
+            &h,
+            "return RESUME_ITEMS, table.concat(N, '\\n'), RESUME_DISABLED, RESUME_CALLS",
+        )
+        .await;
+        let bad_path = bad.to_string_lossy();
+        assert!(items.contains("valid"), "the supported session remains listed: {items}");
+        assert!(items.contains(bad_path.as_ref()), "the full unsupported path stays visible: {items}");
+        assert!(items.contains("Version unsupported") && items.contains("/delete <path>"), "{items}");
+        assert!(disabled, "the picker marked the unsupported path unselectable");
+        assert!(calls >= 2, "returning the disabled item must reopen the picker: {calls}");
         assert!(message.contains("unsupported version") && message.contains("/delete <path>"), "{message}");
-        assert_eq!(message.matches("future.jsonl").count(), 1, "the path is warned once in this Host: {message}");
+        assert_eq!(message.matches("future.jsonl").count(), 1, "the warning stays deduplicated in this Host: {message}");
         assert!(good.exists() && bad.exists(), "listing must leave session files intact");
         exec(&h, r#"CONFIRM_SEEN = false; mare.ui.confirm = function() CONFIRM_SEEN = true; return false end; CM:run(nil, "/delete " .. BAD)"#).await;
         wait_until(WAIT_SECS, "the delete confirmation", || {

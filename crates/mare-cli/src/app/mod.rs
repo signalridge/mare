@@ -49,7 +49,7 @@ use view::lua_components::SelectFrame;
 use view::modal::Modal;
 use view::notices::Notices;
 use view::scrollback::HeldCommit;
-pub(crate) use view::select_filter::{filter_items, skip_headers};
+pub(crate) use view::select_filter::{filter_items, skip_unselectable};
 use view::selection::SelectMode;
 use view::transcript::TranscriptView;
 
