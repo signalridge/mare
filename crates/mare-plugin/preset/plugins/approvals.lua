@@ -266,6 +266,9 @@ return {
 			return result
 		end
 		ctx:provide("approvals", {
+			delegation_services = function()
+				return { "approvals" }
+			end,
 			review_required = function()
 				return review_required
 			end,

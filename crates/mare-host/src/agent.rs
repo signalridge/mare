@@ -348,7 +348,19 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
         let inherited: Value = policy.call((approvals.clone(), Value::Nil))?;
         spec["approval_policy_ceilings"] = lua_to_json(lua, inherited)?;
         let required: mlua::Function = approvals.get("review_required")?;
-        spec["approval_review_required"] = required.call::<bool>((approvals, Value::Nil))?.into();
+        spec["approval_review_required"] = required.call::<bool>((approvals.clone(), Value::Nil))?.into();
+        let requirements: mlua::Function = approvals.get("delegation_services")?;
+        let names: Vec<String> = requirements.call((approvals, Value::Nil))?;
+        let mut inherited = lua
+            .globals()
+            .get::<Table>("mare")?
+            .get::<Table>("args")?
+            .get::<Option<Vec<String>>>("required_services")?
+            .unwrap_or_default();
+        inherited.extend(names);
+        inherited.sort();
+        inherited.dedup();
+        spec["required_services"] = serde_json::json!(inherited);
     }
     inherit_params(lua, &mut spec, &config);
     // Forked history must be priced before the child switches from its source model.

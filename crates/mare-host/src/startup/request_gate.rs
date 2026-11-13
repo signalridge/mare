@@ -44,12 +44,21 @@ pub(crate) const HOST_VOTE_PRIORITY: i64 = i64::MAX;
 /// reason ([`Host::reload_reason`]).
 pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
     let lua = host.lua().clone();
+    // Delegation may require safety services independently of the chosen provider plugin.
+    // Capture once; a child's config can replace a provider but cannot remove the contract.
+    let required_services =
+        mare.get::<Table>("args")?.get::<Option<Vec<String>>>("required_services")?.unwrap_or_default();
     let weak: Weak<Host> = Arc::downgrade(host);
     let vote = lua.create_function(move |lua, _: MultiValue| {
         let Some(host) = weak.upgrade() else {
             return Err(mlua::Error::runtime("host is shutting down"));
         };
-        match mare_binding::exec_gate::poison_reason(lua).or_else(|| host.reload_reason()) {
+        match mare_binding::exec_gate::poison_reason(lua).or_else(|| host.reload_reason()).or_else(|| {
+            required_services
+                .iter()
+                .find(|name| host.kernel.service(name).is_none())
+                .map(|name| format!("delegated required service `{name}` is unavailable"))
+        }) {
             Some(reason) => {
                 let result = lua.create_table()?;
                 result.set("decision", "deny")?;

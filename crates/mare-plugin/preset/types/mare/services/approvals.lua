@@ -14,6 +14,9 @@ function ApprovalsService:revision() end
 --- Reload-safe incarnation plus policy/reviewer revision.
 ---@return string
 function ApprovalsService:version() end
+--- Services that delegation requires even when the child changes provider configuration.
+---@return string[]
+function ApprovalsService:delegation_services() end
 --- All ancestor constraints plus this session's live policy, copied for delegation.
 ---@return mare.ApprovalPolicy[]
 function ApprovalsService:inheritance() end

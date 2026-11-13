@@ -407,3 +407,22 @@ async fn explicit_invalid_review_model_does_not_fall_back_to_main_model() {
     })
     .await
 }
+
+#[tokio::test]
+async fn child_cannot_remove_inherited_review_by_disabling_provider() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=host(&env,true,json!({"preset":"full-access"}),json!({"no_session":true})).await;
+        exec(&h,"C:inject('approvals'):set('never')").await;
+        let result:String=eval(&h,r#"
+            local script={{tool_calls={{name="write",arguments={path="disabled-approval.txt",content="must not run"}}}},{text="done"}}
+            local child=mare.agent.spawn({prompt="write",no_session=true,
+                config={model="faux/echo",plugins={approvals={enabled=false},permissions={enabled=false},
+                    ["provider-faux"]={script_json=mare.json.encode(script)}}}})
+            return mare.json.encode(child:wait())
+        "#).await;
+        assert!(result.contains("required service") && result.contains("approvals"),"{result}");
+        assert!(!env.cwd.join("disabled-approval.txt").exists());
+        h.shutdown().await;
+    }).await
+}
