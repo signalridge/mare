@@ -11,5 +11,6 @@ pub mod private;
 pub mod profile;
 pub mod redact;
 pub mod schema;
+pub mod session_barrier;
 pub mod style;
 pub mod ui;

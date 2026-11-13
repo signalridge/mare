@@ -507,3 +507,948 @@ async fn continue_skips_a_newer_unsupported_session() {
     })
     .await
 }
+
+#[tokio::test]
+async fn cancelled_resume_keeps_the_old_session_writable_and_its_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let target = env.write_session("cancel-u1.jsonl", &[msg("m1", None, "user", "TARGET-HISTORY")]);
+        let target_body = std::fs::read_to_string(&target).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&target, &target_body).unwrap();
+        let h = env.host().faux(json!([{ "text": "ORIGINAL-REPLY" }, { "text": "AFTER-CANCEL-REPLY" }])).build().await;
+        expose(&h);
+        h.prompt("ORIGINAL-PROMPT", json!({})).await.unwrap();
+        let (old_id, old_path, old_messages): (String, String, String) =
+            eval(&h, "return S:info(nil).id, S:info(nil).path, mare.json.encode(A:messages(nil))").await;
+        global(&h, "TARGET", target.to_string_lossy().to_string());
+        let finished: bool = eval(
+            &h,
+            r#"
+            mare.ui.connected = function() return true end
+            mare.ui.select = function() mare.task.sleep(500); return 1 end
+            local ok = mare.task.timeout(50, function() S:load(nil, TARGET) end)
+            return ok
+        "#,
+        )
+        .await;
+        assert!(!finished, "the load should time out before the cwd selection");
+        let (after_id, after_path, messages): (String, String, String) =
+            eval(&h, "return S:info(nil).id, S:info(nil).path, mare.json.encode(A:messages(nil))").await;
+        assert_eq!((after_id, after_path, messages), (old_id, old_path.clone(), old_messages));
+        let reply = h.prompt("AFTER-CANCEL-PROMPT", json!({})).await.unwrap();
+        assert_eq!(reply["text"], "AFTER-CANCEL-REPLY", "{reply}");
+        h.shutdown().await;
+        let old_log = std::fs::read_to_string(old_path).unwrap();
+        assert!(
+            old_log.contains("ORIGINAL-PROMPT")
+                && old_log.contains("AFTER-CANCEL-PROMPT")
+                && old_log.contains("AFTER-CANCEL-REPLY"),
+            "{old_log}"
+        );
+        assert_eq!(std::fs::read_to_string(target).unwrap(), target_body);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn u1_cancellation_closes_lua_scope_before_timeout_returns() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        let (finished, closed): (bool, bool) = eval(
+            &h,
+            r#"
+            CLOSED = false
+            local finished = mare.task.timeout(30, function()
+                local scope <close> = setmetatable({}, { __close = function() CLOSED = true end })
+                mare.task.sleep(1000)
+            end)
+            return finished, CLOSED
+        "#,
+        )
+        .await;
+        assert!(!finished && closed, "timeout must synchronously close a pending scope");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn u1_cancelled_select_and_task_close_lua_scopes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        let (selected, after_select, after_abort): (i64, bool, bool) = eval(&h, r#"
+            CLOSED_SELECT, CLOSED_TASK = false, false
+            local selected = mare.task.select(
+                function() local s <close> = setmetatable({}, {__close=function() CLOSED_SELECT=true end}); mare.task.sleep(1000) end,
+                function() mare.task.sleep(30); return true end)
+            mare.task.sleep(30)
+            local after_select = CLOSED_SELECT
+            local task = mare.task.spawn(function()
+                local s <close> = setmetatable({}, {__close=function() CLOSED_TASK=true end}); mare.task.sleep(1000)
+            end)
+            mare.task.sleep(30)
+            task:abort()
+            pcall(task.wait, task)
+            return selected, after_select, CLOSED_TASK
+        "#).await;
+        assert_eq!(selected, 2);
+        assert!(after_select && after_abort, "cancelled tasks must close scopes");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn prompt_during_interactive_resume_is_rejected_and_can_be_retried() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let path = env.write_session("transaction-probe.jsonl", &[msg("m1", None, "user", "old-history")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, body).unwrap();
+        let h = env.host().faux(json!([{ "text": "DURING-LOAD-REPLY" }])).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"SELECT_WAITING = false
+            mare.ui.connected = function() return true end
+            mare.ui.select = function() SELECT_WAITING = true; mare.task.sleep(350); return 1 end"#,
+        )
+        .await;
+        let loader = h.clone();
+        let loading = tokio::task::spawn_local(async move {
+            eval::<(bool, String)>(
+                &loader,
+                r#"local ok, err = pcall(S.load, S, nil, TARGET); return ok, tostring(err)"#,
+            )
+            .await
+        });
+        wait_until(5, "interactive session selection", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return SELECT_WAITING").await }
+        })
+        .await;
+        let reply = h.prompt("DURING-LOAD-PROMPT", json!({})).await.unwrap();
+        let (other_switch, switch_error): (bool, String) =
+            eval(&h, "local ok, err = pcall(S.new, S, nil); return ok, tostring(err)").await;
+        assert!(!other_switch && switch_error.contains("switch") && switch_error.contains("retry"), "{switch_error}");
+        let continuing: String = eval(&h, "return mare.json.encode(A:continue(nil))").await;
+        let continuing: serde_json::Value = serde_json::from_str(&continuing).unwrap();
+        let (loaded, why) = loading.await.unwrap();
+        let active: String = eval(&h, "return mare.json.encode(A:messages())").await;
+        let retried = h.prompt("AFTER-LOAD-PROMPT", json!({})).await.unwrap();
+        h.shutdown().await;
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(loaded, "load failed: {why}");
+        assert!(reply["error"].as_str().is_some_and(|e| e.contains("switch") && e.contains("retry")), "{reply}");
+        assert!(
+            continuing["error"].as_str().is_some_and(|e| e.contains("switch") && e.contains("retry")),
+            "{continuing}"
+        );
+        assert!(!active.contains("DURING-LOAD-PROMPT") && !text.contains("DURING-LOAD-PROMPT"), "{active} / {text}");
+        assert!(
+            retried.get("error").is_none() && text.contains("AFTER-LOAD-PROMPT") && text.contains("DURING-LOAD-REPLY"),
+            "{retried} / {text}"
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn notification_wake_waits_until_session_resume_finishes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let path = env.write_session("wake-transaction.jsonl", &[msg("m1", None, "user", "old-history")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, body).unwrap();
+        let h = env.host().faux(json!([{ "text": "WAKE-REPLY" }])).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(
+            &h,
+            r#"SELECT_WAITING = false
+            mare.ui.connected = function() return true end
+            mare.ui.select = function() SELECT_WAITING = true; mare.task.sleep(350); return 1 end"#,
+        )
+        .await;
+        let loader = h.clone();
+        let loading = tokio::task::spawn_local(async move {
+            eval::<bool>(&loader, "local ok = pcall(S.load, S, nil, TARGET); return ok").await
+        });
+        wait_until(5, "interactive session selection", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return SELECT_WAITING").await }
+        })
+        .await;
+        exec(&h, r#"A:notify(nil, "DEFERRED-NOTE", {wake=true})"#).await;
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        let busy: bool = eval(&h, "return A:busy(nil)").await;
+        assert!(!busy, "notification must not start a turn during a switch");
+        assert!(loading.await.unwrap());
+        wait_until(5, "deferred notification", || {
+            let h = h.clone();
+            async move { eval::<String>(&h, "return mare.json.encode(A:messages())").await.contains("WAKE-REPLY") }
+        })
+        .await;
+        h.shutdown().await;
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("DEFERRED-NOTE") && text.contains("WAKE-REPLY"), "{text}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelling_during_target_read_releases_its_handle_and_keeps_old_writer() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("target-read.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "RETRY" }])).build().await;
+        expose(&h);
+        h.prompt("OLD", json!({})).await.unwrap();
+        let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (finished, switching, opened, err): (bool, bool, bool, String) = eval(
+            &h,
+            r#"
+            local original = mare.store.read_from_compaction
+            mare.store.read_from_compaction = function(...) mare.task.sleep(500); return original(...) end
+            local finished = mare.task.timeout(40, function() S:load(nil, TARGET) end)
+            mare.store.read_from_compaction = original
+            local ok, f = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
+            if ok then f:close() end
+            return finished, S:switching(nil), ok, tostring(f)
+        "#,
+        )
+        .await;
+        assert!(!finished && !switching && opened, "finished={finished} switching={switching} opened={opened} {err}");
+        let (id, current): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        assert_eq!((id, current), (old_id, old_path.clone()));
+        assert_eq!(h.prompt("RETRY-PROMPT", json!({})).await.unwrap()["text"], "RETRY");
+        h.shutdown().await;
+        assert!(std::fs::read_to_string(old_path).unwrap().contains("RETRY-PROMPT"));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancellation_after_publication_finishes_events_and_keeps_new_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("committed.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let h = env.host().faux(json!([{ "text": "AFTER-COMMIT" }])).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(&h, r#"
+            CHANGED_COUNT, LOADED_COUNT, CHANGED_WAITING = 0, 0, false
+            C:on("session/changed", function(e)
+                if e.reason == "resume" then CHANGED_COUNT = CHANGED_COUNT + 1; CHANGED_WAITING = true; mare.task.sleep(250) end
+            end)
+            C:on("session/loaded", function() LOADED_COUNT = LOADED_COUNT + 1 end)
+        "#).await;
+        let (finished, waiting, switching, active): (bool, bool, bool, String) = eval(&h, r#"
+            local finished = mare.task.timeout(80, function() S:load(nil, TARGET) end)
+            return finished, CHANGED_WAITING, S:switching(nil), S:info(nil).path
+        "#).await;
+        assert!(!finished && waiting && switching, "finished={finished} waiting={waiting} switching={switching}");
+        assert_eq!(active, path.to_string_lossy());
+        let blocked = h.prompt("TOO-EARLY", json!({})).await.unwrap();
+        assert!(blocked["error"].as_str().is_some_and(|e| e.contains("switch")), "{blocked}");
+        wait_until(5, "post-commit notifications", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return not S:switching(nil) and LOADED_COUNT == 1").await }
+        }).await;
+        let (changed, loaded): (i64, i64) = eval(&h, "return CHANGED_COUNT, LOADED_COUNT").await;
+        assert_eq!((changed, loaded), (1, 1));
+        assert_eq!(h.prompt("AFTER", json!({})).await.unwrap()["text"], "AFTER-COMMIT");
+        h.shutdown().await;
+        let log = std::fs::read_to_string(path).unwrap();
+        assert!(log.contains("AFTER") && !log.contains("TOO-EARLY"), "{log}");
+    }).await
+}
+
+#[tokio::test]
+async fn locked_and_damaged_sessions_fork_from_prepared_snapshot() {
+    local(async {
+        for damaged in [false, true] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "fork-source.jsonl",
+                &[msg("m1", None, "user", "INTACT-PREFIX"), msg("m2", Some("m1"), "assistant", "LATER-RECORD")],
+            );
+            let mut original = std::fs::read_to_string(&path).unwrap();
+            if damaged {
+                let offset = original.lines().take(2).map(|line| line.len() + 1).sum();
+                original.insert_str(offset, "invalid json\n");
+                std::fs::write(&path, &original).unwrap();
+            }
+            let lock = if !damaged {
+                let f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(mare_store::lock_path(&path))
+                    .unwrap();
+                f.try_lock().unwrap();
+                Some(f)
+            } else {
+                None
+            };
+            let h = env.host().build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, err, fork_path, damaged_path): (bool, String, String, String) = eval(
+                &h,
+                r#"
+                DAMAGED_PATH = ''
+                C:on('session/damaged', function(e) DAMAGED_PATH = e.path or '' end)
+                mare.ui.select = function() return 1 end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                return ok, tostring(err), S:info(nil).path or "", DAMAGED_PATH
+            "#,
+            )
+            .await;
+            assert!(ok, "damaged={damaged}: {err}");
+            assert_ne!(fork_path, path.to_string_lossy());
+            assert_eq!(damaged_path, if damaged { path.to_string_lossy().to_string() } else { String::new() });
+            h.shutdown().await;
+            let fork = std::fs::read_to_string(&fork_path).unwrap();
+            assert!(fork.contains("INTACT-PREFIX"), "{fork}");
+            assert_eq!(fork.contains("LATER-RECORD"), !damaged, "{fork}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            drop(lock);
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn yielding_agent_publication_is_refused_before_session_handover() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("yield-agent.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "AFTER" }])).build().await;
+        expose(&h);
+        h.prompt("OLD-PROMPT", json!({})).await.unwrap();
+        let (id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, still_id, switching): (bool, String, String, bool) = eval(
+            &h,
+            r#"
+            local original = A.adopt_session
+            A.adopt_session = function() mare.task.sleep(1000) end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            A.adopt_session = original
+            return ok, tostring(err), S:info(nil).id, S:switching(nil)
+        "#,
+        )
+        .await;
+        assert!(!ok && err.contains("yielded") && switching, "{err}");
+        assert_eq!(still_id, id);
+        assert!(h.prompt("NEXT", json!({})).await.is_err());
+        h.shutdown().await;
+        assert!(!std::fs::read_to_string(old_path).unwrap().contains("NEXT"));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn request_recovery_failure_still_delivers_commit_events() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "recover-failure.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"agent/request", "data":{"request_id":"r1", "attempt":0}}),
+            ],
+        );
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, active, switching, changed, loaded): (bool, String, String, bool, i64, i64) = eval(
+            &h,
+            r#"
+            CHANGED, LOADED = 0, 0
+            C:on("session/changed", function(e) if e.reason == "resume" then CHANGED = CHANGED + 1 end end)
+            C:on("session/loaded", function() LOADED = LOADED + 1 end)
+            local original = A.set_pending_request
+            A.set_pending_request = function() error("injected recovery failure") end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            A.set_pending_request = original
+            return ok, tostring(err), S:info(nil).path, S:switching(nil), CHANGED, LOADED
+        "#,
+        )
+        .await;
+        assert!(!ok && err.contains("session committed") && err.contains("injected recovery failure"), "{err}");
+        assert_eq!(active, path.to_string_lossy());
+        assert!(switching, "recovery failure keeps the host blocked");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        assert_eq!((changed, loaded), (1, 1));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelling_resume_picker_or_directory_choice_keeps_current_session() {
+    local(async {
+        for locked in [false, true] {
+            let env = TestEnv::new().await;
+            let elsewhere = tempfile::tempdir().unwrap();
+            let other = dunce::canonicalize(elsewhere.path()).unwrap();
+            let path = env.write_session("dismissed.jsonl", &[msg("m1", None, "user", "TARGET")]);
+            let body = std::fs::read_to_string(&path).unwrap().replacen(
+                &serde_json::to_string(&env.cwd).unwrap(),
+                &serde_json::to_string(&other).unwrap(),
+                1,
+            );
+            std::fs::write(&path, &body).unwrap();
+            let lock = if locked {
+                let f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(mare_store::lock_path(&path))
+                    .unwrap();
+                f.try_lock().unwrap();
+                Some(f)
+            } else {
+                None
+            };
+            let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "CONTINUED" }])).build().await;
+            expose(&h);
+            h.prompt("BEFORE", json!({})).await.unwrap();
+            let (id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, err, after, switching): (bool, String, String, bool) = eval(
+                &h,
+                r#"
+                mare.ui.connected = function() return true end
+                mare.ui.select = function() return nil end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                return ok, tostring(err), S:info(nil).id, S:switching(nil)
+            "#,
+            )
+            .await;
+            assert!(!ok && err.contains("cancelled") && !switching, "locked={locked}: {err}");
+            assert_eq!(after, id);
+            assert_eq!(h.prompt("AFTER", json!({})).await.unwrap()["text"], "CONTINUED");
+            h.shutdown().await;
+            assert!(std::fs::read_to_string(old_path).unwrap().contains("AFTER"));
+            assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+            drop(lock);
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn select_cancellation_releases_target_before_returning() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("select-target.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (selected, switching, opened, err): (i64, bool, bool, String) = eval(
+            &h,
+            r#"
+            local read = mare.store.read_from_compaction
+            mare.store.read_from_compaction = function(...) mare.task.sleep(500); return read(...) end
+            local selected = mare.task.select(
+                function() S:load(nil, TARGET) end,
+                function() mare.task.sleep(40); return true end)
+            mare.store.read_from_compaction = read
+            local ok, file = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
+            if ok then file:close() end
+            return selected, S:switching(nil), ok, tostring(file)
+        "#,
+        )
+        .await;
+        assert_eq!(selected, 2);
+        assert!(!switching && opened, "switching={switching}, opened={opened}, {err}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelling_an_outer_select_cannot_leave_a_background_session_switch() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let path = env.write_session("nested-select.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&path, &body).unwrap();
+        let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "AFTER" }])).build().await;
+        expose(&h);
+        h.prompt("BEFORE", json!({})).await.unwrap();
+        let (id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (finished, after, switching): (bool, String, bool) = eval(
+            &h,
+            r#"
+            mare.ui.connected = function() return true end
+            mare.ui.select = function() mare.task.sleep(180); return 1 end
+            local finished = mare.task.timeout(40, function()
+                return mare.task.select(function() return S:load(nil, TARGET) end, function() mare.task.sleep(1000) end)
+            end)
+            mare.task.sleep(250)
+            return finished, S:info(nil).id, S:switching(nil)
+        "#,
+        )
+        .await;
+        assert!(!finished && !switching);
+        assert_eq!(after, id, "cancelled outer select must not commit later");
+        assert_eq!(h.prompt("AFTER", json!({})).await.unwrap()["text"], "AFTER");
+        h.shutdown().await;
+        assert!(std::fs::read_to_string(old_path).unwrap().contains("AFTER"));
+        assert_eq!(std::fs::read_to_string(path).unwrap(), body);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn malformed_queued_inputs_cannot_partially_adopt_a_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target = env.write_session(
+            "bad-queue.jsonl",
+            &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"agent/queue", "data":{"steer":42}})],
+        );
+        let body = std::fs::read_to_string(&target).unwrap();
+        let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "AFTER" }])).build().await;
+        expose(&h);
+        h.prompt("ORIGINAL", json!({})).await.unwrap();
+        let (id, before): (String, String) = eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+        global(&h, "TARGET", target.to_string_lossy().to_string());
+        let (ok, err, after_id, after): (bool, String, String, String) = eval(
+            &h,
+            r#"
+            local ok, e = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(e), S:info(nil).id, mare.json.encode(A:messages(nil))
+        "#,
+        )
+        .await;
+        assert!(!ok, "malformed queue unexpectedly accepted: {err}");
+        assert_eq!((after_id, after), (id, before), "failed adoption changed live state: {err}");
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "AFTER");
+        h.shutdown().await;
+        assert_eq!(std::fs::read_to_string(target).unwrap(), body);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_resume_does_not_print_preparation_warnings() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("warning-cancel.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let body = std::fs::read_to_string(&path).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            "\"/definitely/not/a/mare/directory\"",
+            1,
+        );
+        std::fs::write(&path, body).unwrap();
+        let h = env.host().build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (finished, printed): (bool, String) = eval(
+            &h,
+            r#"
+            local original_tail, original_read, stderr = mare.store.read_from_compaction, mare.store.read, io.stderr
+            local printed = ''
+            io.stderr = { write = function(_, text) printed = printed .. text end }
+            mare.store.read_from_compaction = function(p)
+                local tail = original_tail(p)
+                tail.partial = true
+                tail.entries = {{type='message', id='leaf', parent='missing', message={role='user',content={}}}}
+                return tail
+            end
+            mare.store.read = function(...) mare.task.sleep(500); return original_read(...) end
+            local finished = mare.task.timeout(50, function() S:load(nil, TARGET) end)
+            io.stderr, mare.store.read, mare.store.read_from_compaction = stderr, original_read, original_tail
+            return finished, printed
+        "#,
+        )
+        .await;
+        assert!(!finished, "load should be cancelled while reading full history");
+        assert!(printed.is_empty(), "preparation warning escaped from a cancelled switch: {printed}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn fork_of_locked_session_keeps_the_selected_working_directory() {
+    local(async {
+        let env = TestEnv::new().await;
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = dunce::canonicalize(elsewhere.path()).unwrap();
+        let target = env.write_session(
+            "locked-other-cwd.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"working-directory/change", "data":{"to":other}}),
+            ],
+        );
+        let body = std::fs::read_to_string(&target).unwrap().replacen(
+            &serde_json::to_string(&env.cwd).unwrap(),
+            &serde_json::to_string(&other).unwrap(),
+            1,
+        );
+        std::fs::write(&target, &body).unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(mare_store::lock_path(&target))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", target.to_string_lossy().to_string());
+        let (ok, err, shell_cwd): (bool, String, String) = eval(
+            &h,
+            r#"
+            LOADED_CWD = ''
+            C:on('session/loaded', function(e) LOADED_CWD = e.shell_cwd or '' end)
+            mare.ui.select = function() return 1 end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), LOADED_CWD
+        "#,
+        )
+        .await;
+        assert!(ok, "{err}");
+        assert_eq!(shell_cwd, other.to_string_lossy());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), body);
+        h.shutdown().await;
+        drop(lock);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn completion_notification_failure_still_delivers_commit_events() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "completion-notification-error.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"agent/queue", "data":{"follow":["queued"]}}),
+            ],
+        );
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, active, switching, events): (bool, String, String, bool, String) = eval(
+            &h,
+            r#"
+            EVENTS = {}
+            C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+            C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+            C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+            local notify = mare.ui.notify
+            mare.ui.notify = function() error('injected notification failure') end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            mare.ui.notify = notify
+            return ok, tostring(err), S:info(nil).path, S:switching(nil), table.concat(EVENTS, ',')
+        "#,
+        )
+        .await;
+        assert!(!ok && err.contains("session committed") && err.contains("injected notification failure"), "{err}");
+        assert_eq!(active, path.to_string_lossy());
+        assert!(!switching);
+        assert_eq!(events, "messages,changed,loaded");
+        assert_eq!(eval::<String>(&h, "return A:queued(nil).follow[1]").await, "queued");
+        h.shutdown().await;
+    })
+    .await
+}
+
+async fn assert_partial_adoption_poisoned(mode: &str) {
+    let env = TestEnv::new().await;
+    let path = env.write_session("agent-partial-adoption.jsonl", &[msg("m1", None, "user", "TARGET")]);
+    let probe = env.write_session("agent-write-probe.jsonl", &[msg("p1", None, "user", "PROBE")]);
+    let target_before = std::fs::read(&path).unwrap();
+    let probe_before = std::fs::read(&probe).unwrap();
+    let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+    expose(&h);
+    h.prompt("BEFORE", json!({})).await.unwrap();
+    let old_path: String = eval(&h, "return S:info(nil).path").await;
+    let old_before = std::fs::read(&old_path).unwrap();
+    global(&h, "TARGET", path.to_string_lossy().to_string());
+    global(&h, "PROBE", probe.to_string_lossy().to_string());
+    global(&h, "ADOPTION_FAILURE", mode);
+    let (ok, err, session_before, session_after, agent_before, agent_after, messages_before, messages_after): (
+        bool,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+    ) = eval(
+        &h,
+        r#"
+        J = mare.store.open(PROBE, {existing=true, auxiliary=true})
+        local session_before, agent_before = S:info(nil).id, A:state(nil).session_id
+        local messages_before = mare.json.encode(A:messages(nil))
+        local original = A.adopt_session
+        A.adopt_session = function(self, caller, snapshot)
+            A:set_session_id(nil, snapshot.id)
+            A:set_messages(nil, snapshot.messages)
+            if ADOPTION_FAILURE == 'yield' then mare.task.sleep(100) end
+            if ADOPTION_FAILURE == 'nil' then return nil, 'injected adoption failure' end
+            if ADOPTION_FAILURE == 'false' then return false, 'injected adoption failure' end
+            error('injected adoption failure')
+        end
+        local ok, err = pcall(S.load, S, nil, TARGET)
+        A.adopt_session = original
+        return ok, tostring(err), session_before, S:info(nil).id,
+            agent_before, A:state(nil).session_id, messages_before, mare.json.encode(A:messages(nil))
+    "#,
+    )
+    .await;
+    assert!(!ok, "{err}");
+    assert_eq!(session_after, session_before, "{err}");
+    assert_ne!(agent_after, agent_before, "the defective provider really changed agent identity");
+    assert_ne!(messages_after, messages_before, "the defective provider really changed context");
+    let (switching, prompt_err, lease_err, exec_ok, append_ok, open_ok, http_ok, record_ok, proxy_ok, event_error):
+        (bool, String, String, bool, bool, bool, bool, bool, bool, String) = eval(&h, r#"
+        INPUT_ESCAPED = false
+        C:on('input/submit', function() INPUT_ESCAPED = true end, {priority=math.maxinteger})
+        C:on('frontend/prompt', function() error('blocked event was dispatched') end, {priority=math.maxinteger})
+        local proxy = C:inject('agent')
+        local proxy_ok = pcall(proxy.prompt, proxy, 'must not run')
+        local event = C:bail('frontend/prompt', {text='must not run'})
+        local prompt = A:prompt(nil, 'must not run')
+        local lease, lease_err = mare.request_lease()
+        local exec_ok = pcall(mare.exec.run, {call_id='bad'}, function() error('executed') end)
+        local append_ok = pcall(J.append, J, {type='custom', kind='bad'})
+        local open_ok = pcall(mare.store.open, PROBE, {existing=true, auxiliary=true})
+        local http_ok = pcall(mare.http.request, {url='http://127.0.0.1:1'})
+        local record_ok = S:record(nil, 'bad', {})
+        return S:switching(nil), tostring(prompt.error), tostring(lease_err), exec_ok, append_ok, open_ok, http_ok, record_ok == true, proxy_ok, tostring(event and event.error)
+    "#).await;
+    assert!(switching && prompt_err.contains("restart") && lease_err.contains("restart"), "{prompt_err}; {lease_err}");
+    assert!(!exec_ok && !append_ok && !open_ok && !http_ok && !record_ok && !proxy_ok);
+    assert!(event_error.contains("restart"), "{event_error}");
+    h.submit("MUST-NOT-RUN").await;
+    assert!(!eval::<bool>(&h, "return INPUT_ESCAPED").await);
+    assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+    assert!(h.continue_turn().await.is_err());
+    assert_eq!(std::fs::read(&old_path).unwrap(), old_before);
+    assert_eq!(std::fs::read(&path).unwrap(), target_before);
+    assert_eq!(std::fs::read(&probe).unwrap(), probe_before);
+    exec(&h, "J:close()").await;
+    h.shutdown().await;
+    let fresh = env.host().faux(json!([{ "text": "RECOVERED" }])).build().await;
+    assert_eq!(fresh.prompt("AFTER-RESTART", json!({})).await.unwrap()["text"], "RECOVERED");
+    fresh.shutdown().await;
+}
+
+#[tokio::test]
+async fn failing_agent_adoption_poison_barrier_contains_mixed_context() {
+    local(assert_partial_adoption_poisoned("throw")).await
+}
+
+#[tokio::test]
+async fn yielding_agent_adoption_poison_barrier_contains_mixed_context() {
+    local(assert_partial_adoption_poisoned("yield")).await
+}
+
+#[tokio::test]
+async fn reported_agent_adoption_failure_poison_barrier_contains_mixed_context() {
+    local(async {
+        assert_partial_adoption_poisoned("nil").await;
+        assert_partial_adoption_poisoned("false").await;
+    })
+    .await
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn completion_spawn_failure_poison_barrier_blocks_new_work() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("completion-spawn-failure.jsonl", &[msg("m1", None, "user", "TARGET")]);
+        let original = std::fs::read(&path).unwrap();
+        let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+        expose(&h);
+        h.prompt("BEFORE", json!({})).await.unwrap();
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(&h, r#"
+            EVENTS = {}
+            C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+            C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+            C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+        "#).await;
+        mare_binding::exec_gate::fail_next_session_completion(h.lua());
+        let (ok, err, active, switching, events, lease_ok, exec_ok): (bool, String, String, bool, String, bool, bool) = eval(&h, r#"
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            local lease = mare.request_lease()
+            local exec_ok = pcall(mare.exec.run, {call_id='bad'}, function() error('executed') end)
+            return ok, tostring(err), S:info(nil).path, S:switching(nil), table.concat(EVENTS, ','), lease ~= nil, exec_ok
+        "#).await;
+        assert!(!ok && err.contains("session committed") && err.contains("spawn failure"), "{err}");
+        assert_eq!(active, path.to_string_lossy());
+        assert!(switching && !lease_ok && !exec_ok);
+        assert!(events.is_empty(), "completion did not start: {events}");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        h.shutdown().await;
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    }).await
+}
+
+#[tokio::test]
+async fn critical_completion_failure_blocks_turns_but_delivers_events_once() {
+    local(async {
+        for (failure, mode) in [("model", "throw"), ("model", "nil"), ("model", "false"), ("sandbox", "throw"), ("sandbox", "nil"), ("sandbox", "false")] {
+            let env = TestEnv::new().await;
+            let record = if failure == "model" {
+                json!({"type":"model", "model":"faux/echo", "at":"m1"})
+            } else {
+                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"read-only"}})
+            };
+            let path = env.write_session("critical-completion-error.jsonl", &[msg("m1", None, "user", "TARGET"), record]);
+            let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+            expose(&h);
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(&h, "FAILURE", failure);
+            global(&h, "FAIL_MODE", mode);
+            let (ok, err, active, switching, events): (bool, String, String, bool, String) = eval(&h, r#"
+                EVENTS = {}
+                C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+                C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+                C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+                local model, sandbox = L.set_model, mare.proc.sandbox.set_current
+                local function fail()
+                    local message = 'injected ' .. FAILURE .. ' failure'
+                    if FAIL_MODE == 'nil' then return nil, message end
+                    if FAIL_MODE == 'false' then return false, message end
+                    error(message)
+                end
+                if FAILURE == 'model' then L.set_model = fail
+                else mare.proc.sandbox.set_current = fail end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                L.set_model, mare.proc.sandbox.set_current = model, sandbox
+                return ok, tostring(err), S:info(nil).path, S:switching(nil), table.concat(EVENTS, ',')
+            "#).await;
+            assert!(!ok && err.contains("session committed") && err.contains(&format!("injected {failure} failure")), "{err}");
+            assert_eq!(active, path.to_string_lossy());
+            assert!(switching);
+            assert_eq!(events, "messages,changed,loaded");
+            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            h.shutdown().await;
+        }
+    }).await
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn journal_transition_failures_poison_and_refuse_further_work() {
+    local(async {
+        for (activations, append, close) in [(1, false, false), (2, false, false), (0, true, false), (0, false, true)] {
+            let env = TestEnv::new().await;
+            let path = env.write_session("journal-failure.jsonl", &[msg("m1", None, "user", "TARGET")]);
+            let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
+            expose(&h);
+            h.prompt("BEFORE", json!({})).await.unwrap();
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            mare_binding::exec_gate::fail_session_journal_ops(h.lua(), activations, append, close);
+            let (ok, err, switching): (bool, String, bool) = eval(
+                &h,
+                r#"
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                return ok, tostring(err), S:switching(nil)
+            "#,
+            )
+            .await;
+            let expected = if activations > 0 {
+                "activation"
+            } else if append {
+                "close marker"
+            } else {
+                "close failed"
+            };
+            assert!(!ok && err.contains(expected), "{err}");
+            if activations == 2 {
+                assert!(err.contains("previous journal restore failed"), "{err}");
+            }
+            assert!(switching);
+            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            let after = std::fs::read(&path).unwrap();
+            h.shutdown().await;
+            assert_eq!(std::fs::read(&path).unwrap(), after, "shutdown must not append to the target");
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reported_request_recovery_failure_blocks_turns_and_preserves_events() {
+    local(async {
+        for mode in ["nil", "false"] {
+            let env = TestEnv::new().await;
+            let path = env.write_session("reported-recovery-failure.jsonl", &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"agent/request", "data":{"request_id":"r1", "attempt":0}}),
+            ]);
+            let h = env.host().build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(&h, "MODE", mode);
+            let (ok, err, switching, events): (bool, String, bool, String) = eval(&h, r#"
+                EVENTS = {}
+                C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+                C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+                C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+                local original = A.set_pending_request
+                A.set_pending_request = function()
+                    if MODE == 'nil' then return nil, 'recovery refused' end
+                    return false, 'recovery refused'
+                end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                A.set_pending_request = original
+                return ok, tostring(err), S:switching(nil), table.concat(EVENTS, ',')
+            "#).await;
+            assert!(!ok && err.contains("recovery refused"), "{mode}: {err}");
+            assert!(switching);
+            assert_eq!(events, "messages,changed,loaded");
+            assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+            h.shutdown().await;
+        }
+    }).await
+}

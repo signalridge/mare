@@ -264,3 +264,8 @@ function UiService:action(name, fn, opts) end
 ---@field complete? boolean this section is the whole prompt; two active complete sections fail the assembly
 ---@field raw? boolean don't wrap in <tag> tags
 ---@field interpolate? boolean default true: `{{var}}` replaced strictly (an unknown or malformed variable, or one without a value, fails the assembly: the request is "not sent"); file, user and third-party text uses false
+
+--- True while a session switch is preparing or finishing publication.
+--- Agent providers must reject prompt/continue and defer notification wakes during this interval.
+---@return boolean
+function SessionService:switching() end

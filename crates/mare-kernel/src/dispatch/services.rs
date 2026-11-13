@@ -11,6 +11,7 @@ pub(crate) const PRELUDE: &str = r#"
 -- (service name, caller ctx), not to one implementation, so when the provider is disposed or
 -- shadowed, the next call goes to whoever provides the service now. Proxies are cached per
 -- (caller, name); bound methods are memoized per method name.
+local check = ... -- host-owned poisoned-session admission barrier
 local resolve -- set by the kernel: name -> current implementation (or nil)
 local cache = setmetatable({}, { __mode = "k" })
 local NOCALLER = {}
@@ -40,6 +41,7 @@ local function make_proxy(name, caller)
         -- resolved again at call time: a method reference kept across a provider change
         -- still reaches the live implementation
         b = function(_, ...)
+          check(name, k)
           local cur = current(name)
           local fn = cur[k]
           if type(fn) ~= "function" then

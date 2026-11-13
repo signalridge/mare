@@ -4,10 +4,16 @@
 return function(D)
 	local ctx, cfg, S, disabled, session = D.ctx, D.cfg, D.S, D.disabled, D.session
 	local close_file, reset, changed, add = D.store.close_file, D.store.reset, D.store.changed, D.store.add
-	local path_to, context_for, apply_entries, tail_covers_leaf =
-		D.history.path_to, D.history.context_for, D.history.apply_entries, D.history.tail_covers_leaf
-
 	local restoring_model = false -- resume sets the model: not a new model record
+	-- nil alone is a legitimate success for setters; false or nil accompanied by
+	-- an error is a reported failure and must not be mistaken for restoration.
+	local function critical_call(fn, ...)
+		local result = table.pack(fn(...))
+		if result[1] == false or (result[1] == nil and result.n > 1 and result[2] ~= nil) then
+			error(tostring(result[2] or "restoration refused"), 0)
+		end
+		return table.unpack(result, 1, result.n)
+	end
 	-- Sandbox level per session (SPEC §5.9): a switch is written to the session log, applies
 	-- from the next call and comes back on resume; a session without one uses the policy that
 	-- was current before any session switched (the permissions plugin's default).
@@ -17,20 +23,21 @@ return function(D)
 			sandbox_base = mare.proc.sandbox.current() or false
 		end
 		local target = mode or sandbox_base or nil
-		local ok, pol = pcall(mare.proc.sandbox.set_current, target)
+		local ok, pol = pcall(critical_call, mare.proc.sandbox.set_current, target)
 		if not ok then
 			-- e.g. an extra root that no longer exists: fall back to the default, and say so
-			ctx:log("warn", "sandbox mode not restored: " .. tostring(pol))
+			local failure = pol
+			ctx:log("warn", "sandbox mode not restored: " .. tostring(failure))
 			pcall(mare.proc.sandbox.set_current, sandbox_base or nil)
-			pol = mare.proc.sandbox.current()
+			error("sandbox mode not restored: " .. tostring(failure), 0)
 		end
 		ctx:emit("sandbox/changed", { policy = pol })
 		return pol
 	end
 
-	local session_fork_all -- defined with the service below (fork of a locked session)
 	local load_opened -- the rest of load_file, once the open was tried
 	local function load_file(path, known)
+		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
 		local owner = S.id
 		local drained, drain_err = D.store.drain_side(nil, owner)
@@ -57,26 +64,27 @@ return function(D)
 		D.store.require_idle()
 		-- Keep the current writer open while reading its own session. A concurrent turn must not
 		-- lose its journal or fail because this load temporarily owns its lock.
-		local revision = { leaf = S.leaf, count = #S.list, file = S.file }
+		local revision = D.store.revision()
 		local reuse = S.file ~= nil and S.file:matches_path(path)
 		local opened, f
 		if reuse then
+			lease.reuse_path = path
 			opened, f = true, S.file
 		else
 			-- `existing`: a missing path never creates a new headerless session.
-			opened, f = pcall(mare.store.open, path, { existing = true })
+			opened, f = pcall(mare.store.open, path, { existing = true, defer_activation = true })
+			if opened then
+				lease.target = f
+			end
 		end
 		-- Anything failing before handing the opened handle to S.file releases it now.
-		local res = table.pack(pcall(load_opened, path, known, opened, f, owner, revision, reuse))
+		local res = table.pack(pcall(load_opened, path, known, opened, f, revision, reuse, lease))
 		if not res[1] then
-			if opened and f and S.file ~= f then
-				pcall(f.close, f)
-			end
 			error(res[2], 0)
 		end
 		return table.unpack(res, 2, res.n)
 	end
-	load_opened = function(path, known, opened, f, owner, revision, reuse)
+	load_opened = function(path, known, opened, f, revision, reuse, lease)
 		local fork_it, readonly, lenient = false, false, false
 		if not opened then
 			local msg = tostring(f)
@@ -103,6 +111,9 @@ return function(D)
 					},
 				},
 			})
+			if i == nil then
+				error("session switch cancelled", 0)
+			end
 			if i == 1 then
 				fork_it = true
 			else
@@ -138,20 +149,11 @@ return function(D)
 			)
 		end
 		local entries = tail.entries
-		D.store.require_idle()
-		if S.id ~= owner or S.leaf ~= revision.leaf or #S.list ~= revision.count or S.file ~= revision.file then
-			error("Cannot switch sessions: the active session changed", 0)
-		end
-		if reuse and not f:matches_path(path) then
-			error("Cannot reload session: the file changed while it was being read", 0)
-		end
-		if reuse then
-			S.file = nil
-		end -- preserve this already-open writer through reset
-		reset()
-		if reuse then
-			S.file = f
-		end
+		local active = S
+		local S = D.store.new_snapshot()
+		local history = require("session.history")({ ctx = ctx, S = S, disabled = disabled, store = D.store })
+		local path_to, context_for, apply_entries, tail_covers_leaf =
+			history.path_to, history.context_for, history.apply_entries, history.tail_covers_leaf
 		S.path = path
 		S.lenient = lenient or nil
 		S.partial = tail.partial
@@ -163,6 +165,7 @@ return function(D)
 		-- the session was recorded somewhere else (SPEC §3.6 part four): never switch silently;
 		-- the recorded directory is kept in the file whatever is chosen
 		local rec = tail.header and tail.header.cwd
+		local preparation_warnings = {}
 		local last_to
 		for _, e in ipairs(tail.entries or {}) do
 			if e.type == "custom" and e.kind == "working-directory/change" and e.data then
@@ -186,15 +189,18 @@ return function(D)
 						or ("This session's directory no longer exists: " .. rec),
 					items = items,
 				})
-				local pick = items[i or #items].label
+				if i == nil then
+					error("session switch cancelled", 0)
+				end
+				local pick = items[i].label
 				if pick == "View read-only" then
 					readonly = true
 					if opened then
-						S.file = nil
 						opened = false
-						pcall(function()
+						if not reuse then
+							lease.target = nil
 							f:close()
-						end)
+						end
 					end
 				elseif pick == "Use the session's directory" then
 					S.resume_cwd = rec
@@ -205,10 +211,7 @@ return function(D)
 			if not exists and not S.resume_cwd and not readonly then
 				-- never fall back silently (pi session-cwd.ts): say where it runs instead
 				local note = ("the session's directory %s no longer exists; continuing in %s"):format(rec, mare.cwd)
-				ctx:log("warn", note)
-				if not mare.ui.connected() then
-					io.stderr:write("mare: " .. note .. "\n")
-				end
+				preparation_warnings[#preparation_warnings + 1] = note
 			end
 		end
 		-- where the shell starts: the last recorded directory when resuming in the session's
@@ -223,10 +226,7 @@ return function(D)
 					S.shell_cwd,
 					S.resume_cwd or mare.cwd
 				)
-				ctx:log("warn", note)
-				if not mare.ui.connected() then
-					io.stderr:write("mare: " .. note .. "\n")
-				end
+				preparation_warnings[#preparation_warnings + 1] = note
 				S.shell_cwd = S.resume_cwd
 			end
 		end
@@ -244,7 +244,7 @@ return function(D)
 		-- the current leaf's path (e.g. a compaction on another branch). Check that the leaf's
 		-- ancestry is complete back to a compaction on its own path (and that compaction's
 		-- first kept entry); otherwise read the whole file.
-		if S.partial and not tail_covers_leaf() then
+		if S.partial and (fork_it or not tail_covers_leaf()) then
 			S.entries, S.list = {}, {}
 			local all, _, _, st = mare.store.read(path)
 			apply_entries(all)
@@ -260,122 +260,191 @@ return function(D)
 			end
 		end
 		if not opened and not stable then
-			-- the end still moved on the re-read: shown, but marked unstable (SPEC §3.6 part four)
 			S.unstable = true
-			if mare.ui.connected() then
-				ui.notify(
-					"Unstable: this session is being written right now — the read-only view may be incomplete",
-					"warning"
-				)
-			end
 		end
-		if opened then
-			f:activate()
-			S.file = f
-			-- no clean close after the last open: that run crashed or was killed (an older
-			-- file without markers counts as one too — it can't prove otherwise)
-			S.crashed = S.last_state ~= "closed" or nil
-			local okm, merr = pcall(f.append, f, { type = "state", state = "running", timestamp = mare.task.now() })
-			if not okm then
-				ctx:log("warn", "session open marker not written: " .. tostring(merr))
-			end
-		elseif readonly then
-			S.readonly = true
-			if mare.ui.connected() then
-				ui.notify(require("session.readonly")().notice, "info")
-			end
+		local source_path = path
+		local made_fork = fork_it
+		local msgs
+		if made_fork then
+			S, msgs = D.prepare_fork(S, nil, true)
+			D.store.prepare_file(S, lease)
+			f, path, opened, readonly = S.file, S.path, S.file ~= nil, false
+			history = require("session.history")({ ctx = ctx, S = S, disabled = disabled, store = D.store })
+			path_to = history.path_to
+		else
+			msgs = context_for(S.leaf)
 		end
-		ctx.agent:set_session_id(S.id)
-		ctx.agent:set_tool_states(S.tool_states)
-		if S.sandbox_mode or sandbox_base ~= nil then
-			sandbox_apply(S.sandbox_mode)
-		end
-		-- the model / effort this branch last used (pi getSessionContextSettings): the latest model
-		-- record made on the leaf's path. This session only — the saved default is untouched,
-		-- and an explicit --model on the command line wins.
-		if ctx.llm then
-			local on_path = {}
-			for _, e in ipairs(path_to(S.leaf)) do
-				on_path[e.id] = true
-			end
-			local rec
-			for i = #S.model_recs, 1, -1 do
-				local m = S.model_recs[i]
-				if m.at == nil or on_path[m.at] then
-					rec = m
-					break
+		S.file = opened and f or nil
+		S.readonly = readonly or nil
+		S.crashed = opened and not made_fork and S.last_state ~= "closed" or nil
+		D.store.publish(lease, S, revision, msgs)
+		S = active
+		return D.store.finish_switch(lease, function(attempt)
+			attempt(function()
+				for _, note in ipairs(preparation_warnings) do
+					ctx:log("warn", note)
+					if not mare.ui.connected() then
+						io.stderr:write("mare: " .. note .. "\n")
+					end
 				end
-			end
-			local src = mare.config_sources and (mare.config_sources() or {}).model
-			if rec and not (src and src.layer == "cli") then
-				restoring_model = true
-				if rec.model then
-					pcall(ctx.llm.set_model, ctx.llm, rec.model, { save = false })
+				if S.unstable and mare.ui.connected() then
+					ui.notify(
+						"Unstable: this session is being written right now — the read-only view may be incomplete",
+						"warning"
+					)
 				end
-				if rec.effort then
-					pcall(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false })
+			end)
+			attempt(function()
+				if opened and not made_fork then
+					-- no clean close after the last open: that run crashed or was killed (an older
+					-- file without markers counts as one too — it can't prove otherwise)
+					local okm, merr =
+						pcall(f.append, f, { type = "state", state = "running", timestamp = mare.task.now() })
+					if not okm then
+						ctx:log("warn", "session open marker not written: " .. tostring(merr))
+					end
+				elseif readonly then
+					if mare.ui.connected() then
+						ui.notify(require("session.readonly")().notice, "info")
+					end
 				end
-				restoring_model = false
+			end)
+			attempt(function()
+				if S.sandbox_mode or sandbox_base ~= nil then
+					sandbox_apply(S.sandbox_mode)
+				end
+			end, true)
+			attempt(function()
+				-- the model / effort this branch last used (pi getSessionContextSettings): the latest model
+				-- record made on the leaf's path. This session only — the saved default is untouched,
+				-- and an explicit --model on the command line wins.
+				if ctx.llm then
+					local on_path = {}
+					for _, e in ipairs(path_to(S.leaf)) do
+						on_path[e.id] = true
+					end
+					local rec
+					for i = #S.model_recs, 1, -1 do
+						local m = S.model_recs[i]
+						if m.at == nil or on_path[m.at] then
+							rec = m
+							break
+						end
+					end
+					local src = mare.config_sources and (mare.config_sources() or {}).model
+					if rec and not (src and src.layer == "cli") then
+						restoring_model = true
+						local restoring <close> = setmetatable({}, {
+							__close = function()
+								restoring_model = false
+							end,
+						})
+						if rec.model then
+							critical_call(ctx.llm.set_model, ctx.llm, rec.model, { save = false })
+						end
+						if rec.effort then
+							critical_call(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false })
+						end
+					end
+				end
+			end, true)
+			attempt(function()
+				-- inputs queued when the process stopped (dsh inbox) run as follow-ups
+				if S.queue and ((#(S.queue.steer or {}) + #(S.queue.follow or {})) > 0) then
+					if mare.ui.connected() then
+						ui.notify(
+							"Restored queued messages from the last run — they run after your next prompt",
+							"info"
+						)
+					end
+				end
+			end)
+			attempt(function()
+				ctx:emit("agent/messages-replaced", { messages = msgs })
+			end)
+			-- a request that never got a reply (crash mid-request): the agent records `aborted`
+			-- and retries it with the same request id (SPEC §3.6 part four)
+			attempt(function()
+				if S.pending_request and S.file and ctx.agent.set_pending_request then
+					critical_call(
+						ctx.agent.set_pending_request,
+						ctx.agent,
+						S.pending_request,
+						{ clean = not S.crashed }
+					)
+					S.pending_request = nil
+				else
+					S.pending_request = nil
+				end
+			end, true)
+			attempt(function()
+				changed(made_fork and "fork" or "resume")
+			end)
+			attempt(function()
+				ctx:emit("session/loaded", { messages = msgs, path = path, name = S.name, shell_cwd = S.shell_cwd })
+			end)
+			attempt(function()
+				if ctx.agent:interrupted() and mare.ui.connected() then
+					ui.notify("The last turn was interrupted — /continue resumes it from here", "warning")
+				end
+			end)
+			attempt(function()
+				-- never skip damaged records silently (unlike pi): say how many were left out
+				if skipped > 0 then
+					local what = fork_it and "the fork keeps only the history before the first damaged record"
+						or "read-only view"
+					if mare.ui.connected() then
+						ui.notify(
+							("Skipped %d damaged record%s — %s"):format(skipped, skipped == 1 and "" or "s", what),
+							"warning"
+						)
+					end
+				end
+			end)
+			if skipped > 0 then
+				attempt(function()
+					ctx:emit("session/damaged", { path = source_path, skipped = skipped, fork = fork_it })
+				end)
 			end
-		end
-		-- inputs queued when the process stopped (dsh inbox) run as follow-ups
-		if S.queue and ((#(S.queue.steer or {}) + #(S.queue.follow or {})) > 0) then
-			ctx.agent:set_queued(S.queue)
-			if mare.ui.connected() then
-				ui.notify("Restored queued messages from the last run — they run after your next prompt", "info")
-			end
-		end
-		local msgs = context_for(S.leaf)
-		ctx.agent:set_messages(msgs)
-		-- a request that never got a reply (crash mid-request): the agent records `aborted`
-		-- and retries it with the same request id (SPEC §3.6 part four)
-		if S.pending_request and S.file and ctx.agent.set_pending_request then
-			-- after a clean close the request was stopped, not crashed: it isn't counted
-			ctx.agent:set_pending_request(S.pending_request, { clean = not S.crashed })
-		end
-		S.pending_request = nil
-		changed("resume")
-		ctx:emit("session/loaded", { messages = msgs, path = path, name = S.name, shell_cwd = S.shell_cwd })
-		if ctx.agent:interrupted() and mare.ui.connected() then
-			ui.notify("The last turn was interrupted — /continue resumes it from here", "warning")
-		end
-		-- never skip damaged records silently (unlike pi): say how many were left out
-		if skipped > 0 then
-			local what = fork_it and "the fork keeps only the history before the first damaged record"
-				or "read-only view"
-			if mare.ui.connected() then
-				ui.notify(
-					("Skipped %d damaged record%s — %s"):format(skipped, skipped == 1 and "" or "s", what),
-					"warning"
-				)
-			end
-			ctx:emit("session/damaged", { path = path, skipped = skipped, fork = fork_it })
-		end
-		if fork_it then
-			return session_fork_all()
-		end
-		return msgs
+			return msgs
+		end)
+	end
+	function session.switching(_, _)
+		return D.store.switching()
 	end
 	function session.load(_, _, path)
 		return load_file(path)
 	end
 	function session.new(_, _)
+		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
-		local drained, drain_err = D.store.drain_side()
+		local owner = S.id
+		local drained, drain_err = D.store.drain_side(nil, owner)
 		if not drained then
 			if mare.ui.connected() then
 				ui.notify(drain_err, "warning")
 			end
 			error(drain_err, 0)
 		end
-		D.store.require_idle()
-		reset()
-		if sandbox_base ~= nil then
-			sandbox_apply(nil)
-		end
-		ctx.agent:set_messages({})
-		changed("new")
-		ctx:emit("session/new", { id = S.id, path = S.planned })
+		local revision = D.store.revision()
+		local snapshot = D.store.new_snapshot()
+		D.store.publish(lease, snapshot, revision, {})
+		return D.store.finish_switch(lease, function(attempt)
+			attempt(function()
+				if sandbox_base ~= nil then
+					sandbox_apply(nil)
+				end
+			end, true)
+			attempt(function()
+				ctx:emit("agent/messages-replaced", { messages = {} })
+			end)
+			attempt(function()
+				changed("new")
+			end)
+			attempt(function()
+				ctx:emit("session/new", { id = S.id, path = S.planned })
+			end)
+		end)
 	end
 	--- set_sandbox_mode(spec) -> policy | nil (unconfined): switch this session's sandbox policy
 	--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next
@@ -392,9 +461,6 @@ return function(D)
 		)
 		ctx:emit("sandbox/changed", { policy = pol })
 		return pol
-	end
-	session_fork_all = function()
-		return session.fork(session, ctx, nil, true)
 	end
 	ctx:on("llm/model-changed", function(ev)
 		if S.file and ev.model and not restoring_model then

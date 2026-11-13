@@ -8,13 +8,25 @@ return function(D)
 	local run = D.loop.run
 
 	local wake_if_noted -- defined below (needs run)
+	local poison_reason = mare.task._session_poison_reason
 
 	local agent = {}
+	local function switching()
+		local session = ctx:inject("session")
+		return session and type(session.switching) == "function" and session:switching()
+	end
 
 	--- prompt(text, opts) -> {text, messages, usage, error}
 	--- opts: {images=, system=, tools={names}, messages={history to start from}, source=}
 	function agent.prompt(_, _, text, opts)
 		opts = opts or {}
+		local failure = poison_reason()
+		if failure then
+			return { error = failure }
+		end
+		if switching() then
+			return { error = "session switch in progress; retry" }
+		end
 		if A.busy then
 			table.insert(A.follow, entry(text, opts))
 			queue_changed()
@@ -62,6 +74,13 @@ return function(D)
 	--- continue(): resume an interrupted turn from the existing context (pi agentLoopContinue);
 	--- unfinished tool calls get synthesized "aborted" results by the request normalization
 	function agent.continue(self, caller, opts)
+		local failure = poison_reason()
+		if failure then
+			return { error = failure }
+		end
+		if switching() then
+			return { error = "session switch in progress; retry" }
+		end
 		if A.busy then
 			return { error = "busy" }
 		end
@@ -85,6 +104,10 @@ return function(D)
 	end
 
 	function agent.steer(_, _, text, opts)
+		local failure = poison_reason()
+		if failure then
+			error(failure, 0)
+		end
 		if A.busy then
 			table.insert(A.steer, entry(text, opts))
 			ctx:emit("agent/steer", { text = text })
@@ -94,6 +117,10 @@ return function(D)
 		queue_changed()
 	end
 	function agent.follow_up(_, _, text, opts)
+		local failure = poison_reason()
+		if failure then
+			error(failure, 0)
+		end
 		table.insert(A.follow, entry(text, opts))
 		queue_changed()
 		if A.busy then
@@ -103,6 +130,10 @@ return function(D)
 
 	--- Run the queued notifications as a new turn (the agent was idle).
 	local function run_notes()
+		if switching() then
+			A.wake = true
+			return
+		end
 		if A.busy or #A.notes == 0 then
 			return
 		end
@@ -123,16 +154,29 @@ return function(D)
 		wake_if_noted()
 	end
 	wake_if_noted = function()
-		if not A.busy and A.wake and #A.notes > 0 then
+		if not A.busy and not switching() and A.wake and #A.notes > 0 then
 			A.wake = false
 			ctx:spawn(run_notes)
 		end
 	end
 
+	ctx:on("session/switch-complete", function()
+		wake_if_noted()
+	end)
+	-- A disposed session can no longer publish switch-complete. Retry once a replacement
+	-- service is installed, after its own state is ready.
+	ctx:with_service("session", function()
+		wake_if_noted()
+	end)
+
 	--- notify(text, {wake=bool}): deliver a notification to the model. While busy it joins the
 	--- next step (several notifications share one message); when idle and wake = true it
 	--- starts a new turn, otherwise it waits for the next prompt.
 	function agent.notify(_, _, text, opts)
+		local failure = poison_reason()
+		if failure then
+			error(failure, 0)
+		end
 		table.insert(A.notes, text)
 		if opts and opts.wake then
 			A.wake = true
@@ -143,6 +187,10 @@ return function(D)
 	end
 	--- append a message to the context without running the model (e.g. `!cmd` output)
 	function agent.append(_, _, msg)
+		local failure = poison_reason()
+		if failure then
+			error(failure, 0)
+		end
 		msg.timestamp = msg.timestamp or mare.task.now()
 		append(msg)
 	end
@@ -183,6 +231,73 @@ return function(D)
 	function agent.messages(_, _)
 		return A.messages
 	end
+	-- The token belongs to this provider instance. Snapshot the raw table graph because
+	-- messages() and queued() expose mutable tables, including nested message content.
+	-- Identity and contents are both checked; cycles and shared tables are supported.
+	local revisions = setmetatable({}, { __mode = "k" })
+	local function roots()
+		return { A.session_id, A.messages, A.tool_states, A.resume_request, A.steer, A.follow }
+	end
+	local table_revision = require("mare_lib.table_revision")
+	function agent.session_revision(_, _)
+		local current = roots()
+		local token = {}
+		revisions[token] = { roots = current, graph = table_revision.snapshot(current) }
+		return token
+	end
+	function agent.check_session_revision(_, _, token)
+		local revision = revisions[token]
+		if not revision then
+			return false
+		end
+		local current = roots()
+		for i = 1, 6 do
+			if not rawequal(current[i], revision.roots[i]) then
+				return false
+			end
+		end
+		return table_revision.unchanged(revision.graph)
+	end
+	-- Session publication: deliberately synchronous and event-free. The session plugin
+	-- emits messages-replaced after its state and writer have been installed together.
+	function agent.adopt_session(_, _, snapshot)
+		if mare.exec.current() then
+			error("agent session publication is unavailable inside a tool call", 0)
+		end
+		if
+			type(snapshot) ~= "table"
+			or type(snapshot.id) ~= "string"
+			or type(snapshot.messages) ~= "table"
+			or type(snapshot.tool_states) ~= "table"
+		then
+			error("invalid prepared agent session", 0)
+		end
+		local queue = snapshot.queue
+		if queue ~= nil and type(queue) ~= "table" then
+			error("invalid session queue", 0)
+		end
+		local steer, queued = queue and queue.steer or {}, queue and queue.follow or {}
+		if type(steer) ~= "table" or type(queued) ~= "table" then
+			error("invalid session queue", 0)
+		end
+		if not agent.check_session_revision(nil, nil, snapshot.revision) then
+			error("agent context changed during session preparation", 0)
+		end
+		-- Build everything that can fail before the first mutation.
+		local follow = {}
+		for _, t in ipairs(steer) do
+			follow[#follow + 1] = t
+		end
+		for _, t in ipairs(queued) do
+			follow[#follow + 1] = t
+		end
+		A.session_id = snapshot.id
+		A.messages = snapshot.messages
+		A.tool_states = snapshot.tool_states
+		A.resume_request = nil
+		A.steer, A.follow = {}, follow
+	end
+
 	function agent.set_messages(_, _, msgs)
 		A.messages = msgs or {}
 		ctx:emit("agent/messages-replaced", { messages = A.messages })

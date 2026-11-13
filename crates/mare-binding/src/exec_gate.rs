@@ -15,11 +15,19 @@ struct State {
     next: u64,
     active: Option<u64>,
     journals: HashMap<u64, HashSet<String>>,
+    #[cfg(debug_assertions)]
+    fail_next_completion: bool,
+    #[cfg(debug_assertions)]
+    fail_activations: usize,
+    #[cfg(debug_assertions)]
+    fail_append: bool,
+    #[cfg(debug_assertions)]
+    fail_close: bool,
 }
 
-#[derive(Default)]
 pub struct Gate {
     state: RefCell<State>,
+    barrier: Rc<mare_shared::session_barrier::SessionBarrier>,
 }
 
 /// This VM's gate (created on first use).
@@ -27,9 +35,54 @@ pub fn gate(lua: &Lua) -> Rc<Gate> {
     if let Some(g) = lua.app_data_ref::<Rc<Gate>>() {
         return g.clone();
     }
-    let g = Rc::new(Gate::default());
+    let g =
+        Rc::new(Gate { state: RefCell::new(State::default()), barrier: mare_shared::session_barrier::barrier(lua) });
     lua.set_app_data(g.clone());
     g
+}
+
+/// Permanently stop new work in this VM after a session transaction loses its invariants.
+/// Recovery requires a new host and Lua VM; plugin reload cannot clear this state.
+pub fn poison(lua: &Lua, reason: impl Into<String>) {
+    mare_shared::session_barrier::barrier(lua).poison(reason);
+}
+
+pub fn poison_reason(lua: &Lua) -> Option<String> {
+    mare_shared::session_barrier::barrier(lua).reason()
+}
+
+/// Test-only injection for the session completion task registration boundary.
+#[cfg(debug_assertions)]
+pub fn fail_next_session_completion(lua: &Lua) {
+    gate(lua).state.borrow_mut().fail_next_completion = true;
+}
+
+#[cfg(debug_assertions)]
+pub fn fail_session_journal_ops(lua: &Lua, activations: usize, append: bool, close: bool) {
+    let gate = gate(lua);
+    let mut state = gate.state.borrow_mut();
+    state.fail_activations = activations;
+    state.fail_append = append;
+    state.fail_close = close;
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn take_append_failure(lua: &Lua) -> bool {
+    std::mem::take(&mut gate(lua).state.borrow_mut().fail_append)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn take_close_failure(lua: &Lua) -> bool {
+    std::mem::take(&mut gate(lua).state.borrow_mut().fail_close)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn take_completion_failure(lua: &Lua) -> bool {
+    std::mem::take(&mut gate(lua).state.borrow_mut().fail_next_completion)
+}
+
+pub fn check_unpoisoned(lua: &Lua) -> mlua::Result<()> {
+    mare_shared::session_barrier::barrier(lua).check()
 }
 
 /// One open journal, or an auxiliary file which must not arm the execution gate.
@@ -61,6 +114,14 @@ impl JournalHold {
 
     /// Select the journal used by this session; stale acks from the former session cannot cross.
     pub fn activate(&self) -> mlua::Result<()> {
+        #[cfg(debug_assertions)]
+        {
+            let mut state = self.gate.state.borrow_mut();
+            if state.fail_activations > 0 {
+                state.fail_activations -= 1;
+                return Err(rt_err("injected journal activation failure"));
+            }
+        }
         let id = self
             .id
             .filter(|_| self.open.get())
@@ -78,6 +139,10 @@ impl JournalHold {
             state.active = Some(id);
         }
         Ok(())
+    }
+
+    pub fn is_poisoned(&self) -> bool {
+        self.gate.barrier.reason().is_some()
     }
 
     /// Check before writing an acknowledgement: another file cannot vouch for this session.
@@ -131,6 +196,7 @@ fn refuse(why: String) -> mlua::Error {
 
 /// Admit a call once against the selected session, or fail closed during a journal switch.
 pub fn admit(lua: &Lua, ctx: &Table) -> mlua::Result<()> {
+    check_unpoisoned(lua)?;
     let gate = gate(lua);
     let mut state = gate.state.borrow_mut();
     if state.journals.is_empty() {

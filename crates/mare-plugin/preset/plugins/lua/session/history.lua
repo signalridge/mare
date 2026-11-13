@@ -152,7 +152,7 @@ return function(D)
 
 	local function apply_entries(entries)
 		for _, e in ipairs(entries) do
-			hydrate(e)
+			hydrate(e, S.path)
 			if e.type == "session" then
 				S.id = e.id or S.id
 				S.parent_session = e.parent_session

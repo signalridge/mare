@@ -8,6 +8,12 @@ use crate::Host;
 impl Host {
     /// Call `service:method(...)` with the root ctx as caller.
     pub async fn call_service(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
+        if (service == "agent" && matches!(method, "prompt" | "continue" | "steer" | "follow_up" | "append" | "notify"))
+            || (service == "session" && matches!(method, "new" | "load" | "fork" | "record"))
+            || service == "tools"
+        {
+            mare_binding::exec_gate::check_unpoisoned(self.lua())?;
+        }
         let proxy = self.kernel.service_proxy(service, Value::UserData(self.root.clone()))?;
         let Value::Table(t) = proxy else {
             anyhow::bail!("service `{service}` is not available");
@@ -28,6 +34,9 @@ impl Host {
     // whichever plugin implements the contract (the builtin `agent`) answers them.
 
     async fn frontend(&self, event: &str, payload: serde_json::Value) -> Result<serde_json::Value> {
+        if matches!(event, "frontend/prompt" | "frontend/continue" | "frontend/steer" | "frontend/follow-up") {
+            mare_binding::exec_gate::check_unpoisoned(self.lua())?;
+        }
         if self.kernel.listener_count(event) == 0 {
             anyhow::bail!("no plugin implements `{event}` (is the agent plugin disabled?)");
         }
@@ -74,6 +83,12 @@ impl Host {
 
     /// Submit with image attachments (`{type="image", data, mime}` blocks).
     pub async fn submit_with(&self, text: &str, images: Vec<serde_json::Value>) {
+        if let Some(reason) = mare_binding::exec_gate::poison_reason(self.lua())
+            && !matches!(text.trim(), "/quit" | "/exit" | "/status")
+        {
+            self.kernel.emit_json("agent/notice", serde_json::json!({"level": "error", "text": reason})).await;
+            return;
+        }
         let t = match self.lua().create_table() {
             Ok(t) => t,
             Err(_) => return,

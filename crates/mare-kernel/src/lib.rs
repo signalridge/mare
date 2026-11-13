@@ -137,7 +137,46 @@ pub struct Kernel(pub Arc<KernelInner>);
 
 impl Kernel {
     pub fn new(lua: Lua, config: serde_json::Value) -> mlua::Result<Self> {
-        let (make_proxy, set_resolver): (Function, Function) = lua.load(PRELUDE).set_name("@kernel/prelude").eval()?;
+        let check = lua.create_function(|lua, (service, method): (String, String)| {
+            let allowed = match service.as_str() {
+                "agent" => matches!(
+                    method.as_str(),
+                    "busy"
+                        | "state"
+                        | "messages"
+                        | "queued"
+                        | "interrupted"
+                        | "pending_request"
+                        | "persist_error"
+                        | "abort"
+                        | "halt"
+                ),
+                "session" => matches!(
+                    method.as_str(),
+                    "switching"
+                        | "info"
+                        | "available"
+                        | "entries"
+                        | "path_to"
+                        | "leaf"
+                        | "entry_id"
+                        | "id_of"
+                        | "records"
+                        | "list"
+                        | "children"
+                        | "file_changes"
+                        | "short_id"
+                ),
+                "tools" => !matches!(method.as_str(), "execute" | "command" | "shell_command" | "fs_commit"),
+                _ => true,
+            };
+            if !allowed {
+                mare_shared::session_barrier::barrier(lua).check()?;
+            }
+            Ok(())
+        })?;
+        let (make_proxy, set_resolver): (Function, Function) =
+            lua.load(PRELUDE).set_name("@kernel/prelude").call(check)?;
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
         let k = Self(Arc::new(KernelInner {

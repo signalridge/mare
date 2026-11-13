@@ -116,6 +116,21 @@ fn host_only(lua: &Lua, operation: &str) -> mlua::Result<()> {
     if mare_shared::exec_ctx::current(lua).is_some() {
         return Err(rt_err(format!("store: {operation} is unavailable inside a tool call")));
     }
+    if matches!(
+        operation,
+        "append"
+            | "append_batch"
+            | "open"
+            | "delete"
+            | "install_staged_attachments"
+            | "reserve_staging_attachments"
+            | "write staged attachment"
+            | "index_append"
+            | "index_reconcile"
+            | "index_rebuild"
+    ) {
+        crate::exec_gate::check_unpoisoned(lua)?;
+    }
     Ok(())
 }
 
@@ -132,6 +147,10 @@ impl UserData for LuaSessionFile {
         // matching tool_state/started entry, implies sync, and admits the call once fsynced.
         m.add_method("append", |lua, this, (v, opts): (Value, Option<Table>)| {
             host_only(lua, "append")?;
+            #[cfg(debug_assertions)]
+            if crate::exec_gate::take_append_failure(lua) {
+                return Err(rt_err("injected journal append failure"));
+            }
             let j = lua_to_json(lua, v)?;
             this.write(vec![j], opts)
         });
@@ -174,8 +193,13 @@ impl UserData for LuaSessionFile {
         // now; idempotent. A second open of a session in this process is refused until then.
         m.add_method("close", |lua, this, ()| {
             host_only(lua, "close")?;
+            #[cfg(debug_assertions)]
+            if crate::exec_gate::take_close_failure(lua) {
+                return Err(rt_err("injected journal close failure"));
+            }
             this.journal.release();
             if let Some(mut f) = this.file.lock().unwrap().take()
+                && !this.journal.is_poisoned()
                 && record_checkpoint(&mut f).is_err()
             {
                 let _ = f.flush();
@@ -271,7 +295,8 @@ impl Drop for LuaSessionFile {
     // a clean close: flush and record a checkpoint (a crash records none, so the next open
     // validates everything after the previous checkpoint)
     fn drop(&mut self) {
-        if let Ok(mut g) = self.file.lock()
+        if !self.journal.is_poisoned()
+            && let Ok(mut g) = self.file.lock()
             && let Some(f) = g.as_mut()
             && record_checkpoint(f).is_err()
         {

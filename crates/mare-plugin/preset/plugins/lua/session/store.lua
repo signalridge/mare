@@ -3,6 +3,8 @@
 -- part of the `session` plugin (plugins/session.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, S, disabled, dir = D.ctx, D.S, D.disabled, D.dir
+	local session_guard, poison, poison_reason, session_spawn =
+		mare.task._session_guard, mare.task._session_poison, mare.task._session_poison_reason, mare.task._session_spawn
 
 	local function new_id()
 		-- 16 hex chars (64 bits), retried on a collision with a loaded entry (pi generateId).
@@ -20,14 +22,35 @@ return function(D)
 
 	--- release the open session file now (lock + in-process registry: a second open of the same
 	--- session in this process is refused while a handle is open — SPEC §3.6 part four)
+	local function checked_call(fn, ...)
+		local result = table.pack(fn(...))
+		if result[1] == false or (result[1] == nil and result.n > 1 and result[2] ~= nil) then
+			error(tostring(result[2] or "operation refused"), 0)
+		end
+		return table.unpack(result, 1, result.n)
+	end
+
 	local function close_file()
 		local f = S.file
 		S.file = nil
 		if f and f.close then
-			-- a clean close (SPEC §3.6 part four): a resume tells it from a crash
-			pcall(f.append, f, { type = "state", state = "closed", timestamp = mare.task.now() }, { sync = true })
-			pcall(f.close, f)
+			-- Attempt both steps: neither an append failure nor a close failure proves
+			-- the old writer was cleanly retired.
+			local ok_append, appended, append_err = pcall(
+				f.append,
+				f,
+				{ type = "state", state = "closed", timestamp = mare.task.now() },
+				{ sync = true }
+			)
+			local ok_close, closed, close_err = pcall(f.close, f)
+			if not ok_append or appended == false or (appended == nil and append_err ~= nil) then
+				return nil, "old session close marker failed: " .. tostring(ok_append and append_err or appended)
+			end
+			if not ok_close or closed == false or (closed == nil and close_err ~= nil) then
+				return nil, "old session close failed: " .. tostring(ok_close and close_err or closed)
+			end
 		end
+		return true
 	end
 	ctx:on_dispose(close_file)
 
@@ -48,6 +71,63 @@ return function(D)
 			error("Cannot switch sessions while a turn is running or ending", 0)
 		end
 	end
+
+	-- Only the transaction owner may release this lease. The to-be-closed scope
+	-- runs on normal exit, errors and cancellation of a Lua async call.
+	local switch_lease
+	local disposed = false
+	local function switching()
+		return switch_lease ~= nil or poison_reason() ~= nil
+	end
+	local function release_switch(lease)
+		if switch_lease ~= lease then
+			return
+		end
+		switch_lease = nil
+		pcall(ctx.spawn, ctx, function()
+			ctx:emit("session/switch-complete", {})
+		end)
+	end
+	local function begin_switch()
+		local failure = poison_reason()
+		if failure then
+			error(failure, 0)
+		end
+		if disposed then
+			error("Cannot switch sessions: session service was disposed", 0)
+		end
+		if mare.exec.current() then
+			error("Cannot switch sessions from inside a tool call", 0)
+		end
+		if switch_lease then
+			error("Cannot switch sessions while another switch is in progress; retry", 0)
+		end
+		local lease = {}
+		switch_lease = lease
+		return setmetatable(lease, {
+			__close = function(self)
+				if not self.transferred then
+					if self.stage then
+						pcall(self.stage.close, self.stage)
+					end
+					if self.target then
+						pcall(self.target.close, self.target)
+					end
+					release_switch(self)
+				end
+			end,
+		})
+	end
+	ctx:on_dispose(function()
+		disposed = true
+		if switch_lease and switch_lease.stage then
+			pcall(switch_lease.stage.close, switch_lease.stage)
+		end
+		if switch_lease and switch_lease.target then
+			pcall(switch_lease.target.close, switch_lease.target)
+		end
+		switch_lease = nil
+	end)
 
 	-- A switch must not close the writer while an auxiliary request can still
 	-- report usage. Non-yieldable callers fail rather than switch unsafely.
@@ -106,6 +186,207 @@ return function(D)
 			return nil, "Could not start a new session: the active session changed"
 		end
 		return true
+	end
+
+	-- A detached state for a pending load. No live session or agent state is touched.
+	local function new_snapshot()
+		local id = mare.crypto.uuid()
+		return {
+			id = id,
+			generation = mare.crypto.uuid(),
+			created = mare.task.now(),
+			planned = ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(id, -8)),
+			entries = {},
+			list = {},
+			labels = {},
+			tool_states = {},
+			model_recs = {},
+			prunes = {},
+			ids = setmetatable({}, { __mode = "k" }),
+			partial = false,
+			msg_count = 0,
+		}
+	end
+
+	local table_revision = require("mare_lib.table_revision")
+	local function revision()
+		return {
+			id = S.id,
+			leaf = S.leaf,
+			count = #S.list,
+			file = S.file,
+			state = table_revision.snapshot(S),
+			agent_provider = ctx:service("agent"),
+			agent = mare.task._call_sync(function()
+				return ctx.agent:session_revision()
+			end),
+		}
+	end
+
+	-- Commit is non-yielding: agent adoption is a synchronous service contract, then
+	-- the journal and the shared session table are handed over in the same Lua turn.
+	local function publish(lease, snapshot, revision, messages)
+		return mare.task._call_sync(function()
+			if disposed or switch_lease ~= lease then
+				error("Cannot switch sessions: session service was disposed", 0)
+			end
+			require_idle()
+			if
+				S.id ~= revision.id
+				or S.leaf ~= revision.leaf
+				or #S.list ~= revision.count
+				or S.file ~= revision.file
+				or not table_revision.unchanged(revision.state)
+			then
+				error("Cannot switch sessions: the active session changed; agent context may also have changed", 0)
+			end
+			local agent = ctx:service("agent")
+			if not rawequal(agent, revision.agent_provider) then
+				error("Cannot switch sessions: agent provider changed", 0)
+			end
+			if lease.reuse_path and not S.file:matches_path(lease.reuse_path) then
+				error("Cannot reload session: the file changed while it was being read", 0)
+			end
+			local queue = snapshot.queue
+			if
+				queue ~= nil
+				and (
+					type(queue) ~= "table"
+					or (queue.steer ~= nil and type(queue.steer) ~= "table")
+					or (queue.follow ~= nil and type(queue.follow) ~= "table")
+				)
+			then
+				error("invalid session queue", 0)
+			end
+			-- Provider lookup and revision checking can execute arbitrary Lua. A throw or
+			-- yield here is ambiguous, so the Rust guard poisons before returning it.
+			local ok, valid = pcall(session_guard, function()
+				return agent:check_session_revision(ctx, revision.agent)
+			end)
+			if not ok then
+				error("agent revision check failed or yielded: " .. tostring(valid), 0)
+			end
+			if not valid then
+				error("Cannot switch sessions: agent context changed", 0)
+			end
+			if not rawequal(ctx:service("agent"), agent) or not table_revision.unchanged(revision.state) then
+				error("Cannot switch sessions: the active session or agent provider changed", 0)
+			end
+			local target = snapshot.file
+			local activated, activation_err = pcall(session_guard, function()
+				if target then
+					checked_call(target.activate, target)
+				end
+			end)
+			if not activated then
+				local restored, restore_err = true, nil
+				if S.file then
+					restored, restore_err = pcall(checked_call, S.file.activate, S.file)
+				end
+				error(
+					"target journal activation failed: "
+						.. tostring(activation_err)
+						.. (not restored and "; previous journal restore failed: " .. tostring(restore_err) or ""),
+					0
+				)
+			end
+			local adopted, err = pcall(session_guard, function()
+				local adopt = agent.adopt_session
+				if type(adopt) ~= "function" then
+					error("agent service does not support atomic session publication", 0)
+				end
+				if not rawequal(ctx:service("agent"), agent) or not table_revision.unchanged(revision.state) then
+					error("the active session or agent provider changed during publication", 0)
+				end
+				checked_call(adopt, agent, ctx, {
+					id = snapshot.id,
+					messages = messages,
+					tool_states = snapshot.tool_states,
+					queue = snapshot.queue,
+					revision = revision.agent,
+				})
+			end)
+			if not adopted then
+				local restored, restore_err = true, nil
+				if S.file then
+					restored, restore_err = pcall(checked_call, S.file.activate, S.file)
+				end
+				error(
+					"agent session publication failed or yielded: "
+						.. tostring(err)
+						.. (not restored and "; previous journal restore failed: " .. tostring(restore_err) or ""),
+					0
+				)
+			end
+			if target and target == S.file then
+				S.file = nil
+			end
+			local closed, close_err = close_file()
+			if not closed then
+				poison("session publication failed: " .. tostring(close_err))
+				error("session publication failed: " .. tostring(close_err), 0)
+			end
+			for k in pairs(S) do
+				S[k] = nil
+			end
+			for k, v in pairs(snapshot) do
+				S[k] = v
+			end
+			lease.target = nil
+		end)
+	end
+
+	local function finish_switch(lease, fn)
+		local tx, rx = mare.task.channel()
+		local ok, task = pcall(session_spawn, ctx, function()
+			local sent = false
+			if poison_reason() then
+				return
+			end
+			local finish <close> = setmetatable({}, {
+				__close = function()
+					if not sent then
+						tx:send(table.pack(false, "session completion was interrupted"))
+					end
+					release_switch(lease)
+				end,
+			})
+			local failure
+			local function attempt(step, critical)
+				local ok, err = pcall(step)
+				if not ok then
+					if critical then
+						poison("session completion failed: " .. tostring(err))
+					end
+					failure = failure or err
+				end
+			end
+			local result = table.pack(pcall(fn, attempt))
+			if result[1] and failure then
+				result = table.pack(false, "session committed but completion failed: " .. tostring(failure))
+			elseif not result[1] then
+				result[2] = "session committed but completion failed: " .. tostring(result[2])
+			end
+			if not result[1] then
+				ctx:log("error", result[2])
+			end
+			sent = true
+			tx:send(result)
+		end)
+		if not ok then
+			poison("session committed but completion could not start: " .. tostring(task))
+			release_switch(lease)
+			error("session committed but completion could not start: " .. tostring(task), 0)
+		end
+		lease.transferred = true
+		local result = rx:recv()
+		if not result then
+			error("session committed but completion was interrupted", 0)
+		end
+		if not result[1] then
+			error(result[2], 0)
+		end
+		return table.unpack(result, 2, result.n)
 	end
 
 	local function reset()
@@ -188,17 +469,18 @@ return function(D)
 	-- pasted images live in `<session>.attachments/` next to the session file, referenced by
 	-- path from the JSONL instead of inlined, and are deleted with the session (SPEC §3.3.1)
 	local IMG_EXT = { ["image/png"] = "png", ["image/jpeg"] = "jpg", ["image/gif"] = "gif", ["image/webp"] = "webp" }
-	local function attachments_dir()
-		return S.path and ((S.path:gsub("%.jsonl$", "")) .. ".attachments") or nil
+	local function attachments_dir(path)
+		path = path or S.path
+		return path and ((path:gsub("%.jsonl$", "")) .. ".attachments") or nil
 	end
 	--- the entry as written: user-message image data moved to attachment files (the in-memory
 	--- entry keeps its data); unchanged when there's nothing to move or no session file
-	stored_form = function(entry)
+	stored_form = function(entry, path, stage)
 		local m = entry.type == "message" and entry.message
 		if not (m and m.role == "user" and type(m.content) == "table") then
 			return entry
 		end
-		local dir = attachments_dir()
+		local dir = attachments_dir(path)
 		if not dir then
 			return entry
 		end
@@ -209,7 +491,14 @@ return function(D)
 				local bytes = mare.crypto.base64_decode(b.data)
 				local name = mare.crypto.sha256(bytes):sub(1, 16) .. "." .. (IMG_EXT[b.mime or ""] or "bin")
 				local path = dir .. "/" .. name
-				if mare.fs.exists(path) or mare.fs.write(path, bytes, { mode = 384 }) then
+				local wrote
+				if stage then
+					local ok, result = pcall(stage._write, stage, name, bytes)
+					wrote = ok and result
+				else
+					wrote = mare.fs.exists(path) or mare.fs.write(path, bytes, { mode = 384 })
+				end
+				if wrote then
 					local c = {}
 					for k, v in pairs(b) do
 						c[k] = v
@@ -235,12 +524,12 @@ return function(D)
 		return e
 	end
 	--- an entry read back: attachment references get their image data again
-	local function hydrate(entry)
+	local function hydrate(entry, path)
 		local m = entry.type == "message" and entry.message
 		if not (m and type(m.content) == "table") then
 			return
 		end
-		local dir = attachments_dir()
+		local dir = attachments_dir(path)
 		for _, b in ipairs(m.content) do
 			if b.type == "image" and b.attachment and not b.data and dir then
 				local bytes = mare.fs.read(dir .. "/" .. b.attachment)
@@ -254,9 +543,70 @@ return function(D)
 		end
 	end
 
+	-- Open and durably stage a new fork without selecting its journal.
+	local function prepare_file(snapshot, lease)
+		if disabled then
+			return
+		end
+		snapshot.path = snapshot.planned
+		local stage = snapshot.planned:gsub("%.jsonl$", "") .. ".u1-" .. mare.crypto.uuid() .. ".jsonl"
+		local has_images = false
+		for _, e in ipairs(snapshot.list) do
+			local m = e.type == "message" and e.message
+			if m and m.role == "user" and type(m.content) == "table" then
+				for _, b in ipairs(m.content) do
+					if b.type == "image" and type(b.data) == "string" and b.data ~= "" then
+						has_images = true
+						break
+					end
+				end
+			end
+		end
+		-- Early checks avoid creating any staging artifacts for known collisions. Exclusive
+		-- creation below remains authoritative if either path changes during preparation.
+		if mare.fs.exists(snapshot.planned) then
+			error("session file already exists: " .. snapshot.planned, 0)
+		end
+		if has_images and mare.fs.exists(attachments_dir(snapshot.planned)) then
+			error("session attachment directory already exists: " .. attachments_dir(snapshot.planned), 0)
+		end
+		if has_images then
+			lease.stage = mare.store._reserve_staging_attachments(stage)
+		end
+		local batch = {
+			{
+				type = "session",
+				version = 2,
+				id = snapshot.id,
+				cwd = mare.cwd,
+				created = snapshot.created,
+				parent_session = snapshot.parent_session,
+			},
+		}
+		for _, e in ipairs(snapshot.list) do
+			batch[#batch + 1] = stored_form(e, stage, lease.stage)
+		end
+		batch[#batch + 1] = { type = "state", state = "running", timestamp = mare.task.now() }
+		-- All yielding attachment writes target the private staging directory. Reserve the final
+		-- JSONL and attachment directory only after staging, then install and publish without yield.
+		local f = mare.store.open(snapshot.planned, { create_new = true, defer_activation = true })
+		lease.target = f
+		if has_images then
+			f:_install_staged_attachments(lease.stage)
+			lease.stage:close()
+			lease.stage = nil
+		end
+		f:append_batch(batch, { sync = true })
+		snapshot.file = f
+	end
+
 	--- add(entry, persist) -> true | nil, err. Each entry is written exactly once: the first
 	--- write creates the file with the header + earlier (unpersisted) entries, then appends this one.
 	local function add(entry, persist, sync)
+		local failure = poison_reason()
+		if failure then
+			return nil, failure
+		end
 		if entry.id then
 			S.entries[entry.id] = entry
 		end
@@ -377,8 +727,16 @@ return function(D)
 		drain_side = drain_side,
 		require_idle = require_idle,
 		turn_active = turn_active,
+		switching = switching,
+		begin_switch = begin_switch,
+		release_switch = release_switch,
 		requests_pending = requests_pending,
 		new_id = new_id,
+		revision = revision,
+		new_snapshot = new_snapshot,
+		prepare_file = prepare_file,
+		publish = publish,
+		finish_switch = finish_switch,
 		close_file = close_file,
 		reset = reset,
 		changed = changed,

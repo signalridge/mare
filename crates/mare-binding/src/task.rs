@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::future::select_all;
-use mlua::{AnyUserData, Function, Lua, MultiValue, Table, Thread, UserData, UserDataMethods, Value};
+use mlua::{AnyUserData, Function, Lua, MultiValue, ObjectLike, Table, Thread, UserData, UserDataMethods, Value};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -141,6 +141,57 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // Internal publication boundary: a synchronous Lua call cannot suspend across this Rust
     // frame. Used where yielding would expose half-published state.
     t.set("_call_sync", lua.create_function(|_, (f, args): (Function, MultiValue)| f.call::<MultiValue>(args))?)?;
+    // Internal transaction boundary: poison before returning any failure, including a yield.
+    t.set(
+        "_session_guard",
+        lua.create_function(|lua, (f, args): (Function, MultiValue)| {
+            if mare_shared::exec_ctx::current(lua).is_some() {
+                return Err(mlua::Error::runtime("session publication is unavailable inside a tool call"));
+            }
+            crate::exec_gate::check_unpoisoned(lua)?;
+            match f.call::<MultiValue>(args) {
+                Ok(value) => Ok(value),
+                Err(err) => {
+                    crate::exec_gate::poison(lua, format!("agent publication failed: {err}"));
+                    Err(err)
+                }
+            }
+        })?,
+    )?;
+    t.set(
+        "_session_poison",
+        lua.create_function(|lua, reason: String| {
+            if mare_shared::exec_ctx::current(lua).is_some() {
+                return Err(mlua::Error::runtime("session poisoning is unavailable inside a tool call"));
+            }
+            crate::exec_gate::poison(lua, reason);
+            Ok(())
+        })?,
+    )?;
+    t.set("_session_poison_reason", lua.create_function(|lua, ()| Ok(crate::exec_gate::poison_reason(lua)))?)?;
+    // Register completion with the plugin owner. Poison synchronously on failure so no
+    // later frontend or tool admission can observe the committed state as ready.
+    t.set(
+        "_session_spawn",
+        lua.create_function(|lua, (ctx, f): (AnyUserData, Function)| {
+            if mare_shared::exec_ctx::current(lua).is_some() {
+                return Err(mlua::Error::runtime("session completion is unavailable inside a tool call"));
+            }
+            #[cfg(debug_assertions)]
+            if crate::exec_gate::take_completion_failure(lua) {
+                let err = mlua::Error::runtime("injected session completion spawn failure");
+                crate::exec_gate::poison(lua, err.to_string());
+                return Err(err);
+            }
+            match ctx.call_method::<Value>("spawn", f) {
+                Ok(task) => Ok(task),
+                Err(err) => {
+                    crate::exec_gate::poison(lua, format!("session completion could not start: {err}"));
+                    Err(err)
+                }
+            }
+        })?,
+    )?;
     // sleep(ms [, token]) -> true if the full time elapsed, false if cancelled
     t.set(
         "sleep",

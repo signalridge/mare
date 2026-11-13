@@ -636,9 +636,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "request",
         lua.create_async_function(|lua, opts: Table| {
+            let barrier = crate::exec_gate::check_unpoisoned(&lua);
             let authz = crate::exec_ctx::active(&lua)
                 .map(|a| a.filter(|a| matches!(a.policy.network, crate::ossandbox::Network::Proxy(_))));
-            async move { request(lua, opts, authz?).await }
+            async move {
+                barrier?;
+                request(lua, opts, authz?).await
+            }
         })?,
     )?;
     t.set(

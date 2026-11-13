@@ -369,13 +369,15 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "run",
         lua.create_async_function(|lua, (ctx, f, args): (Table, mlua::Function, mlua::MultiValue)| {
-            // A nested call narrows the outer frozen policy; only a new outer call needs admission.
+            // Nested runs narrow the outer policy, and all runs honor the session barrier.
+            let unpoisoned = crate::exec_gate::check_unpoisoned(&lua);
             let ctx = match exec_ctx::current(&lua) {
                 Some(outer) => freeze_nested(&lua, ctx, outer),
                 None => crate::exec_gate::admit(&lua, &ctx).and_then(|()| freeze(&lua, ctx)),
             };
             let th = lua.create_thread(f);
             async move {
+                unpoisoned?;
                 let ctx = ctx?;
                 let th = th?;
                 exec_ctx::bind(&lua, &th, Some(ctx))?;

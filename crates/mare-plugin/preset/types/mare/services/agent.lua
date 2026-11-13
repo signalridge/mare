@@ -127,6 +127,19 @@ function AgentService:busy() end
 function AgentService:messages() end
 ---@param msgs mare.Message[]
 function AgentService:set_messages(msgs) end
+--- Return an opaque provider-owned token for the current session state. Must not yield.
+--- The token must detect provider replacement and mutations of exposed nested state.
+---@return any
+function AgentService:session_revision() end
+--- Return false for a stale or foreign token, synchronously and without mutation.
+---@param revision any
+---@return boolean
+function AgentService:check_session_revision(revision) end
+--- Atomically install the prepared session state. Must not yield or emit events; validate all
+--- inputs and the revision token before mutating state; reject stale or foreign tokens and never
+--- leave partial changes if reporting an error.
+---@param snapshot {id: string, messages: mare.Message[], tool_states: table, queue?: table, revision: any}
+function AgentService:adopt_session(snapshot) end
 --- Restore recorded tool call states on resume: `{ [call_id] = {state, side_effect, idempotent} }`.
 ---@param states table
 function AgentService:set_tool_states(states) end

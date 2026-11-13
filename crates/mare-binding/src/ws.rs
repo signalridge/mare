@@ -77,9 +77,11 @@ pub struct Ws {
 impl UserData for Ws {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         // send(text): one text frame
-        m.add_async_method("send", |_, this, text: String| async move {
+        m.add_async_method("send", |lua, this, text: String| async move {
+            crate::exec_gate::check_unpoisoned(&lua)?;
             let mut g = this.inner.lock().await;
             let Some(s) = g.as_mut() else { return Err(rt_err("transport: websocket is closed")) };
+            crate::exec_gate::check_unpoisoned(&lua)?;
             if let Err(e) = s.send(Message::Text(text.into())).await {
                 *g = None;
                 return Err(rt_err(format!("transport: websocket send: {e}")));
@@ -153,12 +155,14 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
     http.set(
         "websocket",
         lua.create_async_function(|lua, opts: Table| {
+            let barrier = crate::exec_gate::check_unpoisoned(&lua);
             // a restricted network inside a tool call: refuse (fail closed, SPEC §3.6 part 2.5)
             let restricted = crate::exec_ctx::active(&lua)
                 .ok()
                 .flatten()
                 .is_some_and(|a| !matches!(a.policy.network, crate::ossandbox::Network::Open));
             async move {
+                barrier?;
                 if restricted {
                     return Err(rt_err("sandbox: WebSockets aren't available under a restricted network"));
                 }

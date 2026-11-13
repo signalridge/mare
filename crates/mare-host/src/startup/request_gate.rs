@@ -49,7 +49,7 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
         let Some(host) = weak.upgrade() else {
             return Err(mlua::Error::runtime("host is shutting down"));
         };
-        match host.reload_reason() {
+        match mare_binding::exec_gate::poison_reason(lua).or_else(|| host.reload_reason()) {
             Some(reason) => {
                 let result = lua.create_table()?;
                 result.set("decision", "deny")?;
@@ -88,7 +88,7 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> Result<()> {
             let Some(host) = weak.upgrade() else {
                 return Ok((None, Some("host is shutting down".to_string())));
             };
-            if let Some(reason) = host.reload_reason() {
+            if let Some(reason) = mare_binding::exec_gate::poison_reason(lua).or_else(|| host.reload_reason()) {
                 return Ok((None, Some(reason)));
             }
             match host.reload_gate.clone().try_lock_owned() {
