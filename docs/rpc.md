@@ -122,7 +122,7 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `compact` | `{instructions?}` | |
 | `events.subscribe` | `{include?, exclude?}` | filter the `event` notifications by type |
 | `tools.register` | `{tools: [{name, description, parameters, readonly?, snippet?}]}` | host tools, equal to built-ins |
-| `hooks.subscribe` | `{hooks: [{event, mode: "emit"\|"bail"\|"waterfall"\|"policy", priority?}]}` | kernel events; `tool/before`, `tool/approval` and `net/approval` are always `policy` (fail-closed); subscribing to `net/approval` requires `capabilities.hooks=true` |
+| `hooks.subscribe` | `{hooks: [{event, mode: "emit"\|"bail"\|"waterfall"\|"policy", priority?}]}` | kernel events; requires `capabilities.hooks=true` for nonempty subscriptions; `tool/before`, `tool/approval` and `net/approval` are always `policy` (fail-closed) |
 | `shutdown` | `{}` | clean exit |
 
 ## mare → host
@@ -143,9 +143,9 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 
 | callback | params | result |
 |---|---|---|
-| `tool.call` | `{name, callId, arguments}` | `{content, isError?}` |
+| `tool.call` | `{name, callId, arguments}` | `{content, isError?}`; an invalid/unparseable result becomes a tool error, never an empty success |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
-| `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene (except `net/approval`, where an empty answer denies); bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"ask"\|"deny", "reason"?, "grant"?: "allow"\|"allow_session"\|"allow_amend" (with allow), "abort"?: true (with deny), "amendment"?, "sandbox"?}` — strict: an unknown decision or field (including `arguments`), a timeout, disconnect or invalid answer counts as deny; the first deny stops the dispatch. Arguments are rewritten earlier, by `tool/rewrite` hooks (`{value: <new arguments>}` or null); a failed rewrite refuses the call |
+| `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene for `bail`/`waterfall` and ordinary policy abstentions; if `capabilities.hooks` is missing or withdrawn, policy hooks deny. `net/approval` additionally requires an explicit affirmative answer; bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"ask"\|"deny", "reason"?, "grant"?: "allow"\|"allow_session"\|"allow_amend" (with allow), "abort"?: true (with deny), "amendment"?, "sandbox"?}` — strict: an unknown decision or field (including `arguments`), a timeout, disconnect or invalid answer counts as deny; the first deny stops the dispatch. Arguments are rewritten earlier, by `tool/rewrite` hooks (`{value: <new arguments>}` or null); a failed rewrite refuses the call |
 | `ui.select` | `{title, body?: [string], items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (null = cancelled) |
 | `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
