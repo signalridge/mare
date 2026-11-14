@@ -929,17 +929,26 @@ fn rpc_agent_spawn_list_wait_and_child_events() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
-    for m in ["agent.spawn", "agent.list", "agent.get", "agent.wait", "agent.steer", "agent.cancel", "jobs.list", "jobs.read", "jobs.background", "jobs.kill"] {
+    for m in [
+        "agent.spawn",
+        "agent.list",
+        "agent.get",
+        "agent.wait",
+        "agent.steer",
+        "agent.cancel",
+        "jobs.list",
+        "jobs.read",
+        "jobs.background",
+        "jobs.kill",
+    ] {
         assert!(methods.iter().any(|v| v.as_str() == Some(m)), "missing {m} in {methods:?}");
     }
     let sub = rpc.call("events.subscribe", json!({ "include": ["agent/child-*"] }), |_| json!(null));
     assert!(sub.get("error").is_none(), "{sub}");
 
     let mut events = Vec::new();
-    let spawn_req = rpc.request(
-        "agent.spawn",
-        json!({ "prompt": "do work", "name": "worker-1", "runId": "run-c12", "seq": 1 }),
-    );
+    let spawn_req =
+        rpc.request("agent.spawn", json!({ "prompt": "do work", "name": "worker-1", "runId": "run-c12", "seq": 1 }));
     let mut spawned = json!(null);
     loop {
         let m = rpc.read();

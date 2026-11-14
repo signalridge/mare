@@ -5824,6 +5824,731 @@
         "title": "ProcessResizeResult",
         "type": "object"
       }
+    },
+    "agent.spawn": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentSpawnParams",
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "task": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "system": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "persona": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tools": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "messages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": true
+          },
+          "config": true,
+          "params": true
+        },
+        "required": [
+          "prompt"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentInfo",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "numericId": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "task": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parentSession": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parentGeneration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "childSessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/methods/agent.spawn/result/$defs/AgentStatus"
+          },
+          "startedAtMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "endedAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "numericId",
+          "status",
+          "startedAtMs"
+        ],
+        "$defs": {
+          "AgentStatus": {
+            "type": "string",
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          }
+        }
+      }
+    },
+    "agent.list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentListResult",
+        "type": "object",
+        "properties": {
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/agent.list/result/$defs/AgentInfo"
+            }
+          }
+        },
+        "required": [
+          "agents"
+        ],
+        "$defs": {
+          "AgentInfo": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "numericId": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "runId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "seq": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parentSession": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parentGeneration": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "childSessionId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "$ref": "#/methods/agent.list/result/$defs/AgentStatus"
+              },
+              "startedAtMs": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "endedAtMs": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64"
+              },
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "numericId",
+              "status",
+              "startedAtMs"
+            ]
+          },
+          "AgentStatus": {
+            "type": "string",
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          }
+        }
+      }
+    },
+    "agent.get": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentGetParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentInfo",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "numericId": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "task": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parentSession": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parentGeneration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "childSessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/methods/agent.get/result/$defs/AgentStatus"
+          },
+          "startedAtMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "endedAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "numericId",
+          "status",
+          "startedAtMs"
+        ],
+        "$defs": {
+          "AgentStatus": {
+            "type": "string",
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          }
+        }
+      }
+    },
+    "agent.wait": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentWaitParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentWaitResult",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/methods/agent.wait/result/$defs/AgentStatus"
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "messages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": true
+          },
+          "usage": true,
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "timedOut"
+        ],
+        "$defs": {
+          "AgentStatus": {
+            "type": "string",
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled"
+            ]
+          }
+        }
+      }
+    },
+    "agent.steer": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentSteerParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "text"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentSteerResult",
+        "type": "object",
+        "properties": {
+          "delivered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "delivered"
+        ]
+      }
+    },
+    "agent.cancel": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentCancelParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "AgentCancelResult",
+        "type": "object",
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cancelled"
+        ]
+      }
+    },
+    "jobs.list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "JobsListParams",
+        "type": "object",
+        "properties": {
+          "owner": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "JobsListResult",
+        "type": "object",
+        "properties": {
+          "jobs": {
+            "type": "array",
+            "items": true
+          }
+        },
+        "required": [
+          "jobs"
+        ]
+      }
+    },
+    "jobs.read": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "JobsReadParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "maxBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "JobsReadResult",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "dropped": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          },
+          "done": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "text"
+        ]
+      }
+    },
+    "jobs.background": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "JobsBackgroundParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OkResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    "jobs.kill": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "JobsKillParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "silent": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "JobsKillResult",
+        "type": "object",
+        "properties": {
+          "killed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "killed"
+        ]
+      }
     }
   },
   "clientNotifications": {
@@ -6166,6 +6891,38 @@
                 },
                 "data": {
                   "$ref": "#/notifications/event/$defs/Steer"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent/child-start"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/AgentChildStart"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "agent/child-end"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/AgentChildEnd"
                 }
               },
               "required": [
@@ -6546,6 +7303,8 @@
                       "agent/request-error",
                       "agent/notice",
                       "agent/steer",
+                      "agent/child-start",
+                      "agent/child-end",
                       "tool/approval-result",
                       "llm/retry",
                       "compact/start",
@@ -6986,6 +7745,163 @@
           },
           "required": [
             "text"
+          ],
+          "additionalProperties": true
+        },
+        "AgentChildStart": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "agent_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seq": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_session": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_generation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "child_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": true
+        },
+        "AgentChildEnd": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "agent_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seq": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "parent_session": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_generation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "child_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "usage": true
+          },
+          "required": [
+            "id",
+            "ok"
           ],
           "additionalProperties": true
         },
@@ -8958,6 +9874,38 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "agent/child-start"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/AgentChildStart"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "agent/child-end"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/AgentChildEnd"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "tool/approval-result"
             },
             "data": {
@@ -9451,7 +10399,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/39/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/41/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"
@@ -9500,6 +10448,8 @@
                   "agent/request-error",
                   "agent/notice",
                   "agent/steer",
+                  "agent/child-start",
+                  "agent/child-end",
                   "tool/approval-result",
                   "llm/retry",
                   "compact/start",
@@ -9942,6 +10892,163 @@
           },
           "required": [
             "text"
+          ],
+          "additionalProperties": true
+        },
+        "AgentChildStart": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "agent_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seq": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_session": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_generation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "child_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": true
+        },
+        "AgentChildEnd": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "agent_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seq": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "parent_session": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_generation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "child_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "usage": true
+          },
+          "required": [
+            "id",
+            "ok"
           ],
           "additionalProperties": true
         },
@@ -10861,6 +11968,38 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "agent/child-start"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/AgentChildStart"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "agent/child-end"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/AgentChildEnd"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "tool/approval-result"
             },
             "data": {
@@ -11614,6 +12753,163 @@
           },
           "required": [
             "text"
+          ],
+          "additionalProperties": true
+        },
+        "AgentChildStart": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "agent_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seq": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "task": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_session": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_generation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "child_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "additionalProperties": true
+        },
+        "AgentChildEnd": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "agent_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "ok": {
+              "type": "boolean"
+            },
+            "status": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "seq": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "parent_session": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_generation": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "child_session_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "usage": true
+          },
+          "required": [
+            "id",
+            "ok"
           ],
           "additionalProperties": true
         },
@@ -12440,6 +13736,8 @@
       "agent/request-error",
       "agent/notice",
       "agent/steer",
+      "agent/child-start",
+      "agent/child-end",
       "tool/approval-result",
       "llm/retry",
       "compact/start",

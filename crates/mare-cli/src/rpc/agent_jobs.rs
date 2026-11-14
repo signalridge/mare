@@ -57,10 +57,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::AGENT_WAIT => {
             let wp: proto::AgentWaitParams = params_req(p).map_err(invalid)?;
-            let res = host
-                .agent_wait(&wp.id, wp.timeout_ms, Some(request_cancel()))
-                .await
-                .map_err(invalid)?;
+            let res = host.agent_wait(&wp.id, wp.timeout_ms, Some(request_cancel())).await.map_err(invalid)?;
             Ok(serde_json::to_value(res).unwrap_or(J::Null))
         }
         methods::AGENT_STEER => {
@@ -82,7 +79,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 Some(o) => Value::String(lua.create_string(&o).map_err(|e| internal(e.into()))?),
                 None => Value::Nil,
             };
-            let list: Table = f.call_async((svc.clone(), Value::Nil, owner_val)).await.map_err(|e| internal(e.into()))?;
+            let list: Table =
+                f.call_async((svc.clone(), Value::Nil, owner_val)).await.map_err(|e| internal(e.into()))?;
             let mut jobs = Vec::new();
             for pair in list.sequence_values::<Table>() {
                 let job_t = pair.map_err(|e| internal(e.into()))?;
@@ -102,10 +100,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             } else {
                 Value::Nil
             };
-            let res: MultiValue = f
-                .call_async((svc.clone(), Value::Nil, rp.id.clone(), opts))
-                .await
-                .map_err(|e| internal(e.into()))?;
+            let res: MultiValue =
+                f.call_async((svc.clone(), Value::Nil, rp.id.clone(), opts)).await.map_err(|e| internal(e.into()))?;
             let mut it = res.into_iter();
             let Some(Value::String(text)) = it.next() else {
                 return Err(invalid(format!("unknown job: {}", rp.id)));
@@ -123,7 +119,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let bp: proto::JobsBackgroundParams = params_req(p).map_err(invalid)?;
             let svc = jobs_service(host)?;
             let get_fn: Function = svc.get("get").map_err(|e| internal(e.into()))?;
-            let found: Value = get_fn.call_async((svc.clone(), Value::Nil, bp.id.clone())).await.map_err(|e| internal(e.into()))?;
+            let found: Value =
+                get_fn.call_async((svc.clone(), Value::Nil, bp.id.clone())).await.map_err(|e| internal(e.into()))?;
             if found.is_nil() {
                 return Err(invalid(format!("unknown job: {}", bp.id)));
             }

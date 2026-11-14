@@ -31,7 +31,8 @@ return {
 			if not ctx.agent then
 				return
 			end
-			local status = err and "failed" or ((res and res.status) or ((res and res.error) and "failed" or "completed"))
+			local status = err and "failed"
+				or ((res and res.status) or ((res and res.error) and "failed" or "completed"))
 			local header = ("[subagent %s finished: %s%s]"):format(
 				id,
 				status,
@@ -179,7 +180,10 @@ return {
 					return { content = tostring(res), is_error = true }
 				end
 				if res.timedOut then
-					return { content = ("Subagent %s is still %s (timed out)."):format(res.id, res.status), details = res }
+					return {
+						content = ("Subagent %s is still %s (timed out)."):format(res.id, res.status),
+						details = res,
+					}
 				end
 				if res.status ~= "completed" then
 					return {

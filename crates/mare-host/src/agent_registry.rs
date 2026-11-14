@@ -117,9 +117,7 @@ impl AgentRegistry {
             return Ok(NameReservation { registry: self.clone(), name: None });
         };
         let mut inner = self.inner.lock().unwrap();
-        if inner.reserved_names.contains(name)
-            || inner.entries.values().any(|e| e.info.name.as_deref() == Some(name))
-        {
+        if inner.reserved_names.contains(name) || inner.entries.values().any(|e| e.info.name.as_deref() == Some(name)) {
             return Err(format!("duplicate agent name: {name}"));
         }
         inner.reserved_names.insert(name.to_string());
@@ -138,12 +136,7 @@ impl AgentRegistry {
         inner.entries.insert(id, entry);
     }
 
-    pub(crate) fn mark_finished(
-        &self,
-        id: &str,
-        status: AgentStatus,
-        error: Option<String>,
-    ) {
+    pub(crate) fn mark_finished(&self, id: &str, status: AgentStatus, error: Option<String>) {
         let mut inner = self.inner.lock().unwrap();
         if let Some(entry) = inner.entries.get_mut(id) {
             entry.info.status = status;
@@ -166,8 +159,7 @@ impl AgentRegistry {
             .entries
             .iter()
             .find(|(_, e)| {
-                e.info.name.as_deref() == Some(id_or_name)
-                    || e.info.child_session_id.as_deref() == Some(id_or_name)
+                e.info.name.as_deref() == Some(id_or_name) || e.info.child_session_id.as_deref() == Some(id_or_name)
             })
             .map(|(k, _)| k.as_str())
     }
@@ -186,8 +178,8 @@ impl AgentRegistry {
     pub fn steer(&self, id_or_name: &str, text: String) -> Result<bool, String> {
         let sender = {
             let inner = self.inner.lock().unwrap();
-            let id = Self::resolve_id_locked(&inner, id_or_name)
-                .ok_or_else(|| format!("unknown agent: {id_or_name}"))?;
+            let id =
+                Self::resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown agent: {id_or_name}"))?;
             let entry = &inner.entries[id];
             if entry.info.status != AgentStatus::Running {
                 return Ok(false);
@@ -199,8 +191,7 @@ impl AgentRegistry {
 
     pub fn cancel(&self, id_or_name: &str) -> Result<bool, String> {
         let inner = self.inner.lock().unwrap();
-        let id = Self::resolve_id_locked(&inner, id_or_name)
-            .ok_or_else(|| format!("unknown agent: {id_or_name}"))?;
+        let id = Self::resolve_id_locked(&inner, id_or_name).ok_or_else(|| format!("unknown agent: {id_or_name}"))?;
         let entry = &inner.entries[id];
         let was_running = entry.info.status == AgentStatus::Running;
         entry.cancel.cancel();
@@ -316,11 +307,8 @@ impl AgentRegistry {
 mod tests {
     use super::*;
 
-    type DummyEntry = (
-        AgentEntry,
-        watch::Sender<Option<Result<serde_json::Value, String>>>,
-        mpsc::UnboundedReceiver<String>,
-    );
+    type DummyEntry =
+        (AgentEntry, watch::Sender<Option<Result<serde_json::Value, String>>>, mpsc::UnboundedReceiver<String>);
 
     fn dummy_entry(id_num: u64, name: Option<&str>) -> DummyEntry {
         let (res_tx, res_rx) = watch::channel(None);

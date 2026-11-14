@@ -316,10 +316,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .ok_or_else(|| rt_err("spawn requires a string prompt"))?;
-    let registry = lua
-        .app_data_ref::<AgentRegistry>()
-        .map(|r| r.clone())
-        .unwrap_or_default();
+    let registry = lua.app_data_ref::<AgentRegistry>().map(|r| r.clone()).unwrap_or_default();
     let requested_name = spec.get("name").and_then(|v| v.as_str()).map(str::to_string);
     let name_reservation = registry.reserve_name(requested_name.as_deref()).map_err(rt_err)?;
     let (scope, reservation) = lua
@@ -756,10 +753,8 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 .map(|r| r.clone())
                 .ok_or_else(|| rt_err("agent registry unavailable"))?;
             let timeout_ms = opts.as_ref().and_then(|o| o.get::<Option<u64>>("timeout_ms").ok().flatten());
-            let cancel = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<Value>>("cancel").ok().flatten())
-                .and_then(|v| match v {
+            let cancel =
+                opts.as_ref().and_then(|o| o.get::<Option<Value>>("cancel").ok().flatten()).and_then(|v| match v {
                     Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
                     _ => None,
                 });

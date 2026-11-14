@@ -1,4 +1,4 @@
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 //! mare RPC protocol (SPEC §5.8): JSON-RPC 2.0 over JSONL on stdin/stdout (`mare --rpc`).
 //!
 //! All wire types live here (Codex `app-server-protocol` style) and a catalog of JSON Schemas
@@ -20,12 +20,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Subagent (`agent.*`) and background job (`jobs.*`) wire types.
+pub mod agent;
 /// Typed built-in event payloads.
 pub mod events;
 /// Policy-constrained filesystem and process RPC payloads.
 pub mod fs_proc;
-/// Subagent (`agent.*`) and background job (`jobs.*`) wire types.
-pub mod agent;
 pub use agent::*;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
