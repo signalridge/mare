@@ -24,7 +24,7 @@ impl Host {
     }
 
     pub async fn with_ui(opts: HostOptions, ui: Arc<UiShared>) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, None, None, None).await
+        Self::with_ui_inherited(opts, ui, None, None, None, None, None).await
     }
 
     /// For the interactive frontend: signal when package installation would start, then wait for
@@ -34,7 +34,7 @@ impl Host {
         ui: Arc<UiShared>,
         before_install: tokio::sync::oneshot::Sender<InstallStart>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None).await
+        Self::with_ui_inherited(opts, ui, None, Some(before_install), None, None, None).await
     }
 
     pub(crate) async fn new_child(
@@ -42,8 +42,10 @@ impl Host {
         ceiling: Option<mare_binding::ossandbox::Policy>,
         carried: mare_shared::carry::Carried,
         scope: crate::agent_tree::Scope,
+        net_approver: Option<mare_binding::netauth::NetApprover>,
     ) -> Result<Arc<Self>> {
-        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried), Some(scope)).await
+        Self::with_ui_inherited(opts, UiShared::new(), Some(ceiling), None, Some(carried), Some(scope), net_approver)
+            .await
     }
 
     async fn with_ui_inherited(
@@ -53,6 +55,7 @@ impl Host {
         before_install: Option<tokio::sync::oneshot::Sender<InstallStart>>,
         carried: Option<mare_shared::carry::Carried>,
         scope: Option<crate::agent_tree::Scope>,
+        net_approver: Option<mare_binding::netauth::NetApprover>,
     ) -> Result<Arc<Self>> {
         let lua = lua::new_lua()?;
         let env = Env {
@@ -275,11 +278,12 @@ impl Host {
         host.lua().set_app_data(agent::ParentHost(Arc::downgrade(&host)));
         host.install_config_runtime()?;
         host.install_reload_policy()?;
-        // the network proxy's approver is process-wide: a child agent must not take it over (its
-        // host goes away with it, and every later network approval of the parent would be
-        // refused); a child's network requests are answered by the parent session
+        // Network approval is owned per-session; a child agent does not install its own approver
+        // and instead receives an explicit delegation from its parent session.
         if opts.mode != Mode::Child {
             host.install_net_approver();
+        } else if let Some(approver) = net_approver {
+            mare_binding::netauth::set_approver(host.lua(), Some(approver));
         }
         host.install_wait_hook()?;
         host.forward_child_events();

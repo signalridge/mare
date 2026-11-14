@@ -511,6 +511,7 @@ async fn send_authorized(
     let first_host = url.host_str().unwrap_or_default().to_string();
     let first_origin = url.origin();
     let deadline = p.timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+    let approver = crate::netauth::approver(lua);
     for hop in 0..=p.max_redirects {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(rt_err(format!(
@@ -520,7 +521,7 @@ async fn send_authorized(
         }
         let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
         let port = url.port_or_known_default().unwrap_or(80);
-        let addrs = match np.authorize(&host, port).await {
+        let addrs = match np.authorize(&host, port, approver.as_ref()).await {
             Ok(a) => a,
             Err(reason) => return Err(crate::exec_ctx::deny_network(lua, a, &host, &reason)),
         };

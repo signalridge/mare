@@ -17,7 +17,7 @@
 //! to another virtual host on the same address. No `Upgrade` over plain HTTP (use CONNECT).
 
 use crate::netauth::normalize_host;
-pub use crate::netauth::{NetAsk, NetPolicy, is_non_public, set_approver};
+pub use crate::netauth::{NetApprover, NetAsk, NetPolicy, approver, is_non_public, set_approver};
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
@@ -148,7 +148,16 @@ impl ProxyHandle {
     /// Like [`Self::start`], binding inside `range` (inclusive) when given — the Windows enhanced
     /// tier's WFP filters only let the sandbox account reach those loopback ports.
     pub fn start_in(policy: NetPolicy, range: Option<(u16, u16)>) -> std::io::Result<Self> {
-        Self::start_with(policy, range, Some(Upstream::from_env()))
+        Self::start_in_with_approver(policy, range, None)
+    }
+
+    /// Like [`Self::start_in`], binding network approval requests to `approver`.
+    pub fn start_in_with_approver(
+        policy: NetPolicy,
+        range: Option<(u16, u16)>,
+        approver: Option<NetApprover>,
+    ) -> std::io::Result<Self> {
+        Self::start_with_approver(policy, range, Some(Upstream::from_env()), approver)
     }
 
     /// Full form: `upstream` = where allowed connections go (None = always direct).
@@ -156,6 +165,16 @@ impl ProxyHandle {
         policy: NetPolicy,
         range: Option<(u16, u16)>,
         upstream: Option<Upstream>,
+    ) -> std::io::Result<Self> {
+        Self::start_with_approver(policy, range, upstream, None)
+    }
+
+    /// Full form with explicit session/invocation network approver.
+    pub fn start_with_approver(
+        policy: NetPolicy,
+        range: Option<(u16, u16)>,
+        upstream: Option<Upstream>,
+        approver: Option<NetApprover>,
     ) -> std::io::Result<Self> {
         let std_listener = match range {
             None => std::net::TcpListener::bind(("127.0.0.1", 0))?,
@@ -182,8 +201,8 @@ impl ProxyHandle {
                 tokio::select! {
                     accepted = listener.accept() => {
                         let Ok((sock, _)) = accepted else { break };
-                        let (p, d, u) = (policy.clone(), d2.clone(), upstream.clone());
-                        clients.spawn(async move { let _ = serve(sock, p, d, u).await; });
+                        let (p, d, u, a) = (policy.clone(), d2.clone(), upstream.clone(), approver.clone());
+                        clients.spawn(async move { let _ = serve(sock, p, d, u, a).await; });
                     }
                     _ = clients.join_next(), if !clients.is_empty() => {}
                 }
@@ -196,15 +215,21 @@ impl ProxyHandle {
 
 type Denied = Arc<Mutex<Vec<(String, String)>>>;
 
-async fn serve(sock: TcpStream, policy: Arc<NetPolicy>, denied: Denied, up: Option<Upstream>) -> std::io::Result<()> {
+async fn serve(
+    sock: TcpStream,
+    policy: Arc<NetPolicy>,
+    denied: Denied,
+    up: Option<Upstream>,
+    approver: Option<NetApprover>,
+) -> std::io::Result<()> {
     let mut first = [0u8; 1];
     if sock.peek(&mut first).await? == 0 {
         return Ok(());
     }
     if first[0] == 0x05 {
-        socks5(sock, &policy, &denied, up.as_ref()).await
+        socks5(sock, &policy, &denied, up.as_ref(), approver.as_ref()).await
     } else {
-        http(sock, &policy, &denied, up.as_ref()).await
+        http(sock, &policy, &denied, up.as_ref(), approver.as_ref()).await
     }
 }
 
@@ -434,6 +459,7 @@ async fn http(
     policy: &NetPolicy,
     denied: &Denied,
     upstream: Option<&Upstream>,
+    approver: Option<&NetApprover>,
 ) -> std::io::Result<()> {
     let mut r = BufReader::new(sock);
     let mut head = Vec::new();
@@ -457,7 +483,7 @@ async fn http(
     let (host, port) = match &req {
         Request::Connect { host, port } | Request::Forward { host, port, .. } => (host.clone(), *port),
     };
-    let addrs = match policy.authorize(&host, port).await {
+    let addrs = match policy.authorize(&host, port, approver).await {
         Ok(a) => a,
         Err(reason) => return forbid(r.get_mut(), denied, &host, &reason).await,
     };
@@ -514,6 +540,7 @@ async fn socks5(
     policy: &NetPolicy,
     denied: &Denied,
     upstream: Option<&Upstream>,
+    approver: Option<&NetApprover>,
 ) -> std::io::Result<()> {
     // greeting: VER NMETHODS METHODS… → no auth
     let mut hdr = [0u8; 2];
@@ -551,7 +578,7 @@ async fn socks5(
         // only CONNECT
         return sock.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
     }
-    let addrs = match policy.authorize(&host, port).await {
+    let addrs = match policy.authorize(&host, port, approver).await {
         Ok(a) => a,
         Err(reason) => {
             record(denied, &host, &reason);

@@ -325,3 +325,81 @@ fn acp_prompt_preserves_interleaved_text_and_image_order() {
     assert!(content[1]["attachment"].is_string() || content[1]["data"] == "AQID", "{user_msg}");
     assert_eq!(content[2], json!({ "type": "text", "text": "after" }), "{user_msg}");
 }
+
+#[test]
+fn acp_concurrent_sessions_keep_snapshot_journals_isolated() {
+    let w1 = tempfile::tempdir().unwrap();
+    let w2 = tempfile::tempdir().unwrap();
+    let w1_canon = dunce::canonicalize(w1.path()).unwrap();
+    let w2_canon = dunce::canonicalize(w2.path()).unwrap();
+
+    let (mut child, home) = acp_with_args(
+        json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "first.txt", "content": "one" } }], "delay_ms": 20 },
+            { "text": "done 1", "delay_ms": 20 },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "second.txt", "content": "two" } }], "delay_ms": 20 },
+            { "text": "done 2", "delay_ms": 20 }
+        ]),
+        &["--permission", "auto"],
+        &[],
+    );
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+
+    let s1 = rpc.call("session/new", json!({ "cwd": w1_canon, "mcpServers": [] }), |_| json!(null));
+    let sid1 = s1["result"]["sessionId"].as_str().unwrap().to_string();
+    let s2 = rpc.call("session/new", json!({ "cwd": w2_canon, "mcpServers": [] }), |_| json!(null));
+    let sid2 = s2["result"]["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(sid1, sid2);
+
+    // Run both sessions' prompts concurrently in the same `mare acp` process.
+    let id1 =
+        rpc.request("session/prompt", json!({ "sessionId": sid1, "prompt": [{ "type": "text", "text": "edit 1" }] }));
+    let id2 =
+        rpc.request("session/prompt", json!({ "sessionId": sid2, "prompt": [{ "type": "text", "text": "edit 2" }] }));
+    let (mut r1, mut r2) = (None, None);
+    while r1.is_none() || r2.is_none() {
+        let m = rpc.read();
+        if m.get("method").is_some() {
+            continue;
+        }
+        if m["id"] == id1 {
+            r1 = Some(m);
+        } else if m["id"] == id2 {
+            r2 = Some(m);
+        }
+    }
+    let r1 = r1.unwrap();
+    let r2 = r2.unwrap();
+    assert_eq!(r1["result"]["stopReason"], "end_turn", "{r1}");
+    assert_eq!(r2["result"]["stopReason"], "end_turn", "{r2}");
+
+    // Verify each session's snapshot journal on disk only recorded its own file.
+    let mut journals: Vec<String> = Vec::new();
+    fn collect_indexes(dir: &std::path::Path, out: &mut Vec<String>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    collect_indexes(&p, out);
+                } else if p.file_name().and_then(|n| n.to_str()) == Some("index.jsonl")
+                    && let Ok(text) = std::fs::read_to_string(&p)
+                {
+                    out.push(text);
+                }
+            }
+        }
+    }
+    collect_indexes(home.path(), &mut journals);
+    assert_eq!(journals.len(), 2, "expected 2 independent snapshot journals, got {journals:?}");
+    let p1 = w1_canon.join("first.txt").to_string_lossy().into_owned();
+    let p2 = w2_canon.join("first.txt").to_string_lossy().into_owned();
+    let has_s1_only = journals.iter().filter(|j| j.contains(&p1) && !j.contains(&p2)).count();
+    let has_s2_only = journals.iter().filter(|j| j.contains(&p2) && !j.contains(&p1)).count();
+    assert_eq!(has_s1_only, 1, "journals: {journals:?}");
+    assert_eq!(has_s2_only, 1, "journals: {journals:?}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}

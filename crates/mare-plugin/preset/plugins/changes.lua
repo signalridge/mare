@@ -27,7 +27,7 @@ return {
 
 		-- no session file (--no-session): a per-run directory under the state dir, removed when
 		-- the run ends
-		local run_dir = ("%s/snapshots/run-%d"):format(mare.paths.state, mare.pid or 0)
+		local run_dir = ("%s/snapshots/run-%d-%s"):format(mare.paths.state, mare.pid or 0, mare.crypto.uuid())
 		local function journal_dir()
 			local info = ctx.session and ctx.session:info() or {}
 			-- a new session has no file until its first message, but its path is already fixed:

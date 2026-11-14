@@ -187,10 +187,11 @@ pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
     let atomic = req.atomic;
     let create_new = req.create_new;
     let written_path = path.clone();
+    let snap = snapshot::handle(conn.host.lua());
     tokio::task::spawn_blocking(move || {
-        snapshot::capture(&written_path, Some("rpc.fs.write"));
+        snap.capture(&written_path, Some("rpc.fs.write"));
         write_file(&written_path, &bytes, WriteOptions { atomic, create_new, ..Default::default() }, &beneath)?;
-        snapshot::after(&written_path);
+        snap.after(&written_path);
         Ok::<(), std::io::Error>(())
     })
     .await

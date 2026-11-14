@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use mlua::{Lua, Table, Value};
 use serde_json::{Value as J, json};
@@ -54,7 +54,109 @@ impl Journal {
     }
 }
 
-static JOURNAL: Mutex<Option<Journal>> = Mutex::new(None);
+/// Per-session snapshot journal handle, stored in the session's Lua `app_data`.
+#[derive(Clone, Default)]
+pub struct SnapshotJournal(Arc<Mutex<Option<Journal>>>);
+
+/// Call-scoped snapshot target captured on the Lua thread for async/blocking file operations.
+#[derive(Clone)]
+pub struct ToolSnapshot {
+    journal: SnapshotJournal,
+    call: Option<String>,
+}
+
+/// Return (initializing if absent) the snapshot journal handle owned by `lua`'s session/runtime.
+pub fn handle(lua: &Lua) -> SnapshotJournal {
+    if let Some(j) = lua.app_data_ref::<SnapshotJournal>() {
+        return j.clone();
+    }
+    let j = SnapshotJournal::default();
+    lua.set_app_data(j.clone());
+    j
+}
+
+impl SnapshotJournal {
+    fn configure(&self, dir: Option<PathBuf>, cap: u64) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *g = dir.map(|d| Journal::new(d, cap));
+    }
+
+    fn begin_turn(&self, id: String) -> std::io::Result<bool> {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(j) = g.as_mut() else { return Ok(false) };
+        j.turn = Some(id.clone());
+        j.seen.clear();
+        append(&j.dir, &json!({ "turn": id }))?;
+        Ok(true)
+    }
+
+    fn dir(&self) -> Option<PathBuf> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|j| j.dir.clone())
+    }
+
+    fn has_turn(&self) -> bool {
+        self.0.lock().map(|g| g.as_ref().is_some_and(|j| j.turn.is_some())).unwrap_or(false)
+    }
+
+    /// Before a tool touches `path`: save its original content once per turn. Never fails the
+    /// write (a snapshot problem is recorded as a missing backup, which `/rewind` reports).
+    pub fn capture(&self, path: &Path, call: Option<&str>) {
+        // mare's own files (spill output, sessions, packages) aren't user changes
+        if path.starts_with(mare_shared::paths::state_dir()) || path.starts_with(mare_shared::paths::data_dir()) {
+            return;
+        }
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(j) = g.as_mut() else { return };
+        let Some(turn) = j.turn.clone() else { return };
+        if !j.seen.insert(path.to_path_buf()) {
+            return;
+        }
+        let before = match std::fs::symlink_metadata(path) {
+            Err(_) => Some(J::Null),
+            Ok(m) if m.is_file() && m.len() <= MAX_FILE && !linked(path) => std::fs::read(path)
+                .ok()
+                .and_then(|b| put_blob(&j.dir, &b).ok().map(|r| (r, b.len() as u64)))
+                .map(|((h, new), n)| {
+                    if new && let Some(t) = j.blob_bytes.as_mut() {
+                        *t += n;
+                    }
+                    J::String(h)
+                }),
+            Ok(_) => None, // too large, a link or not a regular file: no backup
+        };
+        let mode = file_mode(path);
+        let rec = match before {
+            Some(b) => json!({ "turn": turn, "call": call, "path": path, "before": b, "mode": mode }),
+            None => json!({ "turn": turn, "call": call, "path": path, "missing": true }),
+        };
+        if let Err(e) = append(&j.dir, &rec) {
+            // the write goes ahead; /rewind will report the file as having no snapshot
+            tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
+        }
+        trim(j);
+    }
+
+    /// After a successful write: what it left behind (to tell later outside edits apart).
+    pub fn after(&self, path: &Path) {
+        let g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(j) = g.as_ref() else { return };
+        let Some(turn) = j.turn.clone() else { return };
+        let after = std::fs::read(path).ok().map(|b| J::String(sha(&b))).unwrap_or(J::Null);
+        if let Err(e) = append(&j.dir, &json!({ "turn": turn, "path": path, "after": after })) {
+            tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
+        }
+    }
+}
+
+impl ToolSnapshot {
+    pub fn capture(&self, path: &Path) {
+        self.journal.capture(path, self.call.as_deref());
+    }
+
+    pub fn after(&self, path: &Path) {
+        self.journal.after(path);
+    }
+}
 
 fn sha(bytes: &[u8]) -> String {
     let d = Sha256::digest(bytes);
@@ -125,62 +227,15 @@ fn linked(p: &Path) -> bool {
     }
 }
 
-/// Before a tool touches `path`: save its original content once per turn. Never fails the write
-/// (a snapshot problem is recorded as a missing backup, which `/rewind` reports).
-pub fn capture(path: &Path, call: Option<&str>) {
-    // mare's own files (spill output, sessions, packages) aren't user changes
-    if path.starts_with(mare_shared::paths::state_dir()) || path.starts_with(mare_shared::paths::data_dir()) {
-        return;
-    }
-    let mut g = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(j) = g.as_mut() else { return };
-    let Some(turn) = j.turn.clone() else { return };
-    if !j.seen.insert(path.to_path_buf()) {
-        return;
-    }
-    let before = match std::fs::symlink_metadata(path) {
-        Err(_) => Some(J::Null),
-        Ok(m) if m.is_file() && m.len() <= MAX_FILE && !linked(path) => std::fs::read(path)
-            .ok()
-            .and_then(|b| put_blob(&j.dir, &b).ok().map(|r| (r, b.len() as u64)))
-            .map(|((h, new), n)| {
-                if new && let Some(t) = j.blob_bytes.as_mut() {
-                    *t += n;
-                }
-                J::String(h)
-            }),
-        Ok(_) => None, // too large, a link or not a regular file: no backup
-    };
-    let mode = file_mode(path);
-    let rec = match before {
-        Some(b) => json!({ "turn": turn, "call": call, "path": path, "before": b, "mode": mode }),
-        None => json!({ "turn": turn, "call": call, "path": path, "missing": true }),
-    };
-    if let Err(e) = append(&j.dir, &rec) {
-        // the write goes ahead; /rewind will report the file as having no snapshot
-        tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
-    }
-    trim(j);
-}
-
-/// After a successful write: what it left behind (to tell later outside edits apart).
-pub fn after(path: &Path) {
-    let g = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(j) = g.as_ref() else { return };
-    let Some(turn) = j.turn.clone() else { return };
-    let after = std::fs::read(path).ok().map(|b| J::String(sha(&b))).unwrap_or(J::Null);
-    if let Err(e) = append(&j.dir, &json!({ "turn": turn, "path": path, "after": after })) {
-        tracing::warn!("snapshot journal: record for {} not written: {e}", path.display());
-    }
-}
-
-/// The call id when a tool call is running on this thread and a journal is configured.
-pub fn in_tool(lua: &Lua) -> Option<Option<String>> {
+/// The session's snapshot handle and call id when a tool call is running on this thread and a
+/// journal is configured with an active turn.
+pub fn in_tool(lua: &Lua) -> Option<ToolSnapshot> {
     let ctx = mare_shared::exec_ctx::current(lua)?;
-    if JOURNAL.lock().map(|g| g.as_ref().is_none_or(|j| j.turn.is_none())).unwrap_or(true) {
+    let journal = handle(lua);
+    if !journal.has_turn() {
         return None;
     }
-    Some(ctx.get::<Option<String>>("id").ok().flatten())
+    Some(ToolSnapshot { journal, call: ctx.get::<Option<String>>("id").ok().flatten() })
 }
 
 /// Over the cap: delete the backups of the oldest turns (records stay; restores report them as
@@ -504,6 +559,7 @@ fn write_atomic(path: &Path, bytes: &[u8], recorded_mode: Option<u32>) -> std::i
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    let _ = handle(lua);
     let t = lua.create_table()?;
     // configure{dir, cap_bytes?} — where the journal lives (nil dir: off)
     t.set(
@@ -513,8 +569,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let dir = opts.as_ref().and_then(|o| o.get::<Option<String>>("dir").ok().flatten());
             let cap =
                 opts.as_ref().and_then(|o| o.get::<Option<u64>>("cap_bytes").ok().flatten()).unwrap_or(DEFAULT_CAP);
-            let mut g = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
-            *g = dir.map(|d| Journal::new(PathBuf::from(d), cap));
+            handle(lua).configure(dir.map(PathBuf::from), cap);
             Ok(())
         })?,
     )?;
@@ -523,12 +578,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "begin_turn",
         lua.create_function(|lua, id: String| {
             crate::exec_ctx::refuse_deny_read(lua, "snapshot.begin_turn")?;
-            let mut g = JOURNAL.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(j) = g.as_mut() else { return Ok(false) };
-            j.turn = Some(id.clone());
-            j.seen.clear();
-            append(&j.dir, &json!({ "turn": id })).map_err(rt_err)?;
-            Ok(true)
+            handle(lua).begin_turn(id).map_err(rt_err)
         })?,
     )?;
     // turns() -> { {turn, files = {{path, before?, after?, missing?}}} } oldest first
@@ -536,8 +586,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "turns",
         lua.create_function(|lua, ()| {
             crate::exec_ctx::refuse_deny_read(lua, "snapshot.turns")?;
-            let dir = JOURNAL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|j| j.dir.clone());
-            let Some(dir) = dir else { return Ok(Value::Nil) };
+            let Some(dir) = handle(lua).dir() else { return Ok(Value::Nil) };
             let list: Vec<J> = turns(&dir)
                 .into_iter()
                 .map(|(t, files)| {
@@ -559,8 +608,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "content",
         lua.create_function(|lua, h: String| {
             crate::exec_ctx::refuse_deny_read(lua, "snapshot.content")?;
-            let dir = JOURNAL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|j| j.dir.clone());
-            let Some(dir) = dir else { return Ok(None) };
+            let Some(dir) = handle(lua).dir() else { return Ok(None) };
             if h.contains('/') || h.contains('.') {
                 return Ok(None);
             }
@@ -575,8 +623,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             async move {
                 allowed?;
                 let force = opts.and_then(|o| o.get::<Option<bool>>("force").ok().flatten()).unwrap_or(false);
-                let dir = JOURNAL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|j| j.dir.clone());
-                let Some(dir) = dir else { return Err(mlua::Error::runtime("no snapshot journal for this session")) };
+                let Some(dir) = handle(&lua).dir() else {
+                    return Err(mlua::Error::runtime("no snapshot journal for this session"));
+                };
                 let out = tokio::task::spawn_blocking(move || restore(&dir, &turn, force))
                     .await
                     .map_err(rt_err)?
@@ -602,41 +651,33 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 mod tests {
     use super::*;
 
-    /// the journal is process-global: tests that configure it run one at a time
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn setup(dir: &Path, cap: u64) {
-        *JOURNAL.lock().unwrap() = Some(Journal::new(dir.to_path_buf(), cap));
+    fn setup(journal: &SnapshotJournal, dir: &Path, cap: u64) {
+        journal.configure(Some(dir.to_path_buf()), cap);
     }
-    fn begin(id: &str) {
-        let mut g = JOURNAL.lock().unwrap();
-        let j = g.as_mut().unwrap();
-        j.turn = Some(id.into());
-        j.seen.clear();
-        append(&j.dir, &json!({ "turn": id })).unwrap();
+    fn begin(journal: &SnapshotJournal, id: &str) {
+        assert!(journal.begin_turn(id.into()).unwrap());
     }
 
-    // one test: the journal is process-global
     #[test]
     fn restores_before_a_turn_refuses_links_reports_conflicts_and_trims() {
-        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let journal = SnapshotJournal::default();
         let tmp = tempfile::tempdir().unwrap();
         let j = tmp.path().join("journal");
         let f = tmp.path().join("a.txt");
         let created = tmp.path().join("new.txt");
         std::fs::write(&f, "v1").unwrap();
-        setup(&j, DEFAULT_CAP);
-        begin("t1");
-        capture(&f, Some("c1"));
+        setup(&journal, &j, DEFAULT_CAP);
+        begin(&journal, "t1");
+        journal.capture(&f, Some("c1"));
         std::fs::write(&f, "v2").unwrap();
-        after(&f);
-        capture(&created, Some("c2"));
+        journal.after(&f);
+        journal.capture(&created, Some("c2"));
         std::fs::write(&created, "new").unwrap();
-        after(&created);
-        begin("t2");
-        capture(&f, Some("c3"));
+        journal.after(&created);
+        begin(&journal, "t2");
+        journal.capture(&f, Some("c3"));
         std::fs::write(&f, "v3").unwrap();
-        after(&f);
+        journal.after(&f);
         // back to before t2: only a.txt (v2)
         let o = restore(&j, "t2", false).unwrap();
         assert_eq!(o.restored.len(), 1);
@@ -666,17 +707,16 @@ mod tests {
         // over the cap: the oldest turn's backups go first and are reported missing
         let j2 = tmp.path().join("journal2");
         let g = tmp.path().join("g.bin");
-        setup(&j2, 10);
+        setup(&journal, &j2, 10);
         for (i, body) in ["0123456789abcdef", "fedcba9876543210", "zz"].iter().enumerate() {
             std::fs::write(&g, body).unwrap();
-            begin(&format!("u{i}"));
-            capture(&g, None);
+            begin(&journal, &format!("u{i}"));
+            journal.capture(&g, None);
             std::fs::write(&g, format!("{body}!")).unwrap();
-            after(&g);
+            journal.after(&g);
         }
         let o = restore(&j2, "u0", true).unwrap();
         assert_eq!(o.missing, vec![g.to_string_lossy().to_string()], "trimmed backup reported, not guessed");
-        *JOURNAL.lock().unwrap() = None;
     }
 
     /// The journal stays bounded and tidy: stale blob temp files from a crash are removed when
@@ -684,19 +724,19 @@ mod tests {
     /// the oldest turns past its cap, and a restore that can't finish leaves no temp file.
     #[test]
     fn journal_cleans_up_caps_its_index_and_restores_leave_no_temp_files() {
-        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let journal = SnapshotJournal::default();
         let tmp = tempfile::tempdir().unwrap();
         let j = tmp.path().join("journal");
         std::fs::create_dir_all(j.join("blobs")).unwrap();
         std::fs::write(j.join("blobs/.abc.123.tmp"), "half").unwrap();
-        setup(&j, DEFAULT_CAP);
+        setup(&journal, &j, DEFAULT_CAP);
         assert!(!j.join("blobs/.abc.123.tmp").exists(), "crash leftovers removed");
         let f = tmp.path().join("a.txt");
         std::fs::write(&f, "12345").unwrap();
-        begin("t1");
-        capture(&f, None);
-        trim(JOURNAL.lock().unwrap().as_mut().unwrap());
-        assert_eq!(JOURNAL.lock().unwrap().as_ref().unwrap().blob_bytes, Some(5));
+        begin(&journal, "t1");
+        journal.capture(&f, None);
+        trim(journal.0.lock().unwrap().as_mut().unwrap());
+        assert_eq!(journal.0.lock().unwrap().as_ref().unwrap().blob_bytes, Some(5));
         // the index cap: the oldest turns' records go, the newest stay
         let mut idx = vec![];
         for t in 0..(MAX_RECORDS / 4 + 1) {
@@ -720,7 +760,6 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains("mare-rewind"))
             .collect();
         assert!(left.is_empty(), "{left:?}");
-        *JOURNAL.lock().unwrap() = None;
     }
 
     /// A planted link must never make the (unsandboxed) restore write elsewhere: a parent
@@ -730,7 +769,7 @@ mod tests {
     #[test]
     fn restore_refuses_planted_parent_links_keeps_modes_and_checks_backups() {
         use std::os::unix::fs::PermissionsExt;
-        let _serial = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let journal = SnapshotJournal::default();
         let tmp = tempfile::tempdir().unwrap();
         let outside = tmp.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -741,11 +780,11 @@ mod tests {
         std::fs::write(&f, "v1").unwrap();
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o750)).unwrap();
         let j = tmp.path().join("journal");
-        setup(&j, DEFAULT_CAP);
-        begin("t1");
-        capture(&f, Some("c1"));
+        setup(&journal, &j, DEFAULT_CAP);
+        begin(&journal, "t1");
+        journal.capture(&f, Some("c1"));
         std::fs::remove_file(&f).unwrap();
-        after(&f);
+        journal.after(&f);
         // the model swaps the directory for a link pointing outside the workspace
         std::fs::remove_dir(&sub).unwrap();
         std::os::unix::fs::symlink(&outside, &sub).unwrap();
@@ -767,5 +806,44 @@ mod tests {
         let o = restore(&j, "t1", true).unwrap();
         assert_eq!(o.missing.len(), 1, "{o:?}");
         assert!(!f.exists());
+    }
+
+    #[test]
+    fn journals_are_isolated_per_lua_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let j1_dir = tmp.path().join("j1");
+        let j2_dir = tmp.path().join("j2");
+        let f1 = tmp.path().join("f1.txt");
+        let f2 = tmp.path().join("f2.txt");
+        std::fs::write(&f1, "s1-v1").unwrap();
+        std::fs::write(&f2, "s2-v1").unwrap();
+
+        let lua1 = Lua::new();
+        let lua2 = Lua::new();
+        let h1 = handle(&lua1);
+        let h2 = handle(&lua2);
+        h1.configure(Some(j1_dir.clone()), DEFAULT_CAP);
+        h2.configure(Some(j2_dir.clone()), DEFAULT_CAP);
+
+        h1.begin_turn("t-a".into()).unwrap();
+        h2.begin_turn("t-b".into()).unwrap();
+        h1.capture(&f1, Some("c1"));
+        h2.capture(&f2, Some("c2"));
+
+        // Disabling session 2's journal does not affect session 1.
+        h2.configure(None, DEFAULT_CAP);
+        assert_eq!(h1.dir().as_deref(), Some(j1_dir.as_path()));
+        assert_eq!(h2.dir(), None);
+
+        let t1 = turns(&j1_dir);
+        let t2 = turns(&j2_dir);
+        assert_eq!(t1.len(), 1);
+        assert_eq!(t1[0].0, "t-a");
+        assert_eq!(t1[0].1.len(), 1);
+        assert_eq!(t1[0].1[0].0, f1.to_string_lossy());
+        assert_eq!(t2.len(), 1);
+        assert_eq!(t2[0].0, "t-b");
+        assert_eq!(t2[0].1.len(), 1);
+        assert_eq!(t2[0].1[0].0, f2.to_string_lossy());
     }
 }

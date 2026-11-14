@@ -597,8 +597,9 @@ pub(super) mod tests {
                 let msg = rpc_read(&mut cr).await;
                 if msg["id"] == 2 { assert!(msg.get("error").is_some(), "{msg}"); break; }
             }
+            let approver = mare_binding::netauth::approver(host.lua());
             assert_eq!(host.kernel.listener_count("net/approval"), 0);
-            assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4000).await.is_err());
+            assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4000, approver.as_ref()).await.is_err());
             // A client may reinitialize capabilities; the server must still enforce policy mode.
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"hooks":true},"callbackTimeoutMs":100}})).await;
             loop { if rpc_read(&mut cr).await["id"] == 3 { break; } }
@@ -619,8 +620,9 @@ pub(super) mod tests {
                 (Some(json!({"value":"allow"})), "allow"),
             ].into_iter().enumerate() {
                 let port = 4100 + case as u16;
+                let ap = approver.clone();
                 let vote = tokio::task::spawn_local(async move {
-                    mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", port).await
+                    mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", port, ap.as_ref()).await
                 });
                 loop {
                     let msg = rpc_read(&mut cr).await;
@@ -637,7 +639,7 @@ pub(super) mod tests {
             }
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":5,"method":"initialize","params":{"capabilities":{"hooks":false}}})).await;
             loop { if rpc_read(&mut cr).await["id"] == 5 { break; } }
-            assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4200).await.is_err(),
+            assert!(mare_binding::netauth::NetPolicy::deny_all().authorize("8.8.8.8", 4200, approver.as_ref()).await.is_err(),
                 "an existing policy listener must fail closed after capability withdrawal");
             drop(cw);
             server_task.abort();

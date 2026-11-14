@@ -182,8 +182,10 @@ impl Pty {
         rows: u16,
         policy: Option<super::ossandbox::Policy>,
         owner: Option<super::trees::Owner>,
+        approver: Option<super::netauth::NetApprover>,
     ) -> mlua::Result<Self> {
-        let sandbox = policy.map(|p| Prepared::from_policy(p, std::path::Path::new(cwd))).transpose()?;
+        let sandbox =
+            policy.map(|p| Prepared::from_policy_with_approver(p, std::path::Path::new(cwd), approver)).transpose()?;
         let s = Spec {
             cmd: prog.to_string(),
             args: args.to_vec(),

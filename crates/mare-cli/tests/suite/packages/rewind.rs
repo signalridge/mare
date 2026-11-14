@@ -76,3 +76,63 @@ async fn undo_forks_before_the_nth_last_prompt_and_puts_it_back_in_the_editor() 
     })
     .await
 }
+
+#[tokio::test]
+async fn parent_and_child_subagent_snapshots_stay_isolated() {
+    local(async {
+        let env = TestEnv::new().await;
+        let parent_file = env.cwd.join("parent.txt");
+        let child_file = env.cwd.join("child.txt");
+        std::fs::write(&parent_file, "parent-v1\n").unwrap();
+        std::fs::write(&child_file, "child-v1\n").unwrap();
+
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "child-new.txt", "content": "child-v2\n" } }] },
+            { "text": "child done" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        global(&h, "C", h.service_table("changes").unwrap());
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+        let call = |name: &str, args: serde_json::Value| {
+            mare_shared::lua::json_to_lua(
+                h.lua(),
+                &json!({ "id": format!("c-{name}"), "name": name, "arguments": args }),
+            )
+            .unwrap()
+        };
+
+        exec(&h, r#"mare.snapshot.begin_turn("parent-t1")"#).await;
+        global(&h, "PR", call("read", json!({ "path": "parent.txt" })));
+        exec(&h, "local r = T:execute(nil, PR, {}); assert(not r.is_error, mare.json.encode(r))").await;
+        global(&h, "PW", call("write", json!({ "path": "parent.txt", "content": "parent-v2\n" })));
+        exec(&h, "local r = T:execute(nil, PW, {}); assert(not r.is_error, mare.json.encode(r))").await;
+
+        // Spawn a child subagent concurrently while the parent's snapshot turn is active.
+        let child_ok: bool = eval(
+            &h,
+            r#"local a = mare.agent.spawn({ cwd = CWD, prompt = "create child-new.txt", no_session = true })
+               local ok = pcall(a.wait, a)
+               return ok"#,
+        )
+        .await;
+        assert!(child_ok);
+        assert_eq!(std::fs::read_to_string(&parent_file).unwrap(), "parent-v2\n");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("child-new.txt")).unwrap(), "child-v2\n");
+
+        // Parent's journal must only contain parent-t1 with parent.txt, and restore cleanly.
+        let (turn_count, file_count): (usize, usize) = eval(
+            &h,
+            r#"local turns = C:turns(nil)
+               return #turns, #turns[1].files"#,
+        )
+        .await;
+        assert_eq!(turn_count, 1);
+        assert_eq!(file_count, 1);
+        let restored: usize = eval(&h, r#"return #C:rewind(nil, "parent-t1", {}).restored"#).await;
+        assert_eq!(restored, 1);
+        assert_eq!(std::fs::read_to_string(&parent_file).unwrap(), "parent-v1\n");
+        h.shutdown().await;
+    })
+    .await
+}

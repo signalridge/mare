@@ -144,12 +144,13 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
     let args = &req.command[1..];
     let env: Vec<(String, String)> = req.env.unwrap_or_default().into_iter().collect();
     let owner = Some(trees::Owner::of(conn.host.lua()));
+    let approver = mare_binding::netauth::approver(conn.host.lua());
     let handle = req.process_handle.clone();
 
     if req.tty {
         let size = req.size.unwrap_or(proto::ProcessTerminalSize { rows: 24, cols: 80 });
         let pty_proc = Arc::new(
-            pty::Pty::spawn_confined(prog, args, &cwd_str, &env, size.cols, size.rows, policy, owner)
+            pty::Pty::spawn_confined(prog, args, &cwd_str, &env, size.cols, size.rows, policy, owner, approver)
                 .map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?,
         );
         let pty_task = pty_proc.clone();
@@ -176,7 +177,7 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         });
         conn.procs.borrow_mut().insert(handle.clone(), ProcEntry::Pty { pty: pty_proc, task });
     } else {
-        let mut raw = proc::spawn_confined(prog, args, &cwd_str, &env, true, policy, owner)
+        let mut raw = proc::spawn_confined(prog, args, &cwd_str, &env, true, policy, owner, approver)
             .map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
         let pid = raw.pid;
         #[cfg(test)]

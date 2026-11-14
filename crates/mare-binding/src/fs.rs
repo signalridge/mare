@@ -766,8 +766,8 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
                 let sync_boundary = sync_boundary?;
                 boundary_denied?;
                 let r = tokio::task::spawn_blocking(move || {
-                    if let Some(call) = &snap {
-                        crate::snapshot::capture(&path, call.as_deref());
+                    if let Some(s) = &snap {
+                        s.capture(&path);
                     }
                     let r = write_file(
                         &path,
@@ -775,8 +775,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
                         WriteOptions { append, atomic, create_new, mode, sync_boundary: sync_boundary.as_deref() },
                         &beneath,
                     );
-                    if r.is_ok() && snap.is_some() {
-                        crate::snapshot::after(&path);
+                    if r.is_ok()
+                        && let Some(s) = &snap
+                    {
+                        s.after(&path);
                     }
                     r
                 })
@@ -861,10 +863,10 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             async move {
                 checked?;
                 tokio::task::spawn_blocking(move || {
-                    if let Some(call) = &snap
+                    if let Some(s) = &snap
                         && path.is_file()
                     {
-                        crate::snapshot::capture(&path, call.as_deref());
+                        s.capture(&path);
                     }
                     if path.is_dir() {
                         if recursive.unwrap_or(false) {
@@ -892,14 +894,14 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             crate::exec_ctx::check_all(lua, "read", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
             crate::exec_ctx::check_all(lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
             let snap = crate::snapshot::in_tool(lua);
-            if let Some(call) = &snap {
-                crate::snapshot::capture(&a, call.as_deref());
-                crate::snapshot::capture(&b, call.as_deref());
+            if let Some(s) = &snap {
+                s.capture(&a);
+                s.capture(&b);
             }
             std::fs::rename(&a, &b).map_err(rt_err)?;
-            if snap.is_some() {
-                crate::snapshot::after(&a);
-                crate::snapshot::after(&b);
+            if let Some(s) = &snap {
+                s.after(&a);
+                s.after(&b);
             }
             Ok(())
         })?,

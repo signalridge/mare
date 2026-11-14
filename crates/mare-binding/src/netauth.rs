@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Mutex, RwLock};
+use std::sync::RwLock;
 
 use mlua::{Lua, Table};
 
@@ -45,20 +45,40 @@ pub struct NetAsk {
     pub reply: tokio::sync::oneshot::Sender<bool>,
 }
 
-static APPROVER: std::sync::OnceLock<Mutex<Option<tokio::sync::mpsc::UnboundedSender<NetAsk>>>> =
-    std::sync::OnceLock::new();
+/// Per-session network approver handle, stored in the originating session's Lua `app_data`
+/// and explicitly delegated to child agents or captured by tool invocations.
+#[derive(Clone)]
+pub struct NetApprover(tokio::sync::mpsc::UnboundedSender<NetAsk>);
 
-/// Install (or remove) the network approver. Without one, hosts outside the allow list are refused.
-pub fn set_approver(tx: Option<tokio::sync::mpsc::UnboundedSender<NetAsk>>) {
-    *APPROVER.get_or_init(|| Mutex::new(None)).lock().unwrap() = tx;
+impl NetApprover {
+    pub fn new(tx: tokio::sync::mpsc::UnboundedSender<NetAsk>) -> Self {
+        Self(tx)
+    }
 }
 
-/// Ask the approver about `host:port`; `false` when there is none or it doesn't answer.
-async fn ask_approver(host: &str, port: u16) -> bool {
-    let tx = APPROVER.get().and_then(|m| m.lock().unwrap().clone());
-    let Some(tx) = tx else { return false };
+/// Install (or remove) the network approver for `lua`'s session/runtime. Without one, hosts
+/// outside the allow list are refused.
+pub fn set_approver(lua: &Lua, approver: Option<NetApprover>) {
+    match approver {
+        Some(a) => {
+            lua.set_app_data(a);
+        }
+        None => {
+            let _ = lua.remove_app_data::<NetApprover>();
+        }
+    }
+}
+
+/// Read the network approver bound to `lua`'s session/runtime, if any.
+pub fn approver(lua: &Lua) -> Option<NetApprover> {
+    lua.app_data_ref::<NetApprover>().map(|a| a.clone())
+}
+
+/// Ask `approver` about `host:port`; `false` when there is none or it doesn't answer.
+async fn ask_approver(approver: Option<&NetApprover>, host: &str, port: u16) -> bool {
+    let Some(approver) = approver else { return false };
     let (reply, rx) = tokio::sync::oneshot::channel();
-    if tx.send(NetAsk { host: host.to_string(), port, reply }).is_err() {
+    if approver.0.send(NetAsk { host: host.to_string(), port, reply }).is_err() {
         return false;
     }
     rx.await.unwrap_or(false)
@@ -265,10 +285,15 @@ impl NetPolicy {
     /// approved), then the resolved addresses — a public name that resolves to a private address
     /// is still local (DNS rebinding / SSRF). Returns the addresses that passed: callers connect
     /// to exactly these (pinning), never re-resolve.
-    pub async fn authorize(&self, host: &str, port: u16) -> Result<Vec<SocketAddr>, String> {
+    pub async fn authorize(
+        &self,
+        host: &str,
+        port: u16,
+        approver: Option<&NetApprover>,
+    ) -> Result<Vec<SocketAddr>, String> {
         if let Err(e) = self.check_host(host) {
             // only an allow-list miss can be approved; deny-listed and local hosts stay refused
-            if !(self.not_listed(host) && ask_approver(&normalize_host(host), port).await) {
+            if !(self.not_listed(host) && ask_approver(approver, &normalize_host(host), port).await) {
                 return Err(e);
             }
         }
@@ -321,12 +346,12 @@ mod tests {
         ])));
         let p = pol(&["rebind.test", "public.test"], false);
         // a listed public name that resolves to loopback is still local (DNS rebinding)
-        let e = p.authorize("rebind.test", 80).await.unwrap_err();
+        let e = p.authorize("rebind.test", 80, None).await.unwrap_err();
         assert!(e.contains("resolves to a local/private address"), "{e}");
         // the addresses returned are the ones checked: the caller connects to exactly these
-        assert_eq!(p.authorize("public.test", 443).await.unwrap(), vec!["93.184.216.34:443".parse().unwrap()]);
+        assert_eq!(p.authorize("public.test", 443, None).await.unwrap(), vec!["93.184.216.34:443".parse().unwrap()]);
         // allow_local opts in
-        assert_eq!(pol(&["rebind.test"], true).authorize("rebind.test", 80).await.unwrap().len(), 1);
+        assert_eq!(pol(&["rebind.test"], true).authorize("rebind.test", 80, None).await.unwrap().len(), 1);
         set_resolver_override(None);
     }
 }

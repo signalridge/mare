@@ -457,6 +457,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         origin["child_session_id"] = id.clone().into();
     }
     let shares_rules = crate::approvals::shared_rule::shares_parent_rules(&spec);
+    let parent_net_approver = mare_binding::netauth::approver(lua);
     if spec.get("agent_label").is_none()
         && let Some(l) = origin.get("label").cloned()
     {
@@ -560,6 +561,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
                     parent_policy,
                     carried,
                     scope.clone(),
+                    parent_net_approver,
                 );
                 let host = tokio::select! {
                     biased;

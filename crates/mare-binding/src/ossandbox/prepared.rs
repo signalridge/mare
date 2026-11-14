@@ -236,10 +236,19 @@ impl Prepared {
     /// when no backend can enforce the level, `SANDBOX_INVALID_ROOT` for a bad extra root.
     pub fn new(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
         let Some(policy) = Policy::from_lua(lua, v, cwd)? else { return Ok(None) };
-        Self::from_policy(policy, cwd).map(Some)
+        let approver = crate::netauth::approver(lua);
+        Self::from_policy_with_approver(policy, cwd, approver).map(Some)
     }
 
     pub fn from_policy(policy: Policy, cwd: &Path) -> mlua::Result<Self> {
+        Self::from_policy_with_approver(policy, cwd, None)
+    }
+
+    pub fn from_policy_with_approver(
+        policy: Policy,
+        cwd: &Path,
+        approver: Option<crate::netauth::NetApprover>,
+    ) -> mlua::Result<Self> {
         let backend = ensure_supported(&policy)?;
         let protected_paths = policy.protected_subpaths();
         policy.revalidate().map_err(rt_err)?;
@@ -249,7 +258,10 @@ impl Prepared {
         let proxy = match &policy.network {
             Network::Proxy(np) => {
                 let range = (backend == Backend::WinUser).then_some(crate::winsandbox_user::PROXY_PORT_RANGE);
-                Some(ProxyHandle::start_in(np.clone(), range).map_err(|e| rt_err(format!("sandbox proxy: {e}")))?)
+                Some(
+                    ProxyHandle::start_in_with_approver(np.clone(), range, approver)
+                        .map_err(|e| rt_err(format!("sandbox proxy: {e}")))?,
+                )
             }
             Network::Open => None,
         };

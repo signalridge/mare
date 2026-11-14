@@ -765,7 +765,12 @@ async fn unknown_host_asks_net_approval_once_per_session() {
                C:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#,
         )
         .await;
-        let proxy = mare_binding::netproxy::ProxyHandle::start(mare_binding::netproxy::NetPolicy::deny_all()).unwrap();
+        let proxy = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h.lua()),
+        )
+        .unwrap();
         for _ in 0..2 {
             let mut s = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
             s.write_all(b"CONNECT approve-me.invalid:443 HTTP/1.1\r\nHost: approve-me.invalid:443\r\n\r\n").await.unwrap();
@@ -778,6 +783,71 @@ async fn unknown_host_asks_net_approval_once_per_session() {
         // a deny-listed / local host is never offered for approval
         assert!(proxy.denied().iter().all(|(h, _)| h != "localhost"));
         h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn net_approval_is_isolated_per_session() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    local(async {
+        let env = TestEnv::new().await;
+        let h1 = env.host().no_session().build().await;
+        let h2 = env.host().no_session().build().await;
+        expose(&h1);
+        expose(&h2);
+        exec(
+            &h1,
+            r#"ASKED = {}
+               C:on("net/approval", function(req)
+                   ASKED[#ASKED + 1] = req.host .. ":" .. req.port
+                   return { decision = "allow", grant = "allow_session" }
+               end)"#,
+        )
+        .await;
+        exec(
+            &h2,
+            r#"ASKED = {}
+               C:on("net/approval", function(req)
+                   ASKED[#ASKED + 1] = req.host .. ":" .. req.port
+                   return { decision = "deny" }
+               end)"#,
+        )
+        .await;
+
+        let proxy1 = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h1.lua()),
+        )
+        .unwrap();
+        let proxy2 = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h2.lua()),
+        )
+        .unwrap();
+
+        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", proxy1.port())).await.unwrap();
+        s1.write_all(b"CONNECT s1-only.invalid:443 HTTP/1.1\r\nHost: s1-only.invalid:443\r\n\r\n").await.unwrap();
+        let mut buf = [0u8; 256];
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), s1.read(&mut buf)).await;
+
+        let asked1: Vec<String> = eval(&h1, "return ASKED").await;
+        let asked2: Vec<String> = eval(&h2, "return ASKED").await;
+        assert_eq!(asked1, ["s1-only.invalid:443"]);
+        assert!(asked2.is_empty(), "session 2 must not receive session 1's net approval: {asked2:?}");
+
+        // Shutting down session 2 must not break session 1's network approver.
+        h2.shutdown().await;
+        let mut s1b = tokio::net::TcpStream::connect(("127.0.0.1", proxy1.port())).await.unwrap();
+        s1b.write_all(b"CONNECT s1-after.invalid:443 HTTP/1.1\r\nHost: s1-after.invalid:443\r\n\r\n").await.unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), s1b.read(&mut buf)).await;
+        let asked1_after: Vec<String> = eval(&h1, "return ASKED").await;
+        assert_eq!(asked1_after, ["s1-only.invalid:443", "s1-after.invalid:443"]);
+
+        let _ = proxy2;
+        h1.shutdown().await;
     })
     .await
 }
@@ -1293,7 +1363,12 @@ async fn dropping_proxy_cancels_an_unanswered_network_approval() {
         exec(&h, r#"ASKED, OUTCOMES = false, {}
           C:on("net/approval", function() ASKED = true; mare.task.sleep(60000); return { decision = "allow", grant = "allow_session" } end, { timeout_ms = false })
           C:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#).await;
-        let proxy = mare_binding::netproxy::ProxyHandle::start(mare_binding::netproxy::NetPolicy::deny_all()).unwrap();
+        let proxy = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h.lua()),
+        )
+        .unwrap();
         let mut s = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
         s.write_all(b"CONNECT cancel-me.invalid:443 HTTP/1.1\r\nHost: cancel-me.invalid:443\r\n\r\n").await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(3), async {

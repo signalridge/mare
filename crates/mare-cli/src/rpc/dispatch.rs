@@ -193,11 +193,54 @@ fn build_ordered_input(
     Ok((blocks, images))
 }
 
-/// `prompt` requests seen per (session id, request id): the content (to detect a conflicting
-/// reuse) and the answer a repeat gets. Bounded; cleared when full.
-type PromptRequests = HashMap<(String, String), (String, J)>;
+/// `prompt` requests seen per session id -> request id: the content (to detect a conflicting
+/// reuse) and the answer a repeat gets. Bounded per session; evicts oldest entries in that
+/// session when full without affecting other sessions.
+struct SessionPromptRequests {
+    entries: HashMap<String, (String, J)>,
+    order: std::collections::VecDeque<String>,
+}
+
+struct PromptRequestCache {
+    per_session_max: usize,
+    sessions: HashMap<String, SessionPromptRequests>,
+}
+
+impl PromptRequestCache {
+    fn new(per_session_max: usize) -> Self {
+        Self { per_session_max, sessions: HashMap::new() }
+    }
+
+    fn get(&self, sid: &str, rid: &str) -> Option<(String, J)> {
+        self.sessions.get(sid)?.entries.get(rid).cloned()
+    }
+
+    fn insert(&mut self, sid: String, rid: String, content: String, answer: J) {
+        if self.per_session_max == 0 {
+            return;
+        }
+        let session = self.sessions.entry(sid).or_insert_with(|| SessionPromptRequests {
+            entries: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+        });
+        if let Some(entry) = session.entries.get_mut(&rid) {
+            *entry = (content, answer);
+            return;
+        }
+        while session.entries.len() >= self.per_session_max {
+            if let Some(oldest) = session.order.pop_front() {
+                session.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        session.order.push_back(rid.clone());
+        session.entries.insert(rid, (content, answer));
+    }
+}
+
 thread_local! {
-    static PROMPT_REQUESTS: RefCell<PromptRequests> = RefCell::new(HashMap::new());
+    static PROMPT_REQUESTS: RefCell<PromptRequestCache> = RefCell::new(PromptRequestCache::new(PROMPT_REQUESTS_MAX));
 }
 const PROMPT_REQUESTS_MAX: usize = 4096;
 
@@ -467,8 +510,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         "outputSchema": validated_schema,
                     }))
                     .unwrap_or_default();
-                    let key = (sid, rid.to_string());
-                    if let Some((prev_content, prev)) = PROMPT_REQUESTS.with(|m| m.borrow().get(&key).cloned()) {
+                    if let Some((prev_content, prev)) = PROMPT_REQUESTS.with(|m| m.borrow().get(&sid, rid)) {
                         if prev_content != content {
                             return Err(rpc_err(
                                 codes::REQUEST_ID_CONFLICT,
@@ -477,12 +519,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         }
                         return Ok(prev);
                     }
-                    Some((key, content))
+                    Some(((sid, rid.to_string()), content))
                 }
                 None => None,
             };
             let remember = |v: &J| {
-                if let Some((key, content)) = &dedupe_key {
+                if let Some(((sid, rid), content)) = &dedupe_key {
                     let mut first = v.clone();
                     // a repeat reports the original turn, not its (already delivered) result
                     if let Some(o) = first.as_object_mut() {
@@ -490,11 +532,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         o.insert("duplicate".into(), J::Bool(true));
                     }
                     PROMPT_REQUESTS.with(|m| {
-                        let mut m = m.borrow_mut();
-                        if m.len() >= PROMPT_REQUESTS_MAX {
-                            m.clear();
-                        }
-                        m.insert(key.clone(), (content.clone(), first));
+                        m.borrow_mut().insert(sid.clone(), rid.clone(), content.clone(), first);
                     });
                 }
             };
@@ -1042,4 +1080,31 @@ async fn resolve_session(host: &Host, s: &str) -> Result<String> {
         }
     }
     anyhow::bail!("no session matches `{s}`")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prompt_request_cache_evicts_per_session_without_touching_other_sessions() {
+        let mut cache = PromptRequestCache::new(3);
+        cache.insert("s1".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
+        cache.insert("s2".into(), "r1".into(), "other-1".into(), json!({"turn": 10}));
+        cache.insert("s2".into(), "r2".into(), "other-2".into(), json!({"turn": 11}));
+
+        // Fill s1 past its cap of 3: only s1's oldest entry ("r1") is evicted.
+        cache.insert("s1".into(), "r2".into(), "c2".into(), json!({"turn": 2}));
+        cache.insert("s1".into(), "r3".into(), "c3".into(), json!({"turn": 3}));
+        cache.insert("s1".into(), "r4".into(), "c4".into(), json!({"turn": 4}));
+
+        assert!(cache.get("s1", "r1").is_none(), "oldest s1 entry should be evicted");
+        assert_eq!(cache.get("s1", "r2").unwrap().1, json!({"turn": 2}));
+        assert_eq!(cache.get("s1", "r3").unwrap().1, json!({"turn": 3}));
+        assert_eq!(cache.get("s1", "r4").unwrap().1, json!({"turn": 4}));
+
+        // s2's receipts must remain intact.
+        assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
+        assert_eq!(cache.get("s2", "r2").unwrap().1, json!({"turn": 11}));
+    }
 }

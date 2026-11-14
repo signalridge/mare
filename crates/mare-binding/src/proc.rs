@@ -153,6 +153,7 @@ impl RawProcess {
 }
 
 /// Spawn a piped process confined by `policy` (when `Some`), inheriting process-tree ownership.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_confined(
     prog: &str,
     args: &[String],
@@ -161,8 +162,10 @@ pub fn spawn_confined(
     stdin: bool,
     policy: Option<super::ossandbox::Policy>,
     owner: Option<super::trees::Owner>,
+    approver: Option<super::netauth::NetApprover>,
 ) -> mlua::Result<RawProcess> {
-    let sandbox = policy.map(|p| Prepared::from_policy(p, std::path::Path::new(cwd))).transpose()?;
+    let sandbox =
+        policy.map(|p| Prepared::from_policy_with_approver(p, std::path::Path::new(cwd), approver)).transpose()?;
     let mut cmd = build_with_prepared(
         prog,
         args,
