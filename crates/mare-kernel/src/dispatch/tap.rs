@@ -212,19 +212,6 @@ fn must_deliver(event: &str) -> bool {
 }
 
 impl Kernel {
-    /// Events carrying process-local values or provider-private data are available only to
-    /// in-process listeners and never enter frontend taps.
-    pub fn is_private_event(event: &str) -> bool {
-        matches!(
-            event,
-            "provider/request"
-                | "provider/transport"
-                | "provider/event"
-                | "jobs/internal-changed"
-                | "llm/model-changed"
-        )
-    }
-
     /// Subscribe a frontend to every kernel event. The channel is bounded (create it with
     /// [`TAP_CAPACITY`]); when it is full, policy-dispatched and other must-deliver events
     /// (approvals and their results, turn / session boundaries, shutdown) wait for room — the
@@ -285,9 +272,6 @@ impl Kernel {
     }
 
     async fn headless_tap(&self, event: &str, args: &MultiValue) {
-        if Self::is_private_event(event) {
-            return;
-        }
         let taps: Vec<(HeadlessTap, HeadlessSelection)> = self
             .st()
             .headless_taps
@@ -320,9 +304,6 @@ impl Kernel {
     }
 
     fn reliable_tap(&self, event: &str, args: &MultiValue) {
-        if Self::is_private_event(event) {
-            return;
-        }
         let taps: Vec<(ReliableTap, bool)> = self
             .st()
             .reliable_taps
@@ -384,11 +365,6 @@ impl Kernel {
     }
 
     fn tap_payload(&self, event: &str, args: &MultiValue) -> Option<(Vec<Tap>, serde_json::Value)> {
-        // Process-local values and provider-private extension points stay with Lua listeners;
-        // no frontend tap can subscribe to them.
-        if Self::is_private_event(event) {
-            return None;
-        }
         let taps: Vec<Tap> = self.st().taps.iter().filter(|t| t.wants(event)).cloned().collect();
         if taps.is_empty() {
             return None;

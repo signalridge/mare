@@ -67,6 +67,11 @@ function mare.builtins.enable(names) end
 ---@param fn fun(payload: any): any
 function mare.on(event, fn) end
 
+--- Subscribe to a process-local channel (excludes frontend event taps).
+---@param event string
+---@param fn function
+function mare.on_local(event, fn) end
+
 ---@class mare.prompt
 mare.prompt = {}
 --- Add (or replace) a system-prompt section.

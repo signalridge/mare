@@ -41,6 +41,7 @@ pub use plugins::reload::ReloadReport;
 pub use source::{Declared, Origin, PluginDef, PluginSource, ServiceContract};
 
 struct Listener {
+    local_only: bool,
     id: u64,
     ctx: u64,
     priority: i64,

@@ -535,7 +535,7 @@ return {
 			end
 			run_external()
 		end
-		ctx:on("llm/model-changed", refresh)
+		ctx:on_local("llm/model-changed", refresh)
 		ctx:on("llm/providers-changed", refresh)
 		ctx:on("usage/changed", refresh)
 		ctx:on("status/changed", run_external)

@@ -206,7 +206,7 @@ return function(D)
 		welcome()
 	end
 	ctx:on("llm/providers-changed", welcome)
-	ctx:on("llm/model-changed", welcome)
+	ctx:on_local("llm/model-changed", welcome)
 	ctx:on("app/ready", function()
 		welcome()
 		if welcome_id then

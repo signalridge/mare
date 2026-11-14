@@ -49,6 +49,14 @@ impl Kernel {
         self.on_with(ctx, event, func, priority, None)
     }
 
+    pub fn set_listener_local(&self, id: u64) {
+        for listeners in self.st().listeners.values_mut() {
+            if let Some(listener) = listeners.iter_mut().find(|listener| listener.id == id) {
+                listener.local_only = true;
+            }
+        }
+    }
+
     /// Install a root-owned persistence listener ahead of even equally high-priority plugins.
     /// Later registrations retain their ordinary priority order behind it.
     pub fn on_host_first(&self, ctx: u64, event: &str, func: Function) -> mlua::Result<u64> {
@@ -80,7 +88,17 @@ impl Kernel {
         let id = st.next_id;
         st.next_id += 1;
         let v = st.listeners.entry(event.to_string()).or_default();
-        v.push(Listener { id, ctx, priority, func, policy_func: None, timeout, slot: None, once: false });
+        v.push(Listener {
+            local_only: false,
+            id,
+            ctx,
+            priority,
+            func,
+            policy_func: None,
+            timeout,
+            slot: None,
+            once: false,
+        });
         // higher priority first; stable for equal priorities (registration order)
         v.sort_by_key(|l| std::cmp::Reverse(l.priority));
         Ok(id)
@@ -153,11 +171,16 @@ impl Kernel {
     /// Snapshot of listeners (id, fn, plugin). Dispatch re-checks `alive(id)` before each call
     /// so listeners removed mid-dispatch are skipped (Cordis events.ts).
     pub(crate) fn listeners(&self, event: &str) -> Vec<(u64, Function, String)> {
+        self.listeners_channel(event, false)
+    }
+
+    fn listeners_channel(&self, event: &str, local_only: bool) -> Vec<(u64, Function, String)> {
         let st = self.st();
         st.listeners
             .get(event)
             .map(|v| {
                 v.iter()
+                    .filter(|l| l.local_only == local_only)
                     .map(|l| (l.id, l.func.clone(), st.ctxs.get(&l.ctx).map(|c| c.plugin.clone()).unwrap_or_default()))
                     .collect()
             })
@@ -173,7 +196,11 @@ impl Kernel {
     }
 
     pub fn listener_count(&self, event: &str) -> usize {
-        self.st().listeners.get(event).map(|v| v.len()).unwrap_or(0)
+        self.listeners(event).len()
+    }
+
+    pub fn local_listener_count(&self, event: &str) -> usize {
+        self.listeners_channel(event, true).len()
     }
 
     pub(crate) fn report(&self, event: &str, plugin: &str, e: &mlua::Error) {
@@ -190,12 +217,23 @@ impl Kernel {
 
     /// Notify every listener in order; return values are ignored.
     pub async fn emit(&self, event: &str, args: MultiValue) {
+        self.emit_dispatch(event, args, false).await
+    }
+
+    /// Dispatch only to in-process listeners; values never enter frontend event streams.
+    pub async fn emit_local(&self, event: &str, args: MultiValue) {
+        self.emit_dispatch(event, args, true).await
+    }
+
+    async fn emit_dispatch(&self, event: &str, args: MultiValue, local_only: bool) {
         if self.blocked_turn(event).is_some() {
             return;
         }
         record_event(event);
-        self.tap_event(event, &args).await;
-        for (id, f, plugin) in self.listeners(event) {
+        if !local_only {
+            self.tap_event(event, &args).await;
+        }
+        for (id, f, plugin) in self.listeners_channel(event, local_only) {
             if !self.alive(event, id) {
                 continue;
             }
@@ -212,12 +250,23 @@ impl Kernel {
     /// whose failure must prevent the caller from proceeding (ordinary notifications remain best
     /// effort). Listener order and once/disposal semantics match `emit`.
     pub async fn emit_checked(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
+        self.emit_checked_dispatch(event, args, false).await
+    }
+
+    /// Dispatch only to in-process listeners; values never enter frontend event streams.
+    pub async fn emit_checked_local(&self, event: &str, args: MultiValue) -> mlua::Result<()> {
+        self.emit_checked_dispatch(event, args, true).await
+    }
+
+    async fn emit_checked_dispatch(&self, event: &str, args: MultiValue, local_only: bool) -> mlua::Result<()> {
         if let Some(reason) = self.blocked_turn(event) {
             return Err(mlua::Error::runtime(reason));
         }
         record_event(event);
-        self.tap_event(event, &args).await;
-        for (id, f, plugin) in self.listeners(event) {
+        if !local_only {
+            self.tap_event(event, &args).await;
+        }
+        for (id, f, plugin) in self.listeners_channel(event, local_only) {
             if !self.alive(event, id) {
                 continue;
             }
@@ -244,6 +293,15 @@ impl Kernel {
 
     /// First listener returning a non-nil value wins.
     pub async fn bail(&self, event: &str, args: MultiValue) -> Value {
+        self.bail_dispatch(event, args, false).await
+    }
+
+    /// Dispatch only to in-process listeners; values never enter frontend event streams.
+    pub async fn bail_local(&self, event: &str, args: MultiValue) -> Value {
+        self.bail_dispatch(event, args, true).await
+    }
+
+    async fn bail_dispatch(&self, event: &str, args: MultiValue, local_only: bool) -> Value {
         if let Some(reason) = self.blocked_turn(event) {
             if let Ok(result) = self.lua().create_table() {
                 let _ = result.set("error", reason);
@@ -256,8 +314,10 @@ impl Kernel {
             Err(e) => return self.persistence_dispatch_error(&e),
         };
         record_event(event);
-        self.tap_event(event, &args).await;
-        for (id, f, plugin) in self.listeners(event) {
+        if !local_only {
+            self.tap_event(event, &args).await;
+        }
+        for (id, f, plugin) in self.listeners_channel(event, local_only) {
             if !self.alive(event, id) {
                 continue;
             }
@@ -289,12 +349,23 @@ impl Kernel {
     }
 
     /// Each listener receives the current value (plus extra args) and may return a replacement.
-    pub async fn waterfall(&self, event: &str, mut value: Value, extra: MultiValue) -> Value {
+    pub async fn waterfall(&self, event: &str, value: Value, extra: MultiValue) -> Value {
+        self.waterfall_dispatch(event, value, extra, false).await
+    }
+
+    /// Dispatch only to in-process listeners; values never enter frontend event streams.
+    pub async fn waterfall_local(&self, event: &str, value: Value, extra: MultiValue) -> Value {
+        self.waterfall_dispatch(event, value, extra, true).await
+    }
+
+    async fn waterfall_dispatch(&self, event: &str, mut value: Value, extra: MultiValue, local_only: bool) -> Value {
         record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(value.clone());
-        self.tap_event(event, &tapped).await;
-        for (id, f, plugin) in self.listeners(event) {
+        if !local_only {
+            self.tap_event(event, &tapped).await;
+        }
+        for (id, f, plugin) in self.listeners_channel(event, local_only) {
             if !self.alive(event, id) {
                 continue;
             }

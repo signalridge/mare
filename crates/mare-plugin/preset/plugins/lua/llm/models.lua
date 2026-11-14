@@ -288,9 +288,11 @@ return function(D)
 			lib.save_state(ctx, "recent_models", recent, true)
 		end
 		local emit = ctx.emit
-		emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
-		-- user-facing event for per-model settings: mare.on("model/changed", fn) (SPEC §9.1)
-		emit(ctx, "model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
+		local local_emit = emit == ctx.emit_checked and ctx.emit_checked_local or ctx.emit_local
+		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
+		-- Public consumers get only the JSON model identity. Local listeners needing the executable
+		-- model data use the process-only `llm/model-changed` event above.
+		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
 		return m
 	end
 
@@ -395,10 +397,11 @@ return function(D)
 		end
 		apply_pinned(ref, m)
 		local emit = ctx.emit_checked
-		emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
+		local local_emit = emit == ctx.emit_checked and ctx.emit_checked_local or ctx.emit_local
+		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
 		-- Session restoration uses checked emission because this follows mutation in a committed
 		-- switch. A failing listener keeps the host's poison barrier intact.
-		emit(ctx, "model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
+		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
 		return m
 	end
 	function llm.set_effort(self, caller, e, opts)
@@ -420,7 +423,8 @@ return function(D)
 			self:remember_param(caller, m.ref, "effort", e)
 		end
 		local emit = opts and opts.checked and ctx.emit_checked or ctx.emit
-		emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
+		local local_emit = emit == ctx.emit_checked and ctx.emit_checked_local or ctx.emit_local
+		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
 	end
 
 	return { provider_failure = provider_failure }

@@ -43,6 +43,13 @@ local Ctx = {}
 ---@param opts? {priority?: integer, timeout_ms?: integer|false, slot?: string, once?: boolean} timeout_ms: for policy / rewrite events, a listener that hasn't answered by then votes deny (default `policy_timeout_ms`, 30 s; `0` or `false`: no limit, for a listener that waits for a person); slot: a stateful policy check's decision slot — only the first registered listener of a slot decides; once: removed before its first call
 ---@return fun() unsubscribe
 function Ctx:on(event, fn, opts) end
+
+--- Subscribe only to process-local dispatch; ordinary and RPC hooks cannot receive it.
+---@param event string
+---@param fn function
+---@param opts? table
+---@return function unsubscribe
+function Ctx:on_local(event, fn, opts) end
 --- `ctx:on` with `once = true` (Cordis `once`).
 ---@param event string
 ---@param fn fun(...): any
@@ -70,6 +77,21 @@ function Ctx:emit(event, ...) end
 ---@param event string
 ---@param ... any
 function Ctx:emit_checked(event, ...) end
+
+--- Local dispatch never forwards process objects or private data to frontend event taps.
+--- Listener registration and ordering are shared with the corresponding ordinary dispatch.
+---@param event string
+function Ctx:emit_local(event, ...) end
+---@param event string
+function Ctx:emit_checked_local(event, ...) end
+---@param event string
+---@return any
+function Ctx:bail_local(event, ...) end
+---@param event string
+---@param value any
+---@return any
+function Ctx:waterfall_local(event, value, ...) end
+
 ---@async
 ---@param event string
 ---@return any first non-nil listener result

@@ -502,9 +502,9 @@ async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
                     "provider-hooks",
                     r#"return {
             name = "provider-hooks", apply = function(ctx)
-                ctx:on("provider/request", function(w) w.rewritten = true; return w end)
-                ctx:on("provider/transport", function() return "handled" end)
-                ctx:on("provider/event", function() mare._provider_event = true end)
+                ctx:on_local("provider/request", function(w) w.rewritten = true; return w end)
+                ctx:on_local("provider/transport", function() return "handled" end)
+                ctx:on_local("provider/event", function() mare._provider_event = true end)
             end,
         }"#,
                 ))
@@ -518,11 +518,11 @@ async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
             let lua = k.lua();
             let wire: mlua::Value =
                 lua.load(r#"return {headers = {authorization = "synthetic-secret"}}"#).eval().unwrap();
-            let rewritten = k.waterfall("provider/request", wire.clone(), mlua::MultiValue::new()).await;
+            let rewritten = k.waterfall_local("provider/request", wire.clone(), mlua::MultiValue::new()).await;
             assert!(rewritten.as_table().unwrap().get::<bool>("rewritten").unwrap());
-            let result = k.bail("provider/transport", mlua::MultiValue::from_vec(vec![wire.clone()])).await;
+            let result = k.bail_local("provider/transport", mlua::MultiValue::from_vec(vec![wire.clone()])).await;
             assert_eq!(result.as_string().unwrap().to_str().unwrap(), "handled");
-            k.emit("provider/event", mlua::MultiValue::from_vec(vec![wire])).await;
+            k.emit_local("provider/event", mlua::MultiValue::from_vec(vec![wire])).await;
             assert!(lua.globals().get::<mlua::Table>("mare").unwrap().get::<bool>("_provider_event").unwrap());
             k.emit("status/changed", mlua::MultiValue::new()).await;
             for rx in [&mut all, &mut filtered] {
@@ -1003,7 +1003,6 @@ fn service_contract_declarations_are_strict() {
     }
 }
 
-
 #[test]
 fn builtin_llm_contract_covers_session_resume_fallbacks() {
     let lua = mlua::Lua::new();
@@ -1112,6 +1111,9 @@ async fn shutdown_drains_spawned_coroutine_close_before_releasing_its_scope() {
             assert!(!recreated_after_shutdown, "cancelled coroutine recreated its released scope");
             owner.close().unwrap();
           }
+        })
+        .await;
+}
 
 #[tokio::test]
 async fn reliable_tap_failure_is_independent_and_never_silent() {
@@ -1132,7 +1134,13 @@ async fn reliable_tap_failure_is_independent_and_never_silent() {
             assert!(slow_rx.recv().await.is_none());
             assert_eq!(fast_rx.recv().await.unwrap().event.payload["n"], 1);
             assert_eq!(fast_rx.recv().await.unwrap().event.payload["n"], 2);
-            k.emit_json("provider/request", serde_json::json!({"secret": "x"})).await;
+            k.emit_local(
+                "provider/request",
+                mlua::MultiValue::from_vec(vec![
+                    mare_shared::lua::json_to_lua(k.lua(), &serde_json::json!({"secret": "x"})).unwrap(),
+                ]),
+            )
+            .await;
             assert!(fast_rx.try_recv().is_err());
         })
         .await;
@@ -1259,7 +1267,42 @@ async fn headless_tap_flushes_trailing_lagged_and_accepts_large_required_records
             let event = rx.recv().await.unwrap();
             let mare_kernel::HeadlessRecord::Event(event) = event.record else { panic!("expected event") };
             assert_eq!(event.payload["text"].as_str().unwrap().len(), 64 * 1024 * 1024 + 1);
+        })
+        .await;
+}
 
+#[tokio::test]
+async fn local_channels_keep_process_values_out_of_remote_listeners_and_taps() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let def = k
+                .load_def(&src(
+                    "channels",
+                    r#"return { name = "channels", apply = function(ctx)
+            mare._local_count, mare._public_count = 0, 0
+            ctx:on_local("extension/shared", function(value)
+                assert(type(value.callback) == "function")
+                mare._local_count = mare._local_count + 1
+            end)
+            ctx:on("extension/shared", function() mare._public_count = mare._public_count + 1 end)
+            ctx:emit_local("extension/shared", { callback = function() end })
+        end }"#,
+                ))
+                .unwrap();
+            k.set_defs(vec![def]);
+            k.start().await.unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            let failure = k.add_reliable_tap(tx, 4096, 4096, std::sync::Arc::new(|_| Some(true)));
+            let value = k.lua().create_table().unwrap();
+            value.set("callback", k.lua().create_function(|_, ()| Ok(())).unwrap()).unwrap();
+            k.emit_local("extension/shared", mlua::MultiValue::from_vec(vec![mlua::Value::Table(value)])).await;
+            assert!(rx.try_recv().is_err());
+            assert!(failure.borrow().is_none());
+            k.emit_json("extension/shared", serde_json::json!({"public":true})).await;
+            assert_eq!(rx.recv().await.unwrap().event.payload, serde_json::json!({"public":true}));
+            let counts: (i64, i64) = k.lua().load("return mare._local_count, mare._public_count").eval().unwrap();
+            assert_eq!(counts, (2, 1));
         })
         .await;
 }

@@ -76,9 +76,9 @@ return function(D)
 			body = body,
 			model = model.id,
 		}
-		wire = ctx:waterfall("provider/request", wire) or wire
+		wire = ctx:waterfall_local("provider/request", wire) or wire
 		guard_tools(wire)
-		local custom = ctx:bail(
+		local custom = ctx:bail_local(
 			"provider/transport",
 			{ provider = endpoint.provider, transport = endpoint.transport, request = wire, cancel = req.cancel }
 		)
@@ -124,7 +124,7 @@ return function(D)
 			return llm:stream_error(endpoint.label, e, err_opts)
 		end)
 		-- raw stream events for observers, only dispatched when someone listens (per chunk)
-		local hook_events = ctx:has_listeners("provider/event")
+		local hook_events = ctx:has_local_listeners("provider/event")
 		-- closed on every exit (end, error, cancel): the connection is released now, not at GC
 		return llm:with_response(resp, function()
 			while true do
@@ -133,7 +133,7 @@ return function(D)
 					break
 				end
 				if hook_events then
-					ev = ctx:waterfall("provider/event", ev, { provider = endpoint.provider }) or ev
+					ev = ctx:waterfall_local("provider/event", ev, { provider = endpoint.provider }) or ev
 				end
 				P.feed(ev)
 			end

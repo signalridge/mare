@@ -160,7 +160,7 @@ async fn run(live: &Live, task: &str) -> Run {
     std::fs::write(
         env.config_dir().join("init.lua"),
         format!(
-            r#"mare.on("provider/request", function(w)
+            r#"mare.on_local("provider/request", function(w)
   local b = type(w.body) == "table" and w.body or {{}}
   local effort = type(b.reasoning) == "table" and b.reasoning.effort or b.reasoning_effort or ""
   local f = io.open({log:?}, "a")
