@@ -591,7 +591,8 @@
               "hooks": false,
               "ui": false,
               "approvals": false,
-              "elicitation": false
+              "elicitation": false,
+              "web": false
             }
           },
           "callbackTimeoutMs": {
@@ -674,6 +675,11 @@
               },
               "elicitation": {
                 "description": "host answers `mcp.elicitation` (MCP server elicitation requests); primary connection only",
+                "type": "boolean",
+                "default": false
+              },
+              "web": {
+                "description": "host answers `web.call` for web search/fetch backends it registers",
                 "type": "boolean",
                 "default": false
               }
@@ -796,6 +802,11 @@
               },
               "elicitation": {
                 "description": "host answers `mcp.elicitation` (MCP server elicitation requests); primary connection only",
+                "type": "boolean",
+                "default": false
+              },
+              "web": {
+                "description": "host answers `web.call` for web search/fetch backends it registers",
                 "type": "boolean",
                 "default": false
               }
@@ -2199,6 +2210,9 @@
               "string",
               "null"
             ]
+          },
+          "outputSchema": {
+            "description": "Optional JSON Schema that the final assistant output must conform to"
           }
         },
         "required": [
@@ -2478,7 +2492,7 @@
             "default": false
           },
           "result": {
-            "description": "with `wait`: `{text, messages, usage, error?, error_kind?, termination_reason, not_sent?}` of the finished run",
+            "description": "with `wait`: `{text, messages, usage, structured?, error?, error_kind?, termination_reason, not_sent?}` of the finished run",
             "anyOf": [
               {
                 "$ref": "#/methods/prompt/result/$defs/AgentRunResult"
@@ -4648,6 +4662,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "deliveryModes": {
+            "description": "supported inbound message delivery modes (e.g. `trigger_turn`, `queue_only`)",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -5063,6 +5084,11 @@
           },
           "notifyWhenIdle": {
             "description": "also send one `peer.idle` notification on this connection the next time the receiver goes idle",
+            "type": "boolean",
+            "default": false
+          },
+          "queueOnly": {
+            "description": "enqueue the message without waking an idle receiver",
             "type": "boolean",
             "default": false
           },
@@ -6549,6 +6575,1127 @@
           "killed"
         ]
       }
+    },
+    "peer.idle_subscribe": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerIdleSubscribeParams",
+        "type": "object",
+        "properties": {
+          "subscriptionId": {
+            "type": "string"
+          },
+          "currentOrNext": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "subscriptionId"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerIdleSubscribeResult",
+        "type": "object",
+        "properties": {
+          "subscriptionId": {
+            "type": "string"
+          },
+          "existing": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "existing",
+          "active"
+        ]
+      }
+    },
+    "peer.idle_unsubscribe": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerIdleUnsubscribeParams",
+        "type": "object",
+        "properties": {
+          "subscriptionId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "subscriptionId"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerIdleUnsubscribeResult",
+        "type": "object",
+        "properties": {
+          "subscriptionId": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "subscriptionId",
+          "removed"
+        ]
+      }
+    },
+    "peer.client_list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerClientOutcome",
+        "description": "Domain failures are data, identically to Lua's nil + structured error.",
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "value": true
+            },
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "$ref": "#/methods/peer.client_list/result/$defs/PeerClientError"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "PeerClientError": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        }
+      }
+    },
+    "peer.client_connect": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerConnectParams",
+        "type": "object",
+        "properties": {
+          "target": {
+            "$ref": "#/methods/peer.client_connect/params/$defs/PeerTarget"
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/peer.client_connect/params/$defs/PeerTimeout"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "target"
+        ],
+        "$defs": {
+          "PeerTarget": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/methods/peer.client_connect/params/$defs/PeerInstance"
+              }
+            ]
+          },
+          "PeerInstance": {
+            "type": "object",
+            "properties": {
+              "pid": {
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "started": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "pid",
+              "started"
+            ]
+          },
+          "PeerTimeout": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3600000
+              },
+              {
+                "const": false
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerClientOutcome",
+        "description": "Domain failures are data, identically to Lua's nil + structured error.",
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "value": true
+            },
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "$ref": "#/methods/peer.client_connect/result/$defs/PeerClientError"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "PeerClientError": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        }
+      }
+    },
+    "peer.client_info": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerHandleParams",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/peer.client_info/params/$defs/PeerTimeout"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle"
+        ],
+        "$defs": {
+          "PeerTimeout": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3600000
+              },
+              {
+                "const": false
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerClientOutcome",
+        "description": "Domain failures are data, identically to Lua's nil + structured error.",
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "value": true
+            },
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "$ref": "#/methods/peer.client_info/result/$defs/PeerClientError"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "PeerClientError": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        }
+      }
+    },
+    "peer.client_status": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerHandleParams",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/peer.client_status/params/$defs/PeerTimeout"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle"
+        ],
+        "$defs": {
+          "PeerTimeout": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3600000
+              },
+              {
+                "const": false
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerClientOutcome",
+        "description": "Domain failures are data, identically to Lua's nil + structured error.",
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "value": true
+            },
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "$ref": "#/methods/peer.client_status/result/$defs/PeerClientError"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "PeerClientError": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        }
+      }
+    },
+    "peer.client_send": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerSendParams",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "notifyWhenIdle": {
+            "type": "boolean",
+            "default": false
+          },
+          "queueOnly": {
+            "type": "boolean",
+            "default": false
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/peer.client_send/params/$defs/PeerTimeout"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle",
+          "text"
+        ],
+        "$defs": {
+          "PeerTimeout": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3600000
+              },
+              {
+                "const": false
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerClientOutcome",
+        "description": "Domain failures are data, identically to Lua's nil + structured error.",
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "value": true
+            },
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "$ref": "#/methods/peer.client_send/result/$defs/PeerClientError"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "PeerClientError": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        }
+      }
+    },
+    "peer.client_wait_message": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerWaitMessageParams",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/peer.client_wait_message/params/$defs/PeerTimeout"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle",
+          "id"
+        ],
+        "$defs": {
+          "PeerTimeout": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3600000
+              },
+              {
+                "const": false
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerClientOutcome",
+        "description": "Domain failures are data, identically to Lua's nil + structured error.",
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "value": true
+            },
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "$ref": "#/methods/peer.client_wait_message/result/$defs/PeerClientError"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "PeerClientError": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        }
+      }
+    },
+    "peer.client_wait_idle": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerWaitIdleParams",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "currentOrNext": {
+            "type": "boolean",
+            "default": false
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/peer.client_wait_idle/params/$defs/PeerTimeout"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle"
+        ],
+        "$defs": {
+          "PeerTimeout": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3600000
+              },
+              {
+                "const": false
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerClientOutcome",
+        "description": "Domain failures are data, identically to Lua's nil + structured error.",
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "value": true
+            },
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "$ref": "#/methods/peer.client_wait_idle/result/$defs/PeerClientError"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "PeerClientError": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        }
+      }
+    },
+    "peer.client_close": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerHandleParams",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/peer.client_close/params/$defs/PeerTimeout"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle"
+        ],
+        "$defs": {
+          "PeerTimeout": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 3600000
+              },
+              {
+                "const": false
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "PeerClientOutcome",
+        "description": "Domain failures are data, identically to Lua's nil + structured error.",
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "value": true
+            },
+            "required": [
+              "value"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "error": {
+                "$ref": "#/methods/peer.client_close/result/$defs/PeerClientError"
+              }
+            },
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "PeerClientError": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        }
+      }
+    },
+    "web.providers": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebProvidersParams",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/methods/web.providers/params/$defs/WebKind"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ],
+        "$defs": {
+          "WebKind": {
+            "description": "Public web capability kind (C17), shared by direct calls and reverse backend registration.",
+            "type": "string",
+            "enum": [
+              "search",
+              "fetch"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Array_of_WebProviderInfo",
+        "type": "array",
+        "items": {
+          "$ref": "#/methods/web.providers/result/$defs/WebProviderInfo"
+        },
+        "$defs": {
+          "WebProviderInfo": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "available": {
+                "type": "boolean"
+              },
+              "unconfined": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "required": [
+              "id",
+              "available"
+            ]
+          }
+        }
+      }
+    },
+    "web.search": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebSearchParams",
+        "type": "object",
+        "properties": {
+          "queries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "timeoutMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "queries"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebSearchResult",
+        "type": "object",
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/web.search/result/$defs/WebSource"
+            }
+          },
+          "content": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "$defs": {
+          "WebSource": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "summary": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "snippet": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "published_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "url"
+            ]
+          }
+        }
+      }
+    },
+    "web.fetch": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebFetchParams",
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "timeoutMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "url"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebFetchResult",
+        "type": "object",
+        "properties": {
+          "requested_url": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          },
+          "content_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "requested_url",
+          "content"
+        ]
+      }
+    },
+    "web.selection": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebProvidersParams",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/methods/web.selection/params/$defs/WebKind"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ],
+        "$defs": {
+          "WebKind": {
+            "description": "Public web capability kind (C17), shared by direct calls and reverse backend registration.",
+            "type": "string",
+            "enum": [
+              "search",
+              "fetch"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebSelectionResult",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "web.register": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebBackendParams",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/methods/web.register/params/$defs/WebKind"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "id"
+        ],
+        "$defs": {
+          "WebKind": {
+            "description": "Public web capability kind (C17), shared by direct calls and reverse backend registration.",
+            "type": "string",
+            "enum": [
+              "search",
+              "fetch"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OkResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    "web.unregister": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebBackendParams",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/methods/web.unregister/params/$defs/WebKind"
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "id"
+        ],
+        "$defs": {
+          "WebKind": {
+            "description": "Public web capability kind (C17), shared by direct calls and reverse backend registration.",
+            "type": "string",
+            "enum": [
+              "search",
+              "fetch"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OkResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
     }
   },
   "clientNotifications": {
@@ -7287,6 +8434,22 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "web/providers-changed"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/WebProvidersChanged"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "not": {
                     "enum": [
                       "agent/start",
@@ -7326,7 +8489,8 @@
                       "realtime/audio-delta",
                       "realtime/transcript-delta",
                       "realtime/error",
-                      "realtime/closed"
+                      "realtime/closed",
+                      "web/providers-changed"
                     ]
                   }
                 },
@@ -8584,6 +9748,18 @@
             "sessionId"
           ],
           "additionalProperties": true
+        },
+        "WebProvidersChanged": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -8719,6 +9895,12 @@
       "description": "`peer.idle` notification (mare → peer).",
       "type": "object",
       "properties": {
+        "subscriptionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "pid": {
           "type": "integer",
           "format": "uint32",
@@ -8753,6 +9935,12 @@
         "status": {
           "description": "\"delivered\" | \"rejected\"",
           "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -9636,6 +10824,154 @@
           "confirmed"
         ]
       }
+    },
+    "web.call": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebCallbackParams",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "$ref": "#/callbacks/web.call/params/$defs/WebKind"
+          },
+          "id": {
+            "type": "string"
+          },
+          "request": true
+        },
+        "required": [
+          "kind",
+          "id",
+          "request"
+        ],
+        "$defs": {
+          "WebKind": {
+            "description": "Public web capability kind (C17), shared by direct calls and reverse backend registration.",
+            "type": "string",
+            "enum": [
+              "search",
+              "fetch"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "WebCallbackResult",
+        "anyOf": [
+          {
+            "$ref": "#/callbacks/web.call/result/$defs/WebSearchResult"
+          },
+          {
+            "$ref": "#/callbacks/web.call/result/$defs/WebFetchResult"
+          }
+        ],
+        "$defs": {
+          "WebSearchResult": {
+            "type": "object",
+            "properties": {
+              "sources": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/callbacks/web.call/result/$defs/WebSource"
+                }
+              },
+              "content": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "truncated": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "sources"
+            ]
+          },
+          "WebSource": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "summary": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "snippet": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "published_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "url"
+            ]
+          },
+          "WebFetchResult": {
+            "type": "object",
+            "properties": {
+              "requested_url": {
+                "type": "string"
+              },
+              "url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "content_type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "content": {
+                "type": "string"
+              },
+              "truncated": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "requested_url",
+              "content"
+            ]
+          }
+        }
+      }
     }
   },
   "headless": {
@@ -10257,6 +11593,22 @@
           "type": "object",
           "properties": {
             "type": {
+              "type": "string",
+              "const": "web/providers-changed"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/WebProvidersChanged"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "session"
             },
             "data": {
@@ -10377,6 +11729,9 @@
                   "type": "string",
                   "default": ""
                 },
+                "structured": {
+                  "description": "parsed JSON result when `--output-schema` was given and validation succeeded"
+                },
                 "usage": true,
                 "error": {
                   "type": [
@@ -10399,7 +11754,7 @@
                   "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
                   "anyOf": [
                     {
-                      "$ref": "#/headless/line/oneOf/41/properties/data/$defs/AgentTerminationReason"
+                      "$ref": "#/headless/line/oneOf/42/properties/data/$defs/AgentTerminationReason"
                     },
                     {
                       "type": "null"
@@ -10472,6 +11827,7 @@
                   "realtime/transcript-delta",
                   "realtime/error",
                   "realtime/closed",
+                  "web/providers-changed",
                   "session",
                   "turn.failed",
                   "settled",
@@ -11731,6 +13087,18 @@
             "sessionId"
           ],
           "additionalProperties": true
+        },
+        "WebProvidersChanged": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -12340,6 +13708,22 @@
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/RealtimeClosed"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "web/providers-changed"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/WebProvidersChanged"
             }
           },
           "required": [
@@ -13592,6 +14976,18 @@
             "sessionId"
           ],
           "additionalProperties": true
+        },
+        "WebProvidersChanged": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -13677,6 +15073,9 @@
           "type": "string",
           "default": ""
         },
+        "structured": {
+          "description": "parsed JSON result when `--output-schema` was given and validation succeeded"
+        },
         "usage": true,
         "error": {
           "type": [
@@ -13759,7 +15158,8 @@
       "realtime/audio-delta",
       "realtime/transcript-delta",
       "realtime/error",
-      "realtime/closed"
+      "realtime/closed",
+      "web/providers-changed"
     ]
   },
   "errors": {
