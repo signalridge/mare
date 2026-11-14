@@ -65,6 +65,68 @@ def workspace_at(path: Path) -> None:
     shutil.copytree(PRESET / "types", path / "types")
 
 
+def module_violations(workspace: Path, owner: str) -> list[dict]:
+    """Check imports with ast-grep's Lua parser, including bare/long-string calls."""
+    public = {
+        match[1]
+        for path in (workspace / "types").rglob("*.lua")
+        for match in re.finditer(r"(?m)^---@meta\s+([\w.-]+)", path.read_text())
+        if match[1] != "_"
+    }
+    sources = [str(path.relative_to(workspace)) for path in workspace.glob("*.lua")]
+    sources += [
+        str(path.relative_to(workspace)) for path in (workspace / "lua").rglob("*.lua")
+    ]
+    result = subprocess.run(
+        [
+            "ast-grep",
+            "run",
+            "--lang",
+            "lua",
+            "--pattern",
+            "require $ARG",
+            "--json=compact",
+            *sources,
+        ],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if result.returncode not in (0, 1):
+        raise RuntimeError(f"Lua import parser failed: {result.stderr}")
+    errors = []
+    for match in json.loads(result.stdout or "[]"):
+        argument = match["metaVariables"]["single"]["ARG"]["text"].strip()
+        if argument.startswith("(") and argument.endswith(")"):
+            argument = argument[1:-1].strip()
+        literal = re.fullmatch(r"(['\"])([\w.-]+)\1", argument)
+        long_literal = re.fullmatch(r"\[(=*)\[([\w.-]+)\]\1\]", argument)
+        module = literal[2] if literal else long_literal[2] if long_literal else None
+        owned = module is not None and (
+            module == owner or module.startswith(owner + ".")
+        )
+        exists = False
+        if owned:
+            path = workspace / "lua" / module.replace(".", "/")
+            exists = path.with_suffix(".lua").is_file() or (path / "init.lua").is_file()
+        if module in public or (owned and exists):
+            continue
+        start = match["range"]["start"]
+        errors.append(
+            {
+                "file": Path(match["file"]),
+                "line": start["line"] + 1,
+                "column": start["column"] + 1,
+                "message": f"undeclared import {module!r}"
+                if module
+                else "unresolved dynamic import",
+            }
+        )
+    return errors
+
+
 def self_test() -> None:
     """Prove that aliases cannot infer undocumented API from implementation files."""
     with tempfile.TemporaryDirectory(prefix="mare-public-api-test-") as directory:
@@ -79,7 +141,17 @@ def self_test() -> None:
             "mare._where(1)\n"
             "---@type mare.PluginDef\n"
             'local plugin = {name="probe",apply=function(ctx) ctx.agent:not_in_contract() end}\n'
+            'local own_module = require("probe.private")\n'
+            "local public_module = require [[mare_lib]]\n"
+            'local forbidden = require "agent.queue_shape"\n'
+            'local name = "agent.queue_shape"; require(name)\n'
         )
+        owned = workspace / "lua/probe/private.lua"
+        owned.parent.mkdir(parents=True)
+        owned.write_text("return {}\n")
+        imports = module_violations(workspace, "probe")
+        if {error["line"] for error in imports} != {11, 12}:
+            raise RuntimeError(f"import boundary regression: {imports}")
         reports = diagnose(workspace)
         malformed_docs = [
             (uri, diagnostic)
@@ -129,8 +201,18 @@ def audit(name: str) -> int:
         modules = PRESET / "plugins/lua" / name
         if modules.is_dir():
             shutil.copytree(modules, workspace / "lua" / name)
+        imports = module_violations(workspace, name)
         reports = diagnose(workspace)
-        count = 0
+        count = len(imports)
+        for error in imports:
+            relative = error["file"]
+            line = error["line"] - int(
+                relative == Path(entry.name) and error["line"] > annotation_line
+            )
+            source = PRESET / "plugins" / relative
+            print(
+                f"{source.relative_to(ROOT)}:{line}:{error['column']}: public-module: {error['message']}"
+            )
         for uri, diagnostics in sorted(reports.items()):
             relative = Path(unquote(urlparse(uri).path)).relative_to(workspace)
             if relative.parts[0] == "types":
@@ -163,6 +245,8 @@ def main() -> int:
     args = parser.parse_args()
     if not shutil.which("lua-language-server"):
         parser.error("lua-language-server is required")
+    if not shutil.which("ast-grep"):
+        parser.error("ast-grep with Lua support is required")
     if args.self_test:
         self_test()
         return 0
