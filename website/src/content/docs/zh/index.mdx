@@ -1,14 +1,15 @@
 ---
 title: mare
-description: 一个终端编程代理：核心是很小的 Rust 程序，agent 循环、工具、provider 和界面都是可以阅读、包装或替换的 Lua 插件。
+description: 可高度扩展的终端编程代理。一个小内核约束进程、保证会话持久、运行插件，其余一切都是插件。
 template: splash
 head:
   - tag: title
-    content: mare — 可以用 Lua 重写的终端编程代理
+    content: mare — 可高度扩展的终端编程代理
 editUrl: https://github.com/signalridge/mare/edit/main/website/src/content/docs/zh/index.mdx
 hero:
-  title: 可以用 Lua 重写的终端编程代理。
-  tagline: mare 由一个很小的 Rust 核心和一组 Lua 插件组成。agent 循环、工具、模型 provider 和界面都是插件，配置方式和 Neovim、Yazi 一样。
+  # Each span is a phrase the headline may break after, never inside.
+  title: '<span>可高度扩展的</span><span>终端编程代理</span>'
+  tagline: mare 的核心只是一个小内核：约束进程、保证会话持久、运行插件。其余一切都是插件。
   actions:
     - text: 快速上手
       link: /mare/zh/get-started/quickstart/
@@ -26,55 +27,57 @@ hero:
 
 <div class="landing">
 
-<p class="landing-meta">单个原生二进制 · macOS、Linux、Windows · 不需要 Node.js，不需要安装运行时 · <a href="/mare/zh/get-started/installation/">安装</a></p>
-
-<figure class="shot">
-  <img class="dark" src="/mare/assets/screenshots/main-dark.svg" alt="mare 修复一个失败的测试：读文件、修改文件并显示 diff" />
-  <img class="light" src="/mare/assets/screenshots/main-light.svg" alt="mare 修复一个失败的测试：读文件、修改文件并显示 diff" />
+<figure class="shot hero-shot">
+  <div class="stage">
+    <img class="dark" src="/mare/assets/screenshots/main-dark.svg" alt="mare 修复一个失败的测试：读文件、修改文件并显示 diff" />
+    <img class="light" src="/mare/assets/screenshots/main-light.svg" alt="mare 修复一个失败的测试：读文件、修改文件并显示 diff" />
+  </div>
   <figcaption>真实的终端界面，由离线的脚本化模型驱动录制。</figcaption>
 </figure>
 
-<section>
-<p class="eyebrow">内置插件</p>
-
-## agent 的每一部分都是插件。
-
-<p class="lead">它们随二进制一起发布，加载方式和你自己写的插件完全一样。用 <code>mare runtime</code> 找到源码阅读，包装其中一个，或者用同名插件整个替换。</p>
-
-<ul class="pills">
-  <li>agent</li><li>llm</li><li>tools</li><li>tools-apply-patch</li><li>session</li><li>compact</li><li>context</li><li>permissions</li><li>approvals</li><li>mcp</li><li>jobs</li><li>agents</li><li>review</li><li>changes</li><li>commands</li><li>ui</li><li>statusline</li><li>theme-default</li><li>notify</li><li>usage</li><li>pkg</li><li>provider-openai</li><li>provider-anthropic</li><li>provider-google</li><li>provider-openai-compat</li><li>provider-opencode-go</li>
-</ul>
-</section>
+<p class="landing-meta">单个原生二进制 · macOS、Linux、Windows</p>
 
 <section>
-<p class="eyebrow">整体结构</p>
+<p class="eyebrow">设计</p>
 
-## 核心负责安全，其余一切由插件决定。
+## <span>能做成插件的，</span><span>就是插件。</span>
 
-<p class="lead">需要操作系统能力的、或者插件被替换后仍必须成立的保证，放在 Rust 里；策略、提示词、provider 和展示放在 Lua 里。所有前端连接的是同一个会话。</p>
+<p class="lead">agent 循环、工具、模型 provider、压缩、权限策略和界面都是插件。它们随 mare 一起发布，用的是和你的插件相同的 API，可以包装，也可以替换。</p>
 
 <div class="flow">
+  <div class="box core">
+    <h4>内核</h4>
+    <ul><li>系统沙箱和网络代理</li><li>进程、PTY 和文件快照</li><li>崩溃安全的会话存储</li><li>插件服务、事件和看门狗</li><li>渲染器和输入编辑器</li></ul>
+  </div>
+  <div class="arrow" aria-hidden="true">⇄</div>
+  <div class="box">
+    <h4>插件</h4>
+    <ul><li>agent 循环和压缩</li><li>工具和 MCP 客户端</li><li>模型 provider 和登录</li><li>权限策略和审批</li><li>界面组件和主题</li></ul>
+  </div>
+  <div class="arrow" aria-hidden="true">⇄</div>
   <div class="box">
     <h4>前端</h4>
     <ul><li>终端界面</li><li>无界面模式 <code>-p</code> 和 <code>--json</code></li><li>JSON-RPC <code>--rpc</code></li><li>Agent Client Protocol</li><li>peer 套接字</li></ul>
   </div>
-  <div class="arrow" aria-hidden="true">⇄</div>
-  <div class="box">
-    <h4>Lua 插件</h4>
-    <ul><li>agent 循环和压缩</li><li>工具和 MCP 客户端</li><li>模型 provider 和登录</li><li>权限策略和审批</li><li>界面组件和主题</li></ul>
-  </div>
-  <div class="arrow" aria-hidden="true">⇄</div>
-  <div class="box core">
-    <h4>Rust 核心</h4>
-    <ul><li>插件内核：服务、事件、看门狗</li><li>系统沙箱和网络代理</li><li>进程、PTY 和文件快照</li><li>崩溃安全的会话存储</li><li>渲染器和输入编辑器</li></ul>
-  </div>
+</div>
+
+<p class="pills-label">内置插件 · 用 <code>mare runtime</code> 找到源码阅读</p>
+
+<ul class="pills">
+  <li>agent</li><li>llm</li><li>tools</li><li>tools-apply-patch</li><li>session</li><li>compact</li><li>context</li><li>permissions</li><li>approvals</li><li>mcp</li><li>jobs</li><li>agents</li><li>review</li><li>changes</li><li>commands</li><li>ui</li><li>statusline</li><li>theme-default</li><li>notify</li><li>usage</li><li>pkg</li><li>provider-openai</li><li>provider-anthropic</li><li>provider-google</li><li>provider-openai-compat</li><li>provider-opencode-go</li>
+</ul>
+
+<div class="details">
+  <div><h3>阅读、包装、替换</h3><p>内置插件随二进制一起发布，加载方式和你自己写的插件完全一样。包装其中一个，或者用同名插件整个替换。</p></div>
+  <div><h3>和内置插件同一套 API</h3><p>内置插件只使用公开 API。它们能做的，你的插件都能做。</p></div>
+  <div><h3>出错不扩散</h3><p>出错的插件会带着名字和位置报告出来并被跳过；失控的 Lua 循环由看门狗中止。</p></div>
 </div>
 </section>
 
 <section>
 <p class="eyebrow">配置</p>
 
-## 像 Neovim 一样配置，而不是在设置界面里点选。
+## <span>配置就写在</span><span> <code>init.lua</code> 里。</span>
 
 <div class="split">
 <div>
@@ -83,11 +86,13 @@ hero:
 
 `mare init` 会写出 `.luarc.json`，LuaLS 因此能为整个 API 提供补全和内联文档。`/config` 显示每个值以及设置它的文件和行号，`/reload` 不用重启就能载入修改。
 
+在 `init.lua` 里声明包，`mare pkg sync` 负责安装，并把确切的提交记进锁文件。`mare --clean` 和 `nvim --clean` 一样，启动时不加载这些。
+
 [配置文件](/mare/zh/configure/files/) · [选项](/mare/zh/configure/options/) · [Lua API](/mare/zh/extend/lua-api/)
 
 </div>
 
-```lua
+```lua wrap
 -- ~/.config/mare/init.lua
 mare.setup { model = "openai/gpt-6.1-terra", effort = "high" }
 
@@ -105,65 +110,31 @@ mare.tool.command {
   },
 }
 
--- the interface is Lua too
+-- highlight groups and key bindings
 mare.ui.style("MareToolName", { fg = "#7aa2f7", bold = true })
 mare.keymap.set("editor", "<C-o>", "transcript")
 ```
 
-</div>
-
-<div class="details">
-  <div><h3>和内置插件同一套 API</h3><p>内置插件只使用公开 API。它们能做的，你的插件都能做。</p></div>
-  <div><h3>出错不扩散</h3><p>出错的插件会带着名字和位置报告出来并被跳过；失控的 Lua 循环由看门狗中止。</p></div>
-  <div><h3>包</h3><p>在 <code>init.lua</code> 里声明包，<code>mare pkg sync</code> 负责安装，并把确切的提交记进锁文件。</p></div>
-</div>
-</section>
-
-<section>
-<p class="eyebrow">安全</p>
-
-## 它能碰什么，由你决定。
-
-<div class="split">
-<figure class="shot">
-  <img class="dark" src="/mare/assets/screenshots/approval.svg" alt="文件修改的审批弹窗，旁边是 diff 预览" />
-  <img class="light" src="/mare/assets/screenshots/approval.svg" alt="文件修改的审批弹窗，旁边是 diff 预览" />
-</figure>
-<div>
-
-三个预设：`read-only`、`auto`（默认：可以在工作区内写入，越出工作区前先询问）和 `full-access`。不受信任的项目以只读方式启动，它的配置不会执行。
-
-命令在操作系统的沙箱里运行：Linux 用 bubblewrap 或 Landlock，macOS 用 Seatbelt，Windows 用受限令牌，并可选装更强的一档。每次工具调用都在当前权限策略下由核心强制执行沙箱。
-
-[权限与沙箱](/mare/zh/use/permissions/)
-
-</div>
-</div>
-
-<div class="details">
-  <div><h3>看清再批准</h3><p>批准前先看到 diff 或命令；可以只允许一次、本会话内允许，或记成规则。</p></div>
-  <div><h3>崩溃后会话还在</h3><p>每一轮都在发生时写入磁盘。用 <code>mare -c</code> 续接，也可以分叉、撤销一条提示或回退文件。</p></div>
-  <div><h3>项目信任</h3><p>第一次在某个目录运行时，会先询问再加载它的插件、提示词和配置。</p></div>
 </div>
 </section>
 
 <section>
 <p class="eyebrow">集成</p>
 
-## 界面能做的，你的程序也能做。
+## <span>任何语言，</span><span>都能用到同样的能力。</span>
 
-<div class="split">
+<div class="split flip">
 <div>
 
 `mare --rpc` 通过标准输入输出说 JSON-RPC 2.0：开会话、发提示、回答审批、注册自己的工具、调用插件服务。`mare rpc schema` 输出完整的 JSON Schema。
 
-`mare acp` 服务支持 Agent Client Protocol 的编辑器，`mare --json` 为脚本和 CI 输出事件流。
+`mare acp` 服务支持 Agent Client Protocol 的编辑器，`mare --json` 为脚本和 CI 输出事件流。所有前端连接的是同一个会话。
 
 [JSON-RPC](/mare/zh/integrate/rpc/) · [ACP](/mare/zh/integrate/acp/) · [无界面模式与 CI](/mare/zh/use/headless/)
 
 </div>
 
-```sh
+```sh wrap
 # 一次性运行，给脚本用
 mare -p "summarize the open TODOs in @src"
 
@@ -178,30 +149,63 @@ mare --rpc
 </section>
 
 <section>
-<p class="eyebrow">为什么做 mare</p>
+<p class="eyebrow">安全</p>
 
-## 快到感觉不到它，开放到可以改成你自己的。
+## <span>它能碰什么，</span><span>由你决定。</span>
+
+<div class="split">
+<div>
+
+三个预设：`read-only`、`auto`（默认：可以在工作区内写入，越出工作区前先询问）和 `full-access`。不受信任的项目以只读方式启动，它的配置不会执行。
+
+命令在操作系统的沙箱里运行：Linux 用 bubblewrap 或 Landlock，macOS 用 Seatbelt，Windows 用受限令牌，并可选装更强的一档。每次工具调用都在当前权限策略下由核心强制执行沙箱。
+
+[权限与沙箱](/mare/zh/use/permissions/)
+
+</div>
+<figure class="shot">
+  <img src="/mare/assets/screenshots/approval.svg" alt="文件修改的审批弹窗，旁边是 diff 预览" />
+</figure>
+</div>
 
 <div class="details">
-  <div><h3>没有 JavaScript 运行时</h3><p>基于 Node.js 的 agent 扩展越装越慢。mare 是单个原生二进制，Lua 插件预编译成字节码。</p></div>
-  <div><h3>从里到外都是插件</h3><p>原生的 agent 往往只开放几个钩子。mare 沿用 DeepSeek Harness 的插件架构：连 agent 循环本身都是可以替换的服务。</p></div>
-  <div><h3>配置归你所有</h3><p>借鉴 Neovim、Yazi 和 WezTerm：一个 Lua 文件、模块、带类型的补全、用 <code>/reload</code> 免重启载入修改，以及用 <code>--clean</code> 干净启动。</p></div>
+  <div><h3>看清再批准</h3><p>批准前先看到 diff 或命令；可以只允许一次、本会话内允许，或记成规则。</p></div>
+  <div><h3>崩溃后会话还在</h3><p>每一轮都在发生时写入磁盘。用 <code>mare -c</code> 续接，也可以分叉、撤销一条提示或回退文件。</p></div>
+  <div><h3>项目信任</h3><p>第一次在某个目录运行时，会先询问再加载它的插件、提示词和配置。</p></div>
 </div>
 </section>
 
+<section class="ack">
+<p class="eyebrow">致谢</p>
+
+## <span>mare 建立在</span><span>这些项目之上。</span>
+
+<div class="credits">
+  <div><h3><a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a></h3><p>以及 <a href="https://github.com/cordiverse/cordis">Cordis</a>：一切皆插件的架构——服务、事件和可替换的 agent 循环。</p></div>
+  <div><h3><a href="https://github.com/openai/codex">Codex</a></h3><p>进程执行、沙箱、补丁格式，以及大部分 Rust 基础。</p></div>
+  <div><h3><a href="https://neovim.io/">Neovim</a></h3><p>配置模型：<code>init.lua</code>、带类型的 Lua API 和 RPC。</p></div>
+  <div><h3><a href="https://yazi-rs.github.io/">Yazi</a></h3><p>为 Rust 应用设计 Lua 插件和包的方式。</p></div>
+  <div><h3><a href="https://wezterm.org/">WezTerm</a></h3><p>配置即程序，不用重启就能重新载入。</p></div>
+</div>
+
+<p class="name-note">名字取自月海（lunar maria）：核心是月球，插件是月面上的海。</p>
+</section>
+
 <section class="cta">
+
+<img class="cta-mark" src="/mare/favicon.svg" alt="" width="56" height="56" />
 
 ## 在你自己的项目里试试。
 
 <p>下载发布包，运行 <code>mare login</code>，然后在仓库里启动 <code>mare</code>。</p>
 
-<div class="platforms">
-  <span><strong>macOS</strong> Apple Silicon · Intel</span>
-  <span><strong>Linux</strong> x86-64 · ARM64</span>
-  <span><strong>Windows</strong> x64 · ARM64</span>
-</div>
+<p class="cta-actions"><a class="primary" href="/mare/zh/get-started/installation/">安装</a><a href="/mare/zh/get-started/quickstart/">快速上手</a></p>
 
-[安装](/mare/zh/get-started/installation/) · [快速上手](/mare/zh/get-started/quickstart/)
+<div class="platforms">
+  <div><strong>macOS</strong><span>Apple Silicon · Intel</span></div>
+  <div><strong>Linux</strong><span>x86-64 · ARM64</span></div>
+  <div><strong>Windows</strong><span>x64 · ARM64</span></div>
+</div>
 
 </section>
 

@@ -1,143 +1,382 @@
-/* mare theming for Starlight: the TUI's default palette (blue-violet accent,
-   pink-orange second accent on a Catppuccin gray skeleton). */
+/* mare theming for Starlight. The site wears the TUI's default palette, 薄暮
+   (dusk): a Catppuccin gray skeleton, a blue-violet accent and a pink-orange
+   second accent. This file covers every page; landing.css adds the splash
+   pages on top.
 
-/* Space Grotesk is served from this origin, not fonts.googleapis.com, and its
-   `@font-face` block lives in `astro.config.mjs` rather than here. Two reasons:
-   Vite rewrites `url()` inside bundled CSS and warns on every `public/` path it
-   cannot resolve at build time, and a face declared inline in `<head>` is
-   discovered while the HTML is still parsing instead of after this stylesheet
-   downloads and parses. The files themselves are in `public/fonts/`, with the
-   SIL OFL 1.1 licence alongside them. */
+   Fonts are self-hosted in `public/fonts/` and their `@font-face` blocks live
+   in `astro.config.mjs` (see the comment there for why). */
 
 :root {
-	--mare-violet: #7f83f5;
-	--mare-violet-deep: #5558d6;
+	/* Brand. `--mare-coral-text` is the second accent at a weight that stays
+	   legible as small text on the page background. */
+	--mare-violet: #a0a4ff;
+	--mare-violet-deep: #7f83f5;
 	--mare-coral: #ffa38f;
-	--mare-display: 'Space Grotesk', var(--sl-font, ui-sans-serif, system-ui, sans-serif);
+	--mare-coral-text: #ffa38f;
+	--mare-display: 'Space Grotesk', var(--__sl-font);
+	--mare-code-bg: #181825;
+	--mare-surface: #191927;
+	--mare-radius: 0.75rem;
 
-	/* Dark theme accent ramp (Starlight default theme is dark). */
+	--sl-font: 'Inter Variable';
+	--sl-font-mono: 'JetBrains Mono Variable';
+
+	/* Dark theme (Starlight's default). */
+	--sl-color-white: #f4f5fd;
+	--sl-color-gray-1: #e2e5f6;
+	--sl-color-gray-2: #b7bcd8;
+	--sl-color-gray-3: #8c90ad;
+	--sl-color-gray-4: #555871;
+	--sl-color-gray-5: #2b2c40;
+	--sl-color-gray-6: #1c1c2a;
+	--sl-color-black: #11111b;
+
 	--sl-color-accent-low: #23244a;
 	--sl-color-accent: #7f83f5;
-	--sl-color-accent-high: #d4d6ff;
+	--sl-color-accent-high: #a0a4ff;
+
+	--sl-color-bg-nav: color-mix(in srgb, var(--sl-color-black) 82%, transparent);
+	--sl-color-bg-sidebar: var(--sl-color-black);
+	--sl-color-bg-inline-code: #222334;
+	--sl-color-hairline-light: #26273a;
+	--sl-color-hairline: #1e1f2f;
+	--sl-color-hairline-shade: #1e1f2f;
+
+	--sl-line-height: 1.7;
+	--sl-text-h1: 2.25rem;
+	--sl-text-h2: 1.5rem;
+	--sl-text-h3: 1.1875rem;
+	--sl-text-h4: 1.0625rem;
+	--sl-nav-height: 3.75rem;
+	--sl-sidebar-width: 17.5rem;
 }
 
 :root[data-theme='light'] {
-	--sl-color-accent-low: #e6e7fb;
+	--mare-violet: #5558d6;
+	--mare-violet-deep: #4447c2;
+	--mare-coral: #d8604c;
+	--mare-coral-text: #c24f3b;
+	--mare-code-bg: #f6f7fb;
+	--mare-surface: #f7f8fc;
+
+	--sl-color-white: #17182b;
+	--sl-color-gray-1: #25273b;
+	--sl-color-gray-2: #43465f;
+	--sl-color-gray-3: #656882;
+	--sl-color-gray-4: #9194ab;
+	--sl-color-gray-5: #c9ccdb;
+	--sl-color-gray-6: #eceef5;
+	--sl-color-gray-7: #f7f8fc;
+	--sl-color-black: #ffffff;
+
+	--sl-color-accent-low: #e9eafc;
 	--sl-color-accent: #5558d6;
-	--sl-color-accent-high: #2f3187;
+	--sl-color-accent-high: #34379a;
+
+	--sl-color-bg-inline-code: #eff0f7;
+	--sl-color-hairline-light: #e3e5ef;
+	--sl-color-hairline: #eceef5;
+	--sl-color-hairline-shade: #e3e5ef;
 }
 
-/* Display font for headings and the hero title. */
+html {
+	-webkit-font-smoothing: antialiased;
+	-moz-osx-font-smoothing: grayscale;
+	text-rendering: optimizeLegibility;
+}
+body {
+	font-feature-settings: 'cv11', 'ss03', 'calt';
+}
+::selection {
+	background: color-mix(in srgb, var(--sl-color-accent) 35%, transparent);
+}
+
+/* ---------- Header ---------- */
+
+header.header {
+	border-bottom-color: var(--sl-color-hairline-light);
+	-webkit-backdrop-filter: saturate(1.4) blur(14px);
+	backdrop-filter: saturate(1.4) blur(14px);
+}
+.site-title img {
+	height: 1.75rem;
+	width: auto;
+}
+/* Search: a quiet field rather than a button. */
+site-search > button[data-open-modal] {
+	border-color: var(--sl-color-hairline-light);
+	border-radius: 0.6rem;
+	background: var(--mare-surface);
+	color: var(--sl-color-gray-3);
+}
+site-search > button[data-open-modal]:hover {
+	border-color: var(--sl-color-gray-4);
+	color: var(--sl-color-gray-1);
+}
+site-search > button[data-open-modal] kbd {
+	border-radius: 0.3rem;
+	background: var(--sl-color-gray-6);
+	font-family: var(--__sl-font);
+}
+.social-icons::after {
+	border-color: var(--sl-color-hairline-light);
+}
+
+/* ---------- Sidebar ---------- */
+
+.sidebar-pane {
+	border-inline-end-color: var(--sl-color-hairline-light);
+}
+.sidebar-content .top-level > li + li {
+	margin-top: 1.4rem;
+}
+/* Group labels are signposts, not links: small, tracked, quiet. */
+.sidebar-content .large {
+	color: var(--sl-color-gray-3);
+	font-family: var(--__sl-font);
+	font-size: var(--sl-text-xs);
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+.sidebar-content summary {
+	padding-block: 0.35em;
+}
+.sidebar-content summary .caret {
+	color: var(--sl-color-gray-4);
+	font-size: 1rem;
+}
+.sidebar-content ul ul li {
+	margin-inline-start: 0;
+	border-inline-start: 0;
+	padding-inline-start: 0;
+}
+.sidebar-content a {
+	border-radius: 0.45rem;
+	padding: 0.38em 0.6rem;
+	color: var(--sl-color-gray-2);
+	transition: background-color 0.12s ease, color 0.12s ease;
+}
+.sidebar-content a:hover {
+	background: var(--mare-surface);
+	color: var(--sl-color-white);
+}
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+	background: var(--sl-color-accent-low);
+	color: var(--sl-color-text-accent);
+	font-weight: 600;
+}
+
+/* ---------- Table of contents ---------- */
+
+starlight-toc h2,
+mobile-starlight-toc .toggle {
+	font-family: var(--__sl-font);
+}
+starlight-toc h2 {
+	color: var(--sl-color-gray-3);
+	font-size: var(--sl-text-xs);
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+.right-sidebar {
+	border-inline-start-color: var(--sl-color-hairline-light);
+}
+
+/* ---------- Prose ---------- */
+
+/* Documentation pages carry reference tables three prose columns wide and
+   diagrams drawn on a 1200px canvas. Starlight's 45rem default squeezes both;
+   the pane between the sidebars stops giving width at about 50rem. */
+[data-has-sidebar] {
+	--sl-content-width: 50rem;
+}
+
 h1,
 h2,
 h3,
-.hero h1,
-.sl-markdown-content h1,
-.sl-markdown-content h2,
-.sl-markdown-content h3 {
+.sl-markdown-content :is(h1, h2, h3) {
 	font-family: var(--mare-display);
+	letter-spacing: -0.015em;
+}
+/* Space Grotesk has no CJK glyphs, so those headings fall through to the
+   system face; negative tracking only crowds it. */
+:lang(zh) :is(h1, h2, h3),
+:lang(ja) :is(h1, h2, h3) {
 	letter-spacing: 0;
 }
-
-/* Header wordmark sizing. */
-header.header .site-title img,
-a.site-title img {
-	height: 1.65rem;
-	width: auto;
+.sl-markdown-content :is(h4, h5, h6) {
+	font-family: var(--__sl-font);
+}
+.content-panel:first-of-type h1 {
+	line-height: 1.15;
+	letter-spacing: -0.025em;
+}
+[data-has-sidebar] .content-panel + .content-panel {
+	border-top-color: var(--sl-color-hairline-light);
+}
+/* Second-level headings open a new part of the page: more air above, and a
+   hairline so long reference pages scan. */
+[data-has-sidebar] .sl-markdown-content .sl-heading-wrapper.level-h2 {
+	margin-top: 2.75rem;
+	border-top: 1px solid var(--sl-color-hairline-light);
+	padding-top: 1.75rem;
+}
+[data-has-sidebar] .sl-markdown-content > .sl-heading-wrapper.level-h2:first-child {
+	margin-top: 0;
+	border-top: 0;
+	padding-top: 0;
+}
+[data-has-sidebar] .sl-markdown-content .sl-heading-wrapper.level-h3 {
+	margin-top: 2rem;
+}
+.sl-markdown-content a:not(:where(.not-content *)) {
+	text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+	text-decoration-thickness: 1px;
+	text-underline-offset: 0.2em;
+}
+.sl-markdown-content a:not(:where(.not-content *)):hover {
+	text-decoration-color: currentColor;
+}
+.sl-markdown-content strong {
+	color: var(--sl-color-white);
+}
+.sl-markdown-content li::marker {
+	color: var(--sl-color-gray-4);
 }
 
-/* Splash hero: brand glow + gradient primary CTA. */
-.hero {
-	position: relative;
+/* Inline code: a soft chip that sits in the line instead of a hard box. */
+.sl-markdown-content code:not(:where(.not-content *)) {
+	border-radius: 0.35rem;
+	padding: 0.1rem 0.36rem;
+	color: var(--sl-color-gray-1);
+	font-size: 0.86em;
+	-webkit-box-decoration-break: clone;
+	box-decoration-break: clone;
 }
-.hero > img,
-.hero .hero-html {
-	filter: drop-shadow(0 12px 40px rgba(127, 131, 245, 0.28));
-}
-.hero .actions a.action.primary {
-	background: linear-gradient(135deg, var(--mare-violet) 0%, var(--mare-coral) 100%);
-	border: none;
-	color: #fff;
-	box-shadow: 0 8px 24px -10px rgba(127, 131, 245, 0.7);
-	transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-.hero .actions a.action.primary:hover {
-	transform: translateY(-2px);
-	box-shadow: 0 14px 30px -10px rgba(255, 163, 143, 0.65);
+.sl-markdown-content a code:not(:where(.not-content *)) {
+	color: inherit;
 }
 
-/* The hero headline is a sentence, not the product name — the wordmark beside
-   it already carries that. Starlight's hero scale tops out at 64px, which is
-   sized for one word; a sentence at that size crowds out everything under it. */
-.hero h1 {
-	font-size: clamp(var(--sl-text-2xl), calc(0.25rem + 2.6vw), var(--sl-text-4xl));
-	text-wrap: balance;
-	/* `ch` measures a Latin digit, so a character cap tuned for English wraps
-	   the CJK headlines two words early — ja was splitting 起動 across lines.
-	   Let the hero column set the width and balance the lines within it;
-	   `auto-phrase` breaks Japanese on phrase boundaries where supported. */
-	word-break: auto-phrase;
-}
-
-/* Tagline reads as supporting copy, not a second headline. */
-.hero .tagline {
-	max-width: 48ch;
+/* Notes written as blockquotes ("this page is generated…"). */
+.sl-markdown-content blockquote:not(:where(.not-content *)) {
+	border-inline-start: 2px solid var(--sl-color-accent);
+	border-radius: 0 0.5rem 0.5rem 0;
+	padding: 0.7rem 1rem;
+	background: var(--mare-surface);
 	color: var(--sl-color-gray-2);
+	font-size: var(--sl-text-sm);
 }
 
-/* Splash pages have no sidebar, so Starlight widens their container to
-   67.5rem. That is the right width for the card grid and the wrong one for
-   running text: the intro paragraphs were setting ~135 characters per line.
-   Cap the prose only; the grid below keeps the full width. */
-html:not([data-has-sidebar]) .sl-markdown-content > :is(p, ul, ol, blockquote) {
-	max-width: 72ch;
-}
+/* ---------- Tables ---------- */
 
-/* Starlight's card grid is fixed at two columns above 50rem, which strands the
-   third landing card alone in a row and leaves the cell beside it empty. The
-   splash container is 67.5rem wide, so let the track count follow the cards. */
-html:not([data-has-sidebar]) .card-grid {
-	grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+.sl-markdown-content table:not(:where(.not-content *)) {
+	font-size: 0.9375rem;
+	line-height: 1.55;
 }
-
-/* Card grid accent on the landing page. */
-.card {
-	border-color: var(--sl-color-gray-5);
-	transition: border-color 0.15s ease, transform 0.15s ease;
+.sl-markdown-content th:not(:where(.not-content *)) {
+	border-bottom-color: var(--sl-color-gray-5);
+	padding-block: 0.55rem;
+	color: var(--sl-color-gray-3);
+	font-size: var(--sl-text-xs);
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-align: start;
+	text-transform: uppercase;
+	white-space: nowrap;
 }
-.card:hover {
-	border-color: var(--mare-violet);
-	transform: translateY(-2px);
-}
-.card .icon {
-	color: var(--mare-coral);
-}
-
-/* Documentation pages carry reference tables three prose columns wide and
-   diagrams drawn on a 1200px canvas. Starlight's 45rem default squeezes both.
-   The pane between the sidebars stops giving width at ~50rem, so this buys
-   every pixel actually on offer without pushing the table of contents. */
-[data-has-sidebar] {
-	--sl-content-width: 52rem;
-}
-
-/* Reference tables: keep identifiers whole and stop header cells from
-   collapsing to one word per line. Hyphenated names wrapping inside narrow cells read
-   as two different identifiers. */
-.sl-markdown-content th {
-	text-wrap: balance;
-}
-.sl-markdown-content :is(td, th) {
+.sl-markdown-content td:not(:where(.not-content *)) {
+	border-bottom-color: var(--sl-color-hairline-light);
+	padding-block: 0.7rem;
 	vertical-align: top;
 }
-
-/* Only once the cells have room to keep them: below this width, forcing
-   identifiers whole makes the table scroll sideways instead, which costs more
-   than the wrap does. */
+.sl-markdown-content tbody tr:hover td {
+	background: color-mix(in srgb, var(--mare-surface) 70%, transparent);
+}
+/* The first column names the thing the row is about; keep that identifier
+   whole. Every other column may break inside a long literal, so one default
+   value or one unbroken string in a description cannot push the table wider
+   than the page; the minimum widths keep short values ("rounded") in one piece
+   and leave the prose column a readable measure. */
+.sl-markdown-content td:not(:first-child) {
+	min-width: 5.5rem;
+	overflow-wrap: anywhere;
+}
+.sl-markdown-content td:not(:first-child) code {
+	overflow-wrap: anywhere;
+}
+.sl-markdown-content td:last-child:not(:first-child) {
+	min-width: 12rem;
+}
+.sl-markdown-content :is(th, td):not(:where(.not-content *)) {
+	padding-inline: 0.75rem;
+}
+.sl-markdown-content :is(th, td):first-child:not(:where(.not-content *)) {
+	padding-inline-start: 0;
+}
+.sl-markdown-content :is(th, td):last-child:not(:where(.not-content *)) {
+	padding-inline-end: 0;
+}
 @media (min-width: 50rem) {
-	.sl-markdown-content :is(td, th) > code {
+	.sl-markdown-content td:first-child > code {
 		white-space: nowrap;
 	}
+}
+/* On a phone there is no fitting four columns; give each a readable width and
+   let the table scroll sideways inside its own box. */
+@media (max-width: 49.99rem) {
+	.sl-markdown-content td:not(:first-child) {
+		min-width: 9rem;
+	}
+	.sl-markdown-content td:last-child:not(:first-child) {
+		min-width: 14rem;
+	}
+}
+
+/* ---------- Code blocks, asides, pagination ---------- */
+
+.expressive-code {
+	margin-block: 1.25rem;
+}
+/* The copy button is always visible on touch screens; keep it out of the way
+   of the first line. */
+.expressive-code .copy button {
+	width: 2rem;
+	height: 2rem;
+	border-radius: 0.4rem;
+}
+.expressive-code .copy button::after {
+	-webkit-mask-size: 1rem;
+	mask-size: 1rem;
+}
+.starlight-aside {
+	border-radius: 0 0.6rem 0.6rem 0;
+}
+.pagination-links a {
+	border-color: var(--sl-color-hairline-light);
+	border-radius: var(--mare-radius);
+	box-shadow: none;
+	transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.pagination-links a:hover {
+	border-color: var(--sl-color-accent);
+	background: var(--mare-surface);
+}
+.pagination-links .link-title {
+	font-family: var(--mare-display);
+	font-size: var(--sl-text-xl);
+}
+footer .meta {
+	color: var(--sl-color-gray-3);
+}
+
+/* Buttons (hero actions and anything using Starlight's LinkButton). */
+.sl-link-button {
+	border-radius: 999px;
+	font-weight: 600;
 }
 
 /* Diagrams are authored at 1200px wide with 9.5-11px labels, so at prose width
@@ -179,6 +418,20 @@ html:not([data-has-sidebar]) .card-grid {
 .sl-markdown-content a[href*="/assets/diagrams/"]:has(> img):hover::after,
 .sl-markdown-content a[href*="/assets/diagrams/"]:has(> img):focus-visible::after {
 	opacity: 1;
-	color: var(--mare-violet);
-	border-color: var(--mare-violet);
+	color: var(--sl-color-accent);
+	border-color: var(--sl-color-accent);
+}
+
+/* ---------- Narrow screens ---------- */
+
+/* Pages without a sidebar (the landing pages) have no mobile menu, which is
+   where Starlight keeps the language picker on a phone. Keep the picker in
+   the header there; the theme switch and social link stay desktop-only. */
+@media (max-width: 49.99rem) {
+	html:not([data-has-sidebar]) .header .right-group {
+		display: flex;
+	}
+	html:not([data-has-sidebar]) .header .right-group > :not(starlight-lang-select) {
+		display: none;
+	}
 }

@@ -6,48 +6,61 @@ import sitemap from '@astrojs/sitemap';
 const BASE = '/mare';
 const SITE = 'https://signalridge.github.io';
 
-const head = [
-	// `crossorigin` is not optional even though this is same-origin: fonts fetch
-	// in CORS mode, and a preload without it is a wasted second request rather
-	// than a warmed cache. Only the latin subset is preloaded — latin-ext is
-	// needed rarely enough that the browser should decide.
-	{
-		tag: 'link',
-		attrs: {
-			rel: 'preload',
-			href: `${BASE}/fonts/space-grotesk-600-latin.woff2`,
-			as: 'font',
-			type: 'font/woff2',
-			crossorigin: 'anonymous',
-		},
+const LATIN =
+	'U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,' +
+	'U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD';
+const LATIN_EXT =
+	'U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,' +
+	'U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,' +
+	'U+2C60-2C7F,U+A720-A7FF';
+
+/** @param {string} family @param {string} weight @param {string} file @param {string} range */
+const face = (family, weight, file, range) =>
+	`@font-face{font-family:"${family}";font-style:normal;font-weight:${weight};` +
+	`font-display:swap;src:url("${BASE}/fonts/${file}") format("woff2");unicode-range:${range}}`;
+
+/** @param {string} file */
+const preload = (file) => ({
+	tag: /** @type {const} */ ('link'),
+	attrs: {
+		rel: 'preload',
+		href: `${BASE}/fonts/${file}`,
+		as: 'font',
+		type: 'font/woff2',
+		// Not optional even though this is same-origin: fonts fetch in CORS mode,
+		// and a preload without it is a wasted second request.
+		crossorigin: 'anonymous',
 	},
-	// Declared here rather than in `custom.css` so Vite never tries to rewrite
-	// these `public/` URLs (it warns on each one it cannot resolve at build
-	// time), and so the face is known while the HTML is still parsing instead of
-	// after the stylesheet arrives.
+});
+
+const head = [
+	// Only the latin subsets of the text and display faces are preloaded;
+	// latin-ext and the code face are left for the browser to fetch on demand.
+	preload('inter-latin-wght-normal.woff2'),
+	preload('space-grotesk-600-latin.woff2'),
+	// All fonts are served from this origin. The faces are declared here rather
+	// than in `custom.css` so Vite never tries to rewrite these `public/` URLs
+	// (it warns on each one it cannot resolve at build time), and so they are
+	// known while the HTML is still parsing instead of after the stylesheet
+	// arrives.
 	//
-	// Only weight 600 is vendored: the headings, the hero, and the sidebar group
-	// labels all resolve to it, and nothing on the site uses another weight. The
-	// subsets and their unicode-ranges are Google's own, kept so latin-ext is
-	// fetched only by pages that need it. SIL OFL 1.1, see public/fonts/OFL.txt.
+	// Inter (text) and JetBrains Mono (code, the face the TUI screenshots are
+	// drawn in) are variable fonts; Space Grotesk (headings) is vendored at 600
+	// only. Subsets and unicode-ranges are Google's own, so latin-ext is fetched
+	// only by pages that need it. All three are SIL OFL 1.1; the licences are in
+	// public/fonts/OFL-*.txt.
 	{
-		tag: 'style',
+		tag: /** @type {const} */ ('style'),
 		content: [
-			'@font-face{font-family:"Space Grotesk";font-style:normal;font-weight:600;',
-			'font-display:swap;',
-			`src:url("${BASE}/fonts/space-grotesk-600-latin.woff2") format("woff2");`,
-			'unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,',
-			'U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,',
-			'U+2212,U+2215,U+FEFF,U+FFFD}',
-			'@font-face{font-family:"Space Grotesk";font-style:normal;font-weight:600;',
-			'font-display:swap;',
-			`src:url("${BASE}/fonts/space-grotesk-600-latin-ext.woff2") format("woff2");`,
-			'unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,',
-			'U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,',
-			'U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}',
+			face('Inter Variable', '100 900', 'inter-latin-wght-normal.woff2', LATIN),
+			face('Inter Variable', '100 900', 'inter-latin-ext-wght-normal.woff2', LATIN_EXT),
+			face('JetBrains Mono Variable', '100 800', 'jetbrains-mono-latin-wght-normal.woff2', LATIN),
+			face('Space Grotesk', '600', 'space-grotesk-600-latin.woff2', LATIN),
+			face('Space Grotesk', '600', 'space-grotesk-600-latin-ext.woff2', LATIN_EXT),
 		].join(''),
 	},
 ];
+
 export default defineConfig({
 	site: SITE,
 	base: BASE,
@@ -66,11 +79,39 @@ export default defineConfig({
 		starlight({
 			disable404Route: true,
 			title: 'mare',
-			tagline: 'A terminal coding agent you can rewrite in Lua',
-			logo: { src: './src/assets/mare-wordmark.svg', replacesTitle: true },
+			tagline: 'A hyperextensible coding agent for the terminal',
+			logo: {
+				dark: './src/assets/mare-wordmark-dark.svg',
+				light: './src/assets/mare-wordmark-light.svg',
+				replacesTitle: true,
+			},
 			favicon: '/favicon.svg',
 			customCss: ['./src/styles/custom.css', './src/styles/landing.css'],
 			head,
+			// The TUI's skeleton is Catppuccin, so code on the site is too.
+			expressiveCode: {
+				themes: ['catppuccin-mocha', 'catppuccin-latte'],
+				useStarlightUiThemeColors: true,
+				styleOverrides: {
+					borderRadius: '0.625rem',
+					borderColor: 'var(--sl-color-hairline-light)',
+					codeBackground: 'var(--mare-code-bg)',
+					codeFontFamily: 'var(--__sl-font-mono)',
+					codeFontSize: '0.8125rem',
+					codeLineHeight: '1.7',
+					codePaddingBlock: '1rem',
+					codePaddingInline: '1.15rem',
+					frames: {
+						frameBoxShadowCssValue: 'none',
+						editorActiveTabIndicatorTopColor: 'var(--sl-color-accent)',
+						editorTabBarBackground: 'var(--mare-code-bg)',
+						editorActiveTabBackground: 'var(--mare-code-bg)',
+						terminalBackground: 'var(--mare-code-bg)',
+						terminalTitlebarBackground: 'var(--mare-code-bg)',
+						terminalTitlebarBorderBottomColor: 'var(--sl-color-hairline-light)',
+					},
+				},
+			},
 			social: [
 				{ icon: 'github', label: 'GitHub', href: 'https://github.com/signalridge/mare' },
 			],

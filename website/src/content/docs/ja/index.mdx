@@ -1,14 +1,15 @@
 ---
 title: mare
-description: 小さな Rust コアを持つターミナル向けコーディングエージェント。エージェントループ、ツール、プロバイダー、UI はすべて読み・包み・置き換えられる Lua プラグインです。
+description: 高度に拡張できるターミナル向けコーディングエージェント。小さなカーネルがプロセスを制限し、セッションを確実に保存し、プラグインを動かします。それ以外はすべてプラグインです。
 template: splash
 head:
   - tag: title
-    content: mare — Lua で書き換えられるターミナルコーディングエージェント
+    content: mare — 高度に拡張できるターミナル向けコーディングエージェント
 editUrl: https://github.com/signalridge/mare/edit/main/website/src/content/docs/ja/index.mdx
 hero:
-  title: Lua で書き換えられるターミナルコーディングエージェント。
-  tagline: mare は小さな Rust コアと Lua プラグインの集まりです。エージェントループ、ツール、モデルプロバイダー、UI はすべてプラグインで、Neovim や Yazi と同じ方法で設定します。
+  # Each span is a phrase the headline may break after, never inside.
+  title: '<span>高度に拡張できる</span><span>ターミナル向け</span><span>コーディングエージェント</span>'
+  tagline: mare の中心は小さなカーネルです。プロセスを制限し、セッションを確実に保存し、プラグインを動かします。それ以外はすべてプラグインです。
   actions:
     - text: クイックスタート
       link: /mare/ja/get-started/quickstart/
@@ -26,55 +27,57 @@ hero:
 
 <div class="landing">
 
-<p class="landing-meta">ネイティブバイナリ 1 つ · macOS・Linux・Windows · Node.js もランタイムも不要 · <a href="/mare/ja/get-started/installation/">インストール</a></p>
-
-<figure class="shot">
-  <img class="dark" src="/mare/assets/screenshots/main-dark.svg" alt="失敗したテストを mare が直す様子：ファイルを読み、編集し、差分を表示" />
-  <img class="light" src="/mare/assets/screenshots/main-light.svg" alt="失敗したテストを mare が直す様子：ファイルを読み、編集し、差分を表示" />
-  <figcaption>実際のターミナル UI。スクリプト化したオフラインモデルで録画しています。</figcaption>
+<figure class="shot hero-shot">
+  <div class="stage">
+    <img class="dark" src="/mare/assets/screenshots/main-dark.svg" alt="mare が失敗しているテストを直す様子：ファイルを読み、編集し、差分を表示する" />
+    <img class="light" src="/mare/assets/screenshots/main-light.svg" alt="mare が失敗しているテストを直す様子：ファイルを読み、編集し、差分を表示する" />
+  </div>
+  <figcaption>実際のターミナル UI を、オフラインのスクリプト化モデルで記録したものです。</figcaption>
 </figure>
 
-<section>
-<p class="eyebrow">組み込みプラグイン</p>
-
-## エージェントのすべての部品がプラグインです。
-
-<p class="lead">バイナリに同梱され、自作プラグインと同じ仕組みで読み込まれます。<code>mare runtime</code> でソースを読み、包んで拡張するか、同じ名前の自作プラグインで丸ごと置き換えられます。</p>
-
-<ul class="pills">
-  <li>agent</li><li>llm</li><li>tools</li><li>tools-apply-patch</li><li>session</li><li>compact</li><li>context</li><li>permissions</li><li>approvals</li><li>mcp</li><li>jobs</li><li>agents</li><li>review</li><li>changes</li><li>commands</li><li>ui</li><li>statusline</li><li>theme-default</li><li>notify</li><li>usage</li><li>pkg</li><li>provider-openai</li><li>provider-anthropic</li><li>provider-google</li><li>provider-openai-compat</li><li>provider-opencode-go</li>
-</ul>
-</section>
+<p class="landing-meta">ネイティブバイナリ 1 つ · macOS・Linux・Windows</p>
 
 <section>
-<p class="eyebrow">全体の構成</p>
+<p class="eyebrow">設計</p>
 
-## 安全はコアが守り、それ以外はプラグインが決めます。
+## <span>プラグインにできるものは、</span><span>すべてプラグインに。</span>
 
-<p class="lead">OS の機能が必要なもの、プラグインを置き換えても守られるべき保証は Rust に置きます。ポリシー、プロンプト、プロバイダー、表示は Lua です。どのフロントエンドも同じセッションにつながります。</p>
+<p class="lead">エージェントループ、ツール、モデルプロバイダー、圧縮、権限ポリシー、UI はすべてプラグインです。mare に同梱され、あなたのプラグインと同じ API で書かれていて、包むことも置き換えることもできます。</p>
 
 <div class="flow">
+  <div class="box core">
+    <h4>カーネル</h4>
+    <ul><li>OS サンドボックスとネットワークプロキシ</li><li>プロセス、PTY、ファイルスナップショット</li><li>クラッシュに強いセッション保存</li><li>プラグインのサービス、イベント、ウォッチドッグ</li><li>レンダラーと入力エディター</li></ul>
+  </div>
+  <div class="arrow" aria-hidden="true">⇄</div>
+  <div class="box">
+    <h4>プラグイン</h4>
+    <ul><li>エージェントループと圧縮</li><li>ツールと MCP クライアント</li><li>モデルプロバイダーとログイン</li><li>権限ポリシーと承認</li><li>UI コンポーネントとテーマ</li></ul>
+  </div>
+  <div class="arrow" aria-hidden="true">⇄</div>
   <div class="box">
     <h4>フロントエンド</h4>
     <ul><li>ターミナル UI</li><li>ヘッドレス <code>-p</code> と <code>--json</code></li><li>JSON-RPC <code>--rpc</code></li><li>Agent Client Protocol</li><li>ピアソケット</li></ul>
   </div>
-  <div class="arrow" aria-hidden="true">⇄</div>
-  <div class="box">
-    <h4>Lua プラグイン</h4>
-    <ul><li>エージェントループと圧縮</li><li>ツールと MCP クライアント</li><li>モデルプロバイダーとログイン</li><li>権限ポリシーと承認</li><li>UI コンポーネントとテーマ</li></ul>
-  </div>
-  <div class="arrow" aria-hidden="true">⇄</div>
-  <div class="box core">
-    <h4>Rust コア</h4>
-    <ul><li>プラグインカーネル：サービス、イベント、ウォッチドッグ</li><li>OS サンドボックスとネットワークプロキシ</li><li>プロセス、PTY、ファイルスナップショット</li><li>クラッシュに強いセッション保存</li><li>レンダラーと入力エディター</li></ul>
-  </div>
+</div>
+
+<p class="pills-label">組み込みプラグイン · <code>mare runtime</code> でソースを読めます</p>
+
+<ul class="pills">
+  <li>agent</li><li>llm</li><li>tools</li><li>tools-apply-patch</li><li>session</li><li>compact</li><li>context</li><li>permissions</li><li>approvals</li><li>mcp</li><li>jobs</li><li>agents</li><li>review</li><li>changes</li><li>commands</li><li>ui</li><li>statusline</li><li>theme-default</li><li>notify</li><li>usage</li><li>pkg</li><li>provider-openai</li><li>provider-anthropic</li><li>provider-google</li><li>provider-openai-compat</li><li>provider-opencode-go</li>
+</ul>
+
+<div class="details">
+  <div><h3>読む、包む、置き換える</h3><p>組み込みプラグインはバイナリに同梱され、自作プラグインと同じ仕組みで読み込まれます。包んで拡張するか、同じ名前の自作プラグインで丸ごと置き換えられます。</p></div>
+  <div><h3>組み込みと同じ API</h3><p>組み込みプラグインは公開 API だけを使います。組み込みにできることは、自作プラグインにもできます。</p></div>
+  <div><h3>エラーは広がらない</h3><p>エラーを出したプラグインは名前と場所つきで報告され、スキップされます。暴走した Lua ループはウォッチドッグが止めます。</p></div>
 </div>
 </section>
 
 <section>
 <p class="eyebrow">設定</p>
 
-## 設定画面ではなく、Neovim のように設定します。
+## <span>設定は <code>init.lua</code> に</span><span>書きます。</span>
 
 <div class="split">
 <div>
@@ -83,11 +86,13 @@ hero:
 
 `mare init` が `.luarc.json` を書き出すので、LuaLS で API 全体の補完とインラインドキュメントが使えます。`/config` は各値とそれを設定したファイル・行を表示し、`/reload` は再起動なしで変更を反映します。
 
+パッケージは `init.lua` で宣言し、`mare pkg sync` でインストールします。正確なコミットはロックファイルに記録されます。`mare --clean` は `nvim --clean` と同じく、これらを読み込まずに起動します。
+
 [設定ファイル](/mare/ja/configure/files/) · [オプション](/mare/ja/configure/options/) · [Lua API](/mare/ja/extend/lua-api/)
 
 </div>
 
-```lua
+```lua wrap
 -- ~/.config/mare/init.lua
 mare.setup { model = "openai/gpt-6.1-terra", effort = "high" }
 
@@ -105,65 +110,31 @@ mare.tool.command {
   },
 }
 
--- the interface is Lua too
+-- highlight groups and key bindings
 mare.ui.style("MareToolName", { fg = "#7aa2f7", bold = true })
 mare.keymap.set("editor", "<C-o>", "transcript")
 ```
 
-</div>
-
-<div class="details">
-  <div><h3>組み込みと同じ API</h3><p>組み込みプラグインは公開 API だけを使います。組み込みにできることは、自作プラグインにもできます。</p></div>
-  <div><h3>エラーは広がらない</h3><p>エラーを出したプラグインは名前と場所つきで報告され、スキップされます。暴走した Lua ループはウォッチドッグが止めます。</p></div>
-  <div><h3>パッケージ</h3><p><code>init.lua</code> で宣言し、<code>mare pkg sync</code> でインストールします。正確なコミットはロックファイルに記録されます。</p></div>
-</div>
-</section>
-
-<section>
-<p class="eyebrow">安全性</p>
-
-## 何に触れてよいかは、あなたが決めます。
-
-<div class="split">
-<figure class="shot">
-  <img class="dark" src="/mare/assets/screenshots/approval.svg" alt="ファイル編集の承認ダイアログと差分のプレビュー" />
-  <img class="light" src="/mare/assets/screenshots/approval.svg" alt="ファイル編集の承認ダイアログと差分のプレビュー" />
-</figure>
-<div>
-
-プリセットは 3 つ：`read-only`、`auto`（既定。ワークスペース内は書き込み可、外に出る前に確認）、`full-access`。信頼していないプロジェクトは読み取り専用で始まり、その設定は実行されません。
-
-コマンドは OS のサンドボックスで動きます。Linux は bubblewrap か Landlock、macOS は Seatbelt、Windows は制限付きトークン（より強い段階も選べます）。すべてのツール呼び出しで、有効な権限ポリシーのもとコアが強制します。
-
-[権限とサンドボックス](/mare/ja/use/permissions/)
-
-</div>
-</div>
-
-<div class="details">
-  <div><h3>中身を見てから承認</h3><p>許可する前に差分やコマンドを確認できます。1 回だけ、セッション中ずっと、またはルールとして記憶、を選べます。</p></div>
-  <div><h3>クラッシュしても残るセッション</h3><p>各ターンは発生と同時にディスクへ書かれます。<code>mare -c</code> で再開でき、分岐、プロンプトの取り消し、ファイルの巻き戻しもできます。</p></div>
-  <div><h3>プロジェクトの信頼</h3><p>初めて実行するディレクトリでは、プラグイン・プロンプト・設定を読み込む前に確認します。</p></div>
 </div>
 </section>
 
 <section>
 <p class="eyebrow">連携</p>
 
-## UI にできることは、あなたのプログラムにもできます。
+## <span>どの言語からでも、</span><span>同じ機能を使えます。</span>
 
-<div class="split">
+<div class="split flip">
 <div>
 
 `mare --rpc` は標準入出力で JSON-RPC 2.0 を話します。セッションの開始、プロンプトの送信、承認への応答、独自ツールの登録、プラグインサービスの呼び出しができます。`mare rpc schema` で完全な JSON Schema を出力します。
 
-`mare acp` は Agent Client Protocol 対応エディター向け、`mare --json` はスクリプトや CI 向けのイベントストリームです。
+`mare acp` は Agent Client Protocol 対応エディター向け、`mare --json` はスクリプトや CI 向けのイベントストリームです。どのフロントエンドも同じセッションにつながります。
 
 [JSON-RPC](/mare/ja/integrate/rpc/) · [ACP](/mare/ja/integrate/acp/) · [ヘッドレスと CI](/mare/ja/use/headless/)
 
 </div>
 
-```sh
+```sh wrap
 # 1 回だけ実行（スクリプト向け）
 mare -p "summarize the open TODOs in @src"
 
@@ -178,30 +149,63 @@ mare --rpc
 </section>
 
 <section>
-<p class="eyebrow">mare を作った理由</p>
+<p class="eyebrow">安全性</p>
 
-## 存在を忘れるほど速く、自分のものにできるほど開かれている。
+## <span>何に触れてよいかは、</span><span>あなたが決めます。</span>
+
+<div class="split">
+<div>
+
+プリセットは 3 つ：`read-only`、`auto`（既定。ワークスペース内は書き込み可、外に出る前に確認）、`full-access`。信頼していないプロジェクトは読み取り専用で始まり、その設定は実行されません。
+
+コマンドは OS のサンドボックスで動きます。Linux は bubblewrap か Landlock、macOS は Seatbelt、Windows は制限付きトークン（より強い段階も選べます）。すべてのツール呼び出しで、有効な権限ポリシーのもとコアが強制します。
+
+[権限とサンドボックス](/mare/ja/use/permissions/)
+
+</div>
+<figure class="shot">
+  <img src="/mare/assets/screenshots/approval.svg" alt="ファイル編集の承認ダイアログと差分のプレビュー" />
+</figure>
+</div>
 
 <div class="details">
-  <div><h3>JavaScript ランタイムなし</h3><p>Node.js ベースのエージェントは拡張を増やすほど重くなりがちです。mare はネイティブバイナリ 1 つで、Lua プラグインはバイトコードにプリコンパイルされています。</p></div>
-  <div><h3>隅々までプラグイン</h3><p>ネイティブのエージェントはフックがいくつかあるだけのことが多いです。mare は DeepSeek Harness のプラグインアーキテクチャにならい、ループそのものも置き換えられるサービスにしています。</p></div>
-  <div><h3>自分で持つ設定</h3><p>Neovim・Yazi・WezTerm に学びました。Lua ファイル 1 つ、モジュール、型付き補完、<code>/reload</code> で再起動なしの反映、<code>--clean</code> でまっさらな起動。</p></div>
+  <div><h3>中身を見てから承認</h3><p>許可する前に差分やコマンドを確認できます。1 回だけ、セッション中ずっと、またはルールとして記憶、を選べます。</p></div>
+  <div><h3>クラッシュしても残るセッション</h3><p>各ターンは発生と同時にディスクへ書かれます。<code>mare -c</code> で再開でき、分岐、プロンプトの取り消し、ファイルの巻き戻しもできます。</p></div>
+  <div><h3>プロジェクトの信頼</h3><p>初めて実行するディレクトリでは、プラグイン・プロンプト・設定を読み込む前に確認します。</p></div>
 </div>
 </section>
 
+<section class="ack">
+<p class="eyebrow">謝辞</p>
+
+## <span>mare はこれらの</span><span>プロジェクトの上に</span><span>成り立っています。</span>
+
+<div class="credits">
+  <div><h3><a href="https://github.com/deepseek-ai/deepseek-harness">DeepSeek Harness</a></h3><p>および <a href="https://github.com/cordiverse/cordis">Cordis</a>：すべてをプラグインにするアーキテクチャ。サービス、イベント、置き換えられるエージェントループです。</p></div>
+  <div><h3><a href="https://github.com/openai/codex">Codex</a></h3><p>プロセス実行、サンドボックス、パッチ形式、そして Rust の土台の多くです。</p></div>
+  <div><h3><a href="https://neovim.io/">Neovim</a></h3><p>設定モデルです。<code>init.lua</code>、型付きの Lua API、RPC。</p></div>
+  <div><h3><a href="https://yazi-rs.github.io/">Yazi</a></h3><p>Rust アプリケーション向けの Lua プラグインとパッケージの設計です。</p></div>
+  <div><h3><a href="https://wezterm.org/">WezTerm</a></h3><p>プログラムとしての設定と、再起動なしの再読み込みです。</p></div>
+</div>
+
+<p class="name-note">名前は月の海（lunar maria）に由来します。コアが月で、プラグインはその表面に広がる海です。</p>
+</section>
+
 <section class="cta">
+
+<img class="cta-mark" src="/mare/favicon.svg" alt="" width="56" height="56" />
 
 ## 自分のプロジェクトで試してください。
 
 <p>リリースをダウンロードし、<code>mare login</code> を実行して、リポジトリで <code>mare</code> を起動します。</p>
 
-<div class="platforms">
-  <span><strong>macOS</strong> Apple Silicon · Intel</span>
-  <span><strong>Linux</strong> x86-64 · ARM64</span>
-  <span><strong>Windows</strong> x64 · ARM64</span>
-</div>
+<p class="cta-actions"><a class="primary" href="/mare/ja/get-started/installation/">インストール</a><a href="/mare/ja/get-started/quickstart/">クイックスタート</a></p>
 
-[インストール](/mare/ja/get-started/installation/) · [クイックスタート](/mare/ja/get-started/quickstart/)
+<div class="platforms">
+  <div><strong>macOS</strong><span>Apple Silicon · Intel</span></div>
+  <div><strong>Linux</strong><span>x86-64 · ARM64</span></div>
+  <div><strong>Windows</strong><span>x64 · ARM64</span></div>
+</div>
 
 </section>
 
