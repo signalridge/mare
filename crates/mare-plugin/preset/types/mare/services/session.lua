@@ -316,3 +316,7 @@ function SessionService:append_compaction(summary, first_kept_msg, tokens_before
 ---@param meta? {method?: string, tokens_before?: integer, tokens_after?: integer, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}
 ---@return mare.Message[]|nil, string? error
 function SessionService:append_prune(map, meta) end
+
+--- Detached live snapshot of the active session for step-bounded history queries.
+---@return {path: string, entries: table[], step_boundary?: integer}|nil
+function SessionService:live_snapshot() end

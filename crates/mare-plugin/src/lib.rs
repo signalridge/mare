@@ -57,6 +57,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/extras.lua", mare_macro::preset_text!("types/mare/services/extras.lua")),
         ("mare/services/llm.lua", mare_macro::preset_text!("types/mare/services/llm.lua")),
         ("mare/services/output.lua", mare_macro::preset_text!("types/mare/services/output.lua")),
+        ("mare/services/query.lua", mare_macro::preset_text!("types/mare/services/query.lua")),
         ("mare/services/session.lua", mare_macro::preset_text!("types/mare/services/session.lua")),
         ("mare/services/theme.lua", mare_macro::preset_text!("types/mare/services/theme.lua")),
         ("mare/stream.lua", mare_macro::preset_text!("types/mare/stream.lua")),
@@ -119,6 +120,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     http::install(lua, &mare)?;
     mare_binding::crashguard::install(lua, &mare)?;
     mare_binding::snapshot::install(lua, &mare)?;
+    mare_binding::activity::install(lua, &mare)?;
     pkg_binding::install(lua, &mare)?;
     mare_binding::mcp::install(lua, &mare)?;
     mare_binding::filelock::install(lua, &mare)?;

@@ -131,14 +131,86 @@ fn resolve(lua: &Lua, ctx: Table) -> mlua::Result<Option<Active>> {
 fn freeze(lua: &Lua, ctx: Table) -> mlua::Result<Table> {
     let cwd = ctx_cwd(lua, &ctx);
     let resolved = resolve(lua, ctx.clone())?;
-    let policy = resolved.map(|active| active.policy);
+    let mut policy = resolved.map(|active| active.policy);
+    // Declared lifetimes are capability restrictions, never per-call escalation. In
+    // particular their default read roots must not replace the selected session whitelist.
+    if ctx.get::<Option<String>>("lifetime")?.is_some()
+        && let Some(selected) = crate::ossandbox::current(lua)
+    {
+        policy = Some(match policy {
+            Some(requested) => selected.intersect(&requested),
+            None => selected,
+        });
+    }
+    if ctx.get::<Option<String>>("lifetime")?.is_some() && policy.as_ref().is_some_and(|p| p.profile.is_some()) {
+        return Err(rt_err(
+            "EXEC_LIFETIME_INVALID: selected raw sandbox profiles cannot be enforced by an inspection scope",
+        ));
+    }
     freeze_policy(lua, ctx, cwd, policy, None)
+}
+
+/// Run `f(args...)` in a frozen execution context for `cwd`, honoring the session's active
+/// sandbox policy (including `deny_read`) without requiring a tool-journal call acknowledgement.
+pub async fn run_host_query(
+    lua: &Lua,
+    cwd: &std::path::Path,
+    f: mlua::Function,
+    args: mlua::MultiValue,
+) -> mlua::Result<mlua::MultiValue> {
+    crate::exec_gate::check_unpoisoned(lua)?;
+    let ctx = lua.create_table()?;
+    ctx.set("cwd", cwd.to_string_lossy().as_ref())?;
+    let frozen = freeze(lua, ctx)?;
+    let th = lua.create_thread(f)?;
+    exec_ctx::bind(lua, &th, Some(frozen))?;
+    let _guard = exec_ctx::ThreadGuard::new(lua, th.clone())?;
+    th.into_async::<mlua::MultiValue>(args)?.await
+}
+
+/// Run `f(args...)` in an `ephemeral-read-only` frozen execution context for `cwd` (read-only, no network).
+pub async fn run_host_ephemeral_query(
+    lua: &Lua,
+    cwd: &std::path::Path,
+    f: mlua::Function,
+    args: mlua::MultiValue,
+) -> mlua::Result<mlua::MultiValue> {
+    crate::exec_gate::check_unpoisoned(lua)?;
+    let ctx = mare_shared::lua::json_to_lua(
+        lua,
+        &serde_json::json!({
+            "cwd": cwd.to_string_lossy(),
+            "lifetime": "ephemeral-read-only",
+            "sandbox": { "level": "read-only", "network": false, "accept_partial": [] }
+        }),
+    )?
+    .as_table()
+    .expect("context object")
+    .clone();
+    let frozen = freeze(lua, ctx)?;
+    let th = lua.create_thread(f)?;
+    exec_ctx::bind(lua, &th, Some(frozen))?;
+    let _guard = exec_ctx::ThreadGuard::new(lua, th.clone())?;
+    th.into_async::<mlua::MultiValue>(args)?.await
 }
 
 /// A nested call can narrow the already frozen outer policy; it cannot use its own context or
 /// approval key to widen it. In particular, each side that adds deny-read paths must satisfy the
 /// in-process `fs_deny_read` check for its own paths.
 fn freeze_nested(lua: &Lua, ctx: Table, outer: Table) -> mlua::Result<Table> {
+    let inherited = exec_ctx::field(&outer, "lifetime");
+    let requested_lifetime = ctx.raw_get::<Value>("lifetime")?;
+    if !inherited.is_nil() {
+        if (!requested_lifetime.is_nil() && requested_lifetime != inherited)
+            || ctx.get::<Option<bool>>("unconfined")?.unwrap_or(false)
+        {
+            return Err(rt_err(
+                "EXEC_LIFETIME_INVALID: execution lifetime cannot be widened or replaced by a nested call",
+            ));
+        }
+    } else if !requested_lifetime.is_nil() {
+        crate::exec_gate::admit(lua, &ctx)?;
+    }
     let cwd = ctx_cwd(lua, &ctx);
     let outer_policy = match outer.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? {
         Some(ud) => ud.borrow::<FrozenPolicy>()?.policy.clone(),
@@ -156,7 +228,16 @@ fn freeze_nested(lua: &Lua, ctx: Table, outer: Table) -> mlua::Result<Table> {
         (Some(a), Some(b)) => Some(a.intersect(&b)),
         (a, b) => a.or(b),
     };
-    freeze_policy(lua, ctx, cwd, policy, Some(outer))
+    if (!inherited.is_nil() || !requested_lifetime.is_nil()) && policy.as_ref().is_some_and(|p| p.profile.is_some()) {
+        return Err(rt_err(
+            "EXEC_LIFETIME_INVALID: selected raw sandbox profiles cannot be enforced by an inspection scope",
+        ));
+    }
+    let frozen = freeze_policy(lua, ctx, cwd, policy, Some(outer))?;
+    if !inherited.is_nil() {
+        frozen.raw_set("lifetime", inherited)?;
+    }
+    Ok(frozen)
 }
 
 fn freeze_policy(
@@ -194,7 +275,7 @@ fn missing_deny_read_acceptance(policy: &Option<Policy>) -> bool {
 fn public_current(lua: &Lua) -> mlua::Result<Option<Table>> {
     let Some(ctx) = exec_ctx::current(lua) else { return Ok(None) };
     let data = lua.create_table()?;
-    for key in ["tool", "call_id", "cwd", "unconfined"] {
+    for key in ["tool", "call_id", "cwd", "unconfined", "lifetime"] {
         data.raw_set(key, ctx.raw_get::<Value>(key)?)?;
     }
     if let Some(ud) = ctx.raw_get::<Option<mlua::AnyUserData>>(FROZEN_KEY)? {
@@ -422,6 +503,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     t.set("reject_nul_path", lua.create_function(|_, target: String| reject_nul_path(&target))?)?;
     t.set("refuse_unconfinable", lua.create_function(|lua, what: String| refuse_unconfinable(lua, &what))?)?;
+    t.set(
+        "check_mutation",
+        lua.create_function(|lua, operation: String| mare_shared::exec_ctx::check_mutation(lua, &operation))?,
+    )?;
     mare.set("exec", t.clone())?;
     exec_ctx::install_coroutine_inheritance(lua)?;
     lua.load(

@@ -12,12 +12,14 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+libc.workspace = true
 dunce.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 mare-shared.workspace = true
 rusqlite.workspace = true
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }

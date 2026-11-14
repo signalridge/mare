@@ -202,6 +202,42 @@ function AgentService:persist_error() end
 ---@param opts? {wake?: boolean}
 function AgentService:notify(text, opts) end
 
+--- Synchronously capture detached state without yielding, queueing or persisting partials.
+--- request retains the most recent prepared system/model/params/tools until history is replaced.
+--- source_message_count locates subsequent committed messages beyond its projected prefix.
+--- Structured messages keep tool arguments/results and visible reasoning. Streaming includes
+--- only visible text/thinking and partial tool arguments. No hidden reasoning or signatures.
+--- running_tools output_tail is capped at 200 lines / 16 KiB. extra contains plugin-owned
+--- registered snapshots; callbacks are synchronous JSON-only, detached, and may return nil.
+---@return mare.AgentActivity
+function AgentService:activity() end
+--- Register a namespaced synchronous JSON snapshot provider, owned by the caller ctx.
+--- Duplicate names fail. Returning nil omits that provider. Unload automatically unregisters.
+--- Providers must not yield; failures (including cycles/non-JSON data) go to extra_errors.
+---@param namespace string nonempty identifier, at most 128 bytes
+---@param snapshot_fn fun(): any
+---@return fun() unregister
+function AgentService:register_activity(namespace, snapshot_fn) end
+
+mare.activity = {}
+--- Synchronously invoke a provider and return its isolated JSON value; raises on yield,
+--- cycles, non-JSON values or resource limits. Used by activity registries, public to any plugin.
+---@param provider fun(): any
+---@return any
+function mare.activity.capture(provider) end
+
+---@class mare.AgentActivity
+---@field version integer currently 1
+---@field busy boolean
+---@field session_id? string
+---@field turn_id? string
+---@field messages mare.Message[]
+---@field request? {system: string, source_message_count: integer, messages: mare.Message[], tools: table[], model?: string, params: table}
+---@field streaming {type: "text"|"thinking"|"tool_call", text?: string, id?: string, name?: string, raw_arguments?: string}[]
+---@field running_tools {call: table, output_tail: string}[]
+---@field extra table<string, any>
+---@field extra_errors table<string, string>
+
 ---@class mare.JobInfo
 ---@field id string "<kind>-<16 hex>"
 ---@field kind string

@@ -64,6 +64,7 @@ return {
 		D.persist = require("agent.persist")(D)
 		D.tool_exec = require("agent.tool_exec")(D)
 		D.inputs = require("agent.inputs")(D)
+		D.activity = require("agent.activity")(D)
 		D.loop = require("agent.loop")(D)
 		require("agent.service")(D)
 	end,

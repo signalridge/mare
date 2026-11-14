@@ -1885,6 +1885,7 @@ dependencies = [
  "dirs",
  "dunce",
  "encoding_rs",
+ "flate2",
  "futures-util",
  "globset",
  "http",
@@ -2102,6 +2103,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dunce",
+ "flate2",
+ "libc",
  "mare-shared",
  "rusqlite",
  "serde",

@@ -31,6 +31,13 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::SESSION_RESUME,
     methods::SESSION_FORK,
     methods::SESSION_LIST,
+    methods::QUERY_CALL,
+    methods::QUERY_PROVIDERS,
+    methods::SESSION_SEARCH_SESSIONS,
+    methods::SESSION_SEARCH_EVENTS,
+    methods::SESSION_READ_EVENT,
+    methods::SESSION_TRACE_SESSION,
+    methods::SESSION_TRACE_EVENT,
     methods::PROMPT,
     methods::STEER,
     methods::FOLLOW_UP,
@@ -79,5 +86,24 @@ impl Conn {
             Some(prefix) => method.starts_with(prefix),
             None => pat == method,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_methods_are_advertised_for_primary_and_excluded_from_peer_default() {
+        for m in [
+            methods::SESSION_SEARCH_SESSIONS,
+            methods::SESSION_SEARCH_EVENTS,
+            methods::SESSION_READ_EVENT,
+            methods::SESSION_TRACE_SESSION,
+            methods::SESSION_TRACE_EVENT,
+        ] {
+            assert!(ALL_METHODS.contains(&m), "{m} missing from ALL_METHODS");
+            assert!(!PEER_DEFAULT.contains(&m), "{m} must not be in PEER_DEFAULT");
+        }
     }
 }

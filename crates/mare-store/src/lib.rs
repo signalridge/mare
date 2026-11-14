@@ -23,8 +23,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
+pub mod bounded;
 pub mod index;
 pub mod reverse;
+pub mod search;
 
 mod entries;
 mod files;
@@ -39,7 +41,7 @@ pub use entries::{
     read_entries_stable, read_fork_snapshot, read_header,
 };
 pub use files::{SessionInfo, cwd_slug, delete_session, list_sessions, list_sessions_with_unsupported, session_files};
-pub use format::CURRENT_VERSION;
+pub use format::{CURRENT_VERSION, check_header};
 pub use lock::{LockGuard, file_identity, lock_path, lock_session, private_dir, sync_dir};
 pub use session_file::{SessionFile, SessionSnapshot};
 pub use stable::{FileStamp, STABLE_READ_TRIES, stable_read, stamp};

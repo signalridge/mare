@@ -1,0 +1,524 @@
+//! Batched session and event search over authorized persisted and live sources.
+use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
+use mare_store::search::SortOrder;
+use mlua::{Lua, Table};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use tokio_util::sync::CancellationToken;
+
+use super::corpus::{
+    Catalog, EligibleSource, ReadErr, SourceKind, SourceObservation, availability_flags, catalog,
+    ensure_stamps_unchanged, overlay_headers, read_source_entries, record_logical_generation, validate_live,
+    validate_source_identity,
+};
+use super::{
+    CancelOnDrop, Cursor, LiveSessionInput, PAGE, Position, Search, SourceScope, TOTAL_BYTES, decode, digest, encode,
+    parse_live, scope, session_timestamps, text, title,
+};
+use crate::session_filters::SessionFilters as Filters;
+
+struct HitMeta {
+    session_id: String,
+    session_digest: String,
+    title: String,
+    archived: bool,
+    is_live: bool,
+    created_at: i64,
+    updated_at: i64,
+    surface: &'static str,
+    event_type: String,
+    timestamp: Value,
+    seq: usize,
+}
+
+pub(super) type EligibleBundle = (Vec<EligibleSource>, Vec<Value>, Vec<SourceObservation>, bool);
+
+pub(super) fn validate_text_query(q: &str, kind: &str) -> mlua::Result<String> {
+    if q.contains('\0') || q.chars().count() > 512 || q.trim().is_empty() {
+        return Err(rt_err(format!("QUERY_INVALID_QUERY: {kind} must contain 1..512 non-NUL characters")));
+    }
+    Ok(q.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+pub(super) fn pattern(q: &str) -> mlua::Result<regex::Regex> {
+    let norm = validate_text_query(q, "query")?;
+    let expression = norm.split_whitespace().map(regex::escape).collect::<Vec<_>>().join(r"\s+");
+    regex::RegexBuilder::new(&expression).case_insensitive(true).build().map_err(rt_err)
+}
+
+#[cfg(test)]
+pub(super) fn snippet(e: &Value, pattern: &regex::Regex) -> Option<(String, usize)> {
+    let t = text(e);
+    let hit = pattern.find(&t)?;
+    let start = t[..hit.start()].chars().count();
+    let matched = t[hit.start()..hit.end()].chars().count();
+    Some((t.chars().skip(start.saturating_sub(40)).take(matched + 80).collect(), start))
+}
+
+fn parse_sort_order(
+    sort_key: Option<&str>,
+    sort_direction: Option<&str>,
+    has_query: bool,
+) -> mlua::Result<(SortOrder, &'static str, &'static str)> {
+    let key = match sort_key {
+        None => {
+            if has_query {
+                "relevance"
+            } else {
+                "updated_at"
+            }
+        }
+        Some("relevance") => "relevance",
+        Some("created_at") => "created_at",
+        Some("updated_at") => "updated_at",
+        Some(_) => return Err(rt_err("QUERY_INVALID_FILTER: unsupported sort_key")),
+    };
+    let dir = match sort_direction {
+        None | Some("desc") => "desc",
+        Some("asc") => "asc",
+        Some(_) => return Err(rt_err("QUERY_INVALID_FILTER: unsupported sort_direction")),
+    };
+    let order = match (key, dir) {
+        ("relevance", _) => SortOrder::Relevance,
+        ("created_at", "desc") => SortOrder::CreatedDesc,
+        ("created_at", "asc") => SortOrder::CreatedAsc,
+        ("updated_at", "desc") => SortOrder::UpdatedDesc,
+        ("updated_at", "asc") => SortOrder::UpdatedAsc,
+        _ => unreachable!(),
+    };
+    Ok((order, key, dir))
+}
+
+pub(super) fn build_eligible_sources(
+    scope: &SourceScope,
+    cancel: &CancellationToken,
+    args: &Search,
+    events: bool,
+    live_inputs: &[LiveSessionInput],
+    predicate: &Filters,
+) -> mlua::Result<EligibleBundle> {
+    let Catalog { headers: disk_headers, sources, incomplete } = catalog(scope, cancel)?;
+    let (wants_live, wants_persisted) = availability_flags(predicate);
+    let apply_step_boundary = args.step_bound != Some(false);
+    let live_records = if wants_live { validate_live(scope, live_inputs, apply_step_boundary) } else { Vec::new() };
+    let headers = overlay_headers(&disk_headers, &live_records);
+
+    let mut eligible = Vec::new();
+    let mut seen_live = HashSet::new();
+    for rec in live_records {
+        if (!events || args.session_id.as_deref() == Some(rec.id.as_str()))
+            && predicate.accepts_with_availability(std::slice::from_ref(&rec.header), &headers, true)?
+        {
+            seen_live.insert(rec.id.clone());
+            let stamp_key = digest(&rec.entries);
+            eligible.push(EligibleSource {
+                id: rec.id,
+                header: rec.header,
+                is_live: true,
+                kind: SourceKind::Live(rec.entries),
+                stamp_key,
+            });
+        }
+    }
+    if wants_persisted {
+        for (path, stamp, h) in &sources {
+            let id = h["id"].as_str().unwrap_or_default().to_owned();
+            if seen_live.contains(&id) {
+                continue;
+            }
+            if (!events || args.session_id.as_deref() == Some(id.as_str()))
+                && predicate.accepts_with_availability(std::slice::from_ref(h), &headers, false)?
+            {
+                let stamp_key = format!("{}:{}:{}", id, stamp.len, stamp.mtime_ns);
+                eligible.push(EligibleSource {
+                    id,
+                    header: h.clone(),
+                    is_live: false,
+                    kind: SourceKind::Disk(path.clone(), *stamp),
+                    stamp_key,
+                });
+            }
+        }
+    }
+    Ok((eligible, headers, sources, incomplete))
+}
+
+pub(super) fn search_sources(
+    mut eligible: Vec<EligibleSource>,
+    headers: &[Value],
+    disk_sources: &[SourceObservation],
+    mut incomplete: bool,
+    args: Search,
+    events: bool,
+    cancel: &CancellationToken,
+) -> mlua::Result<Value> {
+    let has_query = !args.query.trim().is_empty();
+    let has_title = args.title_query.as_deref().is_some_and(|t| !t.trim().is_empty());
+    if !has_query && !has_title {
+        return Err(rt_err("QUERY_INVALID_QUERY: query or title_query must be non-empty"));
+    }
+    let q = if has_query {
+        let _ = pattern(&args.query)?;
+        validate_text_query(&args.query, "query")?.to_lowercase()
+    } else {
+        if args.query.contains('\0') || args.query.chars().count() > 512 {
+            return Err(rt_err("QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters"));
+        }
+        String::new()
+    };
+    let title_filter = args
+        .title_query
+        .as_deref()
+        .map(|t| validate_text_query(t, "title_query"))
+        .transpose()?
+        .map(|s| s.to_lowercase());
+
+    let filters = args.filters.unwrap_or_default();
+    filters.validate()?;
+    let event_filters = args.event_filters.unwrap_or_default();
+    event_filters.validate()?;
+    let (order, sort_key_name, sort_dir_name) =
+        parse_sort_order(args.sort_key.as_deref(), args.sort_direction.as_deref(), has_query)?;
+
+    if events && eligible.is_empty() {
+        return Err(rt_err("session unavailable in this workspace"));
+    }
+
+    if !events && matches!(order, SortOrder::CreatedAsc | SortOrder::CreatedDesc) {
+        eligible.sort_by(|a, b| {
+            let ca = a.header["created"].as_f64().unwrap_or(0.0) as i64;
+            let cb = b.header["created"].as_f64().unwrap_or(0.0) as i64;
+            let cmp = if order == SortOrder::CreatedDesc { cb.cmp(&ca) } else { ca.cmp(&cb) };
+            cmp.then_with(|| a.id.cmp(&b.id))
+        });
+    }
+
+    let stamp_keys: Vec<(&str, bool, &str)> =
+        eligible.iter().map(|s| (s.id.as_str(), s.is_live, s.stamp_key.as_str())).collect();
+    let generation = digest(&stamp_keys);
+    let identity =
+        digest(&(events, &q, &title_filter, sort_key_name, sort_dir_name, &args.session_id, &filters, &event_filters));
+
+    let (batch_start, offset) = if let Some(token) = args.cursor {
+        let cursor: Cursor = decode(&token)?;
+        if cursor.generation != generation || cursor.identity != identity || cursor.batch_start > eligible.len() {
+            return Err(rt_err("stale history cursor; restart search"));
+        }
+        (cursor.batch_start, cursor.offset)
+    } else {
+        (0, 0)
+    };
+
+    // Title-only session list mode: filter and sort matching sessions directly.
+    if !has_query {
+        let mut sessions_out = Vec::new();
+        for src in &eligible {
+            if cancel.is_cancelled() {
+                return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+            }
+            let entries = match read_source_entries(&src.kind, cancel) {
+                Ok((v, _)) => v,
+                Err(ReadErr::Budget) => {
+                    return Err(rt_err("QUERY_BUDGET_EXCEEDED: session file exceeds 8 MiB limit; narrow session_ids"));
+                }
+                Err(ReadErr::Cancelled) => return Err(rt_err("QUERY_CANCELLED: query cancelled")),
+                Err(ReadErr::Incomplete) => {
+                    incomplete = true;
+                    continue;
+                }
+            };
+            if !filters.accepts_with_availability(&entries, headers, src.is_live)? {
+                continue;
+            }
+            let session_title = title(&entries);
+            if let Some(ref tf) = title_filter
+                && !session_title.to_lowercase().contains(tf)
+            {
+                continue;
+            }
+            let (created_at, updated_at) = session_timestamps(&entries);
+            let proj = crate::session_surface::project(&entries)?;
+            let chosen_seq = (1..entries.len())
+                .rev()
+                .find(|&seq| {
+                    event_filters
+                        .accepts_with_surface(&entries[seq], seq, Some(proj.surfaces[seq].as_str()))
+                        .unwrap_or(false)
+                })
+                .unwrap_or_else(|| entries.len().saturating_sub(1));
+            let session_digest = digest(&entries);
+            let p = Position { generation: session_digest, session_id: src.id.clone(), seq: chosen_seq };
+            let chosen_surface =
+                proj.surfaces.get(chosen_seq).copied().unwrap_or(crate::session_surface::Surface::LogOnly);
+            let chosen_entry = entries.get(chosen_seq);
+            sessions_out.push((
+                created_at,
+                updated_at,
+                json!({
+                    "session_id": src.id,
+                    "title": session_title,
+                    "event_id": encode(&p),
+                    "position": { "seq": chosen_seq, "text_offset": 0 },
+                    "snippet": session_title,
+                    "surface": chosen_surface.as_str(),
+                    "type": chosen_entry.and_then(|e| e["type"].as_str()).unwrap_or("session"),
+                    "timestamp": chosen_entry.and_then(|e| e.get("timestamp")).cloned().unwrap_or(Value::Null),
+                    "created_at": created_at,
+                    "updated_at": updated_at,
+                    "archived": crate::session_filters::archived(&entries),
+                    "availability": if src.is_live { "live" } else { "persisted" },
+                    "rank": { "match_count": 1, "document_length": session_title.chars().count() },
+                }),
+            ));
+        }
+        ensure_stamps_unchanged(disk_sources)?;
+        sessions_out.sort_by(|a, b| {
+            let cmp = match order {
+                SortOrder::CreatedDesc => b.0.cmp(&a.0),
+                SortOrder::CreatedAsc => a.0.cmp(&b.0),
+                SortOrder::UpdatedAsc => a.1.cmp(&b.1),
+                SortOrder::UpdatedDesc | SortOrder::Relevance => b.1.cmp(&a.1),
+            };
+            cmp.then_with(|| a.2["session_id"].as_str().cmp(&b.2["session_id"].as_str()))
+        });
+        if offset > sessions_out.len() || (offset > 0 && offset == sessions_out.len()) {
+            return Err(rt_err("invalid history cursor"));
+        }
+        let end = (offset + PAGE).min(sessions_out.len());
+        let more = end < sessions_out.len();
+        let hits: Vec<Value> = sessions_out[offset..end].iter().map(|x| x.2.clone()).collect();
+        let cursor =
+            more.then(|| encode(&Cursor { generation: generation.clone(), identity, batch_start: 0, offset: end }));
+        return Ok(json!({"hits": hits, "cursor": cursor, "generation": generation, "incomplete": incomplete}));
+    }
+
+    // Stream eligible sessions in <= TOTAL_BYTES batches, dropping raw JSON ASTs after extraction.
+    let mut batch_bytes = 0u64;
+    let mut next_batch = eligible.len();
+    let mut documents = Vec::new();
+    let mut metas = Vec::new();
+    let mut seen_logical: HashMap<String, String> = HashMap::new();
+
+    for (idx, src) in eligible.iter().enumerate().skip(batch_start) {
+        if cancel.is_cancelled() {
+            return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+        }
+        let file_len = match &src.kind {
+            SourceKind::Disk(_, s) => s.len,
+            SourceKind::Live(e) => serde_json::to_vec(e).map(|b| b.len() as u64).unwrap_or(0),
+        };
+        if file_len > mare_store::bounded::MAX_BYTES {
+            return Err(rt_err("QUERY_BUDGET_EXCEEDED: snapshot exceeds 8 MiB per-session limit; narrow filters"));
+        }
+        if batch_bytes > 0 && batch_bytes + file_len > TOTAL_BYTES {
+            next_batch = idx;
+            break;
+        }
+        let (entries, bytes_read) = match read_source_entries(&src.kind, cancel) {
+            Ok(v) => v,
+            Err(ReadErr::Budget) => {
+                return Err(rt_err("QUERY_BUDGET_EXCEEDED: snapshot exceeds 8 MiB per-session limit; narrow filters"));
+            }
+            Err(ReadErr::Cancelled) => return Err(rt_err("QUERY_CANCELLED: query cancelled")),
+            Err(ReadErr::Incomplete) => {
+                incomplete = true;
+                continue;
+            }
+        };
+        batch_bytes += bytes_read;
+        validate_source_identity(&entries, &src.header)?;
+        let session_digest = digest(&entries);
+        if !record_logical_generation(&mut seen_logical, src.id.clone(), session_digest.clone())? {
+            continue;
+        }
+        if !filters.accepts_with_availability(&entries, headers, src.is_live)? {
+            continue;
+        }
+        let session_title = title(&entries);
+        if let Some(ref tf) = title_filter
+            && !session_title.to_lowercase().contains(tf)
+        {
+            continue;
+        }
+        let session_archived = crate::session_filters::archived(&entries);
+        let (created_at, updated_at) = session_timestamps(&entries);
+        let proj = crate::session_surface::project(&entries)?;
+        for (seq, entry) in entries.iter().enumerate().skip(1) {
+            if cancel.is_cancelled() {
+                return Err(rt_err("QUERY_CANCELLED: query cancelled"));
+            }
+            let surface = proj.surfaces[seq].as_str();
+            if !event_filters.accepts_with_surface(entry, seq, Some(surface))? {
+                continue;
+            }
+            let content = text(entry);
+            if content.trim().is_empty() {
+                continue;
+            }
+            documents.push(mare_store::search::Document {
+                session_id: src.id.clone(),
+                seq,
+                text: content,
+                timestamp: entry["timestamp"].as_f64().unwrap_or(0.0) as i64,
+                created_at,
+                updated_at,
+            });
+            metas.push(HitMeta {
+                session_id: src.id.clone(),
+                session_digest: session_digest.clone(),
+                title: session_title.clone(),
+                archived: session_archived,
+                is_live: src.is_live,
+                created_at,
+                updated_at,
+                surface,
+                event_type: entries[seq]["type"].as_str().unwrap_or("unknown").to_owned(),
+                timestamp: entries[seq].get("timestamp").cloned().unwrap_or(Value::Null),
+                seq,
+            });
+        }
+    }
+
+    ensure_stamps_unchanged(disk_sources)?;
+
+    let token = cancel.clone();
+    let ranked = mare_store::search::page_sorted(
+        &documents,
+        &q,
+        !events,
+        order,
+        offset,
+        PAGE,
+        std::sync::Arc::new(move || token.is_cancelled()),
+    )
+    .map_err(|_| {
+        rt_err(if cancel.is_cancelled() {
+            "QUERY_CANCELLED: query cancelled"
+        } else {
+            "QUERY_INDEX_FAILED: session search index failed"
+        })
+    })?;
+
+    if ranked.hits.is_empty() && offset > 0 {
+        return Err(rt_err("invalid history cursor"));
+    }
+
+    let mut hits = Vec::with_capacity(ranked.hits.len());
+    for hit in ranked.hits {
+        let meta = &metas[hit.document];
+        let p =
+            Position { generation: meta.session_digest.clone(), session_id: meta.session_id.clone(), seq: meta.seq };
+        hits.push(json!({
+            "session_id": p.session_id,
+            "title": meta.title,
+            "event_id": encode(&p),
+            "position": { "seq": meta.seq, "text_offset": hit.text_offset },
+            "snippet": hit.snippet,
+            "surface": meta.surface,
+            "type": meta.event_type,
+            "timestamp": meta.timestamp,
+            "created_at": meta.created_at,
+            "updated_at": meta.updated_at,
+            "archived": meta.archived,
+            "availability": if meta.is_live { "live" } else { "persisted" },
+            "rank": { "match_count": hit.match_count, "document_length": documents[hit.document].text.chars().count() },
+        }));
+    }
+
+    let cursor = if ranked.more {
+        Some(encode(&Cursor { generation: generation.clone(), identity, batch_start, offset: offset + PAGE }))
+    } else if next_batch < eligible.len() {
+        Some(encode(&Cursor { generation: generation.clone(), identity, batch_start: next_batch, offset: 0 }))
+    } else {
+        None
+    };
+    Ok(json!({"hits": hits, "cursor": cursor, "generation": generation, "incomplete": incomplete}))
+}
+
+#[cfg(test)]
+pub(super) fn search(c: super::Corpus, args: Search, events: bool, cancel: &CancellationToken) -> mlua::Result<Value> {
+    let eligible: Vec<EligibleSource> = c
+        .sessions
+        .into_iter()
+        .map(|entries| {
+            let id = entries[0]["id"].as_str().unwrap_or_default().to_owned();
+            let is_live = c.live_ids.contains(&id);
+            let stamp_key = digest(&entries);
+            let header = entries[0].clone();
+            EligibleSource { id, header, is_live, kind: SourceKind::Live(entries), stamp_key }
+        })
+        .collect();
+    let headers: Vec<Value> = eligible.iter().map(|s| s.header.clone()).collect();
+    let predicate = args.filters.clone().unwrap_or_default();
+    predicate.validate()?;
+    let filtered: Vec<EligibleSource> = eligible
+        .into_iter()
+        .filter(|s| {
+            (!events || args.session_id.as_deref() == Some(s.id.as_str()))
+                && predicate
+                    .accepts_with_availability(std::slice::from_ref(&s.header), &headers, s.is_live)
+                    .unwrap_or(false)
+        })
+        .collect();
+    search_sources(filtered, &headers, &[], c.incomplete, args, events, cancel)
+}
+
+pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
+    for (name, events) in [("search_sessions", false), ("search_events", true)] {
+        store.set(
+            name,
+            lua.create_async_function(move |lua, (args, opts): (Table, Option<Table>)| {
+                let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+                let guard = CancelOnDrop(cancel.clone());
+                let prepared: mlua::Result<_> = (|| {
+                    let live = parse_live(&lua, &opts)?;
+                    let args: Search =
+                        serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?).map_err(rt_err)?;
+                    if events && args.session_id.is_none() {
+                        return Err(rt_err("session_id is required"));
+                    }
+                    if !events && args.session_id.is_some() {
+                        return Err(rt_err("use filters for session search"));
+                    }
+                    let source = scope(&lua)?;
+                    if !args.query.trim().is_empty() {
+                        pattern(&args.query)?;
+                    } else if args.title_query.as_deref().is_none_or(|t| t.trim().is_empty()) {
+                        return Err(rt_err("QUERY_INVALID_QUERY: query must contain 1..512 non-NUL characters"));
+                    }
+                    if let Some(tq) = &args.title_query {
+                        validate_text_query(tq, "title_query")?;
+                    }
+                    parse_sort_order(
+                        args.sort_key.as_deref(),
+                        args.sort_direction.as_deref(),
+                        !args.query.trim().is_empty(),
+                    )?;
+                    if let Some(filters) = &args.filters {
+                        filters.validate()?;
+                    }
+                    if let Some(filters) = &args.event_filters {
+                        filters.validate()?;
+                    }
+                    Ok((args, source, live))
+                })();
+                async move {
+                    let _guard = guard;
+                    let (args, source, live) = prepared?;
+                    let result = tokio::task::spawn_blocking(move || {
+                        let mut predicate = args.filters.clone().unwrap_or_default();
+                        predicate.archived = None;
+                        predicate.validate()?;
+                        let (eligible, headers, disk_sources, incomplete) =
+                            build_eligible_sources(&source, &cancel, &args, events, &live, &predicate)?;
+                        search_sources(eligible, &headers, &disk_sources, incomplete, args, events, &cancel)
+                    })
+                    .await
+                    .map_err(rt_err)??;
+                    json_to_lua(&lua, &result)
+                }
+            })?,
+        )?;
+    }
+    Ok(())
+}

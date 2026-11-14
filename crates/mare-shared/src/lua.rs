@@ -763,6 +763,22 @@ impl UserData for TaskHandle {
     }
 }
 
+pub fn copy_json_metadata(lua: &Lua, source: &Value, target: &Value) -> mlua::Result<()> {
+    fn walk(lua: &Lua, source: &Value, target: &Value) -> mlua::Result<()> {
+        let (Value::Table(source), Value::Table(target)) = (source, target) else { return Ok(()) };
+        if schema_markers(lua)?.raw_get::<Option<bool>>(source.clone())? == Some(true) {
+            mark_tool_schema(lua, &Value::Table(target.clone()))?;
+        }
+        for pair in source.clone().pairs::<Value, Value>() {
+            let (key, value) = pair?;
+            let cloned = target.raw_get::<Value>(key)?;
+            walk(lua, &value, &cloned)?;
+        }
+        Ok(())
+    }
+    walk(lua, source, target)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

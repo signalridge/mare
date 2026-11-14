@@ -1,0 +1,160 @@
+-- Capability-based query providers. A callback always retains its calling execution context.
+return {
+	name = "query",
+	provide = { "query" },
+	apply = function(ctx)
+		local providers = {}
+		local service = {}
+		local function changed()
+			ctx:emit("query/changed", {})
+		end
+		local function select(operation, name)
+			local best
+			for id, p in pairs(providers) do
+				if (not name or id == name) and p.operations[operation] then
+					if not best or p.priority > best.priority or (p.priority == best.priority and id < best.name) then
+						best = p
+					end
+				end
+			end
+			return best
+		end
+		function service.register(_, caller, name, def)
+			assert(type(name) == "string" and name:match("^[%w_.-]+$"), "invalid query provider name")
+			assert(not providers[name], "query provider already registered: " .. name)
+			assert(type(def) == "table" and type(def.operations) == "table", "query provider requires operations")
+			local operations = {}
+			for operation, execute in pairs(def.operations) do
+				assert(type(operation) == "string" and type(execute) == "function", "invalid query operation")
+				operations[operation] = execute
+			end
+			assert(next(operations), "query provider has no operations")
+			local source = def.source or { capability = "opaque" }
+			assert(
+				type(source) == "table" and (source.capability == "in-process" or source.capability == "opaque"),
+				"invalid query source capability"
+			)
+			local priority = def.priority or 0
+			assert(type(priority) == "number" and priority % 1 == 0, "invalid query provider priority")
+			local p = {
+				name = name,
+				generation = mare.crypto.uuid(),
+				operations = operations,
+				priority = priority,
+				source = { capability = source.capability },
+				active = {},
+			}
+			providers[name] = p
+			local function remove()
+				mare.exec.check_mutation("query provider unregister")
+				if providers[name] == p then
+					providers[name] = nil
+					for token in pairs(p.active) do
+						token:cancel()
+					end
+					changed()
+				end
+			end
+			caller:on_dispose(remove)
+			changed()
+			return remove
+		end
+
+		function service.providers()
+			local out = mare.json.array({})
+			for id, p in pairs(providers) do
+				local operations = mare.json.array({})
+				for operation in pairs(p.operations) do
+					operations[#operations + 1] = operation
+				end
+				table.sort(operations)
+				out[#out + 1] = {
+					name = id,
+					generation = p.generation,
+					priority = p.priority,
+					operations = operations,
+					source = table.copy(p.source),
+				}
+			end
+			table.sort(out, function(a, b)
+				return a.name < b.name
+			end)
+			return out
+		end
+		function service.supports(_, _, operation)
+			local provider = select(operation)
+			return provider ~= nil and provider.source.capability == "in-process"
+		end
+		function service.call(_, _, operation, args, opts)
+			assert(type(operation) == "string" and type(args) == "table", "query requires operation and arguments")
+			if not mare.exec.current() then
+				error("query requires an execution context", 0)
+			end
+			opts = opts or {}
+			local p = select(operation, opts.provider)
+			if not p then
+				error("QUERY_UNAVAILABLE: no provider supports this operation", 0)
+			end
+			if p.source.capability ~= "in-process" then
+				error("QUERY_CAPABILITY_UNAVAILABLE: opaque query callbacks cannot be constrained by this runtime", 0)
+			end
+			local request = table.copy(args)
+			if request.cursor then
+				local ok, cursor = pcall(mare.json.decode, request.cursor)
+				if
+					not ok
+					or type(cursor) ~= "table"
+					or cursor.operation ~= operation
+					or cursor.provider ~= p.name
+					or cursor.generation ~= p.generation
+				then
+					error("QUERY_STALE_CURSOR: provider changed; restart query", 0)
+				end
+				request.cursor = cursor.cursor
+			end
+			if opts.cancel and opts.cancel:is_cancelled() then
+				error("QUERY_CANCELLED: query cancelled", 0)
+			end
+			local token = opts.cancel and opts.cancel:child() or mare.task.token()
+			p.active[token] = true
+			local lease <close> = setmetatable({}, {
+				__close = function()
+					p.active[token] = nil
+					token:cancel()
+				end,
+			})
+			local call_opts = table.copy(opts)
+			call_opts.cancel = token
+			local current = mare.exec.current()
+			local ok, result = pcall(mare.exec.run, {
+				cwd = current.cwd or mare.cwd,
+				lifetime = "ephemeral-read-only",
+				sandbox = { level = "read-only", network = false, accept_partial = mare.json.array({}) },
+			}, function()
+				return p.operations[operation](request, call_opts)
+			end)
+			if not ok then
+				error(result, 0)
+			end
+			if opts.cancel and opts.cancel:is_cancelled() then
+				error("QUERY_CANCELLED: query cancelled", 0)
+			end
+			if providers[p.name] ~= p then
+				error("QUERY_PROVIDER_CHANGED: query provider was unloaded", 0)
+			end
+			assert(type(result) == "table", "query provider returned a non-table result")
+			result = table.copy(result)
+			if result.cursor then
+				result.cursor = mare.json.encode({
+					operation = operation,
+					provider = p.name,
+					generation = p.generation,
+					cursor = result.cursor,
+				})
+			end
+			result.provider = p.name
+			return result
+		end
+		ctx:provide("query", service)
+	end,
+}

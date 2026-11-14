@@ -41,10 +41,12 @@ mod access;
 mod dispatch;
 mod forward_approvals;
 mod forward_ui;
+mod history;
 mod host_tools;
 mod inbound;
 mod options;
 mod output;
+mod query;
 mod serve;
 mod services;
 

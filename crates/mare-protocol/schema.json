@@ -650,6 +650,1154 @@
         }
       }
     },
+    "query.call": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "QueryCallParams",
+        "description": "Generic query operation selected from a lifecycle-owned provider registry.",
+        "type": "object",
+        "properties": {
+          "operation": {
+            "type": "string"
+          },
+          "arguments": true,
+          "provider": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "operation",
+          "arguments"
+        ]
+      },
+      "result": {
+        "type": "object"
+      }
+    },
+    "query.providers": {
+      "params": {
+        "type": "object"
+      },
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "session.search_sessions": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistorySearchParams",
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "default": ""
+          },
+          "titleQuery": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sortKey": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/session.search_sessions/params/$defs/HistorySortKey"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortDirection": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/session.search_sessions/params/$defs/HistorySortDirection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filters": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/session.search_sessions/params/$defs/HistoryFilters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "eventFilters": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/session.search_sessions/params/$defs/HistoryEventFilters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stepBound": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "$defs": {
+          "HistorySortKey": {
+            "description": "Session ordering; the wire uses camelCase, `as_lua` gives the `mare.store` spelling.",
+            "type": "string",
+            "enum": [
+              "relevance",
+              "createdAt",
+              "updatedAt"
+            ]
+          },
+          "HistorySortDirection": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "HistoryFilters": {
+            "type": "object",
+            "properties": {
+              "excludeId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "excludeIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "archived": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "sessionIds": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "createdAtFrom": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "createdAtTo": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parentSessionIds": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "includeRootSessions": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "availability": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "HistoryEventFilters": {
+            "type": "object",
+            "properties": {
+              "seqFrom": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint",
+                "minimum": 0
+              },
+              "seqTo": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint",
+                "minimum": 0
+              },
+              "timeFrom": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timeTo": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "eventTypes": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "surfaces": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistoryPage",
+        "type": "object",
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/session.search_sessions/result/$defs/HistoryHit"
+            }
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generation": {
+            "type": "string"
+          },
+          "incomplete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hits",
+          "generation",
+          "incomplete"
+        ],
+        "$defs": {
+          "HistoryHit": {
+            "type": "object",
+            "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "eventId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              },
+              "position": {
+                "$ref": "#/methods/session.search_sessions/result/$defs/HistoryPosition"
+              },
+              "surface": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timestamp": true,
+              "createdAt": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "updatedAt": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "archived": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "availability": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rank": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/session.search_sessions/result/$defs/HistoryRank"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "sessionId",
+              "eventId",
+              "title",
+              "snippet",
+              "position"
+            ]
+          },
+          "HistoryPosition": {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "textOffset": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "seq",
+              "textOffset"
+            ]
+          },
+          "HistoryRank": {
+            "type": "object",
+            "properties": {
+              "matchCount": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "documentLength": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "matchCount",
+              "documentLength"
+            ]
+          }
+        }
+      }
+    },
+    "session.search_events": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistorySearchParams",
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "default": ""
+          },
+          "titleQuery": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sortKey": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/session.search_events/params/$defs/HistorySortKey"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortDirection": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/session.search_events/params/$defs/HistorySortDirection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "filters": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/session.search_events/params/$defs/HistoryFilters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "eventFilters": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/session.search_events/params/$defs/HistoryEventFilters"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stepBound": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "$defs": {
+          "HistorySortKey": {
+            "description": "Session ordering; the wire uses camelCase, `as_lua` gives the `mare.store` spelling.",
+            "type": "string",
+            "enum": [
+              "relevance",
+              "createdAt",
+              "updatedAt"
+            ]
+          },
+          "HistorySortDirection": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "HistoryFilters": {
+            "type": "object",
+            "properties": {
+              "excludeId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "excludeIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "archived": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "sessionIds": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "createdAtFrom": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "createdAtTo": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parentSessionIds": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "includeRootSessions": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "availability": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          },
+          "HistoryEventFilters": {
+            "type": "object",
+            "properties": {
+              "seqFrom": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint",
+                "minimum": 0
+              },
+              "seqTo": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint",
+                "minimum": 0
+              },
+              "timeFrom": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timeTo": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "eventTypes": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "surfaces": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistoryPage",
+        "type": "object",
+        "properties": {
+          "hits": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/session.search_events/result/$defs/HistoryHit"
+            }
+          },
+          "cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "generation": {
+            "type": "string"
+          },
+          "incomplete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "hits",
+          "generation",
+          "incomplete"
+        ],
+        "$defs": {
+          "HistoryHit": {
+            "type": "object",
+            "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "eventId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              },
+              "position": {
+                "$ref": "#/methods/session.search_events/result/$defs/HistoryPosition"
+              },
+              "surface": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "timestamp": true,
+              "createdAt": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "updatedAt": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "archived": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "availability": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "rank": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/session.search_events/result/$defs/HistoryRank"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "sessionId",
+              "eventId",
+              "title",
+              "snippet",
+              "position"
+            ]
+          },
+          "HistoryPosition": {
+            "type": "object",
+            "properties": {
+              "seq": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "textOffset": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "seq",
+              "textOffset"
+            ]
+          },
+          "HistoryRank": {
+            "type": "object",
+            "properties": {
+              "matchCount": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "documentLength": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "matchCount",
+              "documentLength"
+            ]
+          }
+        }
+      }
+    },
+    "session.read_event": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistoryReadParams",
+        "type": "object",
+        "properties": {
+          "eventId": {
+            "type": "string"
+          },
+          "before": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "after": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "maxBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "eventId"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistoryEvent",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "event": true,
+          "chunk": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chunkOffset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "nextOffset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "totalBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "neighbors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/session.read_event/result/$defs/HistoryNeighbor"
+            }
+          }
+        },
+        "required": [
+          "sessionId",
+          "generation",
+          "seq",
+          "neighbors"
+        ],
+        "$defs": {
+          "HistoryNeighbor": {
+            "type": "object",
+            "properties": {
+              "eventId": {
+                "type": "string"
+              },
+              "seq": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "eventId",
+              "seq",
+              "type",
+              "summary"
+            ]
+          }
+        }
+      }
+    },
+    "session.trace_session": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistoryTraceSessionParams",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "sessionId"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistorySessionTrace",
+        "type": "object",
+        "properties": {
+          "target": {
+            "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageHeader"
+          },
+          "ancestors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageHeader"
+            }
+          },
+          "descendants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageNode"
+            }
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "root": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageHeader"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parentBoundary": {
+            "type": "boolean"
+          },
+          "metadataOnly": {
+            "type": "boolean"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "incomplete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "target",
+          "ancestors",
+          "descendants",
+          "complete",
+          "parentBoundary",
+          "metadataOnly",
+          "scope",
+          "incomplete"
+        ],
+        "$defs": {
+          "HistoryLineageHeader": {
+            "type": "object",
+            "properties": {
+              "sessionId": {
+                "type": "string"
+              },
+              "created": true,
+              "titleAvailable": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "sessionId",
+              "titleAvailable"
+            ]
+          },
+          "HistoryLineageNode": {
+            "type": "object",
+            "properties": {
+              "session": {
+                "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageHeader"
+              },
+              "descendants": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/methods/session.trace_session/result/$defs/HistoryLineageNode"
+                }
+              }
+            },
+            "required": [
+              "session",
+              "descendants"
+            ]
+          }
+        }
+      }
+    },
+    "session.trace_event": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistoryTraceEventParams",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HistoryEventTrace",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "eventId": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "entryId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": "string"
+          },
+          "role": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "timestamp": true,
+          "surface": {
+            "type": "string"
+          },
+          "replacedBy": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "replacementChain": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "replacedEventSeqs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "sourceEventSeqs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "derivedEventSeqs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "summary": {
+            "type": "string"
+          },
+          "availability": {
+            "type": "string"
+          },
+          "incomplete": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sessionId",
+          "eventId",
+          "seq",
+          "type",
+          "surface",
+          "replacementChain",
+          "replacedEventSeqs",
+          "sourceEventSeqs",
+          "derivedEventSeqs",
+          "summary",
+          "availability",
+          "incomplete"
+        ]
+      }
+    },
     "prompt": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

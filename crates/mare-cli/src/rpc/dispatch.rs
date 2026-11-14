@@ -270,6 +270,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let lp: proto::SessionListParams = params(p).map_err(invalid)?;
             call_service(host, "session", "list", vec![J::Bool(lp.all)]).await.map_err(internal)
         }
+        methods::QUERY_CALL => {
+            let qp: proto::QueryCallParams = params_req(p).map_err(invalid)?;
+            super::query::call(host, qp).await.map_err(internal)
+        }
+        methods::QUERY_PROVIDERS => call_service(host, "query", "providers", vec![]).await.map_err(internal),
+        methods::SESSION_SEARCH_SESSIONS
+        | methods::SESSION_SEARCH_EVENTS
+        | methods::SESSION_READ_EVENT
+        | methods::SESSION_TRACE_SESSION
+        | methods::SESSION_TRACE_EVENT => super::history::query(host, method, p).await,
         methods::PROMPT => {
             let cancel = super::request_cancel();
             let pp: proto::PromptParams = params_req(p).map_err(invalid)?;

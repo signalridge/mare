@@ -1,0 +1,122 @@
+//! Session lineage and event surface tracing over authorized history.
+use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
+use mlua::{Lua, Table};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+
+use super::corpus::{catalog, corpus_with_live, ensure_stamps_unchanged, overlay_headers, validate_live};
+use super::{CancelOnDrop, Corpus, Position, TraceEventArgs, clip, decode, digest, encode, parse_live, scope, text};
+
+pub(super) fn trace_event_in_corpus(
+    c: Corpus,
+    target_session: &str,
+    target_seq: usize,
+    expected_gen: Option<&str>,
+) -> mlua::Result<Value> {
+    let entries = c
+        .sessions
+        .iter()
+        .find(|e| e[0]["id"] == target_session)
+        .ok_or_else(|| rt_err("QUERY_NOT_FOUND: session unavailable in this workspace"))?;
+    let actual_gen = digest(entries);
+    if let Some(exp) = expected_gen
+        && exp != actual_gen
+    {
+        return Err(rt_err("stale history event; repeat search"));
+    }
+    if target_seq == 0 || target_seq >= entries.len() {
+        return Err(rt_err("QUERY_NOT_FOUND: event unavailable in this workspace"));
+    }
+    let pos = Position { generation: actual_gen, session_id: target_session.to_owned(), seq: target_seq };
+    let eid = encode(&pos);
+    let mut traced =
+        crate::session_surface::trace_event(entries, target_seq, &eid, &clip(&text(&entries[target_seq]), 512))?;
+    traced["availability"] = json!(if c.live_ids.contains(target_session) { "live" } else { "persisted" });
+    traced["incomplete"] = json!(c.incomplete);
+    Ok(traced)
+}
+
+pub(super) fn install(lua: &Lua, store: &Table) -> mlua::Result<()> {
+    store.set(
+        "trace_session",
+        lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
+            let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+            let guard = CancelOnDrop(cancel.clone());
+            let prepared: mlua::Result<_> = (|| {
+                let live = parse_live(&lua, &opts)?;
+                let target: String = args.get("session_id")?;
+                if target.is_empty() || target.len() > 256 {
+                    return Err(rt_err("QUERY_INVALID_FILTER: invalid session id"));
+                }
+                let source = scope(&lua)?;
+                Ok((target, source, live))
+            })();
+            async move {
+                let _guard = guard;
+                let (target, source, live) = prepared?;
+                let result = tokio::task::spawn_blocking(move || {
+                    let view = catalog(&source, &cancel)?;
+                    let live_records = validate_live(&source, &live, true);
+                    let headers = overlay_headers(&view.headers, &live_records);
+                    let mut result = crate::session_lineage::trace(&headers, &target, &cancel)?;
+                    ensure_stamps_unchanged(&view.sources)?;
+                    result["incomplete"] = json!(view.incomplete);
+                    Ok::<_, mlua::Error>(result)
+                })
+                .await
+                .map_err(rt_err)??;
+                json_to_lua(&lua, &result)
+            }
+        })?,
+    )?;
+
+    store.set(
+        "trace_event",
+        lua.create_async_function(|lua, (args, opts): (Table, Option<Table>)| {
+            let cancel = crate::task::opt_token(&opts).map_or_else(CancellationToken::new, |t| t.child_token());
+            let guard = CancelOnDrop(cancel.clone());
+            let prepared: mlua::Result<_> = (|| {
+                let live = parse_live(&lua, &opts)?;
+                let args: TraceEventArgs =
+                    serde_json::from_value(lua_to_json(&lua, mlua::Value::Table(args))?).map_err(rt_err)?;
+                let (session_id, seq, expected_gen) = if let Some(eid) = &args.event_id {
+                    let p: Position = decode(eid)?;
+                    if let Some(sid) = &args.session_id
+                        && sid != &p.session_id
+                    {
+                        return Err(rt_err("QUERY_INVALID_FILTER: session_id mismatches event_id"));
+                    }
+                    if let Some(s) = args.seq
+                        && s != p.seq
+                    {
+                        return Err(rt_err("QUERY_INVALID_FILTER: seq mismatches event_id"));
+                    }
+                    (p.session_id, p.seq, Some(p.generation))
+                } else {
+                    let sid = args
+                        .session_id
+                        .filter(|s| !s.is_empty() && s.len() <= 256)
+                        .ok_or_else(|| rt_err("QUERY_INVALID_FILTER: session_id and seq are required"))?;
+                    let seq = args.seq.ok_or_else(|| rt_err("QUERY_INVALID_FILTER: seq is required"))?;
+                    (sid, seq, None)
+                };
+                if seq == 0 {
+                    return Err(rt_err("QUERY_INVALID_FILTER: seq must be >= 1"));
+                }
+                let source = scope(&lua)?;
+                Ok((session_id, seq, expected_gen, source, live))
+            })();
+            async move {
+                let _guard = guard;
+                let (session_id, seq, expected_gen, source, live) = prepared?;
+                let result = tokio::task::spawn_blocking(move || {
+                    let c = corpus_with_live(&source, &cancel, Some(&session_id), None, &live)?;
+                    trace_event_in_corpus(c, &session_id, seq, expected_gen.as_deref())
+                })
+                .await
+                .map_err(rt_err)??;
+                json_to_lua(&lua, &result)
+            }
+        })?,
+    )
+}

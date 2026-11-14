@@ -181,6 +181,7 @@ impl Kernel {
                         | "children"
                         | "file_changes"
                         | "short_id"
+                        | "live_snapshot"
                 ),
                 "tools" => !matches!(method.as_str(), "execute" | "command" | "shell_command" | "fs_commit"),
                 _ => true,

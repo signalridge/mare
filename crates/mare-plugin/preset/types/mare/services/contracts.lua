@@ -17,6 +17,10 @@ return {
 		},
 		optional = {},
 	},
+	["query"] = {
+		required = { "register", "providers", "supports", "call" },
+		optional = {},
+	},
 	["agent"] = {
 		required = {
 			"prompt",
@@ -30,6 +34,8 @@ return {
 			"halt",
 			"busy",
 			"messages",
+			"activity",
+			"register_activity",
 			"set_messages",
 			"adopt_session",
 			"session_revision",
@@ -199,7 +205,7 @@ return {
 			"append_compaction",
 			"append_prune",
 		},
-		optional = { "rewind_conversation", "set_default_sandbox_mode" },
+		optional = { "rewind_conversation", "set_default_sandbox_mode", "live_snapshot" },
 	},
 	["status"] = { required = { "get" }, optional = {} },
 	["tools"] = {

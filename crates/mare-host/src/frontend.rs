@@ -25,6 +25,20 @@ impl Host {
         Ok(f.call_async::<MultiValue>(a).await?)
     }
 
+    /// Call `service:method(...)` with the root ctx as caller inside an `ephemeral-read-only`
+    /// frozen execution context (read-only, no network).
+    pub async fn call_service_ephemeral(&self, service: &str, method: &str, args: MultiValue) -> Result<MultiValue> {
+        let proxy = self.kernel.service_proxy(service, Value::UserData(self.root.clone()))?;
+        let Value::Table(t) = proxy else {
+            anyhow::bail!("service `{service}` is not available");
+        };
+        let f: Function = t.get(method).with_context(|| format!("{service}:{method}"))?;
+        let mut a = MultiValue::new();
+        a.push_back(Value::Table(t));
+        a.extend(args);
+        Ok(mare_binding::exec_ctx::run_host_ephemeral_query(self.lua(), &self.cwd, f, a).await?)
+    }
+
     fn json(&self, v: &serde_json::Value) -> Result<Value> {
         Ok(mare_shared::lua::json_to_lua(self.lua(), v)?)
     }

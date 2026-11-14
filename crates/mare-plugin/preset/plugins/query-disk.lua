@@ -1,0 +1,60 @@
+-- Persisted source, not a logical live observation. DSH corpus.ts:58-111 distinguishes them.
+-- Provider-specific coverage belongs here; the generic registry does not branch by provider.
+return {
+	name = "query-disk",
+	inject = { "query" },
+	optional = { "session" },
+	apply = function(ctx)
+		local function source(execute)
+			return function(args, opts)
+				if args.step_bound then
+					error("QUERY_CAPABILITY_UNAVAILABLE: current-session step-bound observation is unavailable", 0)
+				end
+				for _, availability in ipairs(args.filters and args.filters.availability or {}) do
+					if availability == "live" then
+						error("QUERY_CAPABILITY_UNAVAILABLE: this source observes persisted history only", 0)
+					end
+				end
+				local result = execute(args, opts)
+				result.coverage = { persisted = true, live = false }
+				return result
+			end
+		end
+		ctx.query:register("persisted-sessions", {
+			priority = 0,
+			source = { capability = "in-process" },
+			operations = {
+				["session.search"] = source(mare.store.search_sessions),
+				["session.events"] = source(mare.store.search_events),
+				["session.read"] = source(mare.store.read_event),
+				["session.trace"] = source(mare.store.trace_session),
+				["session.event_trace"] = source(mare.store.trace_event),
+			},
+		})
+		if ctx.session and ctx.session.live_snapshot and not (mare.args and mare.args.no_session) then
+			local function live_source(execute)
+				return function(args, opts)
+					local call_opts = table.copy(opts or {})
+					local snap = ctx.session:live_snapshot()
+					if snap then
+						call_opts.live_sessions = { snap }
+					end
+					local result = execute(args, call_opts)
+					result.coverage = { persisted = true, live = snap ~= nil }
+					return result
+				end
+			end
+			ctx.query:register("live-sessions", {
+				priority = 10,
+				source = { capability = "in-process" },
+				operations = {
+					["session.search"] = live_source(mare.store.search_sessions),
+					["session.events"] = live_source(mare.store.search_events),
+					["session.read"] = live_source(mare.store.read_event),
+					["session.trace"] = live_source(mare.store.trace_session),
+					["session.event_trace"] = live_source(mare.store.trace_event),
+				},
+			})
+		end
+	end,
+}

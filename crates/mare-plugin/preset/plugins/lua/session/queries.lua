@@ -97,4 +97,28 @@ return function(D)
 	function session.id_of(_, _, msg)
 		return S.ids[msg]
 	end
+	function session.live_snapshot(_, _)
+		local path = (not disabled) and (S.path or S.planned) or nil
+		if not S.id or not path or S.partial then
+			return nil
+		end
+		local entries = {
+			{
+				type = "session",
+				version = 2,
+				id = S.id,
+				cwd = mare.cwd,
+				created = S.created,
+				parent_session = S.parent_session,
+			},
+		}
+		for _, e in ipairs(S.list) do
+			entries[#entries + 1] = table.copy(e)
+		end
+		return {
+			path = path,
+			entries = entries,
+			step_boundary = S.step_boundary and (1 + S.step_boundary) or nil,
+		}
+	end
 end

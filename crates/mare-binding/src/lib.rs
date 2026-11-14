@@ -1,6 +1,7 @@
 //! Primitives exposed to Lua as `mare.*` (Yazi `yazi-binding` style). Each module installs
 //! itself into the `mare` table; `mare-plugin` assembles the runtime.
 
+pub mod activity;
 pub mod blocking;
 pub mod cacerts;
 pub mod clipboard;
@@ -33,6 +34,10 @@ pub mod ptybridge;
 mod realpath;
 mod relpath;
 pub mod sandbox;
+mod session_filters;
+mod session_lineage;
+mod session_query;
+mod session_surface;
 pub mod shell;
 pub mod shellparse;
 pub mod snapshot;

@@ -256,3 +256,162 @@ function mare.store.file_contains(path, query) end
 --- copies; no lock — key by plugin name (`mare.g["my-plugin"]`).
 ---@type table<string, any>
 mare.g = {}
+
+---@class mare.store.SessionFilters
+---@field exclude_id? string
+---@field exclude_ids? string[]
+---@field archived? boolean
+---@field session_ids? string[]
+---@field created_at_from? string timezone-qualified ISO 8601 timestamp
+---@field created_at_to? string timezone-qualified ISO 8601 timestamp
+---@field parent_session_ids? string[]
+---@field include_root_sessions? boolean
+---@field availability? ("live"|"persisted")[]
+
+---@class mare.store.EventFilters
+---@field seq_from? integer
+---@field seq_to? integer
+---@field time_from? string timezone-qualified ISO 8601 timestamp
+---@field time_to? string timezone-qualified ISO 8601 timestamp
+---@field event_types? string[]
+---@field surfaces? ("current"|"shadowed"|"log-only")[]
+
+---@class mare.store.LiveSessionInput
+---@field path string
+---@field entries table[]
+---@field step_boundary? integer
+
+---@class mare.store.QueryExecOpts
+---@field cancel? mare.Token
+---@field live_sessions? mare.store.LiveSessionInput[]
+
+---@class mare.store.SearchHit
+---@field session_id string
+---@field title string
+---@field event_id string
+---@field position {seq: integer, text_offset: integer}
+---@field snippet string
+---@field surface "current"|"shadowed"|"log-only"
+---@field type string
+---@field timestamp number|nil
+---@field created_at integer
+---@field updated_at integer
+---@field archived boolean
+---@field availability "live"|"persisted"
+---@field rank {match_count: integer, document_length: integer}
+
+---@class mare.store.SearchPage
+---@field hits mare.store.SearchHit[]
+---@field cursor? string
+---@field generation string
+---@field incomplete boolean
+
+---@class mare.store.EventNeighbor
+---@field event_id string
+---@field seq integer
+---@field type string
+---@field summary string
+
+---@class mare.store.ReadEventResult
+---@field session_id string
+---@field generation string
+---@field seq integer
+---@field event? table present when reading inline (without offset/max_bytes)
+---@field chunk? string present when reading a UTF-8 bounded chunk
+---@field chunk_offset? integer
+---@field next_offset? integer
+---@field total_bytes? integer
+---@field truncated? boolean
+---@field neighbors mare.store.EventNeighbor[]
+
+---@class mare.SessionLineageHeader
+---@field session_id string
+---@field created? number epoch ms
+---@field title_available boolean false for the native header-only projection
+
+---@class mare.SessionLineageNode
+---@field session mare.SessionLineageHeader
+---@field descendants mare.SessionLineageNode[]
+
+---@class mare.store.TraceSessionResult
+---@field target mare.SessionLineageHeader
+---@field ancestors mare.SessionLineageHeader[]
+---@field descendants mare.SessionLineageNode[]
+---@field complete boolean
+---@field root? mare.SessionLineageHeader
+---@field parent_boundary boolean
+---@field metadata_only boolean
+---@field incomplete boolean
+---@field scope string
+
+---@class mare.store.TraceEventResult
+---@field session_id string
+---@field event_id string
+---@field seq integer
+---@field entry_id? string
+---@field type string
+---@field role? string
+---@field timestamp number|nil
+---@field surface "current"|"shadowed"|"log-only"
+---@field replaced_by? integer
+---@field replacement_chain integer[]
+---@field replaced_event_seqs integer[]
+---@field source_event_seqs integer[]
+---@field derived_event_seqs integer[]
+---@field summary string
+---@field availability "live"|"persisted"
+---@field incomplete boolean
+
+--- Cwd-scoped policy-bound history, ONLY in tool execution context. Cwd comes from the call.
+--- Directory and each candidate must satisfy frozen read policy; denied metadata is omitted.
+--- No host index. Native session/agents-run containers only, never attachments or links.
+--- At most 10000 readable files/directories, nesting 32; headers <=64 KiB. Selected raw snapshots
+--- <=32 MiB total / 8 MiB each. Exceeding a budget is QUERY_BUDGET_EXCEEDED, never silent omission.
+--- Session/time filters run on authorized headers first, so a narrowed retry can fit the budget.
+--- Message text literal FTS5 phrase (unicode61), 1..512 chars (or title_query); query syntax remains inert data.
+--- Match-count descending, text-length ascending, time descending, stable id/seq tiebreaks;
+--- each session returns its strongest event. Each page has <=20 hits. Opaque cursor binds corpus generation, query and filters;
+--- any observed corpus change rejects old cursors as stale. incomplete marks skipped sources.
+---@async
+---@param opts {query?: string, title_query?: string, sort_key?: "relevance"|"created_at"|"updated_at", sort_direction?: "asc"|"desc", filters?: mare.store.SessionFilters, event_filters?: mare.store.EventFilters, cursor?: string, step_bound?: boolean}
+---@param execution? mare.store.QueryExecOpts cancellation is checked between read chunks/records
+---@return mare.store.SearchPage
+function mare.store.search_sessions(opts, execution) end
+
+--- Same authority/bounds/generation as search_sessions; all matching events in one session.
+--- seq is the zero-based position in the strict complete-entry snapshot (header is zero).
+--- text_offset is a Unicode character offset in the original flattened message text.
+---@async
+---@param opts {session_id: string, query?: string, title_query?: string, sort_key?: "relevance"|"created_at"|"updated_at", sort_direction?: "asc"|"desc", filters?: mare.store.SessionFilters, event_filters?: mare.store.EventFilters, cursor?: string, step_bound?: boolean}
+---@param execution? mare.store.QueryExecOpts
+---@return mare.store.SearchPage
+function mare.store.search_events(opts, execution) end
+
+--- Exact raw event at an opaque event_id from a hit, plus bounded neighbor summaries.
+--- before/after each 0..10. Single event >64 KiB is refused inline (QUERY_EVENT_TOO_LARGE);
+--- pass offset/max_bytes for UTF-8 bounded chunked reads.
+--- Generation changes reject old event ids; missing/other-cwd/unreadable targets share errors.
+--- Does not load or switch sessions. No child-agent traversal. No persistent query cache.
+---@async
+---@param opts {event_id: string, before?: integer, after?: integer, offset?: integer, max_bytes?: integer}
+---@param execution? mare.store.QueryExecOpts
+---@return mare.store.ReadEventResult
+function mare.store.read_event(opts, execution) end
+
+--- Genuine persisted/live lineage from authorized V2 header.parent_session, never directory inference.
+--- Only visible headers enter the projection. An unavailable parent is an anonymous boundary,
+--- no hidden parent id/title/path. complete describes the known parent chain, not a global corpus.
+--- Max 1000 nodes / descendant depth 32; over-budget/cycles/source changes fail explicitly.
+---@async
+---@param opts {session_id: string}
+---@param execution? mare.store.QueryExecOpts
+---@return mare.store.TraceSessionResult
+function mare.store.trace_session(opts, execution) end
+
+--- Event surface projection and lineage trace (compaction replacement chains, branch summaries,
+--- tool call/result links) for one event by event_id or (session_id, seq).
+---@async
+---@param opts {event_id?: string, session_id?: string, seq?: integer}
+---@param execution? mare.store.QueryExecOpts
+---@return mare.store.TraceEventResult
+function mare.store.trace_event(opts, execution) end

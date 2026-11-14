@@ -52,6 +52,10 @@ pub use realtime::{
     RealtimeTranscriptDelta, RealtimeTransport, RealtimeVoice,
 };
 pub mod services;
+/// History search, event reading, and lineage tracing wire contracts.
+pub mod history;
+
+pub use history::*;
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.0";
@@ -173,6 +177,13 @@ pub mod methods {
     pub const SESSION_RESUME: &str = "session.resume";
     pub const SESSION_FORK: &str = "session.fork";
     pub const SESSION_LIST: &str = "session.list";
+    pub const QUERY_CALL: &str = "query.call";
+    pub const QUERY_PROVIDERS: &str = "query.providers";
+    pub const SESSION_SEARCH_SESSIONS: &str = "session.search_sessions";
+    pub const SESSION_SEARCH_EVENTS: &str = "session.search_events";
+    pub const SESSION_READ_EVENT: &str = "session.read_event";
+    pub const SESSION_TRACE_SESSION: &str = "session.trace_session";
+    pub const SESSION_TRACE_EVENT: &str = "session.trace_event";
     pub const PROMPT: &str = "prompt";
     pub const STEER: &str = "steer";
     pub const FOLLOW_UP: &str = "follow_up";

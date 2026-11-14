@@ -120,7 +120,11 @@ return function(D)
 		end
 		return true
 	end)
+	ctx:on("agent/turn-start", function()
+		S.step_boundary = #S.list
+	end)
 	ctx:on("agent/end", function()
+		S.step_boundary = nil
 		index_update()
 	end)
 	-- A successful run is a fork boundary only after its final leaf is durable.

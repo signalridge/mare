@@ -208,6 +208,7 @@ return function(D)
 				end
 				local bound, wire = ctx.tools:bind_declarations(fallback_req.tools)
 				fallback_req.tools, declared_tools = wire, bound
+				D.activity.request(fallback_req)
 				return fallback_req
 			end
 			-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
@@ -223,6 +224,7 @@ return function(D)
 				end
 			end
 			local function sink(ev)
+				D.activity.delta(ev)
 				local t = ev.type
 				if t == "text_delta" or t == "thinking_delta" or t == "tool_call_delta" then
 					local delta = ev.delta or ""
@@ -270,7 +272,9 @@ return function(D)
 				end
 				return ok
 			end
+			D.activity.request(req)
 			local msg = ctx.llm:stream(req, sink)
+			D.activity.settled()
 			request_lease:release()
 			flush()
 			msg.timestamp = mare.task.now()

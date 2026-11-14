@@ -6,7 +6,7 @@ use super::*;
 pub const CURRENT_VERSION: u64 = 2;
 
 /// Reject unknown versions before interpreting any entries or writing to the file.
-pub(crate) fn check_header(header: &Value) -> Result<()> {
+pub fn check_header(header: &Value) -> Result<()> {
     if header.get("type").and_then(Value::as_str) != Some("session") {
         anyhow::bail!("{CORRUPT}: missing session header");
     }

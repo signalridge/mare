@@ -1138,6 +1138,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     t.set("root", mare_shared::paths::sessions_dir().to_string_lossy().into_owned())?;
+    crate::session_query::install(lua, &t)?;
     mare.set("store", t)?;
     Ok(())
 }

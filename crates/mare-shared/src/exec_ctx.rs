@@ -191,3 +191,17 @@ pub async fn call_in<R: mlua::FromLuaMulti>(
         }
     }
 }
+
+/// A transient execution may inspect values but cannot mutate host-owned capabilities.
+pub fn is_ephemeral(lua: &Lua) -> bool {
+    current(lua).is_some_and(
+        |ctx| matches!(field(&ctx, "lifetime"), Value::String(s) if s.as_bytes().as_ref() == b"ephemeral-read-only"),
+    )
+}
+
+pub fn check_mutation(lua: &Lua, operation: &str) -> mlua::Result<()> {
+    if is_ephemeral(lua) {
+        return Err(crate::lua::rt_err(format!("ephemeral-read-only: {operation} cannot change host state")));
+    }
+    Ok(())
+}

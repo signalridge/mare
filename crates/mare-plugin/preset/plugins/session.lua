@@ -120,6 +120,7 @@ return {
 			children = true,
 			file_changes = true,
 			short_id = true,
+			live_snapshot = true,
 		}
 		for name, method in pairs(session) do
 			if type(method) == "function" and not diagnostic[name] then

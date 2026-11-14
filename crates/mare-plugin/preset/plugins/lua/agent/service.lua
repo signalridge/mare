@@ -22,6 +22,12 @@ return function(D)
 	end
 
 	local agent = {}
+	function agent.register_activity(_, caller, name, provider)
+		return D.activity.register(caller, name, provider)
+	end
+	function agent.activity(_, _)
+		return D.activity.snapshot()
+	end
 	local function switching()
 		local session = ctx:inject("session")
 		return session and type(session.switching) == "function" and session:switching()
