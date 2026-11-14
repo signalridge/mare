@@ -1,0 +1,147 @@
+# ヘッドレスモード
+
+対話型 UI なしで mare を実行します。スクリプトや CI 向けで、最終的な回答を出力するか、機械可読なイベントをストリームし、ステータスコードで終了します。
+
+```sh
+mare -p "list the public functions in src/lib.rs"
+```
+
+`-p` (`--print`) はプロンプトを実行し、最終的な回答を stdout に出力します。stdin または stdout が端末でない場合も、mare は自動的にこのモードに切り替わります。実行中にあなたへ質問することはありません。回答が必要になる承認は拒否されます (後述)。
+
+## プロンプトの渡し方
+
+```sh
+mare -p "explain this error"                     # prompt as arguments
+git diff | mare -p "review this diff"            # piped stdin is appended as <stdin>...</stdin>
+cat prompt.md | mare -p                          # no prompt argument: stdin is the prompt
+mare -p - < prompt.md                            # "-" reads the prompt from stdin explicitly
+mare -p explain @src/main.rs                     # a separate @path argument attaches that text file
+```
+
+- プロンプト引数とパイプされた stdin の両方がある場合、stdin のテキストは `<stdin>` タグで囲まれてプロンプトの後ろに追加されます。1 秒以内に stdin から何も届かなければ、継承されたパイプで実行が止まらないよう、mare は stdin を無視します。
+- stdin は UTF-8 で、64 MiB 以下である必要があります。プロンプトがなく stdin も空の場合は使い方の誤りです (終了コード 2)。
+- `@path` 引数は、`@` で始まるシェルの 1 語全体です。テキストファイルはインラインで添付されます。画像と読み取れないパスは、書かれたままになります。
+
+以前の作業の続きは、[セッション](sessions.md) のセッションオプションで再開します。
+
+```sh
+mare -p -c "now add tests"                         # continue the last session here
+mare -p --resume 3f9a1c2e "and update the docs"    # by id; see `mare session new`
+mare -p --no-session "one-off question"            # write nothing to disk
+```
+
+## 機械可読な出力
+
+```sh
+mare -p --json "fix the failing test" > run.jsonl
+mare -p --json --stream-deltas "write a haiku"
+```
+
+`--json` (`--mode json` の短縮形) は、1 行につき 1 つの JSON オブジェクトを出力します。最初の行は `session` レコードで、続いて公開されているエージェントイベント (ターンの開始、メッセージ、ツール呼び出し、使用量) が並び、実行が失敗した場合は `turn.failed`、最後に `settled` が出力されます。`--stream-deltas` がない場合、ストリームはアイテム単位です。付けると、テキストとツール出力のデルタも含まれます。レコードの形式は [JSON ストリーム](../integrate/json-stream.md) にあります。
+
+```sh
+mare -p --json "summarize CHANGELOG.md" | jq -r 'select(.type == "settled") | .data.text'
+mare -p --json "..." | jq -r 'select(.type == "settled") | "\(.data.reason) \(.data.exit_code)"'
+```
+
+stdout の読み手がいなくなった場合 (`... | head`)、mare は誰のためでもないトークンを使い続けないよう、実行を停止して 141 で終了します。
+
+長期間維持する双方向の接続には、代わりに `--rpc` を使います。[RPC](../integrate/rpc.md) を参照してください。
+
+## 制限とツール
+
+| オプション | 効果 |
+| --- | --- |
+| `--max-turns N` | 1 つのプロンプトでモデルのターンが `N` 回に達したら停止します。終了コード 4。 |
+| `--timeout DURATION` | この時間が経過したら実行を停止します。`90`、`90s`、`1500ms`、`5m`、`1h` を指定できます。終了コード 4。ヘッドレスのみ。 |
+| `--tools a,b` | モデルには、これらのツールだけを提供します。例: `--tools read,ls`。 |
+| `--append-system-prompt TEXT` | 今回の実行に限り、システムプロンプトの末尾にテキストを追加します。 |
+| `-m`、`-e` | モデルと推論の強度。[モデル](models.md) を参照。 |
+| `--permission`、`--yolo`、`--approval-policy` | 権限プリセットと承認ポリシー。後述。 |
+| `--no-session` | 実行を永続化しません。 |
+| `--set KEY=VALUE` | オプションを 1 つ上書きします。例: `--set plugins.tools.edit_mode=replace`。 |
+| `--strict-config` | 設定に警告がある場合、起動を拒否します。 |
+| `--clean` | ユーザー設定とプロジェクト設定、ユーザープラグイン、パッケージ、`state.json` を無視します。 |
+
+```sh
+mare -p --tools read,ls --max-turns 8 --timeout 5m \
+  --append-system-prompt "Answer in one paragraph." \
+  "what does this repository do?"
+```
+
+## 権限と承認
+
+既定のプリセットは `auto` です。コマンドは OS のサンドボックス内で実行され、本来あなたに確認するはずの事柄は、あなたなしで処理されます。ヘッドレスの実行では誰も答えられないため、表示されるはずの承認はすべて拒否されます。
+
+- ツール呼び出しはモデルに拒否を返し、モデルは別の方法で続行できます。
+- mare は stderr に `mare: N approval(s) were needed and nobody could answer (denied)` と、拒否された呼び出しごとの 1 行を出力します。
+- 実行がそれ以外で完了すれば、終了コードは 0 のままです。終了コード 3 は、「拒否して停止」と答えられた承認が原因で実行が停止したことを意味します。
+
+作業内容に合うプリセットを選びます。
+
+```sh
+mare -p --permission read-only "audit this repo for hard-coded secrets"   # no writes at all
+mare -p "fix the typo in README.md"                                       # auto: writes in the workspace
+mare -p --yolo "run the full migration"                                   # full-access: no sandbox, never asks
+mare -p --approval-policy never "..."                                     # reject anything that would ask
+```
+
+`rm -f` のような危険なコマンドは、`--yolo` を含むすべてのプリセットで確認が入ります。そのため、そのコマンド自体を許可するルールがない限り、ヘッドレス実行では拒否されます。[権限](permissions.md) を参照してください。
+
+プロジェクトのリソース (`.mare/plugins`、`.mare/init.lua`、スキル、プロンプト、`.mare/SYSTEM.md`) は信頼済みのプロジェクトでのみ読み込まれ、ヘッドレス実行が信頼を尋ねることはありません。プロジェクトが信頼されていなければ、mare は stderr にメモを出力し、それらなしで続行します。今回の実行に限りプロジェクトを信頼するには `--approve` を渡すか、一度 `mare trust` を実行します。プロジェクトの MCP サーバーには `--approve-mcps` が必要です。[MCP](mcp.md) を参照してください。
+
+`--yolo` は、使い捨てのコンテナーや VM の中でのみ実行してください。
+
+## 終了コード
+
+| コード | 意味 |
+| --- | --- |
+| 0 | 完了。 |
+| 1 | 実行が失敗した (プロバイダーのエラー、使えるモデルがない、セッションが見つからないなど)。 |
+| 2 | 引数または設定が不正。実行は開始されなかった。 |
+| 3 | 誰も答えられない承認が原因で、実行が停止した。 |
+| 4 | `--max-turns` または `--timeout` に達した。 |
+| 130 | 中断された (SIGINT)。 |
+| 141 | 読み手によって stdout が閉じられた。 |
+
+`--json` を指定すると、`settled` レコードには同じコードが `exit_code` として、また `reason` (`completed`、`error`、`usage`、`approval_unavailable`、`max_turns`、`timeout`、`interrupted`) が含まれます。完全な一覧は [終了コード](../reference/exit-codes.md) にあります。
+
+## CI の例
+
+実行が失敗したらジョブを失敗させ、ストリームをアーティファクトとして残すシェルのステップ:
+
+```sh
+export ANTHROPIC_API_KEY="$SECRET"
+mare -p --json --no-session --permission read-only --timeout 10m \
+  -m anthropic/claude-sonnet-5-5 \
+  "Review the changes in this pull request and list concrete bugs." > review.jsonl
+code=$?
+jq -r 'select(.type == "settled") | .data.text' review.jsonl > review.md
+exit $code
+```
+
+使い捨てのランナー上で、エージェントにファイルを編集させる GitHub Actions のステップ:
+
+```yaml
+- name: Fix lint errors
+  env:
+    OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+  run: |
+    mare -p --max-turns 20 --timeout 15m \
+      "Run the linter, fix every error it reports, and re-run it until it passes."
+    git diff --stat
+```
+
+結果の確認と終了コードの処理:
+
+```sh
+mare -p --json "..." > out.jsonl
+case $? in
+  0) echo "ok" ;;
+  3) echo "needs a permission the CI preset does not grant" ;;
+  4) echo "hit --max-turns or --timeout" ;;
+  *) echo "failed" ;;
+esac
+```
+
+認証には API キーの環境変数を使います ([モデル](models.md) を参照)。`mare login` は認証情報をディスクに保存するため、自分のマシンでの利用にとどめるのが適切です。

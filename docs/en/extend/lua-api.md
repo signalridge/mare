@@ -1,0 +1,473 @@
+# Lua API
+
+The public `mare.*` functions, taken from the LuaLS definitions that ship with mare. Run `mare init` to get completion and inline documentation for all of them in your editor.
+
+> This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
+
+## mare
+
+Defined in `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`.
+
+| | |
+|---|---|
+| `mare.setup(opts)` | Layers, lowest first: defaults &lt; state.json &lt; user init.lua &lt; project .mare/init.lua &lt; env `MARE_<NAME>` &lt; CLI `--set name=value`. Unknown names / wrong types only warn (did-you-mean), they never fail; `/config`… |
+| `mare.plugin(name, overrides)` | Override a plugin's default config (lazy.nvim merge: tables merge recursively, lists replace). |
+| `mare.config_sensitive(path)` | Hide a configuration path and all its descendants in `/config` diagnostics (for example, `plugins.myplugin.private_value`). This does not encrypt the configuration or redact arbitrary plugin output. Marks are… |
+| `mare.config_sensitive_paths()` |  |
+| `mare.config_is_sensitive(path)` | Whether a dotted configuration path is sensitive (via `mare.config_sensitive`, `mare.options[k].sensitive`, or sensitive key/segment names such as `api_key`, `headers`, `query`). |
+| `mare.config_redact(path, value, opts)` | Redact sensitive values in a configuration value at `path` (shared by `/config` and RPC `options.get`). |
+| `mare.on(event, fn)` | Subscribe to a kernel event from init.lua, e.g. `mare.on("model/changed", function(e) ... end)`. Handlers are dropped and re-registered on `/reload config`. |
+| `mare.on_local(event, fn)` | Subscribe to a process-local channel (excludes frontend event taps). |
+| `mare.packages(list)` | A package declaration (SPEC §3.3, lazy.nvim spec). `"owner/repo"`, `"owner/repo:subdir"` or a table; with no version field the newest semver tag is used, else the default branch. A package declared more than once is… |
+| `mare.model(def)` | a provider with several routes (opencode-go): this model's route, above every other layer Anthropic route: replay unsigned thinking within the current tool loop (overrides the route) this model's parameters: a… |
+| `mare.params(rule)` | a route some plugin provides: a registered wire's `describe.route`, a provider's route, or one a plugin's own rules map (a third-party wire's route included); another one never matches and `/doctor` names it Model… |
+| `mare.provider(name, opts)` | "ENV_NAME", a literal key, or a key helper: a command whose stdout is the key (or JSON {key\|token, expires_at}); run one at a time, cached until `refresh_interval_ms` / `expires_at`, and run again after a 401… |
+| `mare.config_origin()` | The currently executing config layer and its root file. An unrelated coroutine or ordinary plugin/runtime call returns {layer="runtime"}, even while init.lua yields. Host-owned, detached metadata; changing this table… |
+| `mare.config_sources()` | Where each effective config value came from: `{ [key] = {layer, where?} }`. |
+| `mare.config_describe(keys, opts)` | Describe configuration options and dotted paths with redacted effective/default values and provenance. |
+| `mare.config_warnings()` | Config warnings (unknown names, wrong types) with file:line. |
+| `mare.reload_config()` | Re-run init.lua and reload plugins whose options changed (`/reload config`). |
+| `mare.reload()` | plugins started, plugins of removed packages disposed, everything else reloaded (a plugin whose new definition fails keeps the old one), packages' config() again. Also emitted as `reload/done`. |
+| `mare.request_lease()` | The request gate (SPEC §3.6 part five): a model request holds this lease from assembly through streaming, so no `/reload` or `/reload config` replaces plugins under it. Refused while a reload is running or… |
+| `mare.reload_version()` | The host's reload state as an opaque string: it changes with every config or plugin reload (and while one is running or incomplete). Compare it with an earlier value to tell whether a cached decision (e.g. a tool… |
+| `mare.deprecate(old, new, version)` | Mark an API deprecated (Neovim `vim.deprecate`): call it from the old function; warns once per call site, naming the caller. Returns the message, or nil when already shown. |
+| `mare.log(level, msg)` |  |
+| `mare.date(fmt, ms)` |  |
+
+## mare.agent
+
+Defined in `types/mare/agent.lua`.
+
+| | |
+|---|---|
+| `mare.agent.spawn(opts)` | Run an independent agent loop in a new VM + thread. Root config `agents.max_active` (default 16) bounds all live descendant threads, including startup/shutdown; `agents.max_depth` (default 4) bounds edges from the… |
+| `mare.agent.identity(id)` | A host-owned binding, if the child has a transcript. For display association only. |
+| `mare.agent.uncarried(value)` | What of a config value would not reach a sub-agent's VM: "&lt;function site&gt;: &lt;reason&gt;" for each function inside it that can't be carried (it captures a userdata, a thread or a built-in the globals don't reach). `mare… |
+| `mare.agent.take_rule(token)` | The sub-agent rule the parent's approval dialog showed and the user chose to remember, once, by the `rule_token` of its `tool/approval-result` (the permissions plugin persists it). |
+| `mare.agent.rule_lift(call, info)` | In a sub-agent sharing its parent's permission configuration (the tools service calls it): lift the inherited ceiling for this allowed call when the parent's rules allow it too. |
+| `mare.agent.permission_lift(call)` | Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted. |
+| `mare.agent.permission_commit(call, permissions, scope)` | Commit the intersection of a pending host approval and the effective permissions. No matching pending approval means no grant; turn/session lifetime remains host-owned. |
+
+## mare.builtins
+
+Defined in `types/mare/config.lua`.
+
+| | |
+|---|---|
+| `mare.builtins.disable(names)` | Don't load these built-in plugins (a user plugin of the same name may replace them). |
+| `mare.builtins.enable(names)` |  |
+
+## mare.clipboard
+
+Defined in `types/mare/ui.lua`.
+
+| | |
+|---|---|
+| `mare.clipboard.copy(text)` |  |
+
+## mare.command
+
+Defined in `types/mare/config.lua`.
+
+| | |
+|---|---|
+| `mare.command.alias(short, target)` | `/short` runs `/target ...`. |
+
+## mare.crash
+
+Defined in `types/mare/store.lua`.
+
+| | |
+|---|---|
+| `mare.crash.begin(fingerprint)` | Durably mark a request in flight (persisted before it returns); a mark a dead process left counts as one crash. The fingerprint is the stable request id (`llm` uses `"req:" .. id`). |
+| `mare.crash.finish(fingerprint)` | The attempt ended normally: the entry ends (kept, evictable) and its count is cleared. |
+| `mare.crash.release(fingerprint)` | The request was refused, not sent (crash limit): the entry ends (evictable) but keeps its count, so the same request stays refused and the refusal is not counted as another crash. |
+
+## mare.crypto
+
+Defined in `types/mare/text.lua`.
+
+| | |
+|---|---|
+| `mare.crypto.sha256(s)` |  |
+| `mare.crypto.random_bytes(n)` |  |
+| `mare.crypto.random_hex(n)` |  |
+| `mare.crypto.uuid()` |  |
+| `mare.crypto.pkce()` |  |
+| `mare.crypto.base64_encode(s)` |  |
+| `mare.crypto.base64_decode(s)` |  |
+| `mare.crypto.base64url_encode(s)` |  |
+| `mare.crypto.base64url_decode(s)` |  |
+
+## mare.env
+
+Defined in `types/mare.lua`.
+
+| | |
+|---|---|
+| `mare.env.get(name)` |  |
+| `mare.env.hostname()` |  |
+
+## mare.exec
+
+Defined in `types/mare/proc.lua`.
+
+| | |
+|---|---|
+| `mare.exec.run(ctx, fn, ...)` | Run `fn(...)` tagged with `ctx` (an outer context is never replaced: a nested run belongs to the outer call). While a session journal (`mare.store.open`) is open, a new call is admitted only on its durable start — a… |
+| `mare.exec.current()` | A detached, read-only view of the calling code's context (nil outside tool calls). `denials` lists refusals so far; changing this view cannot change the active policy. |
+| `mare.exec.check(op, target)` | Raise if `op` ("write"\|"read"\|"network") on `target` is refused for the calling code. |
+
+## mare.fs
+
+Defined in `types/mare/fs.lua`.
+
+| | |
+|---|---|
+| `mare.fs.resolve(p)` |  |
+| `mare.fs.relative(p)` | `p` without the working directory in front when it lies below it, else `p` as given (Windows: separators, case and `\\?\` folded; canonical forms compared as a fallback). |
+| `mare.fs.read(p, opts)` |  |
+| `mare.fs.write(p, data, opts)` | `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory. `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`: fail if the path exists… |
+| `mare.fs.realpath(p)` | Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet. |
+| `mare.fs.exists(p)` |  |
+| `mare.fs.stat(p)` |  |
+| `mare.fs.mkdir(p)` |  |
+| `mare.fs.remove(p, recursive)` |  |
+| `mare.fs.rename(a, b)` |  |
+| `mare.fs.list(p)` |  |
+| `mare.fs.walk(dir, opts)` |  |
+| `mare.fs.index(dir, opts)` | An incrementally maintained, gitignore-aware file list (the `@` completion index). |
+
+## mare.http
+
+Defined in `types/mare/net.lua`.
+
+| | |
+|---|---|
+| `mare.http.request(opts)` | Failures read `transport: …` (retryable), `malformed_response: …` (an unparseable stream, including invalid UTF-8) or `aborted` (cancelled). `idle_timeout_ms`: no bytes at all for this long fails the read (heartbeat… |
+| `mare.http.retry_after(headers)` | `retry-after-ms`, or `Retry-After` in seconds or as an HTTP date, in milliseconds. |
+| `mare.http.listen_once(opts)` | `ports`: the first free one is used; `on_bound(port)` runs once listening (build the redirect URL). |
+| `mare.http.url_encode(s)` |  |
+| `mare.http.build_url(base, query)` |  |
+
+## mare.image
+
+Defined in `types/mare/ui.lua`.
+
+| | |
+|---|---|
+| `mare.image.load(path, opts)` | Load, downscale (longest side ≤ max_dim) and encode an image file. |
+| `mare.image.clipboard(opts)` |  |
+| `mare.image.is_image(path)` |  |
+
+## mare.json
+
+Defined in `types/mare/text.lua`.
+
+| | |
+|---|---|
+| `mare.json.encode(v, opts)` |  |
+| `mare.json.decode(s)` |  |
+| `mare.json.decode_unique(s)` | Decode JSON and reject duplicate object members at every depth (after key unescaping). |
+| `mare.json.decode_lossless(s)` | Preserve null and empty containers from the serde_json parsed value; reject further Lua conversion loss. Raw number precision and duplicate keys may already be lost during parsing. |
+| `mare.json.encode_strict(v)` | Encode a JSON value; reject functions, non-finite numbers, cycles, sparse arrays and unsupported metatables. |
+| `mare.json.array(t)` |  |
+| `mare.json.is_array(t)` | Whether a table carries the JSON array marker (including an empty array). |
+
+## mare.keymap
+
+Defined in `types/mare/keymap.lua`.
+
+| | |
+|---|---|
+| `mare.keymap.set(mode, key, action, opts)` | Bind a key (Neovim `vim.keymap.set`). mode: "editor" (or a list of modes). key: "&lt;C-t&gt;", "&lt;M-CR&gt;", "ctrl+t", ... `unique = true` raises when the key is already bound in that mode. `when`: the binding takes the key… |
+| `mare.keymap.del(mode, key)` | Remove the topmost binding of `key` in `mode`; the one below comes back. |
+| `mare.keymap.list()` | The topmost binding of each key in each mode. |
+| `mare.keymap.keys_for(action, mode)` | The keys that run `action` in `mode` (default "editor"), newest binding first (for hints). |
+| `mare.keymap.action(name, fn, opts)` | A named Lua action, bound by name: `mare.keymap.set("editor", "<M-c>", "copy.last")`. Built-in ones: "copy.last" (copy), "agents" (/agents; bound to ← with `when = "editor_empty"`), "agents.back" / "agents.prev" /… |
+| `mare.keymap.remove(handle)` | Remove a specific binding returned by `set`. |
+| `mare.keymap.callback(id)` | The Lua function bound under an action id (from `set`), or nil. |
+
+## mare.loader
+
+Defined in `types/mare/loader.lua`.
+
+| | |
+|---|---|
+| `mare.loader.reset(path)` | Drop the whole cache, or one source file's entry. Returns how many entries were removed. |
+| `mare.loader.prune()` | Drop entries for another mare version or a changed / missing source (also done at most daily on startup). |
+
+## mare.lock
+
+Defined in `types/mare/fs.lua`.
+
+| | |
+|---|---|
+| `mare.lock.file(path, opts)` | Exclusive lock on `path` (created if missing); `cancel` / `timeout_ms` only end the wait. |
+
+## mare.mcp
+
+Defined in `types/mare/mcp.lua`.
+
+| | |
+|---|---|
+| `mare.mcp.connect(spec)` | stdio: `{command, args?, env?, cwd?, env_include?, env_exclude?}` (scrubbed parent env, then `env`); HTTP: `{url, headers?, bearer_token?, oauth? = key}`; `timeout_ms` bounds startup. |
+| `mare.mcp.oauth_begin(url, key)` |  |
+| `mare.mcp.logout(key)` | Forget stored OAuth tokens; true when something was removed. |
+
+## mare.net.unix
+
+Defined in `types/mare/net.lua`.
+
+| | |
+|---|---|
+| `mare.net.unix.connect(path, opts)` |  |
+| `mare.net.unix.request(path, line, opts)` | One connection, one line out, one line back; `timeout_ms` bounds the whole exchange. |
+| `mare.net.unix.listen(path, handler, opts)` | Listen on a Unix socket: `handler(conn)` runs (async) once per accepted connection, so several clients can be connected at once. A stale socket file is replaced; one that still answers is refused ("already in use").… |
+
+## mare.peers
+
+Defined in `types/mare/net.lua`.
+
+| | |
+|---|---|
+| `mare.peers.publish(namespace, fields)` | Put `fields` (JSON-serialisable, named) into this process's registry entry as `plugins.<namespace>`, replacing what that namespace held; `nil` removes it. Other namespaces and the core fields are never touched.… |
+| `mare.peers.list()` | Registered sessions on this machine (this one included); dead ones are pruned. |
+| `mare.peers.self()` | This session's entry, or nil when it isn't registered (headless/--rpc without --peer, or `peer = false`). |
+| `mare.peers.dir()` | The registry directory. |
+
+## mare.pkg
+
+Defined in `types/mare/pkg.lua`.
+
+| | |
+|---|---|
+| `mare.pkg.status()` |  |
+| `mare.pkg.run(action, name, opts)` |  |
+| `mare.pkg.extras()` | The extras catalog with `enabled` / `recommended` for this project (LazyVim extras). |
+| `mare.pkg.doctor()` | `mare doctor` checks: git and its version, the lock, plugin names defined twice. |
+| `mare.pkg.watched()` | Files whose change means "/reload to apply" (init.lua, extras.json, a trusted .mare/init.lua). |
+| `mare.pkg.set_extra(name, on)` |  |
+| `mare.pkg.fetch_catalog()` |  |
+| `mare.pkg.mare_news()` |  |
+| `mare.pkg.dirs(kind)` | The installed packages' `skills/`, `prompts/`, `themes/` or `types/` directories, in load order (SPEC §3.3 part two; context reads skills and prompts, theme-default themes). Empty under `--no-user-plugins`… |
+
+## mare.plugins
+
+Defined in `types/mare/plugins.lua`.
+
+| | |
+|---|---|
+| `mare.plugins.status(name)` | The state of plugin `name`; an unknown name gives `defined = false`. |
+| `mare.plugins.list()` | Every defined plugin, in definition order. |
+| `mare.plugins.failures()` | What failed at startup or in the latest full /reload: plugins (also those whose definition could not be read) and config files. |
+| `mare.plugins.declaring(field, value)` | The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined ones in definition order, then the ones turned off by the config (`enabled = false`, `mare.builtins`). Read from the… |
+
+## mare.proc
+
+Defined in `types/mare/proc.lua`.
+
+| | |
+|---|---|
+| `mare.proc.shell(opts)` | Resolve the shell for commands. Unix: `shell_path`, $SHELL (bash/zsh), /bin/bash, bash, sh. Windows (pi's order): `shell_path` → %ProgramFiles%\Git\bin\bash.exe → %ProgramFiles(x86)%\Git\bin\bash.exe → bash.exe on… |
+| `mare.proc.powershell()` | PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`; Windows only. |
+| `mare.proc.wsl_path(p)` | `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths. |
+| `mare.proc.windows_path(p)` | `/mnt/c/x/y` → `C:\x\y`; nil outside `/mnt/<drive>`. |
+| `mare.proc.spawn(opts)` |  |
+| `mare.proc.run(opts)` | `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command. |
+| `mare.proc.start(opts)` | Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7). `spill` additionally receives the complete output. |
+| `mare.proc.open(url)` |  |
+| `mare.proc.which(name)` |  |
+
+## mare.proc.sandbox
+
+Defined in `types/mare/proc.lua`.
+
+| | |
+|---|---|
+| `mare.proc.sandbox.check(op, target, policy, cwd)` | Same rules as a sandboxed spawn. Inside a tool call core already enforces the current policy on mare.fs/proc/http/net (SPEC §3.6); this is for asking ahead. |
+| `mare.proc.sandbox.policy(spec, cwd)` | Normalized policy (resolved roots), nil when the spec means unsandboxed. |
+| `mare.proc.sandbox.current()` | The session's current policy (enforced inside tool calls), nil = unconfined. |
+| `mare.proc.sandbox.snapshot_current()` | Capture the current session policy after enforcing the inherited ceiling, revalidating roots and omitting only roots that have disappeared. Refused inside a tool call. |
+| `mare.proc.sandbox.snapshot_policy(spec)` | Normalize and capture a policy against the host workspace and inherited ceiling, without applying it. Missing roots are reported separately; other validation errors are refused. Refused inside a tool call. |
+| `mare.proc.sandbox.restore_snapshot(snapshot)` | Restore a captured native snapshot through the host setter. Revalidates the policy and inherited ceiling, reporting only genuinely missing roots; bypasses replaceable Lua setters. Also accepts a normal policy spec… |
+| `mare.proc.sandbox.root_missing(path)` | True only for a genuinely absent root. Permission errors and invalid roots are false; callers must not silently omit them. Refused inside a tool call. |
+| `mare.proc.sandbox.preflight_protection(spec, cwd)` | Check whether per-workspace protected mounts can be prepared; may briefly create an owned empty mount point. |
+| `mare.proc.sandbox.generation()` | Changes whenever the current policy changes (approvals are bound to it). |
+| `mare.proc.sandbox.set_current(spec, cwd)` | Replace the current policy (takes effect from the next call); errors on an invalid spec. Prefer `ctx.session:set_sandbox_mode(spec)`, which also logs it in the session. |
+| `mare.proc.sandbox.intersect(a, b, cwd)` | Per-dimension intersection of two policies (nil = the current policy): each dimension keeps only what both allow. An approval answer narrows the requested policy with this. |
+| `mare.proc.sandbox.within(path, roots, opts)` | Whether `path` (resolved; a dangling symlink counts as outside) lies under one of `roots`. |
+| `mare.proc.sandbox.escalate(current, sandbox_permissions, justification)` | Judge a one-call escalation (`sandbox_permissions` + `justification`): repeating the current level passes; only strictly wider levels are valid and they need the user's approval. |
+| `mare.proc.sandbox.marker(level)` | "[sandbox: file access denied under &lt;level&gt; mode]" |
+| `mare.proc.sandbox.msys_failure(o)` | SPEC §5.9: a sandboxed command that is an MSYS2/Cygwin program (Git Bash) and died with 0xC0000142 under a Windows mechanism: "SANDBOX_MSYS_UNSUPPORTED: …"; nil otherwise. |
+| `mare.proc.sandbox.capabilities(cwd)` |  |
+
+## mare.prompt
+
+Defined in `types/mare/config.lua`.
+
+| | |
+|---|---|
+| `mare.prompt.section(def)` | Add (or replace) a system-prompt section. |
+| `mare.prompt.remove(name)` | Remove a system-prompt section by name (global and agent-specific variants). |
+
+## mare.pty
+
+Defined in `types/mare/proc.lua`.
+
+| | |
+|---|---|
+| `mare.pty.spawn(opts)` | Run a program in a pseudo-terminal (interactive tools). Inside a confined tool call (or with `sandbox`) the program is confined like `mare.proc`: Seatbelt / bubblewrap wrap it inside the PTY; Landlock (and… |
+
+## mare.sandbox
+
+Defined in `types/mare/agent.lua`.
+
+| | |
+|---|---|
+| `mare.sandbox.new(opts)` | Whitelist VM for codemode: only table/string/math/utf8/coroutine + exposed functions. |
+
+## mare.snapshot
+
+Defined in `types/mare/fs.lua`.
+
+| | |
+|---|---|
+| `mare.snapshot.configure(opts)` |  |
+| `mare.snapshot.begin_turn(id)` |  |
+| `mare.snapshot.turns()` |  |
+| `mare.snapshot.content(hash)` |  |
+| `mare.snapshot.restore(turn, opts)` | Restore files touched in `turn` or later to their content before it. Files changed outside mare since are `conflicts` (left alone unless `force`); links now are `refused`; trimmed backups are `missing`. |
+
+## mare.spill
+
+Defined in `types/mare/spill.lua`.
+
+| | |
+|---|---|
+| `mare.spill.save(session_id, text, opts)` |  |
+| `mare.spill.read(session_id, handle, opts)` | Bounded UTF-8 pagination (max 2000 lines/50KiB). next_byte continues a giant line exactly. |
+| `mare.spill.remove(session_id, handle)` |  |
+| `mare.spill.save_bytes(session_id, bytes, opts)` | Persist raw bytes (including NUL/non-UTF-8); at most 8 MiB per call. Same handles, owner checks, permission policy, cancellation cleanup and explicit remove as text save. |
+| `mare.spill.read_bytes(session_id, handle, opts)` | Read a byte page without text decoding. Cursor is zero-based, beyond EOF is refused. Default limit 1 MiB, maximum 8 MiB. EOF returns empty bytes, more=false. Text read still rejects non-UTF-8; byte read works for… |
+| `mare.spill.new_local(opts)` | Construct an owned local backend, using the same text/binary I/O and permissions. Relative root resolves against the host session cwd, fixed at construction. cleanup_period_days defaults to 30; integer 0 disables… |
+
+## mare.state
+
+Defined in `types/mare/store.lua`.
+
+| | |
+|---|---|
+| `mare.state.read()` | The whole state (`{}` when missing); nil + error when the file is corrupt. |
+| `mare.state.update(fn)` | `fn(state)` edits the table in place or returns a replacement; must not yield. |
+| `mare.state.set(key, value)` | Set (nil removes) one key. |
+
+## mare.status
+
+Defined in `types/mare/events.lua`.
+
+| | |
+|---|---|
+| `mare.status.hook(def)` | Run a command when the unified state changes ("status"), on session start/resume/fork/switch ("session") and on exit ("exit", awaited with a timeout). The state goes to stdin as JSON and into MARE_STATE,… |
+
+## mare.store
+
+Defined in `types/mare/store.lua`.
+
+| | |
+|---|---|
+| `mare.store.open(path, opts)` | Open a session for writing (SPEC §3.6): a non-blocking flock on `<path>.lock` (re-checked against the inode at that path) first, then strict validation of the current format — all under the lock. Unsupported versions… |
+| `mare.store.read_bound(path, lenient)` | Read a path-bound snapshot (optionally lenient), retaining the identity of the observed source rather than reopening it after selection. Refused inside a tool call. |
+| `mare.store.read_fork_snapshot(path, expected_id)` | Read a strict fork snapshot independent of the source writer/lock, optionally requiring the observed session header identity. Refused inside a tool call. |
+| `mare.store.read_snapshot(file, revision)` | Read through an independently opened handle verified against the locked writer. An optional revision must belong to this handle and still match its stamp/generation. The native read retains the session lock through… |
+| `mare.store.read_tail_snapshot(file)` | Capture a stable tail and revision from the same locked writer observation. A subsequent full read can use its revision to reject source mutation. Refused inside a tool call. |
+| `mare.store.snapshot_matches(file, revision)` | Check both the exact handle identity and its current journal generation/file stamp. A revision from another file returns false. Refused inside a tool call. |
+| `mare.store.reserve_staging_attachments(path)` | Exclusively reserve the attachment directory for an unpublished session path. The stage owns cleanup until its owner and every pending write release it. Refused in tool calls and ephemeral read-only sessions. No… |
+| `mare.store.read(path, opts)` | Read all entries, lock-free, up to the end as of the call; an unterminated final entry (still being written, or torn) never counts. Strict: any other unparseable line is an error ("session file is corrupt"). `lenient… |
+| `mare.store.list(dir)` |  |
+| `mare.store.files(path)` | Every file of a session: the session file, its lock file, migration backup, attachments, snapshot journal and sub-agent sessions (`<dir>/agents/<run>/` naming it as parent). |
+| `mare.store.delete(path)` | Delete a session and everything in `files(path)` under its lock: refused ("session locked by another process" / "already open in this process") while it is open. The index is the caller's: `index_append({id = id,… |
+| `mare.store.dir(cwd)` |  |
+| `mare.store.read_from_compaction(path)` | Reverse read back to the latest compaction (and the message it keeps from). Strict and read-only like `read`. |
+| `mare.store.read_tail(path, n)` |  |
+| `mare.store.index_append(entry)` | A row of the session index (`<sessions dir>/index.sqlite`, SPEC §6.7): metadata derived from the session file, which stays the only source of truth (the index can be rebuilt). After appending to a session file, bring… |
+| `mare.store.index_read(opts)` | Sessions from the index, newest first (by `seq`); built from the session files on first use. When the index can't be opened the session files are scanned instead (slower, logged). `scope`: "all" (default), "cwd"… |
+| `mare.store.index_warn_unsupported(paths)` |  |
+| `mare.store.index_reconcile()` | Make the index agree with the session files: unchanged files are only stat'ed, changed ones caught up, unknown ones added, rows of deleted files dropped (the session plugin runs it in the background at startup). |
+| `mare.store.index_rebuild()` | Re-derive every row from the session files in one transaction (order and resume checkpoints kept). Returns the row count. |
+| `mare.store.index_notice()` | Why the index had to be rebuilt in this process (a damaged file or a schema version change), once; nil when it wasn't or the reason was handed out. |
+| `mare.store.file_contains(path, query)` |  |
+
+## mare.stream
+
+Defined in `types/mare/stream.lua`.
+
+| | |
+|---|---|
+| `mare.stream.buffer()` |  |
+| `mare.stream.coalescer()` |  |
+
+## mare.task
+
+Defined in `types/mare/task.lua`.
+
+| | |
+|---|---|
+| `mare.task.spawn(fn, ...)` |  |
+| `mare.task.sleep(ms, cancel)` |  |
+| `mare.task.channel()` |  |
+| `mare.task.token()` |  |
+| `mare.task.select(...)` | Run functions concurrently; abort losing branches and wait for their Lua tasks to finish before returning the first branch's index and results. Cancelling select requests abort of every branch. A losing branch's… |
+| `mare.task.timeout(ms, fn, ...)` | On timeout, closes the callback's Lua scope before returning false, including in a tool context. Independently spawned work and blocking operations can still outlive the callback. |
+| `mare.task.now()` |  |
+| `mare.task.call_sync(fn, ...)` | Synchronous call in the same execution context; yielding is an error. |
+| `mare.task.publish(fn, ...)` | Host-only synchronous publication. A thrown error or yield poisons readiness before returning. Does not roll back callbacks/IO; prepare everything before publishing. |
+| `mare.task.fail_session(reason)` | Host-only unrecoverable publication diagnostic; blocks future admission until rebuilt. |
+| `mare.task.session_error()` | Current unrecoverable session publication diagnostic, or nil when healthy. |
+| `mare.task.spawn_completion(ctx, fn)` | Start a completion task owned by ctx. Registration failure poisons the Host synchronously. Refused in tool contexts, including full-access/inherited tools. |
+| `mare.task.clock()` |  |
+| `mare.task.yield()` |  |
+
+## mare.text
+
+Defined in `types/mare/text.lua`.
+
+| | |
+|---|---|
+| `mare.text.regex(pattern)` |  |
+| `mare.text.truncate(s, opts)` |  |
+| `mare.text.cut(s, n, opts)` | The first (`keep = "head"`, default) or last `n` units of `s`, never splitting a UTF-8 sequence. `unit = "bytes"` (default): at most `n` bytes, the cut moved inward to a character boundary; `unit = "chars"`: `n` code… |
+| `mare.text.tokens(s)` | The one token estimate (compaction, /context, providers): a string is bytes / 4; a table is its JSON size with each inline image counted as `image_tokens`, not its base64 payload. |
+| `mare.text.yaml(s)` | Parse the first document of a YAML 1.2 stream (yaml-rust2) into Lua values. |
+| `mare.text.frontmatter(text)` | A leading `---` YAML block (SKILL.md, prompt templates). BOM and CRLF are normalised; a block that isn't valid YAML is read as `key: value` lines and `warning` says why. |
+| `mare.text.width(s)` |  |
+| `mare.text.trunc_width(s, w)` |  |
+| `mare.text.sanitize(s)` |  |
+| `mare.text.fuzzy(query, items, limit)` |  |
+| `mare.text.replace(content, old, new, all)` |  |
+| `mare.text.apply_patch(patch, opts)` |  |
+| `mare.text.diff(old, new, opts)` | Unified diff of two texts (`context` lines around each hunk, default 3; `a/<path>` and `b/<path>` headers), with the added and removed line counts (as `diff_stats`) and the longer side's line count… |
+| `mare.text.diff_stats(old, new)` |  |
+| `mare.text.split_lines(s, from, to)` | Lines of `s` (`\n` or `\r\n` ends one; a final line break adds no empty line) and their count. With `from` only lines from..to (1-based, inclusive, `to` default the last) are returned, so a window of a big text… |
+| `mare.text.is_utf8(s)` | Whether `s` is valid UTF-8 (what strict `utf8.len` accepts), checked in Rust. |
+| `mare.text.shell_split(cmd)` | POSIX-shell word splitting (nil when quoting is malformed) and whether the command uses compound syntax outside quotes (`;` `&` `\|` `<` `>` newline, `$(…)`, backticks). Command rules must never match a compound… |
+| `mare.text.shell_parse(cmd, opts)` | Parse a shell command into plain-word segments joined by `&&` `\|\|` `;` `\|` (SPEC §5.9 part five). `analyzable = false` (with `reason`) for substitutions, expansions, subshells, redirections other than fixed sinks… |
+| `mare.text.dangerous(cmd, opts)` | Built-in dangerous-command rules (Codex command_safety; SPEC §5.9 part 5.5): the rule a command hits ("forced_rm": rm -f/--force or find -delete anywhere, through sudo/env/trap/ bash… |
+| `mare.text.retain(s, opts)` | UTF-8 safe head/tail preview; suffix is kept intact inside both budgets. Errors if it cannot fit. |
+
+## mare.tool
+
+Defined in `types/mare/config.lua`.
+
+| | |
+|---|---|
+| `mare.tool.command(def)` | Register a tool that runs a command template (SPEC §5.6). |
+| `mare.tool.describe(name, text)` | Override the model-facing description of a tool. |
+
+## mare.tools
+
+Defined in `types/mare/config.lua`.
+
+| | |
+|---|---|
+| `mare.tools.disable(names)` |  |

@@ -1,0 +1,62 @@
+# 終了コード
+
+`mare` のプロセス終了コードを、ヘッドレス実行、RPC と ACP サーバー、対話型インターフェースとサブコマンドごとに示し、最後の `settled` レコードの `reason` の値も説明します。
+
+## ヘッドレス実行
+
+`mare -p` と `mare --json` は、次のいずれかのコードで終了します。`--json` を指定した場合、同じコードと対応する `reason` が最後のレコードに現れます ([JSON イベントストリーム](../integrate/json-stream.md) を参照)。
+
+| コード | `settled.reason` | 意味 |
+|---|---|---|
+| 0 | `completed` | ターンがエラーなく完了した。 |
+| 1 | `error` | プロバイダー、ツール、ランタイムのエラー。`-c` または `--resume` が見つけられなかったセッション、SIGTERM、SIGHUP も含む。 |
+| 2 | `usage` | 引数または設定が不正: 未知のフラグ、プロンプトがない、stdin を読み取れない、`init.lua` の失敗、`--strict-config` での設定の警告、信頼の問題。実行は開始されなかった。 |
+| 3 | `approval_unavailable` | ツール呼び出しに承認が必要だったが、誰も答えられず、ターンが停止された。 |
+| 4 | `max_turns` | `--max-turns` に達した。 |
+| 4 | `timeout` | `--timeout` に達した。 |
+| 130 | `interrupted` | SIGINT (Ctrl+C)。 |
+| 141 | なし | 読み手によって stdout が閉じられた。例: `mare --json ... \| head`。ターンは停止され、`settled` レコードは書かれない。 |
+
+これらの選び方について、いくつか補足します。
+
+- コード 3 は、承認が原因で停止した実行にのみ使われます。拒否された呼び出しをモデルが回避して完了したターンは、終了コードを変えません。終了コードにかかわらず、すべての拒否は stderr に一覧表示されます。
+- `--timeout` は、出力の配信を含め、実行全体に上限を設けます。発動すると、mare はターンを取り消し、`turn.failed` と (`timeout` を持つ) `settled` を書き、4 で終了します。
+- 最初の SIGINT はターンを取り消し、130 で正常に終了します。2 回目の SIGINT は `settled` レコードを書かずに、ただちに 130 で終了します。
+- `--json` での使い方の誤りでも、`session`、`turn.failed`、`settled` の行が出力されるため、ストリームを読むスクリプトは常に結果を得られます。
+- `--timeout` は、ヘッドレス実行 (`-p` と `--json`) 以外では 2 で拒否されます。
+
+```sh
+mare -p --timeout 5m --max-turns 30 "Fix the failing tests"
+case $? in
+  0) echo done ;;
+  3) echo "needs approval: rerun with a permission preset that allows it" ;;
+  4) echo "ran out of turns or time" ;;
+  *) echo "failed" ;;
+esac
+```
+
+## サーバーとインターフェース
+
+| モード | コード | 条件 |
+|---|---|---|
+| `mare --rpc` | 0 | stdin が閉じられた、`shutdown` を受信した、または SIGTERM か SIGINT。 |
+| `mare --rpc` | 2 | `--strict-config` での設定の警告、壊れた `init.lua`、または起動時の信頼の問題。mare はメッセージを stderr に書きます。 |
+| `mare acp` | 0 | エディターが接続を閉じた。 |
+| 対話型 | 0 | 通常の終了、または起動中の SIGTERM。 |
+| 対話型 | 130 | インターフェースが引き継ぐ前の SIGINT。 |
+| 対話型 | 2 | 設定ファイルの失敗を知らせる起動ダイアログで、終了を選んだ。 |
+
+## サブコマンド
+
+| コマンド | コード |
+|---|---|
+| `mare doctor` | すべてのチェックに合格すれば 0、失敗したチェックがあれば 1。`--json` も同じコードを使います。 |
+| `mare session new` | 0 で ID を出力。セッションが作成されなかった場合は 1。 |
+| `mare login`、`mare logout`、`mare models refresh` | 成功なら 0、失敗なら 1。ホストを起動できなかった、または `--with-api-key` で stdin にキーがない場合は 2。 |
+| `mare mcp ...` | 0。アクションが設定エラーや失敗を報告した場合は 1。 |
+| `mare peer send` | 受信側のセッションがメッセージを受け入れたら 0 (`held`、`delivered`、`handled` を出力)。宛先がない、メッセージが拒否された、30 秒以内に応答がない場合は 1。 |
+| `mare sandbox status` | 0。`--require-full` を指定すると、拡張サンドボックスが完全に有効でない限り 1。 |
+| `mare sandbox setup` | 成功なら 0、失敗なら 1。Windows 以外のプラットフォームでは 2。 |
+| `mare trust`、`mare init`、`mare runtime`、`mare pkg ...`、`mare completion`、`mare rpc schema` | 成功なら 0。エラーは stderr に報告され、終了コード 1。 |
+
+不明なサブコマンドなど、コマンドラインパーサー自体の引数エラーは 2 で終了します。プロセスを終了させるクラッシュは、`<state>/crashes/` の下にレポートを書き、0 以外で終了します ([ファイル](files.md) を参照)。

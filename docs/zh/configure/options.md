@@ -1,0 +1,50 @@
+# 选项
+
+核心选项：在 `init.lua` 里用 `mare.setup { ... }` 设置，也可以用环境变量 `MARE_<NAME>` 或命令行 `--set name=value`。
+
+> 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
+
+插件自己的选项用 `mare.plugin("name", { ... })` 设置；在会话里用 `/config` 可以看到每个值、它来自哪一层以及所在的文件和行号。
+
+| 选项 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `agents` | table | `{ max_active = 16, max_depth = 4 }` | root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation |
+| `ambiwidth` | string |  | width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single\|double, like Vim (default single) |
+| `approval_policy` | string or table |  | independent approval policy: ask\|never\|untrusted or {mode=granular,categories={tool=true,network=true}} |
+| `border` | string | `"rounded"` | panel/popup borders: rounded\|single\|double\|thick\|hidden |
+| `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |
+| `copy` | table |  | /copy (SPEC §6.5.2): { always_full = true } skips the code-block picker and copies the whole response |
+| `editor` | string |  | editor for Ctrl+G (default $VISUAL / $EDITOR) |
+| `effort` | string |  | **仅限单次调用.** invocation-only model effort override |
+| `fallback_models` | table |  | up to 3 models (provider/id or alias) tried in order when the current one is overloaded, missing or out of quota |
+| `favorite_models` | table |  | models (provider/id or alias) the model-cycle key steps through; without it, the recently used models |
+| `flavor` | string | `"auto"` | theme flavor: auto (OSC 11 background query)\|dark\|light\|installed name |
+| `flavor_dark` | string | `"dark"` | flavor selected by auto on a dark or unknown terminal background |
+| `flavor_light` | string | `"light"` | flavor selected by auto on a light terminal background |
+| `icons` | string |  | icon set: nerd\|unicode\|ascii (default: auto-detect) |
+| `images_protocol` | string |  | terminal image protocol: kitty\|iterm2\|sixel\|none (default: detected) |
+| `key_conflicts` | table |  | extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"\|"any", by = "…", fix = "…" }, … } (appended to the built-in table) |
+| `keys` | table |  | key -&gt; action shorthand |
+| `logo` | boolean or string |  | startup logo on a new session: true (pixel logo) \| false \| "compact" (one line) |
+| `markdown` | table |  | Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false } |
+| `model` | string |  | model as provider/id |
+| `models` | table |  | per-model overrides |
+| `news` | boolean | `true` | after mare or an enabled extra is upgraded, show its NEWS.md once in the scrollback |
+| `notify` | string | `"unfocused"` | **已废弃.** unused (deprecated): see plugins.notify |
+| `paste_burst` | boolean |  | treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed |
+| `peer` | boolean or table |  | peer socket + registry (SPEC §5.11): false disables; { name = "...", allow = { "prompt", "events", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user |
+| `perf` | table |  | cache sizes (entries, SPEC §6.7) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 } |
+| `permission` | string |  | permission preset: read-only\|auto\|full-access (default: the permissions plugin's `preset`) |
+| `pkg` | table | `{ allow_insecure = false, concurrency = 8, timeout = 120, url_format = "https://github.com/%s.git" }` | packages (SPEC §3.3): { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { "owner/repo", … } (more extras catalogs) } |
+| `prompt` | string | `"❯"` | input prompt symbol |
+| `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy } |
+| `public_events` | table |  | extra event names (or prefix*) added to the public headless/RPC event stream |
+| `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead (SPEC §6.5) |
+| `scroll_lines` | number | `3` | **已废弃.** unused (deprecated) |
+| `spinner` | table |  | spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille |
+| `terminal_caps` | table |  | terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them |
+| `theme` | table |  | named style overrides { MareX = spec } |
+| `trust_default` | string | `"ask"` | project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask\|trust\|distrust |
+| `update_check` | boolean | `true` | check GitHub releases for a newer mare (at most daily, interactive sessions; nothing else is sent) |
+| `watchdog_ms` | number | `10000` | **仅限单次调用.** per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect) |
+| `working_indicator` | string or table | `"spinner"` | the working line: a preset (spinner \| codex \| cc \| kimi \| combined \| shimmer \| pulse \| dots) optionally followed by element overrides "combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion |

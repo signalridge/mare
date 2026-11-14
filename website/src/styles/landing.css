@@ -1,0 +1,200 @@
+/* Landing page (src/content/docs/<lang>/index.mdx). Sections follow one pattern: an eyebrow,
+   a one-line claim, a short paragraph, then evidence (a screenshot, code or a detail grid). */
+
+.landing {
+	--mare-gap: clamp(3.5rem, 8vw, 6.5rem);
+}
+
+/* Hero: the headline is a sentence, so it gets a measure, not the full container. */
+.hero h1 {
+	max-width: 20ch;
+}
+.hero .tagline {
+	max-width: 56ch;
+}
+.landing-meta {
+	margin-top: -0.5rem;
+	color: var(--sl-color-gray-3);
+	font-size: var(--sl-text-sm);
+}
+.landing-meta a {
+	color: inherit;
+}
+
+/* Screenshots ship in both flavors; show the one matching the page theme. */
+.shot {
+	margin: 1.5rem 0 0;
+}
+.shot img {
+	display: block;
+	width: 100%;
+	height: auto;
+	border-radius: 0.75rem;
+	box-shadow:
+		0 1px 0 rgba(255, 255, 255, 0.04) inset,
+		0 24px 60px -24px rgba(20, 20, 50, 0.55);
+}
+:root[data-theme='light'] .shot .dark,
+:root:not([data-theme='light']) .shot .light {
+	display: none;
+}
+.shot figcaption {
+	margin-top: 0.6rem;
+	color: var(--sl-color-gray-3);
+	font-size: var(--sl-text-xs);
+	text-align: center;
+}
+
+/* Sections */
+.landing section {
+	margin-top: var(--mare-gap);
+}
+.eyebrow {
+	margin: 0;
+	color: var(--mare-coral);
+	font-size: var(--sl-text-sm);
+	font-weight: 600;
+	letter-spacing: 0.02em;
+	text-transform: none;
+}
+.landing section > h2 {
+	margin-top: 0.35rem;
+	font-size: clamp(var(--sl-text-2xl), 1.2rem + 1.6vw, var(--sl-text-4xl));
+	line-height: 1.15;
+	text-wrap: balance;
+	border: 0;
+}
+.landing .lead {
+	max-width: 62ch;
+	color: var(--sl-color-gray-2);
+	font-size: var(--sl-text-lg);
+}
+
+/* The built-in plugin names, as a quiet strip of pills. */
+.pills {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.4rem;
+	padding: 0;
+	list-style: none;
+}
+.sl-markdown-content .pills li {
+	margin: 0;
+	padding: 0.15rem 0.6rem;
+	border: 1px solid var(--sl-color-gray-5);
+	border-radius: 999px;
+	color: var(--sl-color-gray-2);
+	font-family: var(--sl-font-mono);
+	font-size: var(--sl-text-xs);
+}
+
+/* Architecture: three columns joined by arrows; stacks on narrow screens. */
+.flow {
+	display: grid;
+	grid-template-columns: 1fr auto 1.15fr auto 1fr;
+	align-items: stretch;
+	gap: 0.75rem;
+	margin-top: 1.75rem;
+}
+.flow .arrow {
+	align-self: center;
+	color: var(--sl-color-gray-3);
+	font-size: var(--sl-text-xl);
+}
+.flow .box {
+	padding: 1rem 1.1rem;
+	border: 1px solid var(--sl-color-gray-5);
+	border-radius: 0.75rem;
+	background: var(--sl-color-bg-nav);
+}
+.flow .box.core {
+	border-color: var(--mare-violet);
+	box-shadow: 0 0 0 1px var(--mare-violet) inset;
+}
+.sl-markdown-content .flow h4 {
+	margin: 0 0 0.5rem;
+	font-size: var(--sl-text-sm);
+	color: var(--sl-color-white);
+}
+.sl-markdown-content .flow ul {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	font-size: var(--sl-text-sm);
+	color: var(--sl-color-gray-2);
+}
+.sl-markdown-content .flow li {
+	margin: 0.2rem 0;
+}
+@media (max-width: 50rem) {
+	.flow {
+		grid-template-columns: 1fr;
+	}
+	.flow .arrow {
+		transform: rotate(90deg);
+		justify-self: center;
+	}
+}
+
+/* Two columns: prose beside code or a screenshot. */
+.split {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+	gap: 2rem;
+	align-items: start;
+	margin-top: 1.5rem;
+}
+.split > * {
+	margin-top: 0 !important;
+}
+@media (max-width: 50rem) {
+	.split {
+		grid-template-columns: 1fr;
+	}
+}
+
+/* Detail grid: small titled paragraphs, three per row on wide screens. */
+.details {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
+	gap: 1.25rem 2rem;
+	margin-top: 2rem;
+}
+.sl-markdown-content .details > div {
+	margin: 0;
+}
+.sl-markdown-content .details h3 {
+	margin: 0 0 0.3rem;
+	font-size: var(--sl-text-base);
+}
+.sl-markdown-content .details p {
+	margin: 0;
+	color: var(--sl-color-gray-2);
+	font-size: var(--sl-text-sm);
+}
+
+/* Closing call to action. */
+.cta {
+	padding: 2.5rem 1.5rem;
+	border: 1px solid var(--sl-color-gray-5);
+	border-radius: 1rem;
+	text-align: center;
+	background:
+		radial-gradient(60% 120% at 50% 0%, rgba(127, 131, 245, 0.16), transparent 70%),
+		var(--sl-color-bg-nav);
+}
+.landing .cta h2 {
+	margin-top: 0;
+}
+.cta .platforms {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 0.5rem 1.5rem;
+	margin-top: 1rem;
+	color: var(--sl-color-gray-3);
+	font-size: var(--sl-text-sm);
+}
+.cta .platforms strong {
+	color: var(--sl-color-white);
+}

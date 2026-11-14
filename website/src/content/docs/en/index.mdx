@@ -1,0 +1,208 @@
+---
+title: mare
+description: A terminal coding agent with a small Rust core. The agent loop, tools, providers and interface are Lua plugins you can read, wrap or replace.
+template: splash
+head:
+  - tag: title
+    content: mare — a terminal coding agent you can rewrite in Lua
+editUrl: https://github.com/signalridge/mare/edit/main/website/src/content/docs/en/index.mdx
+hero:
+  title: A terminal coding agent you can rewrite in Lua.
+  tagline: mare is a small Rust core and a set of Lua plugins. The agent loop, the tools, the model providers and the interface are all plugins, configured the way you configure Neovim or Yazi.
+  actions:
+    - text: Quickstart
+      link: /mare/en/get-started/quickstart/
+      icon: right-arrow
+      variant: primary
+    - text: How it works
+      link: /mare/en/get-started/overview/
+      icon: document
+      variant: minimal
+    - text: GitHub
+      link: https://github.com/signalridge/mare
+      icon: external
+      variant: minimal
+---
+
+<div class="landing">
+
+<p class="landing-meta">One native binary · macOS, Linux and Windows · no Node.js, no runtime to install · <a href="/mare/en/get-started/installation/">Install</a></p>
+
+<figure class="shot">
+  <img class="dark" src="/mare/assets/screenshots/main-dark.svg" alt="mare fixing a failing test: it reads a file, edits it, and shows the diff" />
+  <img class="light" src="/mare/assets/screenshots/main-light.svg" alt="mare fixing a failing test: it reads a file, edits it, and shows the diff" />
+  <figcaption>The real terminal interface, recorded from a scripted offline model.</figcaption>
+</figure>
+
+<section>
+<p class="eyebrow">Built-in plugins</p>
+
+## Every part of the agent is a plugin.
+
+<p class="lead">These ship inside the binary and load like any plugin you write. Read them with <code>mare runtime</code>, wrap one, or replace it with your own of the same name.</p>
+
+<ul class="pills">
+  <li>agent</li><li>llm</li><li>tools</li><li>tools-apply-patch</li><li>session</li><li>compact</li><li>context</li><li>permissions</li><li>approvals</li><li>mcp</li><li>jobs</li><li>agents</li><li>review</li><li>changes</li><li>commands</li><li>ui</li><li>statusline</li><li>theme-default</li><li>notify</li><li>usage</li><li>pkg</li><li>provider-openai</li><li>provider-anthropic</li><li>provider-google</li><li>provider-openai-compat</li><li>provider-opencode-go</li>
+</ul>
+</section>
+
+<section>
+<p class="eyebrow">How it fits together</p>
+
+## The core keeps you safe. Plugins decide everything else.
+
+<p class="lead">Anything that needs the operating system, or has to hold even when a plugin is replaced, lives in Rust. Policy, prompts, providers and presentation live in Lua. Every front end talks to the same session.</p>
+
+<div class="flow">
+  <div class="box">
+    <h4>Front ends</h4>
+    <ul><li>Terminal UI</li><li>Headless <code>-p</code> and <code>--json</code></li><li>JSON-RPC <code>--rpc</code></li><li>Agent Client Protocol</li><li>Peer sockets</li></ul>
+  </div>
+  <div class="arrow" aria-hidden="true">⇄</div>
+  <div class="box">
+    <h4>Lua plugins</h4>
+    <ul><li>Agent loop and compaction</li><li>Tools and MCP client</li><li>Model providers and login</li><li>Permission policy and approvals</li><li>Interface components and themes</li></ul>
+  </div>
+  <div class="arrow" aria-hidden="true">⇄</div>
+  <div class="box core">
+    <h4>Rust core</h4>
+    <ul><li>Plugin kernel: services, events, watchdog</li><li>OS sandbox and network proxy</li><li>Processes, PTYs and file snapshots</li><li>Crash-safe session storage</li><li>Renderer and input editor</li></ul>
+  </div>
+</div>
+</section>
+
+<section>
+<p class="eyebrow">Configuration</p>
+
+## Configured like Neovim, not like a settings screen.
+
+<div class="split">
+<div>
+
+Your configuration is `~/.config/mare/init.lua`: a Lua program that can branch, require modules and define functions. A trusted project can add its own `.mare/init.lua` on top.
+
+`mare init` writes a `.luarc.json`, so LuaLS gives you completion and inline documentation for the whole API. `/config` shows every value together with the file and line that set it, and `/reload` picks up changes without restarting.
+
+[Configuration files](/mare/en/configure/files/) · [Options](/mare/en/configure/options/) · [Lua API](/mare/en/extend/lua-api/)
+
+</div>
+
+```lua
+-- ~/.config/mare/init.lua
+mare.setup { model = "openai/gpt-6.1-terra", effort = "high" }
+
+-- options for a built-in plugin
+mare.plugin("tools", { bash_timeout_ms = 120000 })
+
+-- a tool backed by a command
+mare.tool.command {
+  name = "grep",
+  description = "Search file contents with ripgrep.",
+  command = { "rg", "--line-number", "{pattern}", "{path}" },
+  params = {
+    pattern = { type = "string", required = true },
+    path = { type = "string", default = "." },
+  },
+}
+
+-- the interface is Lua too
+mare.ui.style("MareToolName", { fg = "#7aa2f7", bold = true })
+mare.keymap.set("editor", "<C-o>", "transcript")
+```
+
+</div>
+
+<div class="details">
+  <div><h3>The same API as the built-ins</h3><p>Built-in plugins may only use the public API, and a lint enforces it. Whatever they do, your plugin can do.</p></div>
+  <div><h3>Failures stay contained</h3><p>A plugin that errors is reported with its name and location and skipped. A runaway Lua loop is stopped by the watchdog.</p></div>
+  <div><h3>Packages</h3><p>Declare packages in <code>init.lua</code>; <code>mare pkg sync</code> installs them and records exact commits in a lock file.</p></div>
+</div>
+</section>
+
+<section>
+<p class="eyebrow">Safety</p>
+
+## You decide what it may touch.
+
+<div class="split">
+<figure class="shot">
+  <img class="dark" src="/mare/assets/screenshots/approval.svg" alt="An approval prompt for a file edit, with a preview of the diff" />
+  <img class="light" src="/mare/assets/screenshots/approval.svg" alt="An approval prompt for a file edit, with a preview of the diff" />
+</figure>
+<div>
+
+Three presets: `read-only`, `auto` (the default: write inside the workspace, ask before leaving it) and `full-access`. An untrusted project starts read-only and its configuration does not run.
+
+Commands run inside the operating system's sandbox: bubblewrap or Landlock on Linux, Seatbelt on macOS, and a restricted token on Windows with an optional stronger tier. The core enforces it, so a replaced plugin cannot switch it off.
+
+[Permissions and sandbox](/mare/en/use/permissions/)
+
+</div>
+</div>
+
+<div class="details">
+  <div><h3>Approvals with context</h3><p>See the diff or the command before you allow it; allow once, for the session, or remember a rule.</p></div>
+  <div><h3>Sessions survive crashes</h3><p>Every turn is written to disk as it happens. Resume with <code>mare -c</code>, fork, undo a prompt, or rewind files.</p></div>
+  <div><h3>Project trust</h3><p>The first run in a directory asks before loading its plugins, prompts and configuration.</p></div>
+</div>
+</section>
+
+<section>
+<p class="eyebrow">Integrate</p>
+
+## Everything the interface can do, your program can do.
+
+<div class="split">
+<div>
+
+`mare --rpc` speaks JSON-RPC 2.0 over standard input and output: start sessions, send prompts, answer approvals, register your own tools and call plugin services. `mare rpc schema` prints the full JSON Schema.
+
+`mare acp` serves editors that speak the Agent Client Protocol, and `mare --json` streams events for scripts and CI.
+
+[JSON-RPC](/mare/en/integrate/rpc/) · [ACP](/mare/en/integrate/acp/) · [Headless and CI](/mare/en/use/headless/)
+
+</div>
+
+```sh
+# one-shot, for scripts
+mare -p "summarize the open TODOs in @src"
+
+# a JSON event stream; the last line carries the exit code
+mare --json "fix the failing test" | jq -c 'select(.type == "settled")'
+
+# drive mare from any language
+mare --rpc
+```
+
+</div>
+</section>
+
+<section>
+<p class="eyebrow">Why mare</p>
+
+## Fast enough to forget about, open enough to make your own.
+
+<div class="details">
+  <div><h3>No JavaScript runtime</h3><p>Agents built on Node.js tend to slow down as extensions pile up. mare is one native binary, and its Lua plugins are precompiled to bytecode.</p></div>
+  <div><h3>Plugins all the way down</h3><p>Fast native agents tend to offer a few hooks. mare follows the plugin architecture of DeepSeek Harness: the loop itself is a service you can replace.</p></div>
+  <div><h3>A configuration you own</h3><p>Borrowed from Neovim, Yazi and WezTerm: one Lua file, modules, typed completion, reload on save, and a clean start with <code>--clean</code>.</p></div>
+</div>
+</section>
+
+<section class="cta">
+
+## Try it in your own project.
+
+<p>Download a release, run <code>mare login</code>, and start <code>mare</code> in a repository.</p>
+
+<div class="platforms">
+  <span><strong>macOS</strong> Apple Silicon · Intel</span>
+  <span><strong>Linux</strong> x86-64 · ARM64</span>
+  <span><strong>Windows</strong> x64 · ARM64</span>
+</div>
+
+[Installation](/mare/en/get-started/installation/) · [Quickstart](/mare/en/get-started/quickstart/)
+
+</section>
+
+</div>

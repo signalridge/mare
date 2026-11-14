@@ -1,0 +1,17 @@
+dist/
+.astro/
+node_modules/
+# synced docs content (generated from ../docs by scripts/sync-docs.mjs)
+src/content/docs/**
+# hand-authored per-locale landing pages
+!src/content/docs/en/
+!src/content/docs/en/index.mdx
+!src/content/docs/zh/
+!src/content/docs/zh/index.mdx
+!src/content/docs/ja/
+!src/content/docs/ja/index.mdx
+# copied from ../docs/assets
+public/assets/
+npm-debug.log*
+.env
+.DS_Store

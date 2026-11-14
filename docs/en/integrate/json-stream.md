@@ -1,0 +1,179 @@
+# JSON event stream
+
+`mare --json` runs one prompt headless and writes one JSON record per line to stdout. The stream starts with a `session` record, carries the public agent events as the run proceeds, and ends with a `settled` record that holds the final text and the exit code. This page is the contract a script can rely on.
+
+## Run it
+
+```sh
+mare --json "Run the tests and fix any failures"
+```
+
+`--json` is shorthand for `--mode json`. The prompt is an argument, or stdin when you pass `-` or no argument and stdin is a pipe. Every record is a single line `{"type": ..., "data": ...}`. Only records go to stdout. Warnings and denied approvals go to stderr.
+
+This is what a run that never starts looks like. A bad argument still ends with a `settled` record, so a reader always gets an outcome:
+
+```json
+{"type":"session","data":{"protocol_version":"2.0","cwd":"/work/app"}}
+{"type":"turn.failed","data":{"error":"unexpected argument '--bogus' found"}}
+{"type":"settled","data":{"text":"","error":"unexpected argument '--bogus' found","exit_code":2,"reason":"usage"}}
+```
+
+## Records
+
+Each line has two keys:
+
+| Key | Meaning |
+|---|---|
+| `type` | `session`, an event name, `lagged`, `turn.failed` or `settled`. |
+| `data` | The record payload, always an object. |
+
+Readers should ignore keys they do not know. New fields are added without notice and do not change the meaning of existing ones.
+
+### `session`
+
+Always the first line.
+
+| Field | Meaning |
+|---|---|
+| `protocol_version` | The protocol version, `major.minor`. |
+| `id` | Session id. Absent with `--no-session`. |
+| `path` | Session file. Absent with `--no-session`. |
+| `cwd` | Working directory of the run. |
+| `model` | Model reference, when known. |
+| `ephemeral` | `true` with `--no-session`: nothing is saved, the run cannot be resumed, and there is no crash recovery. |
+
+Use `id` to continue the conversation later with `mare -p --resume <id> "..."` (see [Sessions](../use/sessions.md)).
+
+### Event records
+
+Between `session` and `settled`, `type` is the name of a public agent event and `data` is its payload. Event names have the form `area/name`:
+
+| Area | Events |
+|---|---|
+| Agent | `agent/start`, `agent/turn-start`, `agent/stream`, `agent/message`, `agent/tool-start`, `agent/tool-update`, `agent/tool-end`, `agent/tool-result`, `agent/turn-end`, `agent/end`, `agent/error`, `agent/request-error`, `agent/notice`, `agent/steer` |
+| Approvals and permissions | `tool/approval-result`, `permission/changed`, `approval/changed`, `approval/review-result` |
+| Provider | `llm/retry`, `model/changed`, `usage/changed` |
+| Compaction | `compact/start`, `compact/pruned`, `compact/offloaded`, `compact/stage`, `compact/end`, `compact/after`, `compact/stalled` |
+| State | `jobs/changed`, `status/changed`, `session/changed` |
+| Realtime | `realtime/started`, `realtime/audio-delta`, `realtime/transcript-delta`, `realtime/error`, `realtime/closed` |
+
+Internal plugin events never appear. A plugin can add its own names to the stream with the `public_events` option, as exact names or `prefix*`:
+
+```lua
+mare.setup { public_events = { "myplugin/done", "workflow/*" } }
+```
+
+Built-in events are checked against their schemas before delivery. Payloads must be plain JSON. A plugin event that uses a reserved name (`session`, `turn.failed`, `settled`, `lagged`) fails the run with a stream error. Print the payload schemas with `mare rpc schema`; the stream's own records are under its `headless` key.
+
+`agent/tool-result` is the model-visible result of a tool call. Its `result_status` is `success`, `error`, `denied`, `cancelled` or `persist-failed`. Those statuses do not say whether side effects happened. `agent/tool-end` is an earlier and possibly truncated result, and some paths skip it.
+
+### Item level and deltas
+
+By default the stream is item level: starts, finished messages, tool calls and their results, and usage. Two events are left out because they fire per chunk:
+
+- `agent/stream`: text, reasoning and tool-call deltas.
+- `agent/tool-update`: incremental tool progress.
+
+Add `--stream-deltas` to include them:
+
+```sh
+mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="agent/stream" and .data.type=="text_delta") | .data.delta'
+```
+
+### `lagged`
+
+`{"type":"lagged","data":{"skipped":N}}` says that N best-effort events were dropped because the reader was slower than mare. It is written before the next event that was kept, and a final count is written before the terminal record. The events that define the transcript are never dropped: `agent/stream`, `agent/message`, `agent/tool-result`, `agent/turn-end` and `agent/end` wait for room instead.
+
+### `turn.failed`
+
+When the run ends with an error, `{"type":"turn.failed","data":{"error":"..."}}` is written just before `settled`.
+
+### `settled`
+
+Always the last line. Nothing follows it.
+
+| Field | Meaning |
+|---|---|
+| `text` | The final assistant text. |
+| `usage` | Token counts, plus `cost` when the usage plugin reported one. |
+| `error` | The error message, when the run failed. |
+| `exit_code` | The process exit code. |
+| `reason` | Why the run ended. |
+
+`reason` and `exit_code` pair up like this (see [Exit codes](../reference/exit-codes.md)):
+
+| `reason` | `exit_code` | Meaning |
+|---|---|---|
+| `completed` | 0 | The turn finished. |
+| `error` | 1 | A provider, tool or runtime error, or the process got SIGTERM or SIGHUP. |
+| `usage` | 2 | Bad arguments or configuration; the run never started. |
+| `approval_unavailable` | 3 | An approval was needed, nobody could answer, and the turn was stopped. |
+| `max_turns` | 4 | `--max-turns` was reached. |
+| `timeout` | 4 | `--timeout` was reached. |
+| `interrupted` | 130 | SIGINT. |
+
+## Guarantees
+
+- The first record is `session` and the last is `settled`, except when stdout closes or output stops being delivered (below).
+- Records are written by one writer, in order, and each one is flushed before the next is admitted.
+- Event order is the order the agent produced them. `lagged` markers keep their place in the sequence.
+- `settled.exit_code` equals the process exit code.
+- If the reader goes away (`mare --json ... | head`), mare stops the turn instead of spending tokens for nobody, and exits with 141.
+- `--timeout` covers output delivery as well as agent work. If a reader blocks forever, the stream can end without a `settled` record, with a message on stderr and a non-zero exit code. Treat a missing `settled` as a failed run.
+- The first SIGINT cancels the turn and still writes `settled` with `interrupted`. A second one exits at once with code 130 and no `settled`.
+
+## jq
+
+Print the final text, then exit with the run's code:
+
+```sh
+mare --json "List the TODOs in src/" \
+  | tee run.jsonl \
+  | jq -r 'select(.type == "settled") | .data.text'
+jq -e 'select(.type == "settled") | .data.exit_code == 0' run.jsonl > /dev/null
+```
+
+Follow tool calls as they finish:
+
+```sh
+mare --json "Update the changelog" \
+  | jq -r 'select(.type == "agent/tool-end") | "tool: \(.data.call.name)"'
+```
+
+Show only the outcome:
+
+```sh
+mare --json "Run the linter" | jq -c 'select(.type == "settled") | .data | {reason, exit_code, usage}'
+```
+
+## A script
+
+This Python script runs a prompt, prints the session id and each finished tool call, and exits with the run's own exit code. It fails loudly when the stream ends without `settled`.
+
+```python
+import json
+import subprocess
+import sys
+
+proc = subprocess.Popen(
+    ["mare", "--json", *sys.argv[1:]],
+    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+)
+settled = None
+for line in proc.stdout:
+    record = json.loads(line)
+    kind, data = record["type"], record["data"]
+    if kind == "session":
+        print("session", data.get("id"), data["cwd"])
+    elif kind == "agent/tool-end":
+        print("tool", data["call"].get("name"))
+    elif kind == "settled":
+        settled = data
+code = proc.wait()
+if settled is None:
+    sys.exit(f"stream ended without a settled record (exit code {code})")
+print(settled["reason"], settled["text"][:200])
+sys.exit(settled["exit_code"])
+```
+
+Run it as `python3 run.py "Fix the failing test"`. For two-way control (approvals, host tools, steering a running turn) use the [RPC](rpc.md) interface instead.

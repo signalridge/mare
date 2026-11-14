@@ -1,0 +1,145 @@
+# MCP servers
+
+Connect Model Context Protocol servers to mare: where to configure them, how tools reach the model, how project servers are approved and OAuth login.
+
+The `mcp` plugin is built in and on by default. It does nothing until you configure a server. It supports stdio servers (a command mare starts) and streamable HTTP servers (a URL). The legacy SSE transport is not supported; use the server's streamable HTTP endpoint, commonly `/mcp` instead of `/sse`.
+
+## Configuring servers
+
+Servers can come from five places. Later sources override earlier ones for a server of the same name.
+
+| Order | Source | Notes |
+| --- | --- | --- |
+| 1 | `servers` in `mare.plugin("mcp", { ... })` in `init.lua` | |
+| 2 | `~/.config/mare/mcp.json` | User file. |
+| 3 | The file named by `$MARE_MCP_CONFIG` | Needs approval (below). |
+| 4 | `.mcp.json` in the working directory | Project file; needs approval. |
+| 5 | `.mare/mcp.json` in the working directory | Project file; needs approval. |
+
+JSON files use the common layout, `{ "mcpServers": { ... } }` (`mcp_servers` and `servers` are also read), and accept the camelCase spellings used by other clients (`enabledTools`, `bearerTokenEnvVar`, `startupTimeoutMs` and so on).
+
+```json
+{
+  "mcpServers": {
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_TOKEN": "${GITHUB_TOKEN}" }
+    },
+    "docs": {
+      "url": "https://example.com/mcp",
+      "headers": { "x-team": "platform" }
+    }
+  }
+}
+```
+
+The same in `init.lua`:
+
+```lua
+mare.plugin("mcp", {
+  servers = {
+    github = {
+      command = "npx", args = { "-y", "@modelcontextprotocol/server-github" },
+      env = { GITHUB_TOKEN = "${GITHUB_TOKEN}" },
+      tier = "direct",
+    },
+    linear = {
+      url = "https://mcp.linear.app/mcp", oauth = true,
+      tools = { delete_issue = "hidden" },
+    },
+  },
+})
+```
+
+Server names may contain letters, digits, `_` and `-`. Strings expand `${VAR}`, `${env:VAR}` and `${VAR:-default}`; a variable that is not set is reported by `/mcp` and `mare doctor`.
+
+A project entry that has no `command`, `url` or `type` is an override of the user's server with the same name: it can change only `enabled`, `tier`, `tools`, `enabled_tools`, `disabled_tools`, `description` and `required`.
+
+### Server keys
+
+| Key | Meaning |
+| --- | --- |
+| `command`, `args`, `env`, `env_file`, `cwd`, `env_include`, `env_exclude` | A stdio server. `env_file` is a dotenv file; `env` overrides it. |
+| `url`, `headers`, `env_http_headers`, `bearer_token`, `bearer_token_env_var` | A streamable HTTP server. `env_http_headers` maps a header name to an environment variable. |
+| `oauth` | `true`, or a table with `scopes`, `client_id`, `client_secret`, `client_name`, `callback_port`, `auth_server_metadata_url`. |
+| `tls` | `{ ca_bundle = "..." }` for a private certificate authority. |
+| `enabled` | `false` turns the server off. |
+| `required` | `true`: a request waits for this server to connect, with no time limit; a failure denies the request with the reason. |
+| `tier` | Exposure level; see below. |
+| `tools` | Per-tool tier, for example `{ delete_issue = "hidden", ["search_*"] = "direct" }`. |
+| `enabled_tools`, `disabled_tools` | Allow or deny lists, with `*` patterns. |
+| `description` | Shown to the model to help it find the server's tools. |
+| `startup_timeout_ms`, `call_timeout_ms` | Defaults 60,000 (at most 300,000) and 120,000. Progress notifications reset the call timeout. |
+
+Plugin-wide options are `tier` (default `deferred`), `startup_timeout_ms`, `call_timeout_ms`, `search_results` (default 5) and `text_limit`. Results longer than `text_limit` (20 KiB) are cut in the middle, and the full text is saved to a private file named in the result.
+
+## Approving project servers
+
+A server from `$MARE_MCP_CONFIG`, `.mcp.json` or `.mare/mcp.json` does not start until you approve it, because opening a repository must not run its commands. The approval is remembered by server name plus a hash of its configuration in `~/.local/state/mare/mcp-approvals.json`, so changing the command asks again. Stdio servers from a project also require the project to be [trusted](permissions.md).
+
+- Interactive: `/mcp approve <server>`, or choose the server in `/mcp` and pick Approve.
+- Headless: pass `--approve-mcps` to approve all of them for the run:
+
+```sh
+mare -p --approve --approve-mcps "list my open issues"
+```
+
+Without it, an unapproved server shows as `needs_approval` and its tools are not available.
+
+## How tools reach the model
+
+Each tool is registered as `mcp__<server>__<tool>`. A short hash is appended if the name is longer than 64 characters or collides with another tool. How many tools the model sees up front depends on the server's tier, which keeps the prompt small when you have many servers.
+
+| Tier | Behavior |
+| --- | --- |
+| `deferred` (default) | The server is not connected at startup and its tools are not declared. The model finds tools with the `tool_search` tool, the ones it finds are declared from the next request, and the server connects on first use. The tool list is cached under `~/.local/state/mare/mcp-tools` so searching does not need a connection. |
+| `direct` | Connected in the background at startup, and tools are declared like built-in ones. A request never waits for it (unless `required`): tools that are still connecting join from the next turn. |
+| `hidden` | Not available. |
+| `codemode` | Callable only from a code-mode script. Needs a codemode plugin; otherwise treated as `deferred`. |
+
+`tool_search` takes keywords (`github issues`) or exact names (`select:mcp__github__create_issue`), and loads up to `max_results` matches. The system prompt gets one line per server.
+
+If a server offers resources, the model also gets tools to list and read them, and server prompts appear as slash commands named `/mcp__<server>__<prompt>` (pass `name=value` arguments or positional words). Server elicitation requests show as a form in the TUI; headless runs always decline them.
+
+### Approvals for MCP tools
+
+MCP tools run in the server's process, outside mare's OS sandbox. In the `auto` preset every MCP tool call therefore asks first, including read-only ones. To skip the question for a tool you trust, add a rule:
+
+```lua
+mare.plugin("permissions", {
+  rules = { { tool = "mcp__github__list_issues", decision = "allow" } },
+})
+```
+
+Or choose "Allow and remember" in the dialog. See [Permissions](permissions.md).
+
+## Managing servers
+
+```sh
+mare mcp list                 # connect to every enabled server; print state, tools and errors (exit 1 on problems)
+mare mcp list-tools github    # a server's tools with their input schemas
+mare mcp disable github       # turn a server off in this project
+mare mcp enable github
+mare mcp login linear         # OAuth login in the browser
+```
+
+`enable` and `disable` are remembered per project in `~/.local/state/mare/mcp-disabled.json`; they never edit your config files.
+
+Inside a session, `/mcp` opens a panel of servers with their state (`connected`, `needs_login`, `needs_approval`, `disabled`, and others) and the actions that fit each one: show tools and schemas, reconnect, log in or out, approve, enable or disable. The same actions work as subcommands: `/mcp login <server>`, `/mcp logout <server>`, `/mcp reconnect <server>`, `/mcp enable <server>`, `/mcp disable <server>`, `/mcp approve <server>` and `/mcp tools <server>`. `mare doctor` also checks MCP servers.
+
+## OAuth
+
+Set `oauth = true` (or a table of options) on an HTTP server, then log in once:
+
+```sh
+mare mcp login linear
+```
+
+mare opens a browser, completes the OAuth flow, stores the tokens, and reconnects the server with them. A server that needs a login shows `needs_login` until you do. `/mcp logout <server>` forgets the stored tokens. `login` applies only to HTTP servers configured with `oauth`.
+
+For a server that takes a static token instead, use `bearer_token_env_var` so the token stays out of the file:
+
+```json
+{ "mcpServers": { "internal": { "url": "https://mcp.example.com/mcp", "bearer_token_env_var": "INTERNAL_MCP_TOKEN" } } }
+```

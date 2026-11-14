@@ -1,0 +1,208 @@
+# 键位映射
+
+用 mare.keymap 绑定和移除按键：按键写法、模式和条件、keys 简写、Lua 动作以及默认键位。
+
+## 绑定按键
+
+`mare.keymap.set(mode, key, action, opts)` 在 `mode` 中把 `key` 绑定到一个动作。动作可以是内置动作的名称、Lua 动作的名称，或一个 Lua 函数。
+
+```lua
+-- ~/.config/mare/init.lua
+mare.keymap.set("editor", "<C-o>", "transcript", { desc = "open the transcript" })
+
+mare.keymap.set("editor", "<M-n>", function()
+  ui.notify("hello from a key")
+end, { desc = "say hello" })
+```
+
+`opts` 接受：
+
+| 字段 | 含义 |
+|---|---|
+| `desc` | 显示在 `/hotkeys` 和 `?` 帮助中的文本。 |
+| `unique` | 为 `true` 时，如果该按键在该模式中已被绑定，则抛出错误。 |
+| `when` | 一个谓词或谓词列表。只有全部成立时，这个绑定才会接管按键。 |
+
+`set` 返回一个句柄。`handle:remove()` 撤销该绑定。
+
+绑定按键叠放。适用的最新绑定接管按键。移除它会让下面的那个恢复，编辑器自身的处理位于最底层。
+
+## 按键写法
+
+这些写法都是同一个按键，`<C-t>`、`C-t`、`Ctrl+T` 和 `ctrl+t` 都会规范化为 `ctrl+t`：
+
+| 你写的 | 含义 |
+|---|---|
+| `<C-t>`、`ctrl+t`、`C-t` | Ctrl+T |
+| `<M-CR>`、`alt+enter` | Alt+Enter |
+| `<S-Tab>`、`shift+tab` | Shift+Tab |
+| `<Esc>`、`<Space>`、`<Up>`、`<F5>` | Escape、Space、Up、F5 |
+
+修饰键：`ctrl`（`c`、`control`）、`alt`（`m`、`meta`、`opt`、`option`）、`shift`（`s`）、`super`（`cmd`、`command`、`win`）。具名按键：`esc`、`enter`（`return`、`cr`）、`tab`、`backspace`（`bs`）、`delete`（`del`）、`insert`、`up`、`down`、`left`、`right`、`home`、`end`、`pageup`（`pgup`）、`pagedown`（`pgdn`）、`space`、`f1` 到 `f12`。单个字符就是它本身。
+
+按键序列是一个字符串里的多个按键：`"<C-x>g"`、`"<C-x> g"` 和 `"ctrl+x g"` 是一样的。按下第一个键后，mare 会显示后续可按的键。序列只在 `editor` 模式下有效。
+
+```lua
+mare.keymap.set("editor", "<C-x>t", "transcript", { desc = "transcript (chord)" })
+```
+
+哪些按键能到达 mare，取决于你的终端。`mare doctor` 会说明已知的冲突，例如 Windows Terminal 中的 Alt+Enter；[选项](options.md)中的 `key_conflicts` 和 `terminal_caps` 选项可以扩展 mare 已知的信息。
+
+## 模式
+
+| 模式 | 适用范围 |
+|---|---|
+| `editor` | 提示词输入框。 |
+| `transcript` | 对话记录浮层（`Ctrl+T`）以及插件打开的视图，例如子智能体的视图。 |
+
+`mode` 也可以是列表：`mare.keymap.set({ "editor", "transcript" }, "<F2>", "redraw")`。其他任何模式名都是错误。对话框的名称（`select`、`confirm`、`input`、`help`、`info`）是保留的，不能被绑定。
+
+## 条件
+
+`when` 让同一个按键做不同的事。谓词是固定的；插件不能添加更多。在名称前加 `!` 表示取反。
+
+| 谓词 | 成立条件 |
+|---|---|
+| `editor_empty` | 输入框中没有文本。 |
+| `completion_open` | 补全菜单已打开。 |
+| `paste_burst` | 一连串快速的按键被当作粘贴处理。 |
+| `working` | 智能体正在运行。 |
+
+```lua
+-- F6 queues a follow-up, but only while the agent is busy
+mare.keymap.set("editor", "<F6>", "follow-up", { when = "working" })
+
+-- "?" opens the key help only on an empty input
+mare.keymap.set("editor", "?", "keymap-help", { when = { "editor_empty", "!completion_open" } })
+```
+
+## 动作
+
+字符串动作按以下顺序查找：先是核心动作，然后是具名的 Lua 动作。两者都不是的字符串会触发一个 `key/<name>` 事件，插件可以监听它；`background` 就是这样到达 tools 插件的。
+
+`editor` 模式下的核心动作：
+
+| 动作 | 作用 |
+|---|---|
+| `interrupt` | 关闭补全，或停止正在运行的工作。空闲时连按两次：打开回退选择器。 |
+| `clear-or-quit` | 清空输入，然后中断，再在两秒内第二次按下时退出。 |
+| `quit-if-empty` | 输入为空时退出。 |
+| `quit` | 退出。 |
+| `transcript` | 打开对话记录浮层。 |
+| `toggle-expand` | 在紧凑和展开的工具输出之间切换。 |
+| `steer` | 把输入送入正在运行的这一轮。 |
+| `follow-up` | 把输入排队，在当前一轮之后运行。 |
+| `history-search` | 搜索输入历史。 |
+| `external-editor` | 在你的编辑器中编辑输入。 |
+| `paste-image` | 粘贴剪贴板中的图片。 |
+| `complete` | 补全 `@file` 或 `/command`。 |
+| `newline` | 插入换行。 |
+| `redraw` | 重绘屏幕。 |
+| `suspend` | 挂起 mare（Windows 上不可用）。 |
+| `select-mode` | 用鼠标选择动态区域中的文本。 |
+| `keymap-help` | 打开所有绑定的可搜索列表。 |
+| `background` | 把正在运行的命令移到后台。 |
+
+在 `transcript` 模式下，动作有 `view.close`、`view.back`、`view.up`、`view.down`、`view.page_up`、`view.page_down`、`view.top`、`view.bottom`、`view.search`、`view.copy`、`view.next_match` 和 `view.prev_match`。
+
+插件会添加更多动作。内置的 `copy` 插件定义了没有默认按键的 `copy.last`；`agents` 插件定义了 `agents`、`agents.back`、`agents.prev` 和 `agents.next`。
+
+```lua
+mare.keymap.set("editor", "<M-c>", "copy.last", { desc = "copy the last response" })
+```
+
+### Lua 动作
+
+`mare.keymap.action(name, fn, opts)` 注册一个具名动作，这样用户可以按名称重新绑定它，提示也能找到它的按键。`fn(ev)` 接收 `{ key, mode }`。它会立即运行，直到第一次 yield 为止，所以请在等待任何东西之前做出决定。恰好返回 `false` 表示放弃：按键继续传给下面的绑定，然后传给编辑器。其他任何结果都会接管按键。
+
+```lua
+mare.keymap.action("greet", function(ev)
+  if ev.mode ~= "editor" then return false end   -- decline: the key falls through
+  ui.notify("pressed " .. ev.key)
+end, { desc = "show the key that ran this action" })
+
+mare.keymap.set("editor", "<M-d>", "greet")
+```
+
+直接传给 `set` 的函数行为相同。
+
+## keys 简写
+
+`mare.setup { keys = { ... } }` 从一张表中绑定编辑器按键。值为 `false` 或 `"none"` 会移除该按键当前的绑定。
+
+```lua
+mare.setup {
+  keys = {
+    ["<C-o>"] = "transcript",
+    ["<M-p>"] = false,          -- free Alt+P (the model picker's default key)
+  },
+}
+```
+
+用两种写法（`"<C-o>"` 和 `"ctrl+o"`）为同一个按键写下不同动作属于错误，两者都不会被绑定。需要 `editor` 以外的模式、`when` 或函数时，请使用 `mare.keymap.set`。
+
+## 移除和查看绑定
+
+| 调用 | 作用 |
+|---|---|
+| `mare.keymap.del(mode, key)` | 移除 `mode` 中 `key` 的最新绑定。下面的那个会恢复。 |
+| `mare.keymap.remove(handle)` | 移除某次 `set` 调用返回的绑定。 |
+| `mare.keymap.list()` | 每个模式中每个按键的最新绑定，形如 `{ key, mode, desc, action, when }`。 |
+| `mare.keymap.keys_for(action, mode)` | 运行某个动作的按键，最新的在前。 |
+
+```lua
+mare.keymap.del("editor", "<C-z>")      -- disable suspend
+```
+
+`/hotkeys` 在 TUI 中显示同样的列表，同时列出编辑器固定的 readline 按键。在空输入上按 `?` 可以得到可搜索的列表。在 `init.lua` 中创建的绑定会在 `/reload config` 时被丢弃并重新创建。
+
+有些按键属于输入编辑器本身（光标移动、`Ctrl+W`、`Ctrl+U`、`Enter`）。同一按键上的绑定优先于它们。
+
+## 默认键位
+
+编辑器模式：
+
+| 按键 | 动作 |
+|---|---|
+| `Esc` | `interrupt` |
+| `Ctrl+C` | `clear-or-quit` |
+| `Ctrl+D` | `quit-if-empty` |
+| `Ctrl+O` | `toggle-expand` |
+| `Ctrl+T` | `transcript` |
+| `Ctrl+S` | `steer` |
+| `Alt+Enter`（Windows 上还有 `Ctrl+Q`） | `follow-up` |
+| `Ctrl+R` | 来自 `review` 插件的审阅查看器。`history-search` 在它下面。 |
+| `Ctrl+G` | `external-editor` |
+| `Ctrl+V`（Windows 上为 `Alt+V`） | `paste-image` |
+| `Tab` | `complete` |
+| `Ctrl+L` | `redraw` |
+| `Ctrl+Z` | `suspend` |
+| `Ctrl+B` | 命令运行时为 `background`；否则光标左移 |
+| `Alt+S` | `select-mode` |
+| `?` | `keymap-help`，仅在空输入上 |
+| `Left` | 打开子智能体列表，仅在空输入上（`agents` 插件） |
+| `Alt+P` | 模型选择器（`commands` 插件选项 `model_picker_key`） |
+| `Alt+M` | 下一个收藏的模型（`model_cycle_key`） |
+| `Alt+,` 和 `Alt+.` | 降低和提高推理强度（`effort_down_key`、`effort_up_key`） |
+
+其中几个按键是插件选项。用 `mare.plugin` 修改它们。把 `model_picker_key`、`model_cycle_key` 或 review 的 `key` 设为 `""`，该按键就不绑定：
+
+```lua
+mare.plugin("commands", { model_picker_key = "<M-o>", model_cycle_key = "" })
+mare.plugin("review", { key = "<C-y>" })
+mare.plugin("agents", { keys = { open = "<M-a>" } })
+```
+
+对话记录模式：
+
+| 按键 | 动作 |
+|---|---|
+| `q`、`Ctrl+T` | `view.close` |
+| `Esc`、`Ctrl+C` | `view.back`（先清除搜索） |
+| `k`、`Up` / `j`、`Down` | `view.up` / `view.down` |
+| `b`、`PageUp` / `Space`、`f`、`PageDown` | `view.page_up` / `view.page_down` |
+| `g`、`Home` / `Shift+G`、`End` | `view.top` / `view.bottom` |
+| `/` | `view.search` |
+| `n` / `Shift+N` | `view.next_match` / `view.prev_match` |
+| `y` | `view.copy` |
+| `Esc`、`Alt+Left`、`Alt+Right` | 在子智能体视图中：返回列表、上一个、下一个 |

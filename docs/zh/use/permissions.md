@@ -1,0 +1,151 @@
+# 权限与沙箱
+
+mare 如何决定智能体可以做什么：权限预设、审批、规则、项目信任和操作系统沙箱，以及哪些内容不受保护。
+
+两种机制协同工作。沙箱由操作系统强制执行，限制所启动的进程能写什么、读什么、能通过网络访问什么。审批决定在工具调用超出沙箱范围之前，mare 何时询问你。两者都由内置的 `permissions` 插件提供；如果你禁用该插件，mare 将以完全访问权限运行。
+
+## 预设
+
+预设同时设定沙箱级别和审批行为。每个会话选择一个。
+
+| 预设 | 状态栏 | 沙箱 | 询问 |
+| --- | --- | --- | --- |
+| `read-only` | `READ` | 任意位置可读。不可写。网络被阻止。 | 写文件之前，以及任何需要超出沙箱所给权限的操作之前。 |
+| `auto`（默认） | `AUTO` | 可写入工作区和临时目录。网络开放，除非你关闭。 | 模型请求离开沙箱时，以及不受沙箱约束的工具。 |
+| `full-access` | `FULL` | 无。 | 从不询问，危险命令除外（见下文）。 |
+
+```sh
+mare --permission read-only          # for this run
+mare --yolo                          # same as --permission full-access
+```
+
+```lua
+-- ~/.config/mare/init.lua
+mare.setup { permission = "auto" }
+```
+
+在会话内，`/permission` 打开选择器，`/permission read-only`（或 `auto`、`full-access`）直接切换。`/yolo` 切换到 `full-access`；mare 会请你确认。`/permission log` 显示做出了什么决定及原因，`/permission caps` 显示本机沙箱后端能强制执行什么。会话会记录它的预设，所以恢复会话时会还原。
+
+不受信任的项目（见下文）会以预设 `untrusted_preset` 启动，其值为 `read-only`，无论你配置了什么。
+
+在 `auto` 和 `read-only` 下，shell 命令在沙箱内运行而无需询问。如果命令因为沙箱拒绝了某些操作而失败，模型可以重试，并请求拒绝信息中指出的最小额外权限：网络访问（对某个主机）、对某个路径的写权限，或全部权限。这次重试会询问你。审批只适用于那一次调用，绝不会自动重试。
+
+### 自定义 `auto`
+
+```lua
+mare.plugin("permissions", {
+  preset = "auto",
+  writable = { "~/.cache/pip", "/data/scratch" },   -- extra writable directories (absolute, must exist)
+  deny_read = { "/home/alice/.ssh" },               -- literal absolute paths the sandbox hides from reads
+  network = { default = "deny", allow = { "github.com", "*.npmjs.org" } },
+})
+```
+
+额外的可写目录必须存在、是绝对路径，且不能经过符号链接；其他的会被跳过并给出提示，`mare doctor` 会标出。`network` 可以是 `true`（开放）、`false`（阻止），或包含 `allow`、`deny`、`default` 和 `allow_local` 的表。表会通过本地过滤代理强制执行；见下文的网络策略。
+
+## 审批
+
+当工具调用需要你来决定时，mare 会显示标题为 `Allow <tool>?` 的对话框，其中有原因、工作目录，对于编辑还有更改的预览。
+
+| 选择 | 按键 | 含义 |
+| --- | --- | --- |
+| Allow once | `y` | 运行这次调用。 |
+| Allow for this session | `a` | 运行这次调用，并在本会话剩余时间内对相同的调用不再询问。对于 shell 命令，“相同”指相同的命令、目录和请求的范围：批准 `git push` 并不批准 `git push --force`。 |
+| Allow and remember | `A` | 保存一条规则并允许。对于 shell 命令，规则是形如 `git push` 的 argv 前缀，保存在规则文件中，所有会话共用。对于其他工具，则在本会话内允许对该工具的所有调用。 |
+| Deny | `n` | 拒绝这次调用。系统会让你填写可选的原因，模型会在工具结果中读到它。 |
+| Deny and stop | `Ctrl+C` | 拒绝并结束这一轮。 |
+
+`Esc` 拒绝该调用并让这一轮继续。对于额外沙箱权限的请求，选项是仅限这一轮或限于本会话。一次只显示一个审批。
+
+如果调用来自子智能体，对话框会写明它的名称。
+
+### 审批策略
+
+审批策略与预设是分开的。它决定本应询问的请求会怎么处理：
+
+```sh
+mare --approval-policy never    # reject every request without prompting
+```
+
+- `ask`（默认）：向你提示。
+- `never`：不提示，直接拒绝请求。沙箱仍然生效。
+- `untrusted`：除只读的调用外，每个工具调用之前都询问，即使沙箱本来允许。
+- 表 `{ mode = "granular", categories = { tool = true, network = true } }` 只对列出的类别询问，其余一律拒绝。
+
+用 `mare.setup { approval_policy = "never" }` 或 `/approval never` 设置。子智能体只能收紧它继承的策略。
+
+### 危险命令
+
+有些命令在所有预设下都会询问，包括 `full-access`：`rm -f` / `--force` 和 `find -delete`（在脚本的任何位置，包括经过包装器的情况），以及在 Windows 上的 `Remove-Item -Force`、`del /f` 和 `rd /s /q`。在无界面运行中没有人可以回答，所以它们会被拒绝。只有允许这条确切命令的规则才能让它不经询问而通过。
+
+```lua
+mare.plugin("permissions", {
+  dangerous = { rules = { { "git", "push", "--force" } } },   -- add your own argv prefixes
+})
+```
+
+## 规则
+
+规则为匹配的命令固定一个决定。它们针对解析后的命令进行检查：由 `&&`、`||`、`;` 或 `|` 连接的普通词会被拆成多个片段，每个片段都必须匹配某条 allow 规则。包含 `$(...)`、反引号、展开、子 shell、重定向（`/dev/null` 这类固定去向除外）、`eval` 或嵌套 shell 的命令无法分析，因此没有任何 allow 规则适用于它。
+
+```lua
+mare.plugin("permissions", {
+  rules = {
+    { argv = { "git", "status" }, decision = "allow" },
+    { argv = { "git", "push" },   decision = "prompt" },
+    { argv = { "rm", "-rf" },     decision = "forbidden", justification = "never delete recursively" },
+    { tool = "my_unconfined_tool", decision = "allow" },
+  },
+})
+```
+
+`decision` 是 `allow`、`prompt`（总是询问）或 `forbidden`（总是拒绝）。多条规则匹配时，最严格的生效：先是 `forbidden`，然后是 `prompt`，最后是 `allow`。可选字段有 `cwd`（如 `~/src/**` 这样的 glob）、`scope`（`network`、`write:<path>`、`all`）、`deny_args` 和 `expires`。用“Allow and remember”保存的规则存放在 `~/.local/state/mare/permissions.json` 中，多个会话可以安全地共用它；可以编辑它，或设置 `rules_file` 来移动它。
+
+## 项目信任
+
+项目可能带有 mare 会加载的代码和提示词：目录或其向上直到 git 根目录的祖先目录中的 `.mare/plugins`、`.mare/init.lua`、`.mare/skills`、`.mare/prompts`、`.mare/SYSTEM.md`、`.mare/APPEND_SYSTEM.md` 和 `.agents/skills`。只有你信任了该目录，它们才会加载。决定保存在 `~/.local/state/mare/trust.json` 中，最近的已保存决定（该目录或某个父目录的）生效。
+
+```sh
+mare trust              # trust the current directory
+mare trust --revoke     # stop trusting it
+mare --approve          # trust it for this run only; saves nothing
+mare --no-approve       # distrust it for this run, whatever was saved
+```
+
+你第一次在含有此类资源的目录中打开 mare 时，TUI 会询问。无界面和 RPC 运行从不询问：这些资源保持未加载，mare 会向标准错误打印一条说明，除非你传入 `--approve`。`trust_default` 选项（`ask`、`trust` 或 `distrust`）为没有保存决定的目录设定答案。
+
+信任只涵盖加载项目文件。项目的 MCP 服务器有自己的审批；见 [MCP](mcp.md)。
+
+## 操作系统沙箱
+
+沙箱使用会话当前的预设，限制 mare 为工具启动的进程（`bash` 工具、其他命令工具），以及 mare 自身文件原语发起的文件访问。有三个级别：`read-only`、`workspace-write` 和 `danger-full-access`。在 `workspace-write` 中，可写根目录是工作目录、用 `/add-dir` 添加的目录、平台的临时区域以及 `writable`。在工作区内，`.git` 和 `.mare` 对受限制的进程保持只读。
+
+| 平台 | 后端 | 说明 |
+| --- | --- | --- |
+| Linux | bubblewrap（`bwrap`），然后是 Landlock | 必须安装 `bwrap` 并且它能够创建命名空间。它以只读方式挂载主机根目录，带有私有的 `/proc`、`/dev` 和 PID 命名空间，并绑定可写根目录。网络通过网络命名空间阻止；过滤式联网使用仅含回环的命名空间，桥接到代理。如果 `bwrap` 不可用，则使用 Landlock：限制文件的写入和读取，并用 seccomp 阻止套接字，但它无法保护 `.git` 和 `.mare`，也无法提供域名过滤。 |
+| macOS | Seatbelt（`/usr/bin/sandbox-exec`） | 一份配置文件，拒绝除可写根目录外的文件写入，并可限制读取、出站网络和 Unix 套接字。 |
+| Windows，默认层级 | 受限令牌、低完整性级别、ACL 授权 | 写入受限。读取和网络不受控制，mare 会将其报告为部分生效。 |
+| Windows，增强层级 | 专用沙箱账户、拒绝读取的 ACL、防火墙过滤器 | 用 `mare sandbox setup` 安装一次（会请求提权）。读取受账户以及凭据和浏览器路径的拒绝读取 ACL 限制，网络经过过滤。`mare sandbox status` 运行自检；`--require-full` 在并非全部强制执行时以非零状态退出。`mare sandbox setup --remove` 撤销设置。如果自检失败，mare 会回退到默认层级并报告原因。 |
+
+mare 在启动时对每个后端探测一次，并记录实际可用的能力（`fs_read`、`fs_deny_read`、`fs_write`、`fs_protect`、`net_block`、`net_proxy`、`unix_socket`）。如果预设需要后端不具备的能力，会被以 `SANDBOX_INSUFFICIENT` 拒绝并指明该能力，而不是以较弱的方式运行。如果没有任何后端可用，命令会被以 `SANDBOX_UNAVAILABLE` 拒绝；mare 绝不会悄悄地不加限制地运行它们。唯一的默认例外是缺少 `fs_protect`，它会被接受并报告为部分生效。要明确接受其他缺口：
+
+```lua
+mare.plugin("permissions", { accept_partial = { "network" } })
+```
+
+显式的 `accept_partial = {}` 表示严格拒绝。运行 `mare doctor` 查看本机的后端和能力，或在会话中使用 `/permission caps`。
+
+### 网络策略
+
+在 `auto` 下，`network = true` 使网络保持开放，`false` 阻止网络。带有 `allow` / `deny` 主机和 `default` 的表会让流量经过按主机过滤的本地代理；沙箱只允许命令连接到该代理。网络受限时，Unix 套接字被阻止，`unix_sockets` 中列出的除外。仅设置代理环境变量绝不算作强制执行。
+
+## 哪些内容不受保护
+
+- **默认情况下读取是开放的。** 在 `auto` 和 `read-only` 下，受限制的命令可以读取你的用户能读的任何文件，包括 `~/.ssh`，除非你在 `deny_read` 中列出它（或使用 Windows 增强层级，其默认设置会隐藏凭据和浏览器路径）。智能体读到的任何内容都可能被发送给模型 provider。
+- **`auto` 有网络访问权限**，除非你修改 `network`。命令可以把它能读到的数据发送到任何主机。
+- **`full-access` 没有沙箱。** 你批准的对不受限制工具的调用也没有。在 `auto` 下，运行在本地沙箱之外的工具（例如 MCP 工具）会先询问。
+- **Landlock 和 Windows 默认层级**不保护 `.git` 和 `.mare`；Windows 默认层级不控制读取或网络。
+- **沙箱不是虚拟机。** 它与你共享内核、用户和主目录。允许 `write:.git` 会让命令修改在沙箱之外运行的 git 钩子，审批文本会说明这一点。
+- **你自己的 `!cmd` 命令**不受审批提示约束。
+- **提示注入并未被上述任何机制解决。** 模型可能被文件或网页内容误导。沙箱限制损害范围；它并不判断什么是好主意。按下 `y` 之前，请先阅读审批提示。
+- **shell 造成的更改无法用 `/rewind` 撤销**；见[会话](sessions.md)。

@@ -1,0 +1,275 @@
+# RPC
+
+`mare --rpc` runs mare as a JSON-RPC 2.0 server on stdin and stdout, so any program that can start a process and read lines can drive sessions, register tools and hooks, and answer approvals. This page covers the transport, the handshake, the method groups, the callbacks mare sends back, and the peer socket.
+
+## Start the server
+
+```sh
+mare --rpc --no-session
+```
+
+`--mode rpc` is the same thing. Every message is one JSON object on one line. stdout carries protocol messages only; logs go to the log file (see [Files](../reference/files.md)). The process serves one host over stdin and stdout: there is no port and no authentication, because only the parent process holds the pipe.
+
+Closing stdin (or a read error) ends the session, cancels the active turn and exits with code 0. For one-shot prompts use headless mode instead (see [Headless mode](../use/headless.md)).
+
+Print the JSON Schemas for the protocol with:
+
+```sh
+mare rpc schema > mare-rpc.schema.json
+```
+
+The output is a catalog, not a schema for one whole message. Its top-level keys are `envelope`, `methods`, `callbacks`, `notifications`, `errors` and `headless`, plus `protocolVersion`. Entries point at each other with `$ref`, so resolve them against the complete catalog. Field names in RPC params and results are camelCase.
+
+## A minimal client
+
+This Python client starts mare, runs the handshake, sends one prompt and waits for the answer. It uses the standard library only.
+
+```python
+import json
+import subprocess
+
+proc = subprocess.Popen(
+    ["mare", "--rpc", "--no-session"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+)
+next_id = 0
+
+
+def send(msg):
+    msg["jsonrpc"] = "2.0"
+    proc.stdin.write(json.dumps(msg) + "\n")
+    proc.stdin.flush()
+
+
+def handle(msg):
+    """Notifications and callbacks that arrive while we wait for a response."""
+    method = msg["method"]
+    if method == "event":
+        print("event", msg["params"]["type"])
+    elif method == "approval.request":
+        send({"id": msg["id"], "result": {"decision": "deny"}})
+    elif "id" in msg:  # a callback we did not declare support for
+        send({"id": msg["id"], "error": {"code": -32601, "message": "not supported"}})
+
+
+def call(method, params=None):
+    global next_id
+    next_id += 1
+    rid = next_id
+    send({"id": rid, "method": method, "params": params or {}})
+    for line in proc.stdout:
+        msg = json.loads(line)
+        if "method" in msg:
+            handle(msg)
+        elif msg.get("id") == rid:
+            if "error" in msg:
+                raise RuntimeError(msg["error"])
+            return msg["result"]
+    raise RuntimeError("mare closed stdout")
+
+
+call("initialize", {
+    "protocolVersion": "2.0",
+    "client": {"name": "demo", "version": "0.1"},
+    "capabilities": {"approvals": True},
+})
+result = call("prompt", {"text": "Summarize this repository", "wait": True})
+print(result["result"]["text"])
+call("shutdown")
+proc.wait()
+```
+
+Requests from mare (callbacks) carry an `id` and a `method`; your client must answer each one. Notifications have a `method` and no `id`. The loop above handles both while it waits for its own response.
+
+## Handshake
+
+`initialize` must be the first request. Any other request except `shutdown` fails with `-32600` until an `initialize` has succeeded on the connection.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+  "protocolVersion":"2.0",
+  "client":{"name":"my-host","version":"1.0"},
+  "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
+  "callbackTimeoutMs":30000,
+  "approvalTimeoutMs":120000}}
+```
+
+| Param | Meaning |
+|---|---|
+| `protocolVersion` | `major.minor`. A malformed value or a different major fails with `-32002`. Omitting it selects the server's current version (`2.0`). |
+| `client` | `{name, version?}`, informational. |
+| `capabilities` | The callbacks you answer: `tools`, `hooks`, `ui`, `approvals`, `services`. All default to `false`. mare never sends a callback you did not declare. |
+| `callbackTimeoutMs` | Deadline for ordinary callbacks. Default 30000. |
+| `approvalTimeoutMs` | Deadline for human approvals. Without it an approval waits with no deadline. |
+
+The result has the version, `server` (`{name, version}`) and `capabilities`:
+
+| Field | Meaning |
+|---|---|
+| `methods` | Host-to-mare methods this connection may call. |
+| `callbacks` | The subset of your declared capabilities that is active. `ui` and `approvals` are `false` on a peer connection. |
+| `video`, `realtime`, `media` | Whether a video-capable model or a realtime audio backend is available. `false` when none is. |
+
+Minor versions add optional fields, methods and events. Removing or renaming something bumps the major version.
+
+## Host to mare methods
+
+| Group | Methods |
+|---|---|
+| Sessions | `session.new`, `session.resume` `{session}`, `session.fork` `{beforeEntry?}`, `session.list` `{all?}`, `session.messages`, `session.entries` |
+| Prompting | `prompt`, `steer` `{text}`, `follow_up` `{text}`, `abort`, `compact` `{instructions?}` |
+| State | `state.get`, `status.get`, `models.list`, `command.run` `{text}` |
+| Options | `options.get` `{keys?, describe?}`, `options.set` `{values}`, `config.describe` `{keys?}` |
+| Extension | `events.subscribe` `{include?, exclude?}`, `tools.register` `{tools}`, `hooks.subscribe` `{hooks}` |
+| Services | `services.list`, `services.call`, `services.register`, `services.unregister` |
+| Output recovery | `output.backends`, `output.spill`, `output.spillBytes`, `output.read`, `output.readBytes`, `output.release` |
+| Realtime | `realtime.start`, `realtime.append`, `realtime.stop` |
+| Lifecycle | `initialize`, `shutdown` |
+| Peer | `peer.info`, `peer.message`, `peer.notify_when_idle` (see [Peer sockets](#peer-sockets)) |
+
+### Prompting
+
+`prompt` takes `{text, attachments?, content?, wait?, requestId?}` and returns `{started, queued, turnId?, result?}`.
+
+- Without `wait`, the response arrives at once and you follow progress through `event` notifications. With `wait: true`, it arrives after the turn and `result` holds `{text, messages, usage, error?}`.
+- If the agent is busy, the prompt is queued as a follow-up: `queued: true` and no `turnId`.
+- `attachments` items are `{kind?, path?, data?, mime?, url?, name?}` with `kind` one of `file`, `image`, `video`. Video or audio input fails with `-32004` when no capable model is available.
+- `requestId` makes the call idempotent per session. Repeating it with the same content returns the first `turnId` with `duplicate: true` and starts no turn. The same id with different content fails with `-32003`.
+
+`steer` injects text into the running turn. `follow_up` queues it for after the turn. `abort` interrupts the turn and cancels any pending `tool.call`.
+
+### Options
+
+`options.get` redacts sensitive values (credentials, provider keys and headers), the same as `/config`. With `describe: true` it returns, for each key, `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}`. `options.set {values: {model: "...", effort: "..."}}` is the RPC form of setting `mare.o.<name>`. See [Options](../configure/options.md).
+
+### Host tools
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools.register","params":{"tools":[
+  {"name":"lookup","description":"Look up a ticket","readonly":true,
+   "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
+```
+
+Registered tools sit beside the built-ins. You need `capabilities.tools: true`; mare answers by calling `tool.call` (below). Tools and hooks a connection registered are removed when it disconnects.
+
+### Hooks
+
+`hooks.subscribe {hooks: [{event, mode, priority?}]}` subscribes to kernel events. `mode` is `emit`, `bail`, `waterfall` or `policy`. Subscribing in `policy` mode needs `capabilities.hooks: true`. mare calls you back with `hook.call`.
+
+## Callbacks from mare
+
+mare sends these as requests. Answer each with a result or an error.
+
+| Callback | Params | Result |
+|---|---|---|
+| `tool.call` | `{name, callId, arguments}` | `{content, isError?}`. `content` is a string or a list of `{type:"text", text}` and `{type:"image", data, mime}` blocks. A missing or invalid `content` becomes a tool error, never an empty success. |
+| `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
+| `hook.call` | `{event, mode, args}` | `{value?}` |
+| `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = cancelled) |
+| `ui.input` | `{title, placeholder?, secret?}` | `{text}` (`null` = cancelled) |
+| `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
+| `service.call` | `{registrationId, service, method, arguments, callerId?}` | the declared JSON result |
+
+For a long-running `tool.call`, send `tool.update` notifications `{callId, partial}` with `partial` an object such as `{"output": "..."}`.
+
+### Approvals
+
+`approval.request` is sent only to the primary connection that declared `capabilities.approvals`. The `decision` values are:
+
+| Decision | Effect |
+|---|---|
+| `allow` | Run it once. |
+| `allow_session` | Run it; the permissions plugin remembers the grant for the session. |
+| `allow_amend` | Run it and pass `amendment` to the permissions plugin to persist as a rule. |
+| `deny` | Refuse. |
+| `abort` | Refuse and end the current turn. |
+
+No answer, an invalid answer, a timeout or a disconnect counts as `deny`. A decision value mare does not know is rejected and treated as `deny`. Network access needs an explicit affirmative answer; listeners that abstain do not grant it.
+
+### Hook answers
+
+For `bail`, the first non-null `value` wins (for example `tool/before` with `{"block": "reason"}`). For `waterfall`, the value replaces the argument. For `policy`, answer `{"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}`. Policy answers are strict: an unknown decision or field, a timeout, a disconnect or an invalid answer counts as `deny`, and the first deny stops the dispatch. If you drop `capabilities.hooks`, policy hooks deny.
+
+### Cancellation and timeouts
+
+mare sends `$/cancelRequest {id}` when a callback is no longer active. Dismiss its UI and ignore any later answer. Ordinary callbacks time out after `callbackTimeoutMs`. On a timeout or disconnect:
+
+| Callback class | Result |
+|---|---|
+| Host tools | A tool error. |
+| Policy hooks and `approval.request` | `deny`. |
+| `emit` hooks | Logged and ignored. |
+| Other `bail` and `waterfall` hooks | No intervention. |
+| UI calls | Cancelled. |
+
+## Notifications
+
+| Notification | Params | Notes |
+|---|---|---|
+| `event` | `{type, data, sessionId?, turnId?, seq}` | `turnId` matches the `prompt` result. `seq` strictly increases per connection and is not a replay cursor. |
+| `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` is `idle`, `working` or `blocked`. Sent to every connection regardless of `events.subscribe`. Ignore a `seq` lower than the last one you saw. |
+| `ui.notify` | `{text, ...}` | A message for the user. |
+| `stream.failed` | `{error}` | The event stream is incomplete and the connection will close. |
+| `$/cancelRequest` | `{id}` | A callback was cancelled. |
+| `realtime.audio_delta` | `{sessionId, audio}` | Only while a realtime audio backend is active. |
+| `peer.idle`, `peer.message_status` | see below | Peer sockets only. |
+
+By default `event` carries the same public events as `mare --json` (see [JSON event stream](json-stream.md)). The `public_events` option adds plugin event names for both. `events.subscribe {include: [...]}` opts into more JSON kernel events by name or `prefix*`. Process-local and provider-private events are never delivered.
+
+## Errors
+
+| Code | Meaning |
+|---|---|
+| `-32700` | Parse error. |
+| `-32600` | Invalid request: also a call before `initialize`, a duplicate in-flight id, or a line over the size limit. |
+| `-32601` | Unknown method, or a method not allowed on a peer socket. |
+| `-32602` | Invalid params. |
+| `-32603` | Internal error. |
+| `-32001` | Busy: more than 256 requests in flight, or the peer inbound queue is full. |
+| `-32002` | Unsupported protocol version. |
+| `-32003` | A `prompt` `requestId` was reused with different content. |
+| `-32004` | Unsupported capability or media input (no backend or model for it). |
+| `-32010`, `-32011`, `-32012`, `-32800` | Service call timeout, callback disconnect, confinement refusal, cancellation. |
+
+## Limits
+
+- A request line may be 64 MiB. A longer line is skipped and answered with `-32600`.
+- Per connection, at most 4096 selected events and 64 MiB of serialized event records are admitted, and the output queue holds at most 4096 lines and 64 MiB. A record or line over its budget fails that connection.
+- Selected events are fixed when admitted. A change to `events.subscribe` applies to later events.
+- A response is queued after events that were already admitted.
+- If an event cannot be encoded or delivered, mare sends `stream.failed` while output is still writable. If it is not, EOF or a truncated line is the signal.
+- A failed or closed stdout cancels the active turn. A failed peer does not cancel the shared session.
+
+## Peer sockets
+
+An interactive session also listens on `<state>/peers/<pid>.sock`, and `--rpc` or headless runs do too when started with `--peer`. Other programs of the same user can talk to it. The socket speaks a least-privilege subset of this protocol:
+
+- The socket is mode 0600 in a 0700 directory. mare checks the connecting process's user id and disconnects other users. On Windows the transport is a named pipe owned by the current user, with a random name written to the endpoint file at the socket path.
+- A peer may call `initialize`, `peer.info`, `status.get`, `peer.message`, `peer.notify_when_idle` and `shutdown` (which ends only that connection). Everything else fails with `-32601`.
+- To allow more, list method names or `prefix*` entries, and `"events"` for the event stream, in the `peer` option:
+
+```lua
+mare.setup {
+  peer = { name = "main", allow = { "prompt", "tools.register", "events" } },
+}
+```
+
+`peer = false` turns the socket off. A peer never takes over the UI or approvals. Request lines on the peer socket are limited to 1 MiB, and at most 32 inbound messages wait for the user at once.
+
+| Method | Params | Result |
+|---|---|---|
+| `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
+| `status.get` | `{}` | The unified status, the same shape as `status/changed`. |
+| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, notifyWhenIdle?, policy?}` | `{id, status}` |
+| `peer.notify_when_idle` | `{}` | `{ok}`, then one `peer.idle {pid, name, state}` notification the next time the session goes idle or exits. |
+
+What the sender says about itself in `from` and `policy` is shown to the receiving user and never grants anything. An empty `text` fails with `-32602`. A message is held until the receiving user accepts or rejects it, and the answer arrives as a `peer.message_status {id, status}` notification with `delivered` or `rejected`. A delivered message reaches the agent as a follow-up inside a data boundary that marks it as coming from another session.
+
+### Send a message from the shell
+
+```sh
+mare peer send --to main "tests are green on the integration branch"
+printf 'see the diff in /tmp/x.patch' | mare peer send --to main
+```
+
+`--to` takes a socket path or a registered session name. Without it, mare uses `$MARE_PEER_SOCKET`, which tools and hooks started by a mare session inherit. The command prints the resulting status (`held`, `delivered` or `handled`) and exits 0 when the receiver accepted the message. Text comes from the arguments, or from stdin when there are none.

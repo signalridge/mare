@@ -1,111 +1,80 @@
-# mare
+<p align="center">
+  <img src="website/src/assets/mare-wordmark.svg" alt="mare" height="56">
+</p>
 
-A personal terminal coding agent harness: **Rust core, Lua 5.5 plugins**. Named after the lunar
-maria — the core is the moon, plugins are the seas on its surface. See [SPEC.md](SPEC.md).
+<p align="center"><strong>A terminal coding agent you can rewrite in Lua.</strong></p>
 
-## Usage
+<p align="center">
+  <a href="https://signalridge.github.io/mare/en/">Documentation</a> ·
+  <a href="https://signalridge.github.io/mare/en/get-started/quickstart/">Quickstart</a> ·
+  <a href="https://signalridge.github.io/mare/zh/">简体中文</a> ·
+  <a href="https://signalridge.github.io/mare/ja/">日本語</a>
+</p>
 
-```sh
-mare                         # interactive TUI (main-screen mode: native scrollback)
-mare "fix the failing test"  # TUI with an initial prompt
-mare -p "summarize @README.md"   # headless: print the final answer
-mare --json "…"              # headless JSON event stream
-mare -p --max-turns 20 --timeout 10m "…"  # headless limits (exit 4 when reached)
-mare --rpc                   # JSON-RPC 2.0 over stdin/stdout (docs/rpc.md)
-mare rpc schema              # JSON Schema of the RPC protocol
-mare acp                     # Agent Client Protocol server
-mare -c / mare -r            # continue the last session / pick one
-mare --permission read-only  # permission preset: read-only | auto (default) | full-access (--yolo)
-mare pkg sync|upgrade|list   # packages declared in init.lua
-mare init | runtime | doctor # default config · runtime dir · health checks
-```
+<p align="center">
+  <img src="docs/assets/screenshots/main-dark.svg" alt="mare fixing a failing test in the terminal" width="820">
+</p>
 
-In the TUI (interaction modelled on Claude Code and Kimi Code): `/help`, `/model`, `/status`,
-`/resume` (`/sessions`), `/clear` (`/new`), `/undo` (`/rewind`), `/compact`, `/usage` (`/cost`),
-`/init`, `/copy`, `/export`, `/login`; `@file` mentions, `!cmd` bash mode (`!!` keeps it out of
-context). Enter while the agent works queues a message, Ctrl+S steers it into the running turn,
-Esc interrupts (Esc Esc when idle undoes a prompt), Ctrl+O (or Ctrl+T) expands the transcript,
-Ctrl+G edits in `$EDITOR`, Ctrl+V pastes an image.
+mare is a small Rust core and a set of Lua 5.5 plugins. The agent loop, the tools, the model
+providers, compaction, the permission policy and the terminal interface are all plugins: they
+ship inside the binary, and you can read, wrap or replace any of them from your own
+configuration, the way you configure Neovim or Yazi.
 
-Headless exit codes: `0` done, `1` error, `2` bad arguments or configuration, `3` an approval was
-needed and nobody could answer, `4` `--max-turns` / `--timeout` reached, `130` interrupted; the
-`--json` stream's last line (`settled`) carries the same `exit_code` and `reason`.
+## Why another agent
 
-## Configuration
+Coding agents built on Node.js are easy to extend, and get slower as extensions pile up. Native
+agents are fast, and usually offer a handful of hooks. mare takes the plugin architecture of
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), where every part of the
+agent is a replaceable service, and puts it on a native core with Lua for everything else.
 
-`~/.config/mare/init.lua` (a trusted project's `.mare/init.lua` runs after it):
+- **Every part is a plugin.** Built-in plugins use only the public API, and a lint enforces it.
+  Whatever they do, yours can do.
+- **The core keeps you safe.** Sandboxing, permission checks, crash-safe sessions and project
+  trust live in Rust, so a replaced plugin cannot switch them off.
+- **One native binary.** No Node.js and no runtime to install; macOS, Linux and Windows.
+- **Same power from outside.** JSON-RPC (`mare --rpc`), the Agent Client Protocol
+  (`mare acp`) and a headless JSON stream (`mare --json`) reach the same session as the TUI.
+
+## Quick start
+
+1. Download the archive for your platform from the
+   [releases](https://github.com/signalridge/mare/releases), check its `.sha256`, and put
+   `mare` on your `PATH` ([installation](https://signalridge.github.io/mare/en/get-started/installation/)).
+2. Log in to a provider: `mare login` (or set its API key variable, e.g. `OPENAI_API_KEY`).
+3. Run `mare` in a repository and ask for something. `mare -p "…"` runs one prompt headless.
 
 ```lua
-mare.setup { model = "openai/gpt-6.1-terra", effort = "xhigh" }
+-- ~/.config/mare/init.lua  (`mare init` writes a starter and LuaLS settings)
+mare.setup { model = "openai/gpt-6.1-terra" }
 mare.plugin("tools", { bash_timeout_ms = 120000 })
-mare.packages { { "signalridge/mare-plugins", only = { "todo" } } }
-
-mare.tool.command {
-  name = "grep",
-  description = "Search file contents with ripgrep.",
-  command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "{pattern}", "{path}" },
-  params = { pattern = { type = "string", required = true }, path = { type = "string", default = "." } },
-}
-
--- the UI is Lua components: override, wrap, restyle, rebind
-mare.ui.style("MareToolName", { fg = "#7aa2f7", bold = true })
 mare.keymap.set("editor", "<C-o>", "transcript")
 ```
 
-Runtime choices (`/model`, `/thinking`) are stored in `~/.local/state/mare/state.json`; values set
-in `init.lua` win. Run `mare init` for a `.luarc.json` that gives LuaLS completion from
-`~/.local/share/mare/runtime/types`.
+## Documentation
 
-Split user configuration into `~/.config/mare/lua/settings.lua` or
-`~/.config/mare/lua/settings/init.lua` and load it with `require("settings")`. Dots in a module
-name select subdirectories. During project config evaluation, trusted `.mare/lua/` modules take
-precedence over same-named user modules; otherwise user modules are used. Each config evaluation
-has separate user and project caches, and `/reload config` reevaluates these modules. Config
-modules do not replace plugin entries in `package.loaded`. When neither config directory contains
-one, the normal Lua `require` search and its cache apply. Those paths can include the current
-working directory, so the project-trust setting is not a sandbox for arbitrary Lua `require` calls.
+| | |
+|---|---|
+| [Get started](https://signalridge.github.io/mare/en/get-started/overview/) | Overview, installation, quickstart, common workflows, troubleshooting |
+| [Use mare](https://signalridge.github.io/mare/en/use/tui/) | The terminal UI, sessions, permissions and sandbox, models, context, MCP, headless and CI |
+| [Configure](https://signalridge.github.io/mare/en/configure/files/) | `init.lua`, every option, key bindings, appearance, packages |
+| [Extend](https://signalridge.github.io/mare/en/extend/plugins/) | Plugins, writing a plugin, services and events, the Lua API |
+| [Integrate](https://signalridge.github.io/mare/en/integrate/rpc/) | JSON-RPC, ACP, the JSON event stream |
+| [Reference](https://signalridge.github.io/mare/en/reference/cli/) | CLI, slash commands, environment variables, files, exit codes |
 
-`/config` masks recognized credential fields and conservatively hides header and query-parameter
-values. Plugins should declare custom sensitive paths with
-`mare.config_sensitive("plugins.myplugin.private_value")`; the path and its descendants are hidden
-in `/config`. This does not encrypt config files or redact arbitrary plugin output. Prefer environment
-variables or a credential helper to literal credentials.
-
-Trusting a project directory also allows later changes to its project configuration and plugins;
-it is not an approval of a fixed set of file contents.
-
-When an enabled package is missing, the interactive startup screen accepts input before installation;
-submitted input waits for package/plugin loading, the trust decision and session startup. If an enabled
-package or its required plugin cannot load, startup reports the failure instead of sending a request
-with incomplete configuration. Currently every enabled package is treated as required; disable one
-explicitly if it must not block startup. The same package check applies to non-interactive Host modes.
-
-If `/reload config` fails while evaluating `init.lua`, mare restores the previous options, event
-subscriptions, configuration keymaps, registered renderers and status children. Configuration is
-executable Lua: direct changes to other UI state and external side effects (such as writing a file or
-starting a process) are not rolled back. Reload evaluation currently runs in the live Lua VM and is
-not an atomic transaction for concurrent readers.
-
-The `minimal` built-in profile keeps the permissions plugin enabled by default. Explicitly
-disabling it removes the built-in approval policy; if no other plugin sets a sandbox, tool calls
-run without a session sandbox. A replacement policy plugin can provide its own restrictions.
-
-## Layout
-
-A Cargo workspace in the style of Yazi (`crates/mare-*`), dependencies pointing upward only:
-
-```
-mare-shared                     paths, styled text, UI protocol, Lua helpers
-mare-macro  mare-config  mare-edit  mare-store  mare-pkg
-mare-kernel  mare-binding       plugin kernel · mare.* primitives
-mare-plugin                     Lua runtime; preset/ = built-in plugins, UI components, types/
-mare-tui  mare-host             renderer, editor, markdown · host + sub-agent runner
-mare-cli                        the `mare` binary: TUI, headless, RPC, ACP, doctor, init
-```
+The documentation source is in [`docs/`](docs/) and the site in [`website/`](website/). The
+reference pages and screenshots are generated from the code:
+`python3 scripts/gen_docs.py --mare target/debug/mare` and `scripts/screenshots.py`.
 
 ## Development
 
 ```sh
-just check   # fmt --check, clippy -D warnings, stylua, cargo test
+just check   # fmt --check, clippy -D warnings, stylua, tests
 just run     # debug builds load crates/mare-plugin/preset from disk; /reload picks up edits
 ```
+
+The design and its decisions are in [SPEC.md](SPEC.md) (Chinese). Third-party code is listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+MIT

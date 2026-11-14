@@ -1,0 +1,275 @@
+# RPC
+
+`mare --rpc` 在标准输入和标准输出上把 mare 作为 JSON-RPC 2.0 服务器运行，这样任何能启动进程并读取行的程序都可以驱动会话、注册工具和钩子，并回答审批。本页涵盖传输、握手、方法分组、mare 回调的内容以及对等套接字。
+
+## 启动服务器
+
+```sh
+mare --rpc --no-session
+```
+
+`--mode rpc` 是同一件事。每条消息是一行上的一个 JSON 对象。标准输出只承载协议消息；日志写入日志文件（见[文件](../reference/files.md)）。该进程通过标准输入和标准输出服务一个宿主：没有端口，也没有认证，因为只有父进程持有管道。
+
+关闭标准输入（或读取错误）会结束会话、取消活动的一轮，并以退出码 0 退出。一次性的提示词请改用无界面模式（见[无界面模式](../use/headless.md)）。
+
+用下面的命令打印协议的 JSON Schema：
+
+```sh
+mare rpc schema > mare-rpc.schema.json
+```
+
+输出是一个目录，而不是一整条消息的 schema。它的顶层键是 `envelope`、`methods`、`callbacks`、`notifications`、`errors` 和 `headless`，另外还有 `protocolVersion`。条目之间用 `$ref` 相互指向，所以请针对完整目录来解析。RPC 参数和结果中的字段名使用 camelCase。
+
+## 最小客户端
+
+这个 Python 客户端启动 mare，执行握手，发送一个提示词并等待回答。它只使用标准库。
+
+```python
+import json
+import subprocess
+
+proc = subprocess.Popen(
+    ["mare", "--rpc", "--no-session"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+)
+next_id = 0
+
+
+def send(msg):
+    msg["jsonrpc"] = "2.0"
+    proc.stdin.write(json.dumps(msg) + "\n")
+    proc.stdin.flush()
+
+
+def handle(msg):
+    """Notifications and callbacks that arrive while we wait for a response."""
+    method = msg["method"]
+    if method == "event":
+        print("event", msg["params"]["type"])
+    elif method == "approval.request":
+        send({"id": msg["id"], "result": {"decision": "deny"}})
+    elif "id" in msg:  # a callback we did not declare support for
+        send({"id": msg["id"], "error": {"code": -32601, "message": "not supported"}})
+
+
+def call(method, params=None):
+    global next_id
+    next_id += 1
+    rid = next_id
+    send({"id": rid, "method": method, "params": params or {}})
+    for line in proc.stdout:
+        msg = json.loads(line)
+        if "method" in msg:
+            handle(msg)
+        elif msg.get("id") == rid:
+            if "error" in msg:
+                raise RuntimeError(msg["error"])
+            return msg["result"]
+    raise RuntimeError("mare closed stdout")
+
+
+call("initialize", {
+    "protocolVersion": "2.0",
+    "client": {"name": "demo", "version": "0.1"},
+    "capabilities": {"approvals": True},
+})
+result = call("prompt", {"text": "Summarize this repository", "wait": True})
+print(result["result"]["text"])
+call("shutdown")
+proc.wait()
+```
+
+来自 mare 的请求（回调）带有 `id` 和 `method`；你的客户端必须回答每一个。通知有 `method` 而没有 `id`。上面的循环在等待自己的响应时同时处理这两种消息。
+
+## 握手
+
+`initialize` 必须是第一个请求。在连接上 `initialize` 成功之前，除 `shutdown` 之外的任何其他请求都会以 `-32600` 失败。
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+  "protocolVersion":"2.0",
+  "client":{"name":"my-host","version":"1.0"},
+  "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
+  "callbackTimeoutMs":30000,
+  "approvalTimeoutMs":120000}}
+```
+
+| 参数 | 含义 |
+|---|---|
+| `protocolVersion` | `major.minor`。格式错误的值或不同的主版本会以 `-32002` 失败。省略则选用服务器当前的版本（`2.0`）。 |
+| `client` | `{name, version?}`，仅供参考。 |
+| `capabilities` | 你会回答的回调：`tools`、`hooks`、`ui`、`approvals`、`services`。默认全部为 `false`。mare 绝不会发送你没有声明的回调。 |
+| `callbackTimeoutMs` | 普通回调的期限。默认 30000。 |
+| `approvalTimeoutMs` | 人工审批的期限。没有它时，审批会无期限地等待。 |
+
+结果包含版本、`server`（`{name, version}`）和 `capabilities`：
+
+| 字段 | 含义 |
+|---|---|
+| `methods` | 此连接可以调用的宿主到 mare 的方法。 |
+| `callbacks` | 你声明的能力中处于活动状态的子集。在对等连接上，`ui` 和 `approvals` 为 `false`。 |
+| `video`、`realtime`、`media` | 是否有支持视频的模型或实时音频后端可用。没有时为 `false`。 |
+
+次版本会添加可选的字段、方法和事件。删除或重命名内容会提升主版本。
+
+## 宿主到 mare 的方法
+
+| 分组 | 方法 |
+|---|---|
+| 会话 | `session.new`、`session.resume` `{session}`、`session.fork` `{beforeEntry?}`、`session.list` `{all?}`、`session.messages`、`session.entries` |
+| 提示 | `prompt`、`steer` `{text}`、`follow_up` `{text}`、`abort`、`compact` `{instructions?}` |
+| 状态 | `state.get`、`status.get`、`models.list`、`command.run` `{text}` |
+| 选项 | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
+| 扩展 | `events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
+| 服务 | `services.list`、`services.call`、`services.register`、`services.unregister` |
+| 输出恢复 | `output.backends`、`output.spill`、`output.spillBytes`、`output.read`、`output.readBytes`、`output.release` |
+| 实时 | `realtime.start`、`realtime.append`、`realtime.stop` |
+| 生命周期 | `initialize`、`shutdown` |
+| 对等 | `peer.info`、`peer.message`、`peer.notify_when_idle`（见[对等套接字](#对等套接字)） |
+
+### 提示
+
+`prompt` 接受 `{text, attachments?, content?, wait?, requestId?}`，返回 `{started, queued, turnId?, result?}`。
+
+- 不带 `wait` 时，响应立即到达，你通过 `event` 通知跟踪进度。带 `wait: true` 时，响应在这一轮结束后到达，`result` 包含 `{text, messages, usage, error?}`。
+- 如果智能体正忙，提示词会作为后续消息排队：`queued: true`，没有 `turnId`。
+- `attachments` 的条目是 `{kind?, path?, data?, mime?, url?, name?}`，`kind` 为 `file`、`image`、`video` 之一。没有可用的相应模型时，视频或音频输入会以 `-32004` 失败。
+- `requestId` 使调用在每个会话内幂等。用相同内容重复使用它，会返回第一次的 `turnId` 并带有 `duplicate: true`，且不启动新的一轮。同一个 id 搭配不同内容会以 `-32003` 失败。
+
+`steer` 把文本注入正在运行的这一轮。`follow_up` 把它排队，在这一轮之后处理。`abort` 中断这一轮并取消任何待处理的 `tool.call`。
+
+### 选项
+
+`options.get` 会对敏感值（凭据、provider 密钥和请求头）做脱敏，与 `/config` 相同。带 `describe: true` 时，它为每个键返回 `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}`。`options.set {values: {model: "...", effort: "..."}}` 是设置 `mare.o.<name>` 的 RPC 形式。见[选项](../configure/options.md)。
+
+### 宿主工具
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools.register","params":{"tools":[
+  {"name":"lookup","description":"Look up a ticket","readonly":true,
+   "parameters":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}]}}
+```
+
+注册的工具与内置工具并列。你需要 `capabilities.tools: true`；mare 通过调用 `tool.call`（见下文）来回应。连接注册的工具和钩子会在它断开时被移除。
+
+### 钩子
+
+`hooks.subscribe {hooks: [{event, mode, priority?}]}` 订阅内核事件。`mode` 是 `emit`、`bail`、`waterfall` 或 `policy`。以 `policy` 模式订阅需要 `capabilities.hooks: true`。mare 通过 `hook.call` 回调你。
+
+## 来自 mare 的回调
+
+mare 以请求的形式发送这些回调。对每一个都要用结果或错误来回答。
+
+| 回调 | 参数 | 结果 |
+|---|---|---|
+| `tool.call` | `{name, callId, arguments}` | `{content, isError?}`。`content` 是字符串，或 `{type:"text", text}` 与 `{type:"image", data, mime}` 块的列表。缺失或无效的 `content` 会变成工具错误，绝不会变成空的成功。 |
+| `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
+| `hook.call` | `{event, mode, args}` | `{value?}` |
+| `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}`（`null` = 已取消） |
+| `ui.input` | `{title, placeholder?, secret?}` | `{text}`（`null` = 已取消） |
+| `ui.confirm` | `{prompt, default?}` | `{confirmed}` |
+| `service.call` | `{registrationId, service, method, arguments, callerId?}` | 声明的 JSON 结果 |
+
+对于耗时较长的 `tool.call`，发送 `tool.update` 通知 `{callId, partial}`，其中 `partial` 是像 `{"output": "..."}` 这样的对象。
+
+### 审批
+
+`approval.request` 只发送给声明了 `capabilities.approvals` 的主连接。`decision` 的取值：
+
+| 决定 | 效果 |
+|---|---|
+| `allow` | 运行一次。 |
+| `allow_session` | 运行；permissions 插件会在本会话内记住这项授权。 |
+| `allow_amend` | 运行，并把 `amendment` 交给 permissions 插件，持久化为一条规则。 |
+| `deny` | 拒绝。 |
+| `abort` | 拒绝并结束当前一轮。 |
+
+没有回答、回答无效、超时或断开都计为 `deny`。mare 不认识的决定值会被拒绝，并按 `deny` 处理。网络访问需要明确的肯定回答；弃权的监听器不会授予它。
+
+### 钩子的回答
+
+对于 `bail`，第一个非空的 `value` 生效（例如 `tool/before` 搭配 `{"block": "reason"}`）。对于 `waterfall`，该值替换参数。对于 `policy`，回答 `{"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}`。策略回答是严格的：未知的决定或字段、超时、断开或无效的回答都计为 `deny`，第一个 deny 会停止分发。如果你放弃 `capabilities.hooks`，策略钩子会拒绝。
+
+### 取消与超时
+
+当回调不再活动时，mare 发送 `$/cancelRequest {id}`。请关闭它的界面，并忽略之后的任何回答。普通回调在 `callbackTimeoutMs` 之后超时。超时或断开时：
+
+| 回调类别 | 结果 |
+|---|---|
+| 宿主工具 | 工具错误。 |
+| 策略钩子和 `approval.request` | `deny`。 |
+| `emit` 钩子 | 记录日志并忽略。 |
+| 其他 `bail` 和 `waterfall` 钩子 | 不介入。 |
+| UI 调用 | 已取消。 |
+
+## 通知
+
+| 通知 | 参数 | 说明 |
+|---|---|---|
+| `event` | `{type, data, sessionId?, turnId?, seq}` | `turnId` 与 `prompt` 的结果匹配。`seq` 在每个连接内严格递增，不是重放游标。 |
+| `status/changed` | `{state, message, session, cwd, model, pid, seq}` | `state` 为 `idle`、`working` 或 `blocked`。无论 `events.subscribe` 如何，都会发送给每个连接。忽略比你见过的最后一个更小的 `seq`。 |
+| `ui.notify` | `{text, ...}` | 给用户的消息。 |
+| `stream.failed` | `{error}` | 事件流不完整，连接将关闭。 |
+| `$/cancelRequest` | `{id}` | 回调被取消。 |
+| `realtime.audio_delta` | `{sessionId, audio}` | 仅在实时音频后端处于活动状态时。 |
+| `peer.idle`、`peer.message_status` | 见下文 | 仅限对等套接字。 |
+
+默认情况下，`event` 携带与 `mare --json` 相同的公开事件（见 [JSON 事件流](json-stream.md)）。`public_events` 选项为两者添加插件事件名称。`events.subscribe {include: [...]}` 按名称或 `prefix*` 选择加入更多 JSON 内核事件。进程本地和 provider 私有的事件从不送达。
+
+## 错误
+
+| 代码 | 含义 |
+|---|---|
+| `-32700` | 解析错误。 |
+| `-32600` | 无效请求：也包括在 `initialize` 之前的调用、重复的进行中 id，或超出大小限制的行。 |
+| `-32601` | 未知方法，或对等套接字上不允许的方法。 |
+| `-32602` | 参数无效。 |
+| `-32603` | 内部错误。 |
+| `-32001` | 繁忙：进行中的请求超过 256 个，或对等入站队列已满。 |
+| `-32002` | 不支持的协议版本。 |
+| `-32003` | `prompt` 的 `requestId` 被不同内容重复使用。 |
+| `-32004` | 不支持的能力或媒体输入（没有相应的后端或模型）。 |
+| `-32010`、`-32011`、`-32012`、`-32800` | 服务调用超时、回调断开、限制性拒绝、取消。 |
+
+## 限制
+
+- 请求行最大可为 64 MiB。更长的行会被跳过，并以 `-32600` 回答。
+- 每个连接最多接纳 4096 个选中的事件和 64 MiB 的序列化事件记录，输出队列最多容纳 4096 行和 64 MiB。超出预算的记录或行会使该连接失败。
+- 选中的事件在被接纳时确定。对 `events.subscribe` 的更改适用于之后的事件。
+- 响应排在已被接纳的事件之后。
+- 如果某个事件无法编码或送达，mare 会在输出仍可写时发送 `stream.failed`。如果不可写，则以 EOF 或被截断的行作为信号。
+- 失败或关闭的标准输出会取消活动的一轮。失败的对等连接不会取消共享的会话。
+
+## 对等套接字
+
+交互式会话还会监听 `<state>/peers/<pid>.sock`，用 `--peer` 启动的 `--rpc` 或无界面运行也会如此。同一用户的其他程序可以与它通信。该套接字使用本协议的一个最小权限子集：
+
+- 套接字在 0700 目录中，权限为 0600。mare 会检查连接进程的用户 id，并断开其他用户。在 Windows 上，传输是当前用户拥有的命名管道，随机名称写入套接字路径处的端点文件。
+- 对等方可以调用 `initialize`、`peer.info`、`status.get`、`peer.message`、`peer.notify_when_idle` 和 `shutdown`（只结束该连接）。其他一切都以 `-32601` 失败。
+- 要允许更多，在 `peer` 选项中列出方法名称或 `prefix*` 条目，以及用于事件流的 `"events"`：
+
+```lua
+mare.setup {
+  peer = { name = "main", allow = { "prompt", "tools.register", "events" } },
+}
+```
+
+`peer = false` 会关闭套接字。对等方永远不会接管 UI 或审批。对等套接字上的请求行限制为 1 MiB，同时最多有 32 条入站消息在等待用户处理。
+
+| 方法 | 参数 | 结果 |
+|---|---|---|
+| `peer.info` | `{}` | `{name, pid, cwd, version, allowed}` |
+| `status.get` | `{}` | 统一状态，形状与 `status/changed` 相同。 |
+| `peer.message` | `{from: {name?, pid?, cwd?, sessionId?}, text, notifyWhenIdle?, policy?}` | `{id, status}` |
+| `peer.notify_when_idle` | `{}` | `{ok}`，之后在会话下一次变为空闲或退出时，发送一次 `peer.idle {pid, name, state}` 通知。 |
+
+发送方在 `from` 和 `policy` 中关于自己的说法会展示给接收方用户，且绝不授予任何权限。空的 `text` 会以 `-32602` 失败。消息会被保留，直到接收方用户接受或拒绝，答复以 `peer.message_status {id, status}` 通知到达，值为 `delivered` 或 `rejected`。送达的消息会作为后续消息进入智能体，并包裹在一个数据边界内，标明它来自另一个会话。
+
+### 从 shell 发送消息
+
+```sh
+mare peer send --to main "tests are green on the integration branch"
+printf 'see the diff in /tmp/x.patch' | mare peer send --to main
+```
+
+`--to` 接受套接字路径或已注册的会话名称。不带它时，mare 使用 `$MARE_PEER_SOCKET`，由 mare 会话启动的工具和钩子会继承它。该命令打印结果状态（`held`、`delivered` 或 `handled`），接收方接受消息时以 0 退出。文本来自参数，没有参数时来自标准输入。

@@ -1,0 +1,157 @@
+# プラグイン
+
+mare のプラグインとは何かを説明します。プラグインの読み込み元、プラグイン定義のフィールド、ライフサイクル、組み込みプラグインのオンとオフ、失敗がどう封じ込められるかを扱います。
+
+## プラグインとは
+
+プラグインは、テーブルを 1 つ返す Lua ファイルです。テーブルがプラグインを記述し、その `apply` 関数が実際の処理を行います。
+
+```lua
+-- ~/.config/mare/plugins/hello.lua
+return {
+  name = "hello",
+  config = { greeting = "hello" },
+  apply = function(ctx, cfg)
+    ctx.commands:register("hello", {
+      description = "Say hello",
+      run = function() ui.notify(cfg.greeting) end,
+    })
+  end,
+}
+```
+
+ファイルの最上位で書けるのは `return { ... }` だけです。実行中に読み取れるのは、純粋な標準ライブラリの名前 (`string`、`table`、`math`、`pairs` など) だけです。`mare` や `require` の読み取りやグローバルの設定はエラーとなり、該当する行が示されます。実際の処理はすべて `apply` に書いてください。[プラグインを書く](writing-a-plugin.md) では、完全なプラグインを順を追って作ります。
+
+## プラグインの読み込み元
+
+mare は、次の順序でプラグインのソースを集めます。後のソースほど優先順位が高くなります。
+
+| 順序 | 由来 | 場所 |
+|---|---|---|
+| 1 | `builtin` | mare にコンパイルされて組み込まれています。読み取り専用のコピーがランタイムディレクトリにあります (`mare runtime`)。 |
+| 2 | `package` | インストール済みの [パッケージ](../configure/packages.md) それぞれの `plugins/`。`only` リストが適用されます。 |
+| 3 | `user` | `~/.config/mare/plugins/` |
+| 4 | `project` | `<project>/.mare/plugins/`。信頼済みのプロジェクトのみ。 |
+
+ディレクトリ内では、`name.lua` と `name/init.lua` がプラグインです。名前が `_` または `.` で始まるエントリは無視されます。
+
+2 つのプラグインが黙って同じ名前を持つことはできません。後のソースが、前のソースにすでにある名前を定義した場合、そのテーブルが `override = true` を指定していない限り、後のものは拒否されます。エラーには 2 つの対処法が示されます。`override = true` を追加するか、`mare.builtins.disable { "name" }` で前のものをオフにします。`/plugins` は置き換えられたプラグインを `overrides built-in <name>` と表示します。組み込みプラグインを変更するには、ランタイムディレクトリからそのソースを `~/.config/mare/plugins/` にコピーし、`override = true` を追加して編集します。
+
+`--no-plugins` と `--clean` は、組み込みプラグインだけを読み込みます。
+
+## 定義テーブル
+
+| フィールド | 型 | 意味 |
+|---|---|---|
+| `name` | 文字列 | プラグイン名。既定はファイル名。 |
+| `inject` | 文字列のリスト | このプラグインが必要とするサービス。1 つでも欠けている間は起動しません。 |
+| `optional` | 文字列のリスト | あれば使えるサービス。このプラグインより先に起動します。 |
+| `provide` | 文字列のリスト | `ctx:provide` で提供するサービス。ここで宣言する必要があります。 |
+| `contracts` | テーブル | 新たに定義するサービスのメソッド一覧。[サービスとイベント](services-and-events.md) を参照。 |
+| `config` | テーブル | 既定のオプション。ユーザーは `mare.plugin(name, {...})` で上書きします。 |
+| `config_types` | テーブル | 警告のための型。例: `{ limit = "number", path = { "string", "table" } }`。ない場合は `config` から推論されます。 |
+| `config_api` | テーブル | `init.lua` で `mare.<name>` になる関数。後述。 |
+| `apply` | 関数 | `apply(ctx, cfg)`。起動時と再読み込みのたびに実行されます。yield できます。 |
+| `required` | 真偽値 | 起動に失敗すると、完全な `/reload` が成功するまで、すべてのモデルリクエストが拒否されます。 |
+| `override` | 真偽値 | 前のソースにある同名のプラグインを置き換えられます。 |
+| `tags` | 文字列のリスト | プラグインの種類。実行せずに読み取られます。`"provider"` はモデルプロバイダーを示します。 |
+| `wires` | 文字列のリスト | `llm` サービスに登録するワイヤーフォーマット。 |
+
+`cfg` は、`config` と、ユーザーが `plugins.<name>` に設定した内容をマージしたコピーで、テーブルは再帰的にマージされます。`mare.plugin("hello", { greeting = "hi" })` は `cfg.greeting` を変更します。未知のキーや誤った型には「もしかして」のヒント付きの警告が出るため、すべてのオプションを `config` で宣言してください。
+
+### 設定関数
+
+`config_api` を使うと、プラグインが設定言語に関数を追加できます。キーはドット区切りのパスで、関数は最初の引数として設定テーブルを受け取ります。
+
+```lua
+config_api = {
+  ["greeting.set"] = function(C, text) C.greeting = text end,
+},
+```
+
+プラグインがインストールされた後は、`init.lua` から `mare.greeting.set("hi")` を呼び出せ、`apply` は `mare.config.greeting` を読み取れます。組み込みの `tools` プラグインは、`mare.tool.command` にこれを使っています。
+
+## ライフサイクル
+
+1. mare はすべての定義を読み取ります。読み取れないファイルは報告され、スキップされます。
+2. プラグインは依存関係の順に起動します。`inject` と `optional` に列挙されたサービスの提供元が最初に起動し、その後に残りがソース順で起動します。`inject` の辺で循環しているプラグインは起動せず、それ以外は起動します。
+3. mare はプラグインごとに `cfg` を組み立て、`apply(ctx, cfg)` を呼び出します。
+4. `ctx` を通じて登録されたものはすべて、そのプラグインに属します。リスナー、サービス、タイマー、タスク、ツール、コマンド、キーバインド、ステータスのセグメント、`ctx:on_dispose` に渡された関数です。
+5. 再読み込み時や終了時に、mare はプラグインを破棄してこれらすべてを取り下げ、再読み込みの場合は再び `apply` します。
+
+`ctx` には次のメソッドとフィールドがあります。
+
+| メンバー | 動作 |
+|---|---|
+| `ctx.name`、`ctx.config` | プラグイン名と、マージ済みのオプション。 |
+| `ctx:on(event, fn, opts)`、`ctx:once(...)` | イベントをリッスンします。`opts`: `priority`、`timeout_ms`、`slot`。購読解除の関数を返します。 |
+| `ctx:emit`、`ctx:bail`、`ctx:waterfall`、`ctx:policy`、`ctx:rewrite` | イベントを発行します。[サービスとイベント](services-and-events.md) を参照。 |
+| `ctx:provide(name, impl)` | サービスを提供します。 |
+| `ctx.<service>`、`ctx:inject(name)` | サービスを使います。例: `ctx.tools`。 |
+| `ctx:with_service(name, fn)` | そのサービスに対して今すぐ、また以降の新しい提供元が現れるたびに `fn` を実行します。 |
+| `ctx:spawn(fn)` | バックグラウンドタスクを実行します。破棄時に取り消されます。 |
+| `ctx:after(ms, fn)`、`ctx:every(ms, fn)` | タイマー。破棄時に取り消されます。 |
+| `ctx:on_dispose(fn)` | プラグインがなくなるときに `fn` を実行します。 |
+| `ctx:log(level, msg)` | ログに書き込みます (`debug`、`info`、`warn`、`error`)。 |
+| `ctx:reload(name)` | 1 つのプラグイン、またはすべてを再読み込みします。 |
+| `ctx:plugins()`、`ctx:problems()` | プラグインの一覧と、記録された失敗。 |
+
+適用済みのプラグインは、`mare.plugins.status(name)` と `mare.plugins.list()` でも確認できます。`mare.plugins.failures()` は、起動時または直近の完全な再読み込みで失敗したものを返します。
+
+## 組み込みプラグインのオンとオフ
+
+1 つのプラグイン (由来を問わない):
+
+```lua
+mare.plugin("update-check", { enabled = false })
+```
+
+名前またはプロファイルで指定する組み込みプラグイン:
+
+```lua
+mare.builtins.disable { "update-check", "notify" }
+mare.builtins.enable { "lua-console" }
+mare.builtins.profile = "minimal"
+```
+
+`minimal` は、`agent`、`llm`、`tools`、`session`、`context`、`ui`、`statusline`、`commands`、`theme-default`、`permissions`、`approvals`、`approval-review-model`、`agent-approvals`、およびすべての組み込みプロバイダー (`provider` タグが付いたもの) を保持します。`enable` と `disable` はプロファイルの後に適用され、`disable` が `enable` より優先されます。除外された組み込みプラグインと同じ名前のユーザープラグインは、その代わりとなり、そのサービスを引き継ぎます。
+
+組み込みプラグインを分野別に示します。
+
+| 分野 | プラグイン |
+|---|---|
+| コア | `agent`、`llm`、`session`、`context`、`compact`、`tools`、`tools-apply-patch`、`jobs`、`mcp` |
+| プロバイダー | `provider-openai`、`provider-anthropic`、`provider-google`、`provider-openai-compat`、`provider-opencode-go` |
+| 安全性 | `permissions`、`approvals`、`approval-review-model`、`agent-approvals`、`repeat-guard` |
+| インターフェース | `ui`、`statusline`、`theme-default`、`commands`、`copy`、`images`、`file-ref`、`shell-mode`、`agents`、`review`、`changes`、`notify`、`usage`、`status`、`output` |
+| 管理 | `pkg`、`profile`、`lua-console`、`update-check`、`onboarding`、`user-config` |
+
+## 確認と再読み込み
+
+`/plugins` は、すべてのプラグインを一覧表示します。有効なものには塗りつぶしたドットが付き、由来と上書きが示され、その下に記録されたすべての問題がトレースバック付きで表示されます。`mare doctor` には、二重に定義されたプラグイン名も含まれます。
+
+| コマンド | 動作 |
+|---|---|
+| `/reload` | `init.lua` を再実行し、新しいパッケージをインストールし、新しいプラグインを開始し、削除されたものをアンロードし、残りを再読み込みします。 |
+| `/reload config` | `init.lua` を再実行し、オプションが変わったプラグインだけを再読み込みします。 |
+| `/reload <name>` | 1 つのプラグインを再読み込みします。 |
+
+モデルへのリクエストは、組み立てからストリーミングの終了まで、リースを保持するため、その最中に再読み込みでプラグインを置き換えることはできません。リクエストがアクティブな間は拒否されるので、その後でもう一度実行してください。新しい定義の読み込みに失敗したプラグインは、古い定義のまま動き続けます。
+
+デバッグビルドでは、組み込みプラグインのソースは起動のたびに `crates/mare-plugin/preset/plugins/` から読み込まれるため、編集して `/reload` を実行するだけで済みます。リリースビルドでは、`MARE_DEV_PLUGINS=<dir>` を設定すると、`<dir>/<name>.lua` が存在する場合に、mare は各組み込みプラグインをそのファイルから読み込みます。
+
+## プラグインが失敗したとき
+
+失敗は、それを起こしたプラグインの中に留まります。
+
+| 失敗の内容 | 何が起こるか |
+|---|---|
+| 定義を読み込めない (構文エラー、最上位での禁止されたアクセス) | プラグインはスキップされます。mare は `requests continue without it` と警告し、TUI のステータスラインに `plugin <name> failed · /reload` と表示されます。 |
+| `apply` がエラーを発生させる、または `inject` のサービスが欠けている | プラグインは起動しません。エラーは記録され、他のプラグインは通常どおり起動します。 |
+| リスナー、タスク、タイマーがエラーを発生させる | エラーは通知として、また `kernel/error` イベントとして報告されます。プラグインは動き続けます。 |
+| ポリシーリスナーがエラーを発生させる、または時間切れになる | `deny` として扱われます。 |
+| Lua が長時間 yield せずに実行される | ウォッチドッグがコールバックを中止します。 |
+
+プラグインが基幹サービス (`agent`、`llm`、`tools`、`permissions`、`approvals`、`session`) のいずれかを提供している場合、`required = true` を宣言している場合、または有効なパッケージ由来の場合、その失敗はすべてのモデルリクエストをブロックし、理由が表示されます。完全な `/reload` が成功すると、ブロックは解除されます。それ以外のプラグインの失敗は、警告にとどまります。
+
+ウォッチドッグの上限は `watchdog_ms` で、既定は 10000 です。`init.lua` の実行前に読み取られるため、コマンドラインか環境変数で設定してください: `mare --set watchdog_ms=20000` または `MARE_WATCHDOG_MS=20000`。暴走したコードを `pcall` で囲んでも、中止は握りつぶされません。

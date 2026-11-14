@@ -1,0 +1,208 @@
+---
+title: mare
+description: 小さな Rust コアを持つターミナル向けコーディングエージェント。エージェントループ、ツール、プロバイダー、UI はすべて読み・包み・置き換えられる Lua プラグインです。
+template: splash
+head:
+  - tag: title
+    content: mare — Lua で書き換えられるターミナルコーディングエージェント
+editUrl: https://github.com/signalridge/mare/edit/main/website/src/content/docs/ja/index.mdx
+hero:
+  title: Lua で書き換えられるターミナルコーディングエージェント。
+  tagline: mare は小さな Rust コアと Lua プラグインの集まりです。エージェントループ、ツール、モデルプロバイダー、UI はすべてプラグインで、Neovim や Yazi と同じ方法で設定します。
+  actions:
+    - text: クイックスタート
+      link: /mare/ja/get-started/quickstart/
+      icon: right-arrow
+      variant: primary
+    - text: 仕組み
+      link: /mare/ja/get-started/overview/
+      icon: document
+      variant: minimal
+    - text: GitHub
+      link: https://github.com/signalridge/mare
+      icon: external
+      variant: minimal
+---
+
+<div class="landing">
+
+<p class="landing-meta">ネイティブバイナリ 1 つ · macOS・Linux・Windows · Node.js もランタイムも不要 · <a href="/mare/ja/get-started/installation/">インストール</a></p>
+
+<figure class="shot">
+  <img class="dark" src="/mare/assets/screenshots/main-dark.svg" alt="失敗したテストを mare が直す様子：ファイルを読み、編集し、差分を表示" />
+  <img class="light" src="/mare/assets/screenshots/main-light.svg" alt="失敗したテストを mare が直す様子：ファイルを読み、編集し、差分を表示" />
+  <figcaption>実際のターミナル UI。スクリプト化したオフラインモデルで録画しています。</figcaption>
+</figure>
+
+<section>
+<p class="eyebrow">組み込みプラグイン</p>
+
+## エージェントのすべての部品がプラグインです。
+
+<p class="lead">バイナリに同梱され、自作プラグインと同じ仕組みで読み込まれます。<code>mare runtime</code> でソースを読み、包んで拡張するか、同じ名前の自作プラグインで丸ごと置き換えられます。</p>
+
+<ul class="pills">
+  <li>agent</li><li>llm</li><li>tools</li><li>tools-apply-patch</li><li>session</li><li>compact</li><li>context</li><li>permissions</li><li>approvals</li><li>mcp</li><li>jobs</li><li>agents</li><li>review</li><li>changes</li><li>commands</li><li>ui</li><li>statusline</li><li>theme-default</li><li>notify</li><li>usage</li><li>pkg</li><li>provider-openai</li><li>provider-anthropic</li><li>provider-google</li><li>provider-openai-compat</li><li>provider-opencode-go</li>
+</ul>
+</section>
+
+<section>
+<p class="eyebrow">全体の構成</p>
+
+## 安全はコアが守り、それ以外はプラグインが決めます。
+
+<p class="lead">OS の機能が必要なもの、プラグインを置き換えても守られるべき保証は Rust に置きます。ポリシー、プロンプト、プロバイダー、表示は Lua です。どのフロントエンドも同じセッションにつながります。</p>
+
+<div class="flow">
+  <div class="box">
+    <h4>フロントエンド</h4>
+    <ul><li>ターミナル UI</li><li>ヘッドレス <code>-p</code> と <code>--json</code></li><li>JSON-RPC <code>--rpc</code></li><li>Agent Client Protocol</li><li>ピアソケット</li></ul>
+  </div>
+  <div class="arrow" aria-hidden="true">⇄</div>
+  <div class="box">
+    <h4>Lua プラグイン</h4>
+    <ul><li>エージェントループと圧縮</li><li>ツールと MCP クライアント</li><li>モデルプロバイダーとログイン</li><li>権限ポリシーと承認</li><li>UI コンポーネントとテーマ</li></ul>
+  </div>
+  <div class="arrow" aria-hidden="true">⇄</div>
+  <div class="box core">
+    <h4>Rust コア</h4>
+    <ul><li>プラグインカーネル：サービス、イベント、ウォッチドッグ</li><li>OS サンドボックスとネットワークプロキシ</li><li>プロセス、PTY、ファイルスナップショット</li><li>クラッシュに強いセッション保存</li><li>レンダラーと入力エディター</li></ul>
+  </div>
+</div>
+</section>
+
+<section>
+<p class="eyebrow">設定</p>
+
+## 設定画面ではなく、Neovim のように設定します。
+
+<div class="split">
+<div>
+
+設定は `~/.config/mare/init.lua` です。条件分岐やモジュールの `require`、関数定義ができる Lua プログラムです。信頼したプロジェクトは、その上に自分の `.mare/init.lua` を重ねられます。
+
+`mare init` が `.luarc.json` を書き出すので、LuaLS で API 全体の補完とインラインドキュメントが使えます。`/config` は各値とそれを設定したファイル・行を表示し、`/reload` は再起動なしで変更を反映します。
+
+[設定ファイル](/mare/ja/configure/files/) · [オプション](/mare/ja/configure/options/) · [Lua API](/mare/ja/extend/lua-api/)
+
+</div>
+
+```lua
+-- ~/.config/mare/init.lua
+mare.setup { model = "openai/gpt-6.1-terra", effort = "high" }
+
+-- options for a built-in plugin
+mare.plugin("tools", { bash_timeout_ms = 120000 })
+
+-- a tool backed by a command
+mare.tool.command {
+  name = "grep",
+  description = "Search file contents with ripgrep.",
+  command = { "rg", "--line-number", "{pattern}", "{path}" },
+  params = {
+    pattern = { type = "string", required = true },
+    path = { type = "string", default = "." },
+  },
+}
+
+-- the interface is Lua too
+mare.ui.style("MareToolName", { fg = "#7aa2f7", bold = true })
+mare.keymap.set("editor", "<C-o>", "transcript")
+```
+
+</div>
+
+<div class="details">
+  <div><h3>組み込みと同じ API</h3><p>組み込みプラグインは公開 API しか使えず、lint で強制しています。組み込みにできることは、自作プラグインにもできます。</p></div>
+  <div><h3>エラーは広がらない</h3><p>エラーを出したプラグインは名前と場所つきで報告され、スキップされます。暴走した Lua ループはウォッチドッグが止めます。</p></div>
+  <div><h3>パッケージ</h3><p><code>init.lua</code> で宣言し、<code>mare pkg sync</code> でインストールします。正確なコミットはロックファイルに記録されます。</p></div>
+</div>
+</section>
+
+<section>
+<p class="eyebrow">安全性</p>
+
+## 何に触れてよいかは、あなたが決めます。
+
+<div class="split">
+<figure class="shot">
+  <img class="dark" src="/mare/assets/screenshots/approval.svg" alt="ファイル編集の承認ダイアログと差分のプレビュー" />
+  <img class="light" src="/mare/assets/screenshots/approval.svg" alt="ファイル編集の承認ダイアログと差分のプレビュー" />
+</figure>
+<div>
+
+プリセットは 3 つ：`read-only`、`auto`（既定。ワークスペース内は書き込み可、外に出る前に確認）、`full-access`。信頼していないプロジェクトは読み取り専用で始まり、その設定は実行されません。
+
+コマンドは OS のサンドボックスで動きます。Linux は bubblewrap か Landlock、macOS は Seatbelt、Windows は制限付きトークン（より強い段階も選べます）。コアが強制するので、プラグインを置き換えても無効にはできません。
+
+[権限とサンドボックス](/mare/ja/use/permissions/)
+
+</div>
+</div>
+
+<div class="details">
+  <div><h3>中身を見てから承認</h3><p>許可する前に差分やコマンドを確認できます。1 回だけ、セッション中ずっと、またはルールとして記憶、を選べます。</p></div>
+  <div><h3>クラッシュしても残るセッション</h3><p>各ターンは発生と同時にディスクへ書かれます。<code>mare -c</code> で再開でき、分岐、プロンプトの取り消し、ファイルの巻き戻しもできます。</p></div>
+  <div><h3>プロジェクトの信頼</h3><p>初めて実行するディレクトリでは、プラグイン・プロンプト・設定を読み込む前に確認します。</p></div>
+</div>
+</section>
+
+<section>
+<p class="eyebrow">連携</p>
+
+## UI にできることは、あなたのプログラムにもできます。
+
+<div class="split">
+<div>
+
+`mare --rpc` は標準入出力で JSON-RPC 2.0 を話します。セッションの開始、プロンプトの送信、承認への応答、独自ツールの登録、プラグインサービスの呼び出しができます。`mare rpc schema` で完全な JSON Schema を出力します。
+
+`mare acp` は Agent Client Protocol 対応エディター向け、`mare --json` はスクリプトや CI 向けのイベントストリームです。
+
+[JSON-RPC](/mare/ja/integrate/rpc/) · [ACP](/mare/ja/integrate/acp/) · [ヘッドレスと CI](/mare/ja/use/headless/)
+
+</div>
+
+```sh
+# 1 回だけ実行（スクリプト向け）
+mare -p "summarize the open TODOs in @src"
+
+# JSON イベントストリーム。最後の行に終了コード
+mare --json "fix the failing test" | jq -c 'select(.type == "settled")'
+
+# 任意の言語から mare を操作
+mare --rpc
+```
+
+</div>
+</section>
+
+<section>
+<p class="eyebrow">mare を作った理由</p>
+
+## 存在を忘れるほど速く、自分のものにできるほど開かれている。
+
+<div class="details">
+  <div><h3>JavaScript ランタイムなし</h3><p>Node.js ベースのエージェントは拡張を増やすほど重くなりがちです。mare はネイティブバイナリ 1 つで、Lua プラグインはバイトコードにプリコンパイルされています。</p></div>
+  <div><h3>隅々までプラグイン</h3><p>ネイティブのエージェントはフックがいくつかあるだけのことが多いです。mare は DeepSeek Harness のプラグインアーキテクチャにならい、ループそのものも置き換えられるサービスにしています。</p></div>
+  <div><h3>自分で持つ設定</h3><p>Neovim・Yazi・WezTerm に学びました。Lua ファイル 1 つ、モジュール、型付き補完、保存して再読み込み、<code>--clean</code> でまっさらな起動。</p></div>
+</div>
+</section>
+
+<section class="cta">
+
+## 自分のプロジェクトで試してください。
+
+<p>リリースをダウンロードし、<code>mare login</code> を実行して、リポジトリで <code>mare</code> を起動します。</p>
+
+<div class="platforms">
+  <span><strong>macOS</strong> Apple Silicon · Intel</span>
+  <span><strong>Linux</strong> x86-64 · ARM64</span>
+  <span><strong>Windows</strong> x64 · ARM64</span>
+</div>
+
+[インストール](/mare/ja/get-started/installation/) · [クイックスタート](/mare/ja/get-started/quickstart/)
+
+</section>
+
+</div>
