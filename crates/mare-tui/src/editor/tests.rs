@@ -421,3 +421,45 @@ fn the_box_follows_the_theme_border() {
     assert!(r.lines[1].plain().starts_with('║') && r.lines[1].plain().ends_with('║'));
     assert_eq!(r.lines[2].plain(), "╚══════════╝");
 }
+
+#[test]
+fn kill_yank_preserves_element_id_and_undo_or_yank_across_submit_keeps_paste_content() {
+    let big: String = (0..12).map(|i| format!("line {i}\n")).collect();
+    let mut e = Editor::new();
+    let id = e.insert_token("[Image #1]", "[Image #1]");
+    e.insert_str(" ");
+    e.handle_paste(&big);
+    // Kill the whole line (Ctrl+U) then yank it back twice (Ctrl+Y, Ctrl+Y): element id & paste content survive.
+    e.handle_key(ctrl('u'));
+    assert_eq!(e.raw_text(), "");
+    assert!(e.text_with_elements().1.is_empty());
+    e.handle_key(ctrl('y'));
+    let (txt, elems) = e.text_with_elements();
+    assert_eq!(txt, format!("[Image #1] {big}"));
+    assert_eq!(elems.len(), 2);
+    assert_eq!(elems[0].id, id, "yanked element must keep its original id");
+    e.handle_key(ctrl('y'));
+    let (txt2, elems2) = e.text_with_elements();
+    assert_eq!(txt2, format!("[Image #1] {big}[Image #1] {big}"));
+    assert_eq!(elems2.len(), 4);
+    assert_eq!(elems2[0].id, id);
+    assert_eq!(elems2[2].id, id);
+
+    // Submit via Enter (clears editor), then Ctrl+_ (undo) restores placeholders and expands without panicking.
+    let EditorAction::Submit(submitted) = e.handle_key(key(KeyCode::Enter)) else {
+        panic!("expected submit");
+    };
+    assert_eq!(submitted, format!("[Image #1] {big}[Image #1] {big}"));
+    assert_eq!(e.raw_text(), "");
+    e.handle_key(ctrl('_'));
+    assert_eq!(e.text(), format!("[Image #1] {big}[Image #1] {big}"));
+
+    // Cross-submit yank: kill a paste, submit something else, then Ctrl+Y still expands the killed paste.
+    let mut e2 = Editor::new();
+    e2.handle_paste(&big);
+    e2.handle_key(ctrl('u'));
+    typ(&mut e2, "other");
+    assert_eq!(e2.handle_key(key(KeyCode::Enter)), EditorAction::Submit("other".into()));
+    e2.handle_key(ctrl('y'));
+    assert_eq!(e2.text(), big);
+}

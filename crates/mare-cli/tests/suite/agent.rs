@@ -1686,6 +1686,65 @@ async fn queued_prompt_refused_by_readiness_preserves_queue_without_persisting()
 }
 
 #[tokio::test]
+async fn queued_prompt_refused_by_request_lease_preserves_queue_and_attachments() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text":"ok after lease"}])).build().await;
+        expose(&h);
+        let (not_sent, lease_err, queued_len, history_len, sent_text, image_count): (
+            bool,
+            String,
+            i64,
+            i64,
+            String,
+            i64,
+        ) = eval(
+            &h,
+            r#"
+            assert(A:follow_up(nil, 'queued [Image #1]', {
+                images = { { type = 'image', mime = 'image/png', data = 'AQID' } },
+                image_markers = { { text = '[Image #1]', offset = 7 } },
+            }))
+            local queued_before = A:queued(nil).follow
+            assert(#queued_before == 1)
+            local id_before = queued_before[1].id
+
+            local held_lease = assert(mare.request_lease())
+            local res = A:prompt(nil, '', { queued = true })
+            assert(res.not_sent == true, 'lease-refused queued prompt must return not_sent')
+            local queued_after = A:queued(nil).follow
+            assert(#queued_after == 1 and queued_after[1].id == id_before, string.format('queued item and identity must stay in queue on lease failure: len=%d id=%s expected=%s err=%s', #queued_after, tostring(queued_after[1] and queued_after[1].id), tostring(id_before), tostring(res.error)))
+            assert(#(queued_after[1].images or {}) == 1, 'queued image attachment must stay in queue on lease failure')
+            local msgs_after = #A:messages(nil)
+            assert(msgs_after == 0, 'lease-refused queued prompt must not persist queued items to history')
+
+            held_lease:release()
+            local ok_res = A:prompt(nil, '', { queued = true })
+            assert(not ok_res.not_sent and not ok_res.error, tostring(ok_res.error))
+            local img_n = 0
+            for _, m in ipairs(A:messages(nil)) do
+                if m.role == 'user' then
+                    for _, b in ipairs(m.content or {}) do
+                        if b.type == 'image' then img_n = img_n + 1 end
+                    end
+                end
+            end
+            return res.not_sent == true, tostring(res.error or ''), #A:queued(nil).follow, msgs_after, ok_res.text, img_n
+            "#,
+        )
+        .await;
+        assert!(not_sent);
+        assert!(lease_err.contains("another request is in progress"), "{lease_err}");
+        assert_eq!(queued_len, 0, "accepted queued prompt consumes the queue");
+        assert_eq!(history_len, 0, "lease-refused queued prompt must not persist to history");
+        assert_eq!(sent_text, "ok after lease");
+        assert_eq!(image_count, 1, "preserved queued attachment must be sent after lease is released");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn concurrent_queue_observer_notifications_arrive_in_commit_order() {
     local(async {
         let env = TestEnv::new().await;

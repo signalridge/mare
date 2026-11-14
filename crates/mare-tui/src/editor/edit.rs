@@ -119,7 +119,11 @@ impl Editor {
             .elements
             .iter()
             .filter(|e| e.row == self.row && e.range.start >= range.start && e.range.end <= range.end)
-            .map(|e| ((e.range.start - range.start)..(e.range.end - range.start), e.paste_idx))
+            .map(|e| KilledElement {
+                range: (e.range.start - range.start)..(e.range.end - range.start),
+                id: e.id,
+                content: Arc::clone(&e.content),
+            })
             .collect();
         let text = self.delete_range(self.row, range);
         self.push_kill_entry(KillEntry { text, elements: killed_elements }, backward, accumulate);
@@ -138,9 +142,9 @@ impl Editor {
             Some(last) if accumulate => {
                 if backward {
                     let shift = entry.text.len();
-                    for (r, _) in &mut last.elements {
-                        r.start += shift;
-                        r.end += shift;
+                    for el in &mut last.elements {
+                        el.range.start += shift;
+                        el.range.end += shift;
                     }
                     let mut combined = entry.elements;
                     combined.append(&mut last.elements);
@@ -148,10 +152,10 @@ impl Editor {
                     last.text.insert_str(0, &entry.text);
                 } else {
                     let shift = last.text.len();
-                    for (mut r, paste_idx) in entry.elements {
-                        r.start += shift;
-                        r.end += shift;
-                        last.elements.push((r, paste_idx));
+                    for mut el in entry.elements {
+                        el.range.start += shift;
+                        el.range.end += shift;
+                        last.elements.push(el);
                     }
                     last.text.push_str(&entry.text);
                 }
@@ -169,13 +173,12 @@ impl Editor {
         let row = self.row;
         let col = self.col;
         self.insert_str(&entry.text);
-        for (rel, paste_idx) in &entry.elements {
-            let id = self.alloc_element_id();
+        for el in &entry.elements {
             self.elements.push(Element {
-                id,
-                paste_idx: *paste_idx,
+                id: el.id,
+                content: Arc::clone(&el.content),
                 row,
-                range: (col + rel.start)..(col + rel.end),
+                range: (col + el.range.start)..(col + el.range.end),
             });
         }
     }

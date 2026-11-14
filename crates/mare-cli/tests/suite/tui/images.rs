@@ -499,3 +499,59 @@ async fn deleting_real_image_element_after_inserting_same_literal_sends_no_image
         assert_eq!(sent_text,"literal [Image #1] ");
     }).await
 }
+
+#[tokio::test]
+async fn kill_and_yank_preserves_image_attachment_across_submit_and_undo_does_not_panic() {
+    local(async {
+        let mut t = Term::new(json!([{"text":"saw image"},{"text":"after undo"}]), 100, 30).await;
+        expose(&t.vt.host);
+        let image = t._env.cwd.join("kill-yank.png");
+        std::fs::write(&image, TINY_PNG).unwrap();
+        t.vt.paste(&image.display().to_string());
+        t.vt.type_str(" describe");
+        assert_eq!(t.vt.editor_text(), "[Image #1] describe");
+
+        // Kill to start of line (Ctrl+U), then yank twice (Ctrl+Y, Ctrl+Y) and delete the extra copy
+        // so the surviving element comes from a yank.
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "");
+        t.key(KeyCode::Char('y'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "[Image #1] describe");
+        t.key(KeyCode::Char('y'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "[Image #1] describe[Image #1] describe");
+        // Kill the second copy with Ctrl+K after moving to start? Simpler: undo the second yank (Ctrl+_).
+        t.key(KeyCode::Char('_'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "[Image #1] describe");
+
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+
+        let (count, sent_text, dbg): (i64, String, String) = eval(
+            &t.vt.host,
+            r#"
+            local n = 0
+            local txt = ""
+            local msgs = A:messages(nil)
+            for _, m in ipairs(msgs) do
+                for _, b in ipairs(m.content or {}) do
+                    if b.type == 'image' then n = n + 1 end
+                    if b.type == 'text' and m.role == 'user' then txt = b.text end
+                end
+            end
+            return n, txt, mare.json.encode(msgs)
+            "#,
+        )
+        .await;
+        assert_eq!(count, 1, "yanked image element must still submit its image attachment: {dbg}");
+        assert_eq!(sent_text, "[Image #1] describe");
+
+        // Post-submit Ctrl+_ (undo) restores the element without panicking, and cross-submit Ctrl+Y works.
+        t.key(KeyCode::Char('_'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "[Image #1] describe");
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+    })
+    .await
+}

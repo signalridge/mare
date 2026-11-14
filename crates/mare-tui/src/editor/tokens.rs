@@ -9,13 +9,17 @@ impl Editor {
         id
     }
 
-    /// Tracked atomic elements on `row`, in byte order: `(byte range, paste index, element id)`.
-    pub(super) fn tokens(&self, row: usize) -> Vec<(Range<usize>, usize, u64)> {
+    /// Tracked atomic elements on `row`, in byte order: `(byte range, content, element id)`.
+    pub(super) fn tokens(&self, row: usize) -> Vec<(Range<usize>, Arc<str>, u64)> {
         if self.elements.is_empty() {
             return Vec::new();
         }
-        let mut out: Vec<_> =
-            self.elements.iter().filter(|e| e.row == row).map(|e| (e.range.clone(), e.paste_idx, e.id)).collect();
+        let mut out: Vec<_> = self
+            .elements
+            .iter()
+            .filter(|e| e.row == row)
+            .map(|e| (e.range.clone(), Arc::clone(&e.content), e.id))
+            .collect();
         out.sort_by_key(|(r, _, _)| r.start);
         out
     }
@@ -42,13 +46,11 @@ impl Editor {
     }
 
     fn push_element(&mut self, token: &str, content: &str) -> u64 {
-        let paste_idx = self.pastes.len();
-        self.pastes.push(Paste { content: content.to_string() });
         let row = self.row;
         let start = self.col;
         self.insert_str(token);
         let id = self.alloc_element_id();
-        self.elements.push(Element { id, paste_idx, row, range: start..self.col });
+        self.elements.push(Element { id, content: Arc::from(content), row, range: start..self.col });
         id
     }
 
@@ -86,10 +88,8 @@ impl Editor {
         if self.lines.get(row).and_then(|l| l.get(col_start..col_end)) != Some(token) {
             return None;
         }
-        let paste_idx = self.pastes.len();
-        self.pastes.push(Paste { content: token.to_owned() });
         let id = self.alloc_element_id();
-        self.elements.push(Element { id, paste_idx, row, range: col_start..col_end });
+        self.elements.push(Element { id, content: Arc::from(token), row, range: col_start..col_end });
         Some(id)
     }
 

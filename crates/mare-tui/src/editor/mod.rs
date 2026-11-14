@@ -8,6 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::tty::{KeyCode, KeyEvent, KeyEventKind, Modifiers};
 use unicode_segmentation::UnicodeSegmentation;
@@ -60,15 +61,10 @@ pub struct EditorRender {
     pub cursor: (u16, u16),
 }
 
-#[derive(Clone, Debug)]
-struct Paste {
-    content: String,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Element {
     id: u64,
-    paste_idx: usize,
+    content: Arc<str>,
     row: usize,
     range: Range<usize>,
 }
@@ -81,9 +77,16 @@ pub struct TextElementSnapshot {
 }
 
 #[derive(Clone, Debug)]
+struct KilledElement {
+    range: Range<usize>,
+    id: u64,
+    content: Arc<str>,
+}
+
+#[derive(Clone, Debug)]
 struct KillEntry {
     text: String,
-    elements: Vec<(Range<usize>, usize)>,
+    elements: Vec<KilledElement>,
 }
 
 type UndoSnapshot = (Vec<TextLine>, usize, usize, u8, Vec<Element>);
@@ -125,7 +128,6 @@ pub struct Editor {
     lines: Vec<TextLine>,
     row: usize,
     col: usize,
-    pastes: Vec<Paste>,
     elements: Vec<Element>,
     next_element_id: u64,
     last_submitted_elements: Vec<TextElementSnapshot>,
@@ -163,7 +165,6 @@ impl Editor {
             lines: vec![TextLine::default()],
             row: 0,
             col: 0,
-            pastes: Vec::new(),
             elements: Vec::new(),
             next_element_id: 1,
             last_submitted_elements: Vec::new(),
@@ -232,12 +233,12 @@ impl Editor {
                 out.push('\n');
             }
             let mut pos = 0;
-            for (range, idx, id) in self.tokens(r) {
+            for (range, content, id) in self.tokens(r) {
                 out.push_str(&line[pos..range.start]);
                 let start = out.len();
-                out.push_str(&self.pastes[idx].content);
+                out.push_str(&content);
                 let end = out.len();
-                snapshots.push(TextElementSnapshot { id, range: start..end, text: self.pastes[idx].content.clone() });
+                snapshots.push(TextElementSnapshot { id, range: start..end, text: content.to_string() });
                 pos = range.end;
             }
             out.push_str(&line[pos..]);
@@ -325,7 +326,6 @@ impl Editor {
         self.lines = vec![TextLine::default()];
         self.row = 0;
         self.col = 0;
-        self.pastes.clear();
         self.elements.clear();
         self.preferred_x = None;
         self.last_op = LastOp::Other;
@@ -335,15 +335,13 @@ impl Editor {
     }
 
     /// Clear, but as one undoable edit: undo brings the text back (Ctrl+C on a draft, SPEC
-    /// §6.8.1). Paste contents stay, so restored placeholders still expand.
+    /// §6.8.1). Elements own their content via `Arc<str>`, so restored placeholders still expand.
     pub fn clear_undoable(&mut self) {
         if self.is_empty() {
             return;
         }
         self.snapshot();
-        let pastes = std::mem::take(&mut self.pastes);
         self.clear();
-        self.pastes = pastes;
     }
 
     pub fn is_empty(&self) -> bool {

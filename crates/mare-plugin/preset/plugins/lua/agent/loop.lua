@@ -65,6 +65,29 @@ return function(D)
 				ctx:emit("agent/error", { error = run_error })
 			end
 		end
+		-- Acquire the first request lease before consuming queued inputs or appending the first
+		-- user message: a lease failure (reload/poison/concurrent request) refuses the prompt
+		-- with `not_sent = true`, so nothing may be consumed or persisted yet.
+		local first_lease <close> = (function()
+			if run_error then
+				return nil
+			end
+			if token:is_cancelled() then
+				run_error = "aborted"
+				return nil
+			end
+			if 1 > cfg.max_turns then
+				run_error = "max turns exceeded"
+				return nil
+			end
+			local lease, lease_error = mare.request_lease()
+			if not lease then
+				run_error = lease_error or "request readiness was not approved"
+				ctx:emit("agent/error", { error = run_error })
+				return nil
+			end
+			return lease
+		end)()
 		-- a refused prompt (preparation or readiness: a blocking plugin failure, an init.lua
 		-- error, a hook's veto) is not part of the conversation: the frontend gives its text
 		-- back to the input box (SPEC §3.6 part five, Claude Code), so sending it again
@@ -88,6 +111,7 @@ return function(D)
 		-- were added or removed (e.g. MCP tools loaded by tool_search) or the model changed —
 		-- one provider cache invalidation, recorded in /profile; never inside a request
 		local tool_defs, tool_defs_model, tool_defs_gen = nil, nil, nil
+		local used_first_lease = false
 		while not run_error do
 			if token:is_cancelled() then
 				run_error = "aborted"
@@ -100,7 +124,13 @@ return function(D)
 			end
 			-- A request owns the reload gate from assembly through streaming. Closing the Lua
 			-- scope (including cancellation/error) releases it; tool execution happens later.
-			local lease, lease_error = mare.request_lease()
+			local lease, lease_error
+			if not used_first_lease and first_lease then
+				used_first_lease = true
+				lease = first_lease
+			else
+				lease, lease_error = mare.request_lease()
+			end
 			if not lease then
 				run_error = lease_error or "request readiness was not approved"
 				ctx:emit("agent/error", { error = run_error })
