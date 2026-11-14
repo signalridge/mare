@@ -65,8 +65,7 @@ return {
 			if ev and (ev.continue or ev.notification) and current then
 				return -- the same turn goes on
 			end
-			local id = (ev and ev.turn_id) and tostring(ev.turn_id)
-				or tostring(mare.time.now_ms and mare.time.now_ms() or #order + 1)
+			local id = (ev and ev.turn_id) and tostring(ev.turn_id) or tostring(mare.task.now())
 			current = id
 			order[#order + 1] = id
 			-- the conversation point before this turn's prompt (agent/start comes before the
