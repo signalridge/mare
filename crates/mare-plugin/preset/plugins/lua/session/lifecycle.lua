@@ -567,7 +567,10 @@ return function(D)
 						end
 					end
 					if requested and not source_model and #msgs > 0 then
-						ctx:emit_checked("llm/model-changing", { model = ctx.llm:current(), source_unknown = true })
+						ctx:emit_checked_local(
+							"llm/model-changing",
+							{ model = ctx.llm:current(), source_unknown = true }
+						)
 					end
 					if rec or source_model then
 						rec = rec or {}
@@ -587,7 +590,7 @@ return function(D)
 							if not restored then
 								warn("session model not restored: " .. tostring(err))
 								if requested then
-									ctx:emit_checked(
+									ctx:emit_checked_local(
 										"llm/model-changing",
 										{ model = ctx.llm:current(), source_unknown = true }
 									)
@@ -744,7 +747,7 @@ return function(D)
 		end
 		return true
 	end
-	ctx:on("llm/model-changed", function(ev)
+	ctx:on_local("llm/model-changed", function(ev)
 		if S.file and ev.model and not restoring_model then
 			local ok, err = add({ type = "model", model = ev.model.ref, effort = ev.effort, at = S.leaf })
 			if not ok then

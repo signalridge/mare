@@ -115,6 +115,7 @@ url = "2.5"
 # HTTP/1.x request-head parsing for the sandbox proxy (already built via hyper)
 httparse = "1.10"
 libc = "0.2"
+signal-hook-registry = "1.4"
 bytes = "1.12"
 sha2 = "0.11"
 base64 = "0.23"

@@ -697,11 +697,16 @@ async fn persistence_fault_stops_all_tools_until_missing_records_are_rewritten()
             r#"FAIL = true
             local function fail() if FAIL then return { error = "disk full" } end end
             C:on("agent/persist", fail, { priority = 1000 })
-            C:on("agent/tool-state", fail, { priority = 1000 })"#,
+            C:on("agent/tool-state", fail, { priority = 1000 })
+            RESULTS = {}
+            C:on("agent/tool-result", function(e) RESULTS[#RESULTS + 1] = e end)"#,
         )
         .await;
         let res = h.prompt("first", json!({})).await.unwrap();
         assert!(res["error"].as_str().unwrap_or("").contains("can't be saved"), "{res}");
+        let (count, result_status, execution_status): (i64, String, String) =
+            eval(&h, "return #RESULTS, RESULTS[1].result_status, RESULTS[1].execution_status").await;
+        assert_eq!((count, result_status.as_str(), execution_status.as_str()), (1, "persist-failed", "unknown"));
         exec(&h, "FAIL = false").await;
         let res = h.prompt("second", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");

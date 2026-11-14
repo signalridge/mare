@@ -3,7 +3,8 @@
 //! never leak, so the stream is a stable contract:
 //!
 //! 1. first line: [`SessionRecord`] (`type = "session"`) — the id/path a caller resumes with;
-//! 2. the public agent events of the run, in order ([`PUBLIC_EVENTS`]);
+//! 2. the public agent events of the run, in order ([`PUBLIC_EVENTS`]), with a `lagged` record
+//!    when selected best-effort events were dropped;
 //! 3. on failure: [`TurnFailed`] (`type = "turn.failed"`);
 //! 4. last line: [`Settled`] (`type = "settled"`) — the run's final text, usage and error.
 
@@ -20,6 +21,7 @@ pub const PUBLIC_EVENTS: &[&str] = &[
     "agent/tool-start",
     "agent/tool-update",
     "agent/tool-end",
+    "agent/tool-result",
     "agent/turn-end",
     "agent/end",
     "agent/error",
@@ -34,6 +36,7 @@ pub const PUBLIC_EVENTS: &[&str] = &[
     "compact/stage",
     "compact/end",
     "compact/after",
+    "compact/stalled",
     "jobs/changed",
     "status/changed",
     "permission/changed",
@@ -69,8 +72,9 @@ pub struct Line {
 }
 
 /// First line (`type = "session"`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SessionRecord {
+    pub protocol_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     /// session file (absent with `--no-session`)
@@ -85,10 +89,29 @@ pub struct SessionRecord {
     pub ephemeral: bool,
 }
 
+impl Default for SessionRecord {
+    fn default() -> Self {
+        Self {
+            protocol_version: crate::PROTOCOL_VERSION.into(),
+            id: None,
+            path: None,
+            cwd: String::new(),
+            model: None,
+            ephemeral: false,
+        }
+    }
+}
+
 /// Structured failure (`type = "turn.failed"`), written before `settled`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct TurnFailed {
     pub error: String,
+}
+
+/// Loss count for selected best-effort events omitted from the headless stream.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Lagged {
+    pub skipped: u64,
 }
 
 /// Last line (`type = "settled"`): nothing else follows.
@@ -118,6 +141,7 @@ mod tests {
     fn public_events_are_extendable() {
         let extra = vec!["myplugin/done".to_string(), "workflow/*".to_string()];
         assert!(super::is_public_with("agent/end", &extra));
+        assert!(super::is_public("compact/stalled"));
         assert!(super::is_public_with("myplugin/done", &extra));
         assert!(super::is_public_with("workflow/phase", &extra));
         assert!(!super::is_public_with("kernel/reloaded", &extra));

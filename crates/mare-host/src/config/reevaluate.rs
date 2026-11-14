@@ -155,6 +155,7 @@ impl Host {
             "o",
             "builtins",
             "on",
+            "on_local",
             "config_sensitive",
             "config_sensitive_paths",
             "_config_api_undo",

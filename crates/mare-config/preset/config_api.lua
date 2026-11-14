@@ -850,6 +850,13 @@ function mare.on(event, fn)
   table.insert(mare._pending_on, { event, fn })
 end
 
+--- Subscribe to a process-local channel; these values never enter frontend streams.
+function mare.on_local(event, fn)
+  local in_config = mare._in_config and mare._config_coroutine == coroutine.running()
+  if not in_config and mare._on_now then return mare._on_now(event, fn, true) end
+  table.insert(mare._pending_on, { event, fn, true })
+end
+
 -- Feature-specific config functions (mare.tool.command, mare.model, …) are not defined
 -- here: plugins declare them in their `config_api` field and the core installs them
 -- (see install_plugin_config_api), so the kernel stays free of feature knowledge.

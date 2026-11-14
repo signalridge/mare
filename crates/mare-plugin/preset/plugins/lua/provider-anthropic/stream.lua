@@ -10,6 +10,9 @@
 --   replay_unsigned_thinking = replay unsigned thinking within the current tool loop }
 return function(D)
 	local ctx, cfg, llm, M = D.ctx, D.cfg, D.llm, D.M
+	ctx:declare_local("provider/request")
+	ctx:declare_local("provider/event")
+	ctx:declare_local("provider/transport")
 
 	local function stream(endpoint, req, sink)
 		local model = req.model
@@ -76,9 +79,9 @@ return function(D)
 			body = body,
 			model = model.id,
 		}
-		wire = ctx:waterfall("provider/request", wire) or wire
+		wire = ctx:waterfall_local("provider/request", wire) or wire
 		guard_tools(wire)
-		local custom = ctx:bail(
+		local custom = ctx:bail_local(
 			"provider/transport",
 			{ provider = endpoint.provider, transport = endpoint.transport, request = wire, cancel = req.cancel }
 		)
@@ -124,7 +127,7 @@ return function(D)
 			return llm:stream_error(endpoint.label, e, err_opts)
 		end)
 		-- raw stream events for observers, only dispatched when someone listens (per chunk)
-		local hook_events = ctx:has_listeners("provider/event")
+		local hook_events = ctx:has_local_listeners("provider/event")
 		-- closed on every exit (end, error, cancel): the connection is released now, not at GC
 		return llm:with_response(resp, function()
 			while true do
@@ -133,7 +136,7 @@ return function(D)
 					break
 				end
 				if hook_events then
-					ev = ctx:waterfall("provider/event", ev, { provider = endpoint.provider }) or ev
+					ev = ctx:waterfall_local("provider/event", ev, { provider = endpoint.provider }) or ev
 				end
 				P.feed(ev)
 			end

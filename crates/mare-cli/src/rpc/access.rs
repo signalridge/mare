@@ -45,7 +45,7 @@ pub(super) const ALL_METHODS: &[&str] = &[
 
 /// The session's `peer.allow` list, read live from the effective config (a change applies to the
 /// next call). Entries are method names, `prefix*`, or `"events"` for the event stream.
-fn peer_allow(host: &Host) -> Vec<String> {
+pub(super) fn peer_allow(host: &Host) -> Vec<String> {
     host.kernel
         .config()
         .get("peer")
@@ -65,11 +65,5 @@ impl Conn {
             Some(prefix) => method.starts_with(prefix),
             None => pat == method,
         })
-    }
-
-    /// Event notifications (`event`) are part of the full RPC, not the peer default: a peer gets
-    /// only `status/changed` unless the session allows `"events"` (or `events.subscribe`).
-    pub(super) fn gets_events(&self) -> bool {
-        self.primary || self.allowed("events") || self.allowed(methods::EVENTS_SUBSCRIBE)
     }
 }

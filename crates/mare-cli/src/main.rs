@@ -105,6 +105,7 @@ pub fn main() -> Result<()> {
 }
 
 async fn run(cli: Cli) -> Result<i32> {
+    signals::install_forceable_shutdown()?;
     let cwd = match &cli.cwd {
         Some(c) => dunce::canonicalize(c)?,
         None => std::env::current_dir()?,

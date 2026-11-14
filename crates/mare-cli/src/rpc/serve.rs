@@ -113,9 +113,9 @@ async fn next_line<R: AsyncRead + Unpin>(r: &mut BufReader<R>, max: usize) -> Li
     Line::Text(String::from_utf8_lossy(&buf).into_owned())
 }
 
-async fn write_output<W: AsyncWrite + Unpin>(mut writer: W, mut rx: mpsc::Receiver<String>) -> std::io::Result<()> {
+async fn write_output<W: AsyncWrite + Unpin>(mut writer: W, mut rx: mpsc::Receiver<OutLine>) -> std::io::Result<()> {
     while let Some(line) = rx.recv().await {
-        writer.write_all(line.as_bytes()).await?;
+        writer.write_all(line.text.as_bytes()).await?;
         writer.write_all(b"\n").await?;
         writer.flush().await?;
     }
@@ -134,21 +134,24 @@ async fn serve_inner<R, W>(
     W: AsyncWrite + Unpin + Send + 'static,
 {
     // single writer: protocol messages only
-    let (out_tx, out_rx) = mpsc::channel::<String>(OUT_QUEUE);
+    let (out_tx, out_rx) = mpsc::channel::<OutLine>(OUT_QUEUE);
+    let out_budget = Arc::new(tokio::sync::Semaphore::new(OUT_BYTES));
     let mut writer = tokio::spawn(write_output(writer, out_rx));
 
     let Ok(ctx) = mare_kernel::root_ctx(&host.kernel) else { return };
     let Ok(ctx_id) = ctx.borrow::<mare_kernel::Ctx>().map(|c| c.id) else { return };
+    let (event_barrier, mut event_barriers) = mpsc::channel(128);
     let conn = Rc::new(Conn {
         host: host.clone(),
         out: out_tx.clone(),
+        out_budget,
+        out_slots: Arc::new(tokio::sync::Semaphore::new(OUT_QUEUE)),
         pending: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
         approval_timeout: Cell::new(None),
-        include: RefCell::new(None),
-        exclude: RefCell::new(vec![]),
+        event_filter: Arc::new(std::sync::RwLock::new(EventFilter::default())),
         ctx,
         ctx_id,
         saved_ui: RefCell::new(vec![]),
@@ -156,6 +159,8 @@ async fn serve_inner<R, W>(
         closed: Cell::new(false),
         overflowed: Cell::new(false),
         overflow_notify: tokio::sync::Notify::new(),
+        tap_failure: RefCell::new(None),
+        event_barrier,
         output_lost: Cell::new(false),
         inflight: Cell::new(0),
         primary,
@@ -168,10 +173,61 @@ async fn serve_inner<R, W>(
 
     // event stream → `event` notifications (same shape as `mare -p --json`)
     let (tap_tx, mut tap_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
-    host.kernel.add_tap(tap_tx);
+    let filter = conn.event_filter.clone();
+    let tap_host = Arc::downgrade(&host);
+    let mut tap_failure = host.kernel.add_reliable_tap(
+        tap_tx,
+        64 * 1024 * 1024,
+        64 * 1024 * 1024,
+        Arc::new(move |name| {
+            let tap_host = tap_host.upgrade()?;
+            let allowed = primary
+                || access::peer_allow(&tap_host).iter().any(|pat| {
+                    ["events", methods::EVENTS_SUBSCRIBE].iter().any(|method| match pat.strip_suffix('*') {
+                        Some(prefix) => method.starts_with(prefix),
+                        None => pat == method,
+                    })
+                });
+            let selected = allowed
+                && filter.read().expect("event filter poisoned").wants(name, &crate::headless::public_extra(&tap_host));
+            let tracking = matches!(
+                name,
+                "status/changed" | "app/shutdown" | "session/changed" | "session/start" | "agent/start" | "agent/end"
+            );
+            (selected || tracking).then_some(selected)
+        }),
+    );
+    *conn.tap_failure.borrow_mut() = Some(tap_failure.clone());
     let ev_conn = conn.clone();
     let events = tokio::task::spawn_local(async move {
-        while let Some(ev) = tap_rx.recv().await {
+        loop {
+            let record = tokio::select! {
+                biased;
+                _ = tap_failure.changed() => {
+                    if tap_failure.borrow().is_some() {
+                        ev_conn.fail_stream();
+                    }
+                    break;
+                }
+                record = tap_rx.recv() => match record { Some(record) => record, None => break },
+                barrier = event_barriers.recv() => {
+                    if let Some(barrier) = barrier { let _ = barrier.send(()); }
+                    continue;
+                },
+            };
+            if tap_failure.borrow().is_some() {
+                ev_conn.fail_stream();
+                break;
+            }
+            let selected = record.selected;
+            let ev = record.event;
+            if (selected || ev.name == methods::STATUS_CHANGED)
+                && let Err(error) = proto::events::validate_builtin(&ev.name, &ev.payload)
+            {
+                tracing::warn!("rpc: invalid built-in event {}: {error}", ev.name);
+                ev_conn.fail_stream();
+                break;
+            }
             if ev.name == methods::STATUS_CHANGED {
                 ev_conn.notify(methods::STATUS_CHANGED, ev.payload.clone());
                 if ev.payload.get("state").and_then(J::as_str) == Some("idle") {
@@ -194,7 +250,7 @@ async fn serve_inner<R, W>(
                 }
                 _ => {}
             }
-            if ev_conn.gets_events() && ev_conn.wants(&ev.name) {
+            if selected {
                 let seq = ev_conn.seq.get() + 1;
                 ev_conn.seq.set(seq);
                 let p = proto::EventParams {
@@ -217,6 +273,7 @@ async fn serve_inner<R, W>(
     let term = stop;
     tokio::pin!(term);
     let mut signaled = false;
+    let mut input_closed = false;
     let mut writer_finished = false;
     loop {
         if conn.overflowed.get() {
@@ -226,7 +283,10 @@ async fn serve_inner<R, W>(
         let line = tokio::select! {
             r = next_line(&mut reader, max_line) => match r {
                 Line::Text(l) => l,
-                Line::Eof => break,
+                Line::Eof => {
+                    input_closed = true;
+                    break;
+                }
                 Line::TooLong => {
                     conn.send(&Message::error(
                         None,
@@ -235,12 +295,13 @@ async fn serve_inner<R, W>(
                     ));
                     continue;
                 }
-                // a read error is not a clean EOF: say so (stderr and log), then disconnect
+                // A read error also closes the transport; report it for diagnostics.
                 Line::Error(e) => {
                     tracing::warn!("rpc: reading the request stream failed: {e}");
                     if primary {
                         eprintln!("mare: rpc: reading stdin failed: {e}");
                     }
+                    input_closed = true;
                     break;
                 }
             },
@@ -255,6 +316,9 @@ async fn serve_inner<R, W>(
             },
             _ = &mut term => {
                 signaled = true;
+                if primary {
+                    crate::signals::begin_forceable_shutdown(0);
+                }
                 break;
             }
         };
@@ -300,8 +364,10 @@ async fn serve_inner<R, W>(
                         Ok(v) => Message::response(id, v),
                         Err((code, m)) => Message::error(Some(id), code, m),
                     };
+                    if !c.closed.get() && c.flush_events().await {
+                        c.send(&reply);
+                    }
                     c.inflight.set(c.inflight.get().saturating_sub(1));
-                    c.send(&reply);
                 });
             }
             // notification from the host: nothing defined yet (ignored, forward compatible)
@@ -321,16 +387,23 @@ async fn serve_inner<R, W>(
     }
 
     // No more replies can arrive after input EOF or connection loss.
-    if conn.output_lost.get() {
+    if conn.output_lost.get() || input_closed {
         conn.closed.set(true);
     }
     conn.cancel_pending(None, "disconnected");
     conn.closed.set(true);
-    // A clean stdin EOF is a legal half-close; keep the turn running while output is writable.
-    // A failed primary writer cancels the currently active turn by ID. A peer disconnect never
-    // cancels the shared session. Keep watching the writer during the half-close drain.
+    // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
+    // disconnect only removes that peer. Output failure remains independently monitored below.
     if primary {
-        if signaled || conn.shutdown.get() {
+        if input_closed {
+            // A disconnected client cannot receive drafts returned by frontend/abort.
+            // Use the transport-loss cancellation path so acknowledged inbox entries
+            // remain durable and can be resumed by the next connection.
+            let state = host.state().await;
+            if let Some(id) = state.get("turn_id").and_then(J::as_str) {
+                let _ = host.abort_turn(id).await;
+            }
+        } else if signaled || conn.shutdown.get() {
             let _ = host.abort().await;
         } else {
             loop {
@@ -362,6 +435,9 @@ async fn serve_inner<R, W>(
                     _ = &mut term => {
                         let _ = host.abort().await;
                         break;
+                    }
+                    _ = conn.overflow_notify.notified() => {
+                        conn.output_lost.set(true);
                     }
                     _ = tokio::time::sleep(Duration::from_millis(25)) => {}
                 }
@@ -634,10 +710,51 @@ mod tests {
         }
     }
 
+    struct Stalled;
+    impl AsyncWrite for Stalled {
+        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, _: &[u8]) -> Poll<std::io::Result<usize>> {
+            Poll::Pending
+        }
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Pending
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn output_budget_covers_the_line_being_written() {
+        let budget = Arc::new(tokio::sync::Semaphore::new(9));
+        let (tx, rx) = mpsc::channel(1);
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        tx.send(OutLine {
+            text: "response".into(),
+            _budget: budget.clone().acquire_many_owned(9).await.unwrap(),
+            _slot: slots.acquire_owned().await.unwrap(),
+        })
+        .await
+        .unwrap();
+        let writer = tokio::spawn(write_output(Stalled, rx));
+        tokio::task::yield_now().await;
+        assert_eq!(budget.available_permits(), 0);
+        writer.abort();
+        let _ = writer.await;
+        assert_eq!(budget.available_permits(), 9);
+    }
+
     #[tokio::test]
     async fn output_writer_reports_a_flush_failure() {
         let (tx, rx) = mpsc::channel(1);
-        tx.send("response".into()).await.unwrap();
+        let budget = Arc::new(tokio::sync::Semaphore::new(32));
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        tx.send(OutLine {
+            text: "response".into(),
+            _budget: budget.acquire_many_owned(9).await.unwrap(),
+            _slot: slots.acquire_owned().await.unwrap(),
+        })
+        .await
+        .unwrap();
         let err = write_output(FlushFails, rx).await.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
     }

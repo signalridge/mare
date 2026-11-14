@@ -17,8 +17,8 @@ impl Host {
         mare.set("_layer", "runtime")?;
         mare.set("_layer_runtime", "runtime")?;
         let root = self.root.clone();
-        let on_now = lua.create_function(move |_, (event, f): (String, Function)| {
-            let on: Function = root.get("on")?;
+        let on_now = lua.create_function(move |_, (event, f, local_only): (String, Function, Option<bool>)| {
+            let on: Function = root.get(if local_only.unwrap_or(false) { "on_local" } else { "on" })?;
             on.call::<Function>((root.clone(), event, f))
         })?;
         mare.set("_on_now", on_now.clone())?;
@@ -26,7 +26,8 @@ impl Host {
         if let Ok(Value::Table(pending)) = mare.get::<Value>("_pending_on") {
             for e in pending.sequence_values::<Table>() {
                 let e = e?;
-                let off: Function = on_now.call((e.get::<String>(1)?, e.get::<Function>(2)?))?;
+                let off: Function =
+                    on_now.call((e.get::<String>(1)?, e.get::<Function>(2)?, e.get::<Option<bool>>(3)?))?;
                 unsubs.push(off)?;
             }
             mare.set("_pending_on", lua.create_table()?)?;

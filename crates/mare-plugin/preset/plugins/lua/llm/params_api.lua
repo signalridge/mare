@@ -119,7 +119,7 @@ return function(D)
 		end
 		ctx:emit("llm/params-changed", { model = m, param = name, value = used, requested = value })
 		if name == "effort" then
-			ctx:emit("llm/model-changed", { model = m, effort = self:effort(caller) })
+			ctx:emit_local("llm/model-changed", { model = m, effort = self:effort(caller) })
 		end
 		return used
 	end

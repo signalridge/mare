@@ -502,9 +502,9 @@ async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
                     "provider-hooks",
                     r#"return {
             name = "provider-hooks", apply = function(ctx)
-                ctx:on("provider/request", function(w) w.rewritten = true; return w end)
-                ctx:on("provider/transport", function() return "handled" end)
-                ctx:on("provider/event", function() mare._provider_event = true end)
+                ctx:on_local("provider/request", function(w) w.rewritten = true; return w end)
+                ctx:on_local("provider/transport", function() return "handled" end)
+                ctx:on_local("provider/event", function() mare._provider_event = true end)
             end,
         }"#,
                 ))
@@ -518,11 +518,11 @@ async fn provider_hooks_remain_internal_even_for_unfiltered_taps() {
             let lua = k.lua();
             let wire: mlua::Value =
                 lua.load(r#"return {headers = {authorization = "synthetic-secret"}}"#).eval().unwrap();
-            let rewritten = k.waterfall("provider/request", wire.clone(), mlua::MultiValue::new()).await;
+            let rewritten = k.waterfall_local("provider/request", wire.clone(), mlua::MultiValue::new()).await;
             assert!(rewritten.as_table().unwrap().get::<bool>("rewritten").unwrap());
-            let result = k.bail("provider/transport", mlua::MultiValue::from_vec(vec![wire.clone()])).await;
+            let result = k.bail_local("provider/transport", mlua::MultiValue::from_vec(vec![wire.clone()])).await;
             assert_eq!(result.as_string().unwrap().to_str().unwrap(), "handled");
-            k.emit("provider/event", mlua::MultiValue::from_vec(vec![wire])).await;
+            k.emit_local("provider/event", mlua::MultiValue::from_vec(vec![wire])).await;
             assert!(lua.globals().get::<mlua::Table>("mare").unwrap().get::<bool>("_provider_event").unwrap());
             k.emit("status/changed", mlua::MultiValue::new()).await;
             for rx in [&mut all, &mut filtered] {
@@ -1111,6 +1111,198 @@ async fn shutdown_drains_spawned_coroutine_close_before_releasing_its_scope() {
             assert!(!recreated_after_shutdown, "cancelled coroutine recreated its released scope");
             owner.close().unwrap();
           }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn reliable_tap_failure_is_independent_and_never_silent() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let (slow_tx, mut slow_rx) = tokio::sync::mpsc::channel(1);
+            let (fast_tx, mut fast_rx) = tokio::sync::mpsc::channel(8);
+            let wants = std::sync::Arc::new(|_: &str| Some(true));
+            let mut slow_failure = k.add_reliable_tap(slow_tx, 1024, 512, wants.clone());
+            let fast_failure = k.add_reliable_tap(fast_tx, 1024, 512, wants);
+            k.emit_json("agent/message", serde_json::json!({"n": 1})).await;
+            k.emit_json("agent/message", serde_json::json!({"n": 2})).await;
+            slow_failure.changed().await.unwrap();
+            assert!(slow_failure.borrow().is_some());
+            assert!(fast_failure.borrow().is_none());
+            assert_eq!(slow_rx.recv().await.unwrap().event.payload["n"], 1);
+            assert!(slow_rx.recv().await.is_none());
+            assert_eq!(fast_rx.recv().await.unwrap().event.payload["n"], 1);
+            assert_eq!(fast_rx.recv().await.unwrap().event.payload["n"], 2);
+            k.emit_local(
+                "provider/request",
+                mlua::MultiValue::from_vec(vec![
+                    mare_shared::lua::json_to_lua(k.lua(), &serde_json::json!({"secret": "x"})).unwrap(),
+                ]),
+            )
+            .await;
+            assert!(fast_rx.try_recv().is_err());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn reliable_tap_rejects_oversized_items_and_releases_budget() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let mut failure = k.add_reliable_tap(tx, 128, 64, std::sync::Arc::new(|_| Some(true)));
+            k.emit_json("x", serde_json::json!("123456789")).await;
+            let held = rx.recv().await.unwrap();
+            k.emit_json("x", serde_json::json!("123456789")).await;
+            drop(held);
+            drop(rx.recv().await.unwrap());
+            assert!(failure.borrow().is_none());
+            k.emit_json("x", serde_json::json!("a".repeat(80))).await;
+            failure.changed().await.unwrap();
+            assert!(failure.borrow().as_deref().unwrap().contains("budget"));
+            assert!(rx.recv().await.is_none());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn reliable_tap_conversion_failure_ends_only_that_subscription() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+            let mut failure =
+                k.add_reliable_tap(tx, 128, 128, std::sync::Arc::new(|e| (e == "selected").then_some(true)));
+            let function = k.lua().create_function(|_, ()| Ok(())).unwrap();
+            k.emit("selected", mlua::MultiValue::from_vec(vec![mlua::Value::Function(function)])).await;
+            tokio::time::timeout(std::time::Duration::from_secs(1), failure.changed()).await.unwrap().unwrap();
+            assert!(failure.borrow().as_deref().unwrap().contains("conversion"));
+            assert!(rx.recv().await.is_none());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn reliable_tap_captures_the_filter_at_admission() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let k = kernel();
+            let selected = std::sync::Arc::new(AtomicBool::new(true));
+            let filter = selected.clone();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            let _failure =
+                k.add_reliable_tap(tx, 4096, 4096, std::sync::Arc::new(move |_| Some(filter.load(Ordering::SeqCst))));
+            k.emit_json("test/event", serde_json::json!({"n": 1})).await;
+            selected.store(false, Ordering::SeqCst);
+            k.emit_json("test/event", serde_json::json!({"n": 2})).await;
+            assert!(rx.recv().await.unwrap().selected);
+            assert!(!rx.recv().await.unwrap().selected);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn headless_tap_waits_for_required_events_and_orders_lagged_markers() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let _tap = k.add_headless_tap(
+                tx,
+                std::sync::Arc::new(|name| {
+                    Some(mare_kernel::HeadlessSelection { selected: true, required: name == "required" })
+                }),
+            );
+            k.emit_json("best-effort", serde_json::json!({"n": 1})).await;
+            k.emit_json("best-effort", serde_json::json!({"n": 2})).await;
+
+            let k2 = k.clone();
+            let mut required = tokio::task::spawn_local(async move {
+                k2.emit_json("required", serde_json::json!({"n": 3})).await;
+            });
+            assert!(tokio::time::timeout(std::time::Duration::from_millis(10), &mut required).await.is_err());
+
+            let first = rx.recv().await.unwrap();
+            let mare_kernel::HeadlessRecord::Event(first) = first.record else { panic!("expected event") };
+            assert_eq!(first.payload["n"], 1);
+            let marker = rx.recv().await.unwrap();
+            assert!(marker.selected);
+            let mare_kernel::HeadlessRecord::Lagged { skipped } = marker.record else { panic!("expected lagged") };
+            assert_eq!(skipped, 1);
+            let last = rx.recv().await.unwrap();
+            let mare_kernel::HeadlessRecord::Event(last) = last.record else { panic!("expected required event") };
+            assert_eq!(last.name, "required");
+            assert_eq!(last.payload["n"], 3);
+            required.await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn headless_tap_flushes_trailing_lagged_and_accepts_large_required_records() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+            let tap = k.add_headless_tap(
+                tx,
+                std::sync::Arc::new(|name| {
+                    Some(mare_kernel::HeadlessSelection { selected: true, required: name == "required" })
+                }),
+            );
+            k.emit_json("best-effort", serde_json::json!({"n": 1})).await;
+            k.emit_json("best-effort", serde_json::json!({"n": 2})).await;
+            let first = rx.recv().await.unwrap();
+            assert!(matches!(first.record, mare_kernel::HeadlessRecord::Event(_)));
+            tap.flush_lagged().await.unwrap();
+            let marker = rx.recv().await.unwrap();
+            let mare_kernel::HeadlessRecord::Lagged { skipped } = marker.record else { panic!("expected lagged") };
+            assert_eq!(skipped, 1);
+
+            let large = "x".repeat(64 * 1024 * 1024 + 1);
+            k.emit_json("required", serde_json::json!({"text": large})).await;
+            let event = rx.recv().await.unwrap();
+            let mare_kernel::HeadlessRecord::Event(event) = event.record else { panic!("expected event") };
+            assert_eq!(event.payload["text"].as_str().unwrap().len(), 64 * 1024 * 1024 + 1);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn local_channels_keep_process_values_out_of_remote_listeners_and_taps() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let def = k
+                .load_def(&src(
+                    "channels",
+                    r#"return { name = "channels", apply = function(ctx)
+            mare._local_count, mare._public_count = 0, 0
+            ctx:on_local("extension/shared", function(value)
+                assert(type(value.callback) == "function")
+                mare._local_count = mare._local_count + 1
+            end)
+            ctx:on("extension/shared", function() mare._public_count = mare._public_count + 1 end)
+            ctx:emit_local("extension/shared", { callback = function() end })
+        end }"#,
+                ))
+                .unwrap();
+            k.set_defs(vec![def]);
+            k.start().await.unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+            let failure = k.add_reliable_tap(tx, 4096, 4096, std::sync::Arc::new(|_| Some(true)));
+            let value = k.lua().create_table().unwrap();
+            value.set("callback", k.lua().create_function(|_, ()| Ok(())).unwrap()).unwrap();
+            k.emit_local("extension/shared", mlua::MultiValue::from_vec(vec![mlua::Value::Table(value)])).await;
+            assert!(rx.try_recv().is_err());
+            assert!(failure.borrow().is_none());
+            k.emit_json("extension/shared", serde_json::json!({"public":true})).await;
+            assert_eq!(rx.recv().await.unwrap().event.payload, serde_json::json!({"public":true}));
+            let counts: (i64, i64) = k.lua().load("return mare._local_count, mare._public_count").eval().unwrap();
+            assert_eq!(counts, (2, 1));
         })
         .await;
 }

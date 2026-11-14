@@ -3,6 +3,9 @@
 -- part of the `provider-openai` plugin (plugins/provider-openai.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg, M = D.ctx, D.cfg, D.M
+	ctx:declare_local("provider/request")
+	ctx:declare_local("provider/event")
+	ctx:declare_local("provider/transport")
 	local llm, oauth, api_key, has_key, fresh_oauth =
 		D.auth.llm, D.auth.oauth, D.auth.api_key, D.auth.has_key, D.auth.fresh_oauth
 	local login, revoke = D.login.login, D.login.revoke
@@ -199,10 +202,10 @@ return function(D)
 		-- extension points (SPEC §1): rewrite the wire request (waterfall), then let a
 		-- transport plugin take it (bail → a response with :next_event()); default: HTTP SSE
 		local wire = { provider = prov.name, url = url, headers = headers, body = body, model = model.id }
-		wire = ctx:waterfall("provider/request", wire) or wire
+		wire = ctx:waterfall_local("provider/request", wire) or wire
 		guard_tools(wire)
 		local ok, resp
-		local custom = ctx:bail(
+		local custom = ctx:bail_local(
 			"provider/transport",
 			{ provider = prov.name, transport = cfg.transport, request = wire, cancel = req.cancel }
 		)
@@ -297,7 +300,7 @@ return function(D)
 			ctx:emit("llm/rate-limits", { provider = prov.name, limits = limits })
 		end
 		local P = M.new_parser(sink)
-		local hook_events = ctx:has_listeners("provider/event")
+		local hook_events = ctx:has_local_listeners("provider/event")
 		-- closed on every exit (end, error, cancel): the connection is released now, not at GC
 		local msg = llm:with_response(resp, function()
 			while true do
@@ -310,7 +313,7 @@ return function(D)
 				-- raw stream events for observers (SPEC §1 "能接入"); returning a table replaces
 				-- it. Only dispatched when someone listens: this runs per stream chunk
 				if hook_events then
-					ev = ctx:waterfall("provider/event", ev, { provider = prov.name }) or ev
+					ev = ctx:waterfall_local("provider/event", ev, { provider = prov.name }) or ev
 				end
 				P.feed(ev)
 			end
@@ -396,7 +399,7 @@ return function(D)
 		end
 		local wire =
 			{ provider = "openai", url = url, headers = headers, body = body, model = model.id, compact = true }
-		wire = ctx:waterfall("provider/request", wire) or wire
+		wire = ctx:waterfall_local("provider/request", wire) or wire
 		guard_tools(wire)
 		local ok, resp = pcall(mare.http.request, {
 			method = "POST",

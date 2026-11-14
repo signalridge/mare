@@ -71,7 +71,9 @@ impl Drop for PendingGuard<'_> {
 /// One RPC connection (single-threaded: everything runs on the main LocalSet).
 struct Conn {
     host: Arc<Host>,
-    out: mpsc::Sender<String>,
+    out: mpsc::Sender<OutLine>,
+    out_budget: Arc<tokio::sync::Semaphore>,
+    out_slots: Arc<tokio::sync::Semaphore>,
     pending: Pending,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
@@ -79,8 +81,7 @@ struct Conn {
     /// Human approvals wait indefinitely unless the host explicitly sets a limit.
     approval_timeout: Cell<Option<Duration>>,
     /// event filter (`events.subscribe`)
-    include: RefCell<Option<Vec<String>>>,
-    exclude: RefCell<Vec<String>>,
+    event_filter: Arc<std::sync::RwLock<EventFilter>>,
     /// connection ctx: owns host tools / hooks; disposed on disconnect
     ctx: AnyUserData,
     ctx_id: u64,
@@ -92,6 +93,8 @@ struct Conn {
     /// the outgoing queue filled up (the host stopped reading): the connection is dropped
     overflowed: Cell<bool>,
     overflow_notify: tokio::sync::Notify,
+    tap_failure: RefCell<Option<tokio::sync::watch::Receiver<Option<String>>>>,
+    event_barrier: mpsc::Sender<oneshot::Sender<()>>,
     /// The output failed; newly scheduled turns must not start.
     output_lost: Cell<bool>,
     /// requests being handled right now (bounded by [`MAX_INFLIGHT`])
@@ -109,28 +112,95 @@ struct Conn {
     turn_id: RefCell<Option<String>>,
 }
 
+#[derive(Default)]
+struct EventFilter {
+    include: Option<Vec<String>>,
+    exclude: Vec<String>,
+}
+impl EventFilter {
+    fn wants(&self, event: &str, extra: &[String]) -> bool {
+        let matches = |pat: &String| match pat.strip_suffix('*') {
+            Some(prefix) => event.starts_with(prefix),
+            None => pat == event,
+        };
+        !self.exclude.iter().any(matches)
+            && match &self.include {
+                Some(include) => include.iter().any(matches),
+                None => proto::headless::is_public_with(event, extra),
+            }
+    }
+}
+
 /// Outgoing lines queued for the writer; a host that stops reading is disconnected when full.
 const OUT_QUEUE: usize = 4096;
+const OUT_BYTES: usize = 64 * 1024 * 1024;
+
+struct OutLine {
+    text: String,
+    _budget: tokio::sync::OwnedSemaphorePermit,
+    _slot: tokio::sync::OwnedSemaphorePermit,
+}
 
 impl Conn {
     /// Queue one outgoing line. The queue is bounded ([`OUT_QUEUE`]): a host that stops reading
     /// while the session keeps producing is disconnected instead of growing memory without limit
     /// (Codex app-server transport.rs:157-165 bounds its channels the same way).
-    fn send(&self, m: &Message) {
-        let Ok(s) = serde_json::to_string(m) else { return };
-        match self.out.try_send(s) {
-            Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                if !self.closed.replace(true) {
-                    tracing::warn!(
-                        "rpc: the host is not reading its output ({OUT_QUEUE} lines queued) — disconnecting"
-                    );
-                    self.overflowed.set(true);
-                    self.overflow_notify.notify_one();
-                }
+    fn fail_stream(&self) {
+        if !self.overflowed.replace(true) {
+            self.closed.set(true);
+            // This control record bypasses the normal admission check. If the output queue is
+            // itself full, disconnect/EOF is the only available incomplete-stream signal.
+            if let Ok(line) = serde_json::to_string(&Message::notification(
+                methods::STREAM_FAILED,
+                json!({"error": "event delivery failed; stream is incomplete"}),
+            )) {
+                let _ = self.queue_line(line);
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => {}
+            self.overflow_notify.notify_one();
         }
+    }
+
+    fn send(&self, m: &Message) {
+        let tap_failed = self.tap_failure.borrow().as_ref().is_some_and(|rx| rx.borrow().is_some());
+        if tap_failed {
+            self.fail_stream();
+        }
+        if self.overflowed.get() {
+            return;
+        }
+        let Ok(s) = serde_json::to_string(m) else {
+            self.fail_stream();
+            return;
+        };
+        if !self.queue_line(s) {
+            self.fail_stream();
+        }
+    }
+
+    fn queue_line(&self, text: String) -> bool {
+        let Some(bytes) = text.len().checked_add(1).and_then(|n| u32::try_from(n).ok()) else { return false };
+        let Ok(slot) = self.out_slots.clone().try_acquire_owned() else { return false };
+        let Ok(permit) = self.out_budget.clone().try_acquire_many_owned(bytes) else { return false };
+        self.out.try_send(OutLine { text, _budget: permit, _slot: slot }).is_ok()
+    }
+
+    async fn flush_events(&self) -> bool {
+        if self.closed.get() {
+            return false;
+        }
+        let (tx, rx) = oneshot::channel();
+        if self.event_barrier.send(tx).await.is_err() || self.closed.get() {
+            return false;
+        }
+        let delivered = rx.await.is_ok();
+        if self.closed.get() {
+            return false;
+        }
+        if !delivered {
+            self.fail_stream();
+            return false;
+        }
+        true
     }
 
     fn notify(&self, method: &str, params: J) {
@@ -181,22 +251,6 @@ impl Conn {
                 None
             }
             Err(_) => None,
-        }
-    }
-
-    fn wants(&self, event: &str) -> bool {
-        let m = |pat: &String| match pat.strip_suffix('*') {
-            Some(prefix) => event.starts_with(prefix),
-            None => pat == event,
-        };
-        if self.exclude.borrow().iter().any(m) {
-            return false;
-        }
-        match &*self.include.borrow() {
-            // explicit include patterns may opt into internal events
-            Some(inc) => inc.iter().any(m),
-            // default: the same public event contract as `mare --json` (SPEC §5.1)
-            None => proto::headless::is_public_with(event, &crate::headless::public_extra(&self.host)),
         }
     }
 }
