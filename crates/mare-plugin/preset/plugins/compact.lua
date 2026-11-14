@@ -154,10 +154,10 @@ return {
 			-- usage must not become current again when session restoration completes.
 			S.usage_version = ev and ev.compacted and -1 or S.version
 		end)
-		local function changed(new)
+		local function changed(new, prepared_overhead)
 			S.version = S.version + 1 -- older usage is void until a request reports on this context
 			if ctx.usage then
-				ctx.usage:set_context(estimate(new) + overhead())
+				ctx.usage:set_context(estimate(new) + (prepared_overhead or overhead()))
 			end
 		end
 
@@ -401,9 +401,11 @@ return {
 				hash = hash,
 				origins = {},
 				projections = {},
+				model = { ref = ev.model.ref, effort = ev.effort },
+				target_model = ev.model,
 			}
 			local called, ok, why = pcall(compact.run, compact, ctx, nil, { reason = "model_switch" })
-			if called and ok and estimate(ctx.agent:messages()) + overhead(ev.model, true) >= b.limit then
+			if called and ok and estimate(S.transaction.messages) + overhead(ev.model, true) >= b.limit then
 				ok, why = nil, "the context is still above the target model threshold"
 			end
 			if not called or not ok then
@@ -415,6 +417,18 @@ return {
 						.. ". The previous model is preserved; retry or select a larger context window."
 				)
 			end
+			local tx = S.transaction
+			assert(ev.stage, "model admission requires a staged commit")
+			ev.stage(function(publish)
+				S.transaction = tx
+				local cleanup <close> = setmetatable({}, {
+					__close = function()
+						S.transaction = nil
+					end,
+				})
+				assert(tx.commit, "model admission did not prepare a context commit")
+				tx.commit(publish)
+			end)
 		end, { timeout_ms = false })
 
 		-- after a failed auto-compaction, wait before trying again (doubling backoff)

@@ -684,3 +684,62 @@ async fn failed_summary_persistence_preserves_the_model_defaults_and_live_contex
     })
     .await
 }
+
+#[tokio::test]
+async fn later_model_admission_failure_discards_prepared_summary_and_resumes_original_history() {
+    local(async {
+        for timeout in [false, true] {
+            let env = TestEnv::new().await;
+            let base = super::stages::overhead(&env).await;
+            let cfg = switch_config(base);
+            let script =
+                json!([{ "text": "original answer" }, { "text": "REJECTED-SUMMARY" }, { "text": "continued" }]);
+            let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
+            setup(&h, base).await;
+            h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
+            global(&h, "TIMEOUT", timeout);
+            exec(
+                &h,
+                r#"
+                ORIGINAL = mare.json.encode(A:messages(nil))
+                local listener = C:on("llm/model-changing", function()
+                    if TIMEOUT then
+                        local _, rx = mare.task.channel()
+                        rx:recv()
+                    else
+                        error("late admission veto")
+                    end
+                end, { priority = -1000, timeout_ms = 1 })
+                ACCEPTED, FAILURE = pcall(L.set_model, L, nil, "faux/echo2")
+                listener()
+            "#,
+            )
+            .await;
+            let (accepted, error, model, same): (bool, String, String, bool) = eval(
+                &h,
+                r#"
+                return ACCEPTED, tostring(FAILURE), L:current(nil).ref,
+                    ORIGINAL == mare.json.encode(A:messages(nil))
+            "#,
+            )
+            .await;
+            assert!(!accepted);
+            assert!(error.contains(if timeout { "timed out" } else { "late admission veto" }), "{error}");
+            assert_eq!(model, "faux/echo");
+            assert!(same, "admission failure changed live history");
+            assert_eq!(eval::<i64>(&h, "return CHANGES").await, 0);
+            let result = h.prompt("continue original context", json!({})).await.unwrap();
+            assert_eq!(result["text"], "continued");
+            h.shutdown().await;
+            let h = env.host().faux(script).config(cfg).resume().build().await;
+            expose(&h);
+            global(&h, "L", h.service_table("llm").unwrap());
+            assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+            let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+            assert!(messages.contains("ORIGINAL-DETAIL"), "{messages}");
+            assert!(!messages.contains("REJECTED-SUMMARY"), "{messages}");
+            h.shutdown().await;
+        }
+    })
+    .await
+}

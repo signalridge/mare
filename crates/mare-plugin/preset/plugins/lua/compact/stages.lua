@@ -210,13 +210,30 @@ return function(D)
 					errs[#errs + 1] = "the conversation changed during compaction; result discarded"
 				else
 					local tx = S.transaction
-					-- The model-free pass also has one durable commit, after target admission.
-					S.transaction = nil
-					local new, err = persist_projection(tx.projections, 0, "model_switch", ctx.agent:messages())
-					S.transaction = tx
-					if not new then
-						success = false
-						errs[#errs + 1] = tostring(err)
+					tx.commit = function(publish)
+						local prepared_overhead = D.overhead(tx.target_model)
+						local function apply(new)
+							tx.committed, tx.messages = true, new
+							ctx.agent:set_messages(new)
+							publish()
+							changed(new, prepared_overhead)
+						end
+						if ctx.session then
+							local new, err = ctx.session:append_prune(tx.projections, {
+								method = "model_switch",
+								model = tx.model,
+								validate = unchanged,
+								publish = apply,
+							})
+							if not new then
+								error(err, 0)
+							end
+						else
+							mare.task._call_sync(function()
+								assert(unchanged(), "the conversation changed during compaction; result discarded")
+								apply(tx.messages)
+							end)
+						end
 					end
 				end
 			end

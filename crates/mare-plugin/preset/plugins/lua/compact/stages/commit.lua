@@ -10,6 +10,11 @@ return function(D)
 		if not D.unchanged() then
 			return nil, "the conversation changed during compaction; result discarded"
 		end
+		local snapshot = ctx.agent:messages()
+		local snapshot_hash = mare.crypto.sha256(mare.json.encode(snapshot))
+		local function unchanged()
+			return D.unchanged() and mare.crypto.sha256(mare.json.encode(ctx.agent:messages())) == snapshot_hash
+		end
 		local tx = D.S.transaction
 		if tx then
 			extra.projections = tx.projections
@@ -17,8 +22,22 @@ return function(D)
 				extra.range = { D.original(extra.range[1]), D.original(extra.range[2]) }
 			end
 		end
+		local prepared_overhead = D.overhead(tx and tx.target_model)
+		local function publish(new)
+			if tx then
+				tx.committed, tx.messages = true, new
+			end
+			ctx.agent:set_messages(new)
+			if tx and tx.publish then
+				tx.publish()
+			end
+			changed(new, prepared_overhead)
+		end
+		extra.validate = unchanged
+		extra.publish = publish
+		extra.model = tx and tx.model or nil
 		local new
-		if ctx.session then
+		if ctx.session and not (tx and not tx.publishing) then
 			local err
 			new, err = ctx.session:append_compaction(summary_text, D.original(kept[1]), tokens_before, details, extra)
 			if not new then
@@ -51,12 +70,24 @@ return function(D)
 				new[#new + 1] = m
 			end
 		end
-		if tx then
-			-- Persistence is the commit point. A later cancel cannot undo this record.
-			tx.committed, tx.messages = true, new
+		if tx and not tx.publishing then
+			tx.messages = new
+			tx.commit = function(publish)
+				tx.publishing, tx.publish = true, publish
+				local result, err = commit(summary_text, kept, tokens_before, details, extra)
+				if not result then
+					error(err, 0)
+				end
+				return result
+			end
+			return new
 		end
-		ctx.agent:set_messages(new)
-		changed(new)
+		if not ctx.session then
+			mare.task._call_sync(function()
+				assert(unchanged(), "the conversation changed during compaction; result discarded")
+				publish(new)
+			end)
+		end
 		return new
 	end
 

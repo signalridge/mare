@@ -249,12 +249,28 @@ return function(D)
 		if not m then
 			error("unknown model: " .. tostring(ref))
 		end
+		local commit
+		local pinned = (mare.config.model_alias_params or {})[ref]
 		ctx:emit_checked("llm/model-changing", {
 			previous = self:current(caller),
 			model = m,
+			effort = self:clamp_effort(caller, m, pinned and pinned.effort),
 			restoring = opts and opts.restoring,
+			-- One owner may prepare a context replacement. All listeners must admit
+			-- the switch before its single durable commit can publish the model.
+			stage = function(fn)
+				assert(type(fn) == "function", "staged commit must be a function")
+				assert(not commit, "a model change already has a staged commit")
+				commit = fn
+			end,
 		})
-		state.model = m.ref
+		if commit then
+			commit(function()
+				state.model = m.ref
+			end)
+		else
+			state.model = m.ref
+		end
 		-- an alias with pinned parameters (`mare.model{ alias =, params = { effort = "deep" } }`)
 		-- sets them for this session
 		apply_pinned(ref, m)
@@ -271,7 +287,7 @@ return function(D)
 			state.recent = recent
 			lib.save_state(ctx, "recent_models", recent, true)
 		end
-		local emit = opts and opts.checked and ctx.emit_checked or ctx.emit
+		local emit = ctx.emit
 		emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
 		-- user-facing event for per-model settings: mare.on("model/changed", fn) (SPEC §9.1)
 		emit(ctx, "model/changed", { model = m, ref = m.ref, provider = m.provider, id = m.id })
