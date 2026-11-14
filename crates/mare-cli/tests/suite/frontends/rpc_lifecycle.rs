@@ -809,17 +809,18 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
     let mut child = spawn(None);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
-    rpc.call(
+    let sub = rpc.call(
         "hooks.subscribe",
         json!({"hooks":[
             {"event":"request/ready","mode":"policy"},
             {"event":"session/commit-ready","mode":"policy"},
-            {"event":"agent/queue","mode":"observe"}
+            {"event":"agent/queue","mode":"emit"}
         ]}),
         |_| json!(null),
     );
+    assert!(sub["error"].is_null(), "{sub}");
     rpc.call("prompt", json!({"text":"hold before model","wait":false}), allow);
-    let held = loop {
+    let _held = loop {
         let frame = rpc.read();
         if frame["method"] == "hook.call" {
             break frame;
@@ -834,14 +835,16 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
     let sessions = rpc.call("session.list", json!({}), allow);
     let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
     let abort_req = rpc.request("abort", json!({"requestId":"abort-req-1"}));
-    rpc.send(json!({"jsonrpc":"2.0","id":held["id"],"result":allow(&held)}));
     loop {
         let frame = rpc.read();
         assert!(frame["id"] != abort_req, "abort returned unexpectedly early: {frame}");
         if frame["method"] == "hook.call" {
+            let empty_table = |v: &Value| {
+                v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty())
+            };
             let is_abort_commit = frame["params"]["event"] == "session/commit-ready"
-                && frame["params"]["args"][0]["inbox"]["follow"].as_array().is_some_and(|f| f.is_empty())
-                && frame["params"]["args"][0]["messages"].as_array().is_some_and(|m| m.is_empty());
+                && empty_table(&frame["params"]["args"][0]["inbox"]["follow"])
+                && empty_table(&frame["params"]["args"][0]["messages"]);
             rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":allow(&frame)}));
             if is_abort_commit {
                 break;
@@ -888,5 +891,255 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
 
     rpc.send(json!({"jsonrpc":"2.0","id":held_new["id"],"result":allow(&held_new)}));
     rpc.call("shutdown", json!({}), allow);
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("latch.lua"),
+        r#"return function(ctx)
+    if mare.env.get("MARE_LATCH_ATTACH") ~= "1" then
+        return
+    end
+    local original = mare.fs.write
+    mare.fs.write = function(path, bytes, opts)
+        if path:find("%.attachments/") then
+            ctx:policy("test/latch-attachment-prepare", { path = path })
+        end
+        return original(path, bytes, opts)
+    end
+end
+"#,
+    )
+    .unwrap();
+    let spawn = |resume: Option<&str>, latch: bool| {
+        let mut command = Command::new(mare_bin());
+        command.args(["--rpc", "--model", "faux/echo"]);
+        if let Some(path) = resume {
+            command.args(["--resume", path]);
+        }
+        if latch {
+            command.env("MARE_LATCH_ATTACH", "1");
+        }
+        command
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let allow = |_: &Value| json!({"value":{"decision":"allow"}});
+    let mut child = spawn(None, true);
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sub = rpc.call(
+        "hooks.subscribe",
+        json!({"hooks":[{"event":"test/latch-attachment-prepare","mode":"policy"}]}),
+        |_| json!(null),
+    );
+    assert!(sub["error"].is_null(), "{sub}");
+    let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
+    assert!(seed["error"].is_null(), "{seed}");
+    let sessions = rpc.call("session.list", json!({}), allow);
+    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+
+    let attach_req = rpc.request(
+        "prompt",
+        json!({"text":"attachment crash","attachments":[{"mime":"image/png","data":"AQIDBA=="}],"wait":true}),
+    );
+    loop {
+        let frame = rpc.read();
+        assert!(frame["id"] != attach_req, "prompt finished before attachment latch: {frame}");
+        if frame["method"] == "hook.call" && frame["params"]["event"] == "test/latch-attachment-prepare" {
+            break;
+        }
+    }
+    child.kill().unwrap();
+    let _ = child.wait();
+    drop(rpc);
+
+    let mut child = spawn(Some(&path), false);
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    let state = rpc.call("state.get", json!({}), |_| json!(null));
+    assert_eq!(state["result"]["queued"], 0, "{state}");
+    let messages = rpc.call("session.messages", json!({}), |_| json!(null));
+    assert!(
+        !messages.to_string().contains("attachment crash"),
+        "SIGKILL during attachment preparation must not commit partial message: {messages}"
+    );
+    let after = rpc.call("prompt", json!({"text":"after attachment crash","wait":true}), |_| json!(null));
+    assert!(after["error"].is_null(), "{after}");
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
+    let home = tempfile::tempdir().unwrap();
+    let spawn = |resume: Option<&str>| {
+        let mut command = Command::new(mare_bin());
+        command.args(["--rpc", "--model", "faux/echo"]);
+        if let Some(path) = resume {
+            command.args(["--resume", path]);
+        }
+        command
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let allow = |_: &Value| json!({"value":{"decision":"allow"}});
+    let mut child = spawn(None);
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sub = rpc.call(
+        "hooks.subscribe",
+        json!({"hooks":[
+            {"event":"request/ready","mode":"policy"},
+            {"event":"agent/queue","mode":"emit"}
+        ]}),
+        |_| json!(null),
+    );
+    assert!(sub["error"].is_null(), "{sub}");
+    let seed = rpc.call("prompt", json!({"text":"seed session","wait":true}), allow);
+    assert!(seed["error"].is_null(), "{seed}");
+    let sessions = rpc.call("session.list", json!({}), allow);
+    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    rpc.call("prompt", json!({"text":"hold turn","wait":false}), allow);
+    let held = loop {
+        let frame = rpc.read();
+        if frame["method"] == "hook.call" && frame["params"]["event"] == "request/ready" {
+            break frame;
+        }
+    };
+    let queue_req = rpc.request(
+        "prompt",
+        json!({"text":"publish boundary image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
+    );
+    // `agent/queue` fires synchronously right after `session:commit` durability + publish.
+    loop {
+        let frame = rpc.read();
+        assert!(frame["id"] != queue_req, "prompt returned before publish latch: {frame}");
+        if frame["method"] == "hook.call" && frame["params"]["event"] == "agent/queue" {
+            break;
+        }
+    }
+    child.kill().unwrap();
+    let _ = child.wait();
+    drop(rpc);
+    let _ = held;
+
+    let mut child = spawn(Some(&path));
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    let state = rpc.call("state.get", json!({}), |_| json!(null));
+    assert_eq!(state["result"]["queued"], 1, "{state}");
+    let delivered = rpc.call("prompt", json!({"text":"deliver after publish crash","wait":true}), |_| json!(null));
+    assert!(delivered["error"].is_null(), "{delivered}");
+    let messages = rpc.call("session.messages", json!({}), |_| json!(null));
+    let body = messages.to_string();
+    assert!(body.contains("publish boundary image") && body.contains("AQIDBA=="), "{messages}");
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(child.wait().unwrap().success());
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_retry() {
+    let home = tempfile::tempdir().unwrap();
+    let spawn = |resume: Option<&str>| {
+        let mut command = Command::new(mare_bin());
+        command.args(["--rpc", "--model", "faux/echo"]);
+        if let Some(path) = resume {
+            command.args(["--resume", path]);
+        }
+        command
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let allow = |_: &Value| json!({"value":{"decision":"allow"}});
+    let mut child = spawn(None);
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    let sub = rpc.call(
+        "hooks.subscribe",
+        json!({"hooks":[
+            {"event":"request/ready","mode":"policy"},
+            {"event":"session/commit-ready","mode":"policy"}
+        ]}),
+        |_| json!(null),
+    );
+    assert!(sub["error"].is_null(), "{sub}");
+    rpc.call("prompt", json!({"text":"hold before abort","wait":false}), allow);
+    let _held = loop {
+        let frame = rpc.read();
+        if frame["method"] == "hook.call" && frame["params"]["event"] == "request/ready" {
+            break frame;
+        }
+    };
+    let accepted = rpc.call(
+        "prompt",
+        json!({"text":"rollback boundary image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
+        allow,
+    );
+    assert_eq!(accepted["result"]["queued"], true, "{accepted}");
+    let sessions = rpc.call("session.list", json!({}), allow);
+    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+
+    let abort_req = rpc.request("abort", json!({"requestId":"abort-rollback-1"}));
+    let empty_table = |v: &Value| {
+        v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty())
+    };
+    let abort_reply = loop {
+        let frame = rpc.read();
+        if frame["id"] == abort_req {
+            break frame;
+        }
+        if frame["method"] == "hook.call" {
+            let is_abort_commit = frame["params"]["event"] == "session/commit-ready"
+                && empty_table(&frame["params"]["args"][0]["inbox"]["follow"])
+                && empty_table(&frame["params"]["args"][0]["messages"]);
+            let reply = if is_abort_commit {
+                json!({"value":{"decision":"deny","reason":"injected rollback"}})
+            } else {
+                allow(&frame)
+            };
+            rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":reply}));
+        }
+    };
+    assert!(abort_reply["error"].is_object(), "denied commit must roll back abort: {abort_reply}");
+    child.kill().unwrap();
+    let _ = child.wait();
+    drop(rpc);
+
+    let mut child = spawn(Some(&path));
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    let state = rpc.call("state.get", json!({}), |_| json!(null));
+    assert_eq!(state["result"]["queued"], 1, "rolled-back abort must keep queued input: {state}");
+    let retry = rpc.call("abort", json!({"requestId":"abort-rollback-1"}), |_| json!(null));
+    assert_eq!(retry["result"]["ok"], true, "{retry}");
+    assert_eq!(retry["result"]["cancelled"][0]["text"], "rollback boundary image", "{retry}");
+    assert_eq!(retry["result"]["cancelled"][0]["images"][0]["data"], "AQIDBA==", "{retry}");
+    let state = rpc.call("state.get", json!({}), |_| json!(null));
+    assert_eq!(state["result"]["queued"], 0, "{state}");
+    rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }

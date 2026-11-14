@@ -220,12 +220,15 @@ return function(D)
 					and (not active or active())
 					and S.id == owner
 					and S.generation == generation
-					and S.leaf == leaf
+					and (#messages == 0 or S.leaf == leaf)
 					and current()
 					and (not opts.cancel or not opts.cancel:is_cancelled())
 			end
 			local ok, err = D.store.add_batch(entries, valid, function()
-				S.queue, S.leaf = batch.inbox, next_leaf
+				S.queue = batch.inbox
+				if #messages > 0 then
+					S.leaf = next_leaf
+				end
 				for i, message in ipairs(messages) do
 					S.ids[message] = ids[i]
 					if message.role == "user" then
