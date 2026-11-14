@@ -78,12 +78,17 @@ impl Kernel {
             }
             let f = self.policy_function(event, id, f);
             self.consume(event, id);
+            let span = self.begin_hook(event, &plugin, "policy").await;
             let call = f.call_async::<Value>(MultiValue::from_vec(args.clone()));
+            let mut timed_out = false;
             let checked = async {
                 match self.listener_timeout(event, id) {
                     Some(d) => match tokio::time::timeout(d, call).await {
                         Ok(r) => r,
-                        Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
+                        Err(_) => {
+                            timed_out = true;
+                            Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))
+                        }
                     },
                     None => call.await,
                 }
@@ -95,11 +100,16 @@ impl Kernel {
                     let vote = parse_vote(&v)
                         .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}")));
                     explicitly_approved |= !v.is_nil() && vote.decision == "allow";
+                    let status = if vote.decision == "deny" { "denied" } else { "completed" };
+                    let err = if vote.decision == "deny" { vote.reason.as_deref() } else { None };
+                    self.finish_hook(span, status, err).await;
                     vote
                 }
                 Err(e) => {
                     self.report(event, &plugin, &e);
-                    Vote::deny(format!("policy check by {plugin} failed: {e}"))
+                    let msg = format!("policy check by {plugin} failed: {e}");
+                    self.finish_hook(span, if timed_out { "timeout" } else { "error" }, Some(&msg)).await;
+                    Vote::deny(msg)
                 }
             };
             if vote.decision != "allow" || vote.reason.is_some() {
@@ -292,12 +302,17 @@ impl Kernel {
                 copy.raw_set(k, v)?;
             }
             copy.raw_set("arguments", args.clone())?;
+            let span = self.begin_hook(event, &plugin, "rewrite").await;
             let fut = f.call_async::<Value>(copy);
+            let mut timed_out = false;
             let checked = async {
                 match self.listener_timeout(event, id) {
                     Some(d) => match tokio::time::timeout(d, fut).await {
                         Ok(r) => r,
-                        Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
+                        Err(_) => {
+                            timed_out = true;
+                            Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))
+                        }
                     },
                     None => fut.await,
                 }
@@ -305,17 +320,22 @@ impl Kernel {
             let (r, busy) = crate::dispatch::timing::timed(checked).await;
             self.record_slow_callback(event, &plugin, busy);
             match r {
-                Ok(Value::Nil) => {}
-                Ok(t @ Value::Table(_)) => args = t,
+                Ok(Value::Nil) => self.finish_hook(span, "completed", None).await,
+                Ok(t @ Value::Table(_)) => {
+                    args = t;
+                    self.finish_hook(span, "completed", None).await;
+                }
                 Ok(other) => {
-                    return Ok(Err(format!(
-                        "rewrite by {plugin} returned a {} (nil or an arguments table)",
-                        other.type_name()
-                    )));
+                    let msg =
+                        format!("rewrite by {plugin} returned a {} (nil or an arguments table)", other.type_name());
+                    self.finish_hook(span, "error", Some(&msg)).await;
+                    return Ok(Err(msg));
                 }
                 Err(e) => {
                     self.report(event, &plugin, &e);
-                    return Ok(Err(format!("rewrite by {plugin} failed: {e}")));
+                    let msg = format!("rewrite by {plugin} failed: {e}");
+                    self.finish_hook(span, if timed_out { "timeout" } else { "error" }, Some(&msg)).await;
+                    return Ok(Err(msg));
                 }
             }
         }

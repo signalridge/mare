@@ -107,7 +107,7 @@ return function(D)
 		return nil, A.persist_error
 	end
 
-	local function append_with_status(msg)
+	local function append_with_status(msg, opts)
 		local held <close> = hold_write()
 		local record_owner = owner()
 		-- a failed write doesn't stop pure conversation, but no tool runs until the missing
@@ -121,12 +121,16 @@ return function(D)
 			-- messages of the current run, tracked by identity (robust to mid-run compaction)
 			table.insert(A.run_msgs, msg)
 		end
+		if not (opts and opts.message_started) then
+			ctx:emit("agent/message-start", { message = msg })
+		end
 		ctx:emit("agent/message", { message = msg })
+		ctx:emit("agent/message-end", { message = msg })
 		return true, nil, saved == true
 	end
 
-	local function append(msg)
-		local ok, err = append_with_status(msg)
+	local function append(msg, opts)
+		local ok, err = append_with_status(msg, opts)
 		return ok, err
 	end
 

@@ -1360,3 +1360,85 @@ async fn local_channels_keep_process_values_out_of_remote_listeners_and_taps() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn hook_lifecycle_events_cover_all_dispatch_modes_and_skip_local_channels() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let def = k
+                .load_def(&src(
+                    "hook_probe",
+                    r#"return { name = "hook_probe", apply = function(ctx)
+            ctx:on("test/emit-ok", function() end)
+            ctx:on("test/emit-err", function() error("boom") end)
+            ctx:on("test/bail", function() return { handled = true } end)
+            ctx:on("test/waterfall", function(v) return v end)
+            ctx:on("test/policy-deny", function() return { decision = "deny", reason = "nope" } end)
+            ctx:on("test/rewrite", function(c) return c.arguments end)
+            ctx:on_local("test/local", function() end)
+        end }"#,
+                ))
+                .unwrap();
+            k.set_defs(vec![def]);
+            k.start().await.unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(128);
+            let failure = k.add_reliable_tap(
+                tx,
+                1 << 20,
+                1 << 20,
+                std::sync::Arc::new(|e| matches!(e, "hook/start" | "hook/end").then_some(true)),
+            );
+
+            k.emit_json("test/emit-ok", serde_json::json!({})).await;
+            k.emit_json("test/emit-err", serde_json::json!({})).await;
+            let _ = k.bail_json("test/bail", serde_json::json!({})).await;
+            let _ = k.waterfall("test/waterfall", mlua::Value::Integer(1), mlua::MultiValue::new()).await;
+            let _ = k.policy("test/policy-deny", mlua::MultiValue::new()).await.unwrap();
+            let call = k.lua().create_table().unwrap();
+            call.set("arguments", k.lua().create_table().unwrap()).unwrap();
+            let _ = k.rewrite("test/rewrite", call).await.unwrap();
+            k.emit_local("test/local", mlua::MultiValue::new()).await;
+            assert!(failure.borrow().is_none());
+
+            let mut events = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                mare_protocol::events::validate_builtin(&ev.event.name, &ev.event.payload)
+                    .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.event.name, ev.event.payload));
+                events.push(ev.event);
+            }
+            assert!(
+                !events.iter().any(|e| e.payload["event"] == "test/local"),
+                "local-only channel must not emit public hook lifecycle events: {events:?}"
+            );
+            assert_eq!(events.len() % 2, 0, "hook events must be paired: {events:?}");
+            let (chunks, _) = events.as_chunks::<2>();
+            let pairs: Vec<_> = chunks
+                .iter()
+                .map(|pair| {
+                    assert_eq!(pair[0].name, "hook/start");
+                    assert_eq!(pair[1].name, "hook/end");
+                    assert_eq!(pair[0].payload["id"], pair[1].payload["id"]);
+                    assert_eq!(pair[0].payload["event"], pair[1].payload["event"]);
+                    assert_eq!(pair[0].payload["plugin"], "hook_probe");
+                    (
+                        pair[1].payload["event"].as_str().unwrap().to_string(),
+                        pair[1].payload["mode"].as_str().unwrap().to_string(),
+                        pair[1].payload["status"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                pairs,
+                vec![
+                    ("test/emit-ok".into(), "emit".into(), "completed".into()),
+                    ("test/emit-err".into(), "emit".into(), "error".into()),
+                    ("test/bail".into(), "bail".into(), "bailed".into()),
+                    ("test/waterfall".into(), "waterfall".into(), "completed".into()),
+                    ("test/policy-deny".into(), "policy".into(), "denied".into()),
+                    ("test/rewrite".into(), "rewrite".into(), "completed".into()),
+                ]
+            );
+        })
+        .await;
+}

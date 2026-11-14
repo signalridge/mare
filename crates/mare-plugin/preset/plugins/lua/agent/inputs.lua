@@ -119,7 +119,9 @@ return function(D)
 			ctx:emit("agent/queue", item.queue)
 			if item.messages then
 				for _, message in ipairs(item.messages) do
+					ctx:emit("agent/message-start", { message = message })
 					ctx:emit("agent/message", { message = message })
+					ctx:emit("agent/message-end", { message = message })
 				end
 			end
 		end

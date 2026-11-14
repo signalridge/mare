@@ -245,12 +245,26 @@ return function(D)
 			-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
 			local pend, last_emit = nil, 0
 			local native = mare.stream.coalescer()
+			local message_started = false
+			local stream_message = {
+				role = "assistant",
+				provider = model and model.provider or nil,
+				model = model and model.id or nil,
+			}
+			local function emit_stream(ev)
+				if not message_started then
+					message_started = true
+					ctx:emit("agent/message-start", { message = stream_message })
+				end
+				ctx:emit("agent/stream", ev)
+				ctx:emit("agent/message-update", { message = stream_message, event = ev })
+			end
 			local function flush()
 				local ev = native:take_pending()
 				if ev then
 					last_emit = mare.task.clock()
 					native:mark_emitted(last_emit)
-					ctx:emit("agent/stream", ev)
+					emit_stream(ev)
 				end
 			end
 			local function sink(ev)
@@ -272,7 +286,7 @@ return function(D)
 					end
 				else
 					flush()
-					ctx:emit("agent/stream", ev)
+					emit_stream(ev)
 				end
 			end
 			-- request marker (SPEC §3.6 part four): a stable id, generated on the first submission
@@ -323,6 +337,9 @@ return function(D)
 					overflow_rounds = overflow_rounds + 1
 					local ok = K:run(nil, { cancel = token, reason = "overflow" })
 					if ok then
+						if message_started then
+							ctx:emit("agent/message-end", { message = msg })
+						end
 						turns = turns - 1
 						goto continue
 					end
@@ -363,6 +380,9 @@ return function(D)
 						),
 					})
 					turns = turns - 1
+					if message_started then
+						ctx:emit("agent/message-end", { message = msg })
+					end
 					goto continue
 				end
 			end
@@ -370,8 +390,11 @@ return function(D)
 			-- one with nothing in it is not added to the history at all
 			local empty = #(msg.content or {}) == 0
 			if not (empty and (msg.stop_reason == "error" or msg.stop_reason == "aborted")) then
-				append(msg)
+				append(msg, { message_started = message_started })
 			else
+				if message_started then
+					ctx:emit("agent/message-end", { message = msg })
+				end
 				-- the request ended without a reply message: not a crash on the next resume
 				persist({ kind = "request-end", payload = { request_id = rid } })
 			end

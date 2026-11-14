@@ -196,7 +196,7 @@ pub(crate) async fn resume_error(host: &Host) -> Option<String> {
 /// Per-token (chunk) events: only with `--stream-deltas`. Plain `--json` is item level —
 /// starts, finished messages, tool calls and their results, usage (Codex `exec --json`; Claude
 /// Code keeps partial messages behind `--include-partial-messages`).
-const DELTA_EVENTS: &[&str] = &["agent/stream", "agent/tool-update"];
+const DELTA_EVENTS: &[&str] = &["agent/stream", "agent/message-update", "agent/tool-update"];
 
 /// Whether a public event goes to the `--json` stream.
 pub(crate) fn json_event(name: &str, extra: &[String], stream_deltas: bool) -> bool {
@@ -685,6 +685,14 @@ mod tests {
         assert_eq!(super::clean_error(raw), "transport: request failed: error sending request for url (https://x/v1)");
         assert_eq!(super::clean_error("max turns reached"), "max turns reached");
         assert!(super::json_event("agent/message", &[], false));
+        assert!(super::json_event("agent/message-start", &[], false));
+        assert!(super::json_event("agent/message-end", &[], false));
+        assert!(
+            !super::json_event("agent/message-update", &[], false)
+                && super::json_event("agent/message-update", &[], true)
+        );
+        assert!(super::json_event("hook/start", &[], false));
+        assert!(super::json_event("hook/end", &[], false));
         assert!(!super::json_event("agent/stream", &[], false) && super::json_event("agent/stream", &[], true));
     }
 }

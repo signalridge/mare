@@ -587,8 +587,15 @@ mod tests {
             "DF8: model/changed must not document executable model field"
         );
         assert!(events_lua.contains("agent/turn-end {message, results, usage?}"));
-        assert!(events_lua.contains("agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}"));
+        assert!(events_lua.contains(
+            "agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}"
+        ));
         assert!(events_lua.contains("permission/changed {preset?, label?, partial?}"));
         assert!(events_lua.contains("\"start\"|\"resume\"|\"new\"|\"fork\""));
+        assert!(events_lua.contains("agent/message-start {message}"));
+        assert!(events_lua.contains("agent/message-update {message?, event}"));
+        assert!(events_lua.contains("agent/message-end {message}"));
+        assert!(events_lua.contains("hook/start {id, event, plugin, mode ="));
+        assert!(events_lua.contains("hook/end {id, event, plugin, mode, status ="));
     }
 }

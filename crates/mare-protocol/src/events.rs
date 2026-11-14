@@ -30,7 +30,10 @@ pub struct AgentStart {
     pub extra: Extra,
 }
 payload!(TurnStart { turn: u64 });
+payload!(MessageStart { message: Object });
+payload!(MessageUpdate { message: Option<Object>, event: StreamPayload });
 payload!(Message { message: Object });
+payload!(MessageEnd { message: Object });
 payload!(ToolStart { call: Object, info: Object });
 payload!(ToolUpdate { call: Object, partial: Option<Value> });
 payload!(ToolEnd { call: Object, result: Object });
@@ -259,6 +262,38 @@ payload!(UsageChanged {
 });
 payload!(WebProvidersChanged { kind: String });
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HookMode {
+    Emit,
+    Bail,
+    Waterfall,
+    Policy,
+    Rewrite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HookStatus {
+    Completed,
+    Error,
+    Timeout,
+    Denied,
+    Bailed,
+}
+
+payload!(HookStart { id: NonEmptyString, event: NonEmptyString, plugin: String, mode: HookMode });
+
+payload!(HookEnd {
+    id: NonEmptyString,
+    event: NonEmptyString,
+    plugin: String,
+    mode: HookMode,
+    status: HookStatus,
+    duration_ms: f64,
+    error: Option<String>
+});
+
 /// Provider-defined stream values are open, but known incremental variants have a
 /// checked shape; unknown variants are preserved exactly.
 #[derive(Debug, Clone, Serialize)]
@@ -310,8 +345,14 @@ pub enum BuiltinEvent {
     TurnStart(TurnStart),
     #[serde(rename = "agent/stream")]
     Stream(StreamPayload),
+    #[serde(rename = "agent/message-start")]
+    MessageStart(MessageStart),
+    #[serde(rename = "agent/message-update")]
+    MessageUpdate(MessageUpdate),
     #[serde(rename = "agent/message")]
     Message(Message),
+    #[serde(rename = "agent/message-end")]
+    MessageEnd(MessageEnd),
     #[serde(rename = "agent/tool-start")]
     ToolStart(ToolStart),
     #[serde(rename = "agent/tool-update")]
@@ -336,6 +377,10 @@ pub enum BuiltinEvent {
     AgentChildStart(AgentChildStart),
     #[serde(rename = "agent/child-end")]
     AgentChildEnd(AgentChildEnd),
+    #[serde(rename = "hook/start")]
+    HookStart(HookStart),
+    #[serde(rename = "hook/end")]
+    HookEnd(HookEnd),
     #[serde(rename = "tool/approval-result")]
     ApprovalResult(ApprovalResult),
     #[serde(rename = "llm/retry")]
@@ -672,7 +717,13 @@ mod tests {
             ("agent/start", json!({"turn_id": "t-1", "text": "hi"})),
             ("agent/turn-start", json!({"turn": 1})),
             ("agent/stream", json!({"type": "text_delta", "delta": "hi"})),
+            ("agent/message-start", json!({"message": {"role": "assistant"}})),
+            (
+                "agent/message-update",
+                json!({"message": {"role": "assistant"}, "event": {"type": "text_delta", "delta": "hi"}}),
+            ),
             ("agent/message", json!({"message": {"role": "assistant"}})),
+            ("agent/message-end", json!({"message": {"role": "assistant"}})),
             ("agent/tool-start", json!({"call": {"id": "c-1", "name": "read"}, "info": {}})),
             ("agent/tool-update", json!({"call": {"id": "c-1", "name": "read"}, "partial": {"text": "x"}})),
             ("agent/tool-end", json!({"call": {"id": "c-1", "name": "read"}, "result": {"content": []}})),
@@ -685,6 +736,11 @@ mod tests {
             ("agent/steer", json!({"text": "stop"})),
             ("agent/child-start", json!({"id": 1})),
             ("agent/child-end", json!({"id": 1, "ok": true})),
+            ("hook/start", json!({"id": "hook-1", "event": "tool/before", "plugin": "permissions", "mode": "policy"})),
+            (
+                "hook/end",
+                json!({"id": "hook-1", "event": "tool/before", "plugin": "permissions", "mode": "policy", "status": "completed", "duration_ms": 0.5}),
+            ),
             ("tool/approval-result", json!({"call": {"id": "c-1"}, "info": {}, "decision": "allow"})),
             ("llm/retry", json!({"attempt": 1, "delay_ms": 100.0, "error": "rate", "reset": false})),
             ("compact/start", json!({"messages": 4})),
@@ -712,6 +768,7 @@ mod tests {
             ("approval/changed", json!({"policy": "ask", "revision": 1})),
             ("approval/review-result", json!({"category": "exec", "result": {"decision": "allow"}})),
             ("session/changed", json!({"id": "s-1", "path": null, "reason": "start"})),
+            ("session/entry", json!({"entry": {"type": "custom", "kind": "note"}})),
             ("model/changed", json!({"ref": "openai/gpt-5", "provider": "openai", "id": "gpt-5"})),
             (
                 "usage/changed",
@@ -761,6 +818,14 @@ mod tests {
             ("agent/end", json!({"messages": [], "error": null})),
             ("session/changed", json!({"id": "s-1"})),
             ("agent/start", json!({"text": "hi"})),
+            ("agent/message-start", json!({"message": "not-an-object"})),
+            ("agent/message-update", json!({"event": {"type": "text_delta", "delta": 12}})),
+            ("agent/message-end", json!({})),
+            ("hook/start", json!({"id": "", "event": "tool/before", "plugin": "p", "mode": "policy"})),
+            (
+                "hook/end",
+                json!({"id": "h-1", "event": "tool/before", "plugin": "p", "mode": "policy", "status": "bogus", "duration_ms": 1.0}),
+            ),
         ] {
             assert!(validate_builtin(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
         }

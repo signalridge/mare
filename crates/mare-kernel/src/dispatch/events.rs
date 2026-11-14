@@ -1,6 +1,7 @@
 //! The listener registry and emit / bail / waterfall dispatch; recent event names.
 
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use mlua::{Function, MultiValue, Table, Value};
 
@@ -253,11 +254,16 @@ impl Kernel {
                 continue;
             }
             self.consume(event, id);
+            let span = if local_only { None } else { self.begin_hook(event, &plugin, "emit").await };
             let (r, busy) = timed(f.call_async::<()>(args.clone())).await;
-            if let Err(e) = r {
-                self.report(event, &plugin, &e);
-            }
             self.record_slow_callback(event, &plugin, busy);
+            match r {
+                Ok(()) => self.finish_hook(span, "completed", None).await,
+                Err(e) => {
+                    self.report(event, &plugin, &e);
+                    self.finish_hook(span, "error", Some(&e.to_string())).await;
+                }
+            }
         }
     }
 
@@ -286,12 +292,17 @@ impl Kernel {
                 continue;
             }
             self.consume(event, id);
+            let span = if local_only { None } else { self.begin_hook(event, &plugin, "emit").await };
             let call = f.call_async::<()>(args.clone());
+            let mut timed_out = false;
             let checked = async {
                 match self.listener_timeout(event, id) {
                     Some(duration) => match tokio::time::timeout(duration, call).await {
                         Ok(result) => result,
-                        Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", duration.as_millis()))),
+                        Err(_) => {
+                            timed_out = true;
+                            Err(mlua::Error::runtime(format!("timed out after {}ms", duration.as_millis())))
+                        }
                     },
                     None => call.await,
                 }
@@ -299,9 +310,12 @@ impl Kernel {
             let (result, busy) = timed(checked).await;
             self.record_slow_callback(event, &plugin, busy);
             if let Err(error) = result {
+                let err_msg = error.to_string();
                 self.report(event, &plugin, &error);
+                self.finish_hook(span, if timed_out { "timeout" } else { "error" }, Some(&err_msg)).await;
                 return Err(mlua::Error::runtime(format!("{event} listener {plugin} failed: {error}")));
             }
+            self.finish_hook(span, "completed", None).await;
         }
         Ok(())
     }
@@ -342,12 +356,19 @@ impl Kernel {
                 return self.persistence_dispatch_error(&e);
             }
             self.consume(event, id);
+            let span = if local_only { None } else { self.begin_hook(event, &plugin, "bail").await };
             let (r, busy) = timed(f.call_async::<Value>(args.clone())).await;
             self.record_slow_callback(event, &plugin, busy);
             match r {
-                Ok(Value::Nil) => {}
-                Ok(v) => return v,
-                Err(e) => self.report(event, &plugin, &e),
+                Ok(Value::Nil) => self.finish_hook(span, "completed", None).await,
+                Ok(v) => {
+                    self.finish_hook(span, "bailed", None).await;
+                    return v;
+                }
+                Err(e) => {
+                    self.report(event, &plugin, &e);
+                    self.finish_hook(span, "error", Some(&e.to_string())).await;
+                }
             }
         }
         Value::Nil
@@ -409,6 +430,7 @@ impl Kernel {
             // Result policies execute on behalf of the tool call. A fresh async callback
             // must inherit its frozen sandbox instead of silently becoming host code.
             let inherited = mare_shared::exec_ctx::inherit_thread(self.lua(), f);
+            let span = if local_only { None } else { self.begin_hook(event, &plugin, "waterfall").await };
             let (r, busy) = match inherited {
                 Ok(thread) => {
                     let guard = mare_shared::exec_ctx::ThreadGuard::new(self.lua(), thread.clone());
@@ -424,10 +446,14 @@ impl Kernel {
             };
             self.record_slow_callback(event, &plugin, busy);
             match r {
-                Ok(Value::Nil) => {}
-                Ok(v) => value = v,
+                Ok(Value::Nil) => self.finish_hook(span, "completed", None).await,
+                Ok(v) => {
+                    value = v;
+                    self.finish_hook(span, "completed", None).await;
+                }
                 Err(e) => {
                     self.report(event, &plugin, &e);
+                    self.finish_hook(span, "error", Some(&e.to_string())).await;
                     if checked {
                         return Err(mlua::Error::runtime(format!("{event} listener {plugin} failed: {e}")));
                     }
@@ -452,6 +478,77 @@ impl Kernel {
             v => lua_to_json(self.lua(), v).ok(),
         }
     }
+
+    pub(crate) async fn begin_hook(&self, event: &str, plugin: &str, mode: &'static str) -> Option<HookSpan> {
+        if matches!(event, "hook/start" | "hook/end") {
+            return None;
+        }
+        let seq = HOOK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let id = format!("hook-{seq}");
+        let payload = serde_json::json!({
+            "id": id,
+            "event": event,
+            "plugin": plugin,
+            "mode": mode,
+        });
+        self.emit_hook_lifecycle("hook/start", payload).await;
+        Some(HookSpan {
+            id,
+            event: event.to_string(),
+            plugin: plugin.to_string(),
+            mode,
+            started: std::time::Instant::now(),
+        })
+    }
+
+    pub(crate) async fn finish_hook(&self, span: Option<HookSpan>, status: &str, error: Option<&str>) {
+        let Some(span) = span else { return };
+        let duration_ms = span.started.elapsed().as_secs_f64() * 1000.0;
+        let mut payload = serde_json::json!({
+            "id": span.id,
+            "event": span.event,
+            "plugin": span.plugin,
+            "mode": span.mode,
+            "status": status,
+            "duration_ms": duration_ms,
+        });
+        if let Some(err) = error
+            && let Some(obj) = payload.as_object_mut()
+        {
+            obj.insert("error".to_string(), serde_json::Value::String(err.to_string()));
+        }
+        self.emit_hook_lifecycle("hook/end", payload).await;
+    }
+
+    async fn emit_hook_lifecycle(&self, hook_event: &str, payload: serde_json::Value) {
+        record_event(hook_event);
+        let Ok(arg) = json_to_lua(self.lua(), &payload) else {
+            return;
+        };
+        let args = MultiValue::from_vec(vec![arg]);
+        self.tap_event(hook_event, &args).await;
+        for (id, f, plugin) in self.listeners_channel(hook_event, false) {
+            if !self.alive(hook_event, id) {
+                continue;
+            }
+            self.consume(hook_event, id);
+            let (r, busy) = timed(f.call_async::<()>(args.clone())).await;
+            if let Err(e) = r {
+                self.report(hook_event, &plugin, &e);
+            }
+            self.record_slow_callback(hook_event, &plugin, busy);
+        }
+    }
+}
+
+static HOOK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) struct HookSpan {
+    id: String,
+    event: String,
+    plugin: String,
+    mode: &'static str,
+    started: std::time::Instant,
 }
 
 // recent event names, for crash reports

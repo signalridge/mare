@@ -23,7 +23,9 @@
 --   "start"|"resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
 -- agent/start {text?, images?, image_markers?, source?, continue?, notification?, turn_id},
 -- agent/turn-start {turn} (before context/transform and request/build),
--- agent/turn-end {message, results, usage?}, agent/stream (chunked), agent/message {message},
+-- agent/turn-end {message, results, usage?}, agent/stream (chunked),
+-- agent/message-start {message}, agent/message-update {message?, event},
+-- agent/message {message}, agent/message-end {message},
 -- agent/tool-start {call = {id, name, arguments, ...}, info}, agent/tool-update {call, partial?},
 -- agent/tool-end {call, result},
 -- agent/tool-result {call = {id, name, ...}, message = {role = "tool_result", tool_call_id,
@@ -160,6 +162,9 @@
 --   payload; peer/message = handed to the agent inside a <peer-message> data boundary; SPEC §5.11),
 -- status/changed / status/session / status/exit {mare.Status} (the unified state, SPEC §5.10),
 -- key/<action> (a bound name that is neither a core nor a Lua action), kernel/reloaded,
+-- hook/start {id, event, plugin, mode = "emit"|"bail"|"waterfall"|"policy"|"rewrite"},
+-- hook/end {id, event, plugin, mode, status = "completed"|"error"|"timeout"|"denied"|"bailed",
+--   duration_ms, error?},
 -- kernel/error {message, plugin, event, what, error} (a plugin's listener, task, timer or dispose
 --   hook failed, every time: `what` is "hook `<event>`" for a listener, else "task", "timer", …;
 --   `error` is the first line without the traceback; ctx:problems() keeps the latest per handler.
