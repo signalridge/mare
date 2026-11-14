@@ -157,6 +157,18 @@ function LlmService:current() end
 ---@return boolean ready
 ---@return string? reason
 function LlmService:ready(model) end
+--- Prepare this exact model/provider through the same credential refresh and retry owner used
+--- by request/prepare, then check readiness. Never switches the selected model or uses fallback.
+--- Retryable refresh failures retain the existing bounded-backoff/cached-token behavior.
+--- Cancellation/deadline closes the provider callback scope, including an uncooperative callback.
+--- RPC prompt admission uses this same service contract; no transport-specific auth path exists.
+---@async
+---@param model? mare.Model nil selects the current model
+---@param opts? {cancel?: mare.Token, timeout_ms?: integer} default 60000ms; positive, at most one hour; an enclosing admission deadline may be shorter
+---@return boolean ready
+---@return string? reason
+function LlmService:prepare(model, opts) end
+
 --- Admit the target budget before changing model/defaults; a compaction error preserves the old selection.
 ---@async
 ---@param ref string

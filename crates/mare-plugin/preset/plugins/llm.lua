@@ -222,6 +222,32 @@ return {
 			local refusal = readiness().ready({ model = model })
 			return refusal == nil, refusal and refusal.reason
 		end
+		-- The same provider preparation owner serves primary requests and side-model admission.
+		-- This method owns its callback scope; a provider ignoring cancel cannot outlive it.
+		function llm.prepare(_, _, model, opts)
+			opts = opts or {}
+			local timeout = opts.timeout_ms or 60000
+			assert(
+				math.type(timeout) == "integer" and timeout > 0 and timeout <= 3600000,
+				"prepare timeout_ms must be a positive integer at most one hour"
+			)
+			local cancel = opts.cancel and opts.cancel:child() or mare.task.token()
+			if cancel:is_cancelled() then
+				return false, "model preparation cancelled"
+			end
+			local _, ready, reason = mare.task.select(function()
+				readiness().prepare({ model = model, cancel = cancel })
+				if cancel:is_cancelled() then
+					return false, "model preparation cancelled"
+				end
+				return llm.ready(llm, ctx, model)
+			end, function()
+				local elapsed = mare.task.sleep(timeout, cancel)
+				cancel:cancel()
+				return false, elapsed and "model preparation timed out" or "model preparation cancelled"
+			end)
+			return ready, reason
+		end
 		local band = lib.READY_PRIORITY.llm
 		-- a token refresh waits up to 30 s for the shared auth lock, then 15 s for the server
 		ctx:on("request/prepare", function(event)
