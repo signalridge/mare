@@ -360,18 +360,20 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
     .await
 }
 
-/// SPEC §2.2, enhanced tier (needs `mare sandbox setup`, so it skips without one; CI runs it in the
-/// enhanced-tier step): the inner runner adds the sandbox account's own SID to the restricting
+/// SPEC §2.2, enhanced tier (needs `mare sandbox setup`; the dedicated CI step sets
+/// MARE_REQUIRE_ENHANCED_SANDBOX=1 so missing setup or an unavailable tier fails): the inner runner adds the sandbox account's own SID to the restricting
 /// SIDs, so Git Bash starts — and the account still can't write `%ProgramData%\mare\sandbox`, its
 /// `bin`, the helper, or the user's profile.
 #[test]
 fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     use mare_binding::{winsandbox, winsandbox_user as wsu};
     use std::process::{Command, Stdio};
+    let required = std::env::var_os("MARE_REQUIRE_ENHANCED_SANDBOX").is_some();
     let dir = wsu::sandbox_dir();
     let state = match wsu::SetupState::load(&dir) {
         Ok(Some(s)) if s.version == wsu::SETUP_VERSION => s,
         _ => {
+            assert!(!required, "enhanced CI requires current setup; run `mare sandbox setup` first");
             eprintln!("skipped: the enhanced tier is not set up (`mare sandbox setup`)");
             return;
         }
@@ -408,6 +410,34 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
         (o.status.code().unwrap_or(-1), text)
     };
     let run = |argv: &[&str]| run_with_pty(argv, None);
+    // The enhanced helper cannot start in an SSH/service window station. Verify the
+    // explicit pre-launch refusal for both transports; this does not exercise enhanced
+    // confinement and must never satisfy the dedicated interactive-session CI step.
+    let status = Command::new(mare_bin()).args(["sandbox", "status", "--require-full"]).output().unwrap();
+    let status_text = format!("{}{}", String::from_utf8_lossy(&status.stdout), String::from_utf8_lossy(&status.stderr));
+    match wsu::gate() {
+        wsu::Gate::Fallback(why) if why.contains("enhanced sandbox requires WinSta0; parent window station is ") => {
+            assert!(!status.status.success(), "unavailable enhanced tier reported success: {status_text}");
+            assert!(status_text.contains(&why), "{status_text}");
+            let marker = ws.join("enhanced-must-not-run.txt");
+            for pty in [None, Some((120, 40))] {
+                let (code, out) = run_with_pty(&["cmd.exe", "/c", "echo ran> enhanced-must-not-run.txt"], pty);
+                assert_ne!(code, 0, "enhanced runner ran in an unsupported station: {out}");
+                assert!(out.contains("enhanced sandbox requires WinSta0; parent window station is "), "{out}");
+                assert!(!marker.exists(), "payload ran despite unavailable tier: {out}");
+            }
+            assert!(!required, "enhanced CI requires an interactive WinSta0 session: {why}");
+            eprintln!(
+                "verified enhanced tier unavailable in this station: {why}; pipe/ConPTY confinement requires WinSta0"
+            );
+            return;
+        }
+        wsu::Gate::Full(_) => {
+            assert!(status.status.success(), "enhanced self-test passed but --require-full failed: {status_text}");
+            assert!(status_text.contains("self-test: passed"), "{status_text}");
+        }
+        other => panic!("enhanced setup did not pass its self-test: {other:?}; {status_text}"),
+    }
     // Query the actual confined process's desktop, twice across separate logins. This
     // exercises the complete outer runner → account runner → restricted child chain.
     let desktop_script = r#"

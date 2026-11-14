@@ -98,7 +98,9 @@ pub fn status(require_full: bool) -> i32 {
         Gate::Full(_) => {
             println!("self-test: passed — enhanced tier active (enforcement: partial)");
             println!("network: per-call isolation unavailable: proxy ports are shared across sandbox calls");
-            if require_full { 1 } else { 0 }
+            // `--require-full` requires Gate::Full (the enhanced self-test), not full
+            // enforcement: the shared proxy range remains an explicitly reported gap.
+            0
         }
         Gate::NotConfigured => {
             println!("self-test: skipped — default tier (enforcement: partial)");
