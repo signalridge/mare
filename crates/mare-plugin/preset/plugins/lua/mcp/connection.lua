@@ -56,6 +56,17 @@ return function(D)
 
 	local connect, apply_tools, watch -- forward
 	local in_turn = false
+	-- Server input callbacks belong to the agent request, like its tool tasks.
+	-- MCP has no parent-tool id for elicitation; never guess one for concurrent calls.
+	local input_tasks = {}
+	local function cancel_inputs()
+		local pending = input_tasks
+		input_tasks = {}
+		for record in pairs(pending) do
+			record.task:abort()
+			pcall(record.client.respond, record.client, record.id, { action = "cancel" })
+		end
+	end
 	local pending_tools = {}
 	local function flush_tool_updates()
 		-- apply_tools can yield: take the entries out first, so an update queued meanwhile
@@ -84,6 +95,7 @@ return function(D)
 	end)
 	-- Failed or interrupted requests can exit without an agent/turn-end.
 	ctx:on("agent/end", function()
+		cancel_inputs()
 		in_turn = false
 		flush_tool_updates()
 	end)
@@ -261,7 +273,24 @@ return function(D)
 					break
 				end
 				if ev.type == "elicit" then
-					ctx:spawn(elicit, e, client, ev, ctx)
+					local record = { client = client, id = ev.id }
+					input_tasks[record] = true
+					record.task = ctx:spawn(function()
+						local cleanup <close> = setmetatable({}, {
+							__close = function()
+								input_tasks[record] = nil
+								pcall(client.respond, client, ev.id, { action = "cancel" })
+							end,
+						})
+						if ev.cancel:is_cancelled() then
+							return
+						end
+						mare.task.select(function()
+							elicit(e, client, ev, ctx)
+						end, function()
+							ev.cancel:wait()
+						end)
+					end)
 				else
 					local rok, err = true, nil
 					if ev.type ~= "reconnected" then

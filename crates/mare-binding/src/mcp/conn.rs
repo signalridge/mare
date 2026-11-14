@@ -68,7 +68,7 @@ pub(crate) enum Event {
     PromptsChanged,
     ResourcesChanged,
     Reconnected,
-    Elicit { id: u64, params: serde_json::Value },
+    Elicit { id: u64, params: serde_json::Value, cancel: CancellationToken },
 }
 
 // ---- mcp.log ------------------------------------------------------------------------------
@@ -149,6 +149,18 @@ impl Handler {
     }
 }
 
+// Remove the pending answer even when rmcp drops the request handler during teardown.
+struct PendingElicitation {
+    pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
+    id: u64,
+}
+
+impl Drop for PendingElicitation {
+    fn drop(&mut self) {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+    }
+}
+
 impl ClientHandler for Handler {
     fn get_info(&self) -> ClientConfig {
         client_config()
@@ -161,20 +173,24 @@ impl ClientHandler for Handler {
     async fn create_elicitation(
         &self,
         request: ElicitRequestParams,
-        _context: RequestContext<RoleClient>,
+        context: RequestContext<RoleClient>,
     ) -> Result<ElicitResult, McpError> {
         let _wait = self.human_waits.enter();
+        let cancelled = context.ct.child_token();
+        let _cancel = cancelled.clone().drop_guard();
         let cancel = || serde_json::from_value::<ElicitResult>(serde_json::json!({ "action": "cancel" }));
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        let _pending = PendingElicitation { pending: self.pending.clone(), id };
         let params = serde_json::to_value(&request).unwrap_or_default();
-        if self.tx.send(Event::Elicit { id, params }).is_err() {
-            self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        if self.tx.send(Event::Elicit { id, params, cancel: cancelled.clone() }).is_err() {
             return cancel().map_err(|e| McpError::internal_error(e.to_string(), None));
         }
-        let answer = tokio::time::timeout(ELICIT_TIMEOUT, rx).await;
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        let answer = tokio::select! {
+            result = tokio::time::timeout(ELICIT_TIMEOUT, rx) => result,
+            _ = cancelled.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
+        };
         match answer {
             Ok(Ok(v)) => serde_json::from_value::<ElicitResult>(v)
                 .or_else(|_| cancel())
@@ -1033,6 +1049,34 @@ mod tests {
         tokio::time::advance(Duration::from_millis(2)).await;
         assert!(task.await.unwrap().unwrap_err().contains("timed out after 100ms"));
         assert_eq!(inner.progress.receiver_count(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_elicitation_context_clears_pending_and_resumes_active_time() {
+        use tokio::io::AsyncWriteExt;
+        let (inner, service, mut writer, mut reader, _seen) = progress_test_client();
+        let (task, _request) = start_progress_test_call(&inner, &service, &mut reader).await;
+        let request = serde_json::json!({"jsonrpc":"2.0", "id":900, "method":"elicitation/create",
+            "params":{"mode":"form", "message":"name", "requestedSchema":{"type":"object","properties":{}}}});
+        writer.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+        let (id, cancel) = match inner.rx.lock().await.recv().await.unwrap() {
+            Event::Elicit { id, cancel, .. } => (id, cancel),
+            other => panic!("unexpected event: {other:?}"),
+        };
+        assert!(inner.pending.lock().unwrap().contains_key(&id));
+        tokio::time::advance(Duration::from_secs(2)).await;
+        assert!(!task.is_finished());
+        let notification =
+            serde_json::json!({"jsonrpc":"2.0", "method":"notifications/cancelled", "params":{"requestId":900}});
+        writer.write_all(format!("{notification}\n").as_bytes()).await.unwrap();
+        // rmcp suppresses a response for a cancelled incoming request. Its token still
+        // closes the callback and releases the clock rather than waiting for an answer.
+        let resumed_at = tokio::time::Instant::now();
+        cancel.cancelled().await;
+        tokio::time::advance(Duration::from_millis(101)).await;
+        assert!(task.await.unwrap().unwrap_err().contains("timed out after 100ms"));
+        assert!(resumed_at.elapsed() < Duration::from_secs(1), "cancelled request retained the paused clock");
+        assert!(inner.pending.lock().unwrap().is_empty(), "cancelled context retained its answer sender");
     }
 
     #[tokio::test(start_paused = true)]

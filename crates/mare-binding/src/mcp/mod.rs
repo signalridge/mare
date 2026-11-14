@@ -19,7 +19,7 @@
 //!   that went away (stdio exit, HTTP session lost) is reopened before the call.
 //! - `client:read_resource(uri, {timeout_ms})`, `client:get_prompt(name, args, {timeout_ms})`.
 //! - `client:next_event()` → `{type = "tools_changed" | "prompts_changed" | "resources_changed"
-//!   | "reconnected" | "elicit", id?, params?}` or nil once closed; `client:respond(id, result)`
+//!   | "reconnected" | "elicit", id?, params?, cancel?}` or nil once closed; `client:respond(id, result)`
 //!   answers an elicitation (`{action = "accept"|"decline"|"cancel", content?}`).
 //! - `client:info()`, `client:status()`, `client:stderr()`, `client:reconnect()`,
 //!   `client:close()`.
@@ -143,8 +143,13 @@ impl UserData for McpClient {
                 conn::Event::PromptsChanged => serde_json::json!({ "type": "prompts_changed" }),
                 conn::Event::ResourcesChanged => serde_json::json!({ "type": "resources_changed" }),
                 conn::Event::Reconnected => serde_json::json!({ "type": "reconnected" }),
-                conn::Event::Elicit { id, params } => {
-                    serde_json::json!({ "type": "elicit", "id": id, "params": params })
+                conn::Event::Elicit { id, params, cancel } => {
+                    let event =
+                        json_to_lua(&lua, &serde_json::json!({ "type": "elicit", "id": id, "params": params }))?;
+                    if let Value::Table(table) = &event {
+                        table.set("cancel", crate::task::Token(cancel))?;
+                    }
+                    return Ok(event);
                 }
             };
             json_to_lua(&lua, &v)

@@ -222,3 +222,192 @@ fn registered_mcp_tool_keeps_rpc_ui_callback_outside_outer_timeout() {
     rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
+
+#[tokio::test]
+async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "cancel-human-wait");
+        let cfg = json!({"plugins": {
+            "tools": {"cancel_grace_ms": 20},
+            "mcp": {"servers": {"human": with(fake.entry(json!({"tools":["elicit", "slow"]})),
+                json!({"tier":"direct", "required":true, "call_timeout_ms":100}))}}
+        }});
+        let script = json!([
+            {"tool_calls":[{"name":"mcp__human__elicit","arguments":{}}]},
+            {"tool_calls":[{"name":"mcp__human__slow","arguments":{}}]},
+            {"text":"second done"}
+        ]);
+        let mut opts = env.host().faux(script).config(cfg).no_session().opts;
+        opts.mode = mare_shared::ui::Mode::Tui;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        expose(&h);
+        wait_until(WAIT_SECS, "registered tools", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__human__elicit') ~= nil").await }
+        })
+        .await;
+        let host = h.clone();
+        let first = tokio::task::spawn_local(async move { host.prompt("ask for input", json!({})).await });
+        let input = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), async {
+            loop {
+                match rx.recv().await.unwrap() {
+                    mare_shared::ui::UiCmd::Select { reply, .. } => {
+                        reply
+                            .send(Some(mare_shared::ui::SelectReply {
+                                index: 0,
+                                tab: 0,
+                                key: None,
+                                filter: String::new(),
+                            }))
+                            .unwrap();
+                    }
+                    mare_shared::ui::UiCmd::Input { reply, .. } => break reply,
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap();
+        // The scripted server logs cancellation but deliberately leaves elicitation open.
+        h.abort().await.unwrap();
+        first.await.unwrap().unwrap();
+        let host = h.clone();
+        let second = tokio::task::spawn_local(async move { host.prompt("second call", json!({})).await });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let second_finished = second.is_finished();
+        let input_closed = input.is_closed();
+        // Release the fixture even on the buggy baseline, so failure leaves no UI task behind.
+        let _ = input.send(None);
+        let second_result =
+            tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), second).await.unwrap().unwrap().unwrap();
+        let tool_results = second_result["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["role"] == "tool_result")
+            .collect::<Vec<_>>();
+        assert!(
+            tool_results.iter().any(|message| message["is_error"] == true
+                && message["content"].to_string().contains("timed out after 100ms")),
+            "{second_result}"
+        );
+        let late_response = fake.lines().iter().any(|line| line == "elicitation cancel");
+        h.shutdown().await;
+        assert!(second_finished, "abandoned elicitation kept the next call's idle timer paused");
+        assert!(input_closed, "cancelled tool retained its pending UI input");
+        assert!(late_response, "server never received elicitation cancellation");
+    })
+    .await
+}
+
+#[test]
+fn rpc_abort_retracts_mcp_input_and_restores_next_call_idle_budget() {
+    use std::io::BufReader;
+    use std::process::{Command, Stdio};
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"tool_calls":[{"name":"mcp__human__elicit", "arguments":{}}]},
+            {"tool_calls":[{"name":"mcp__human__slow", "arguments":{}}]},
+            {"text":"second done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let log = home.path().join("mcp.log");
+    let config = json!({"log":log,"tools":["elicit","slow"]}).to_string();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        format!(
+            r#"
+        mare.setup {{ model = "faux/echo" }}
+        mare.plugin("tools", {{ timeout_ms = 100 }})
+        mare.plugin("mcp", {{ servers = {{ human = {{
+            command = {}, args = {{ "scripted", {} }},
+            tier = "direct", required = true, call_timeout_ms = 100
+        }} }} }})
+    "#,
+            serde_json::to_string(fake_mcp_bin()).unwrap(),
+            serde_json::to_string(&config).unwrap()
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init =
+        rpc.call("initialize", json!({"callbackTimeoutMs":2000,"capabilities":{"ui":true,"approvals":true}}), |_| {
+            json!(null)
+        });
+    assert!(init.get("error").is_none(), "{init}");
+    let first_id = rpc.request("prompt", json!({"text":"first", "wait":true}));
+    let input_id = loop {
+        let message = rpc.read();
+        match message["method"].as_str() {
+            Some("ui.input") => break message["id"].clone(),
+            Some("ui.select") => rpc.send(json!({"jsonrpc":"2.0","id":message["id"],"result":{"index":0}})),
+            Some("approval.request") => {
+                rpc.send(json!({"jsonrpc":"2.0","id":message["id"],"result":{"decision":"allow"}}))
+            }
+            _ => {}
+        }
+    };
+    let abort_id = rpc.request("abort", json!({}));
+    let mut cancelled_input = false;
+    let mut aborted = false;
+    let mut first_finished = false;
+    loop {
+        let message = rpc.read();
+        if message["method"] == "$/cancelRequest" && message["params"]["id"] == input_id {
+            cancelled_input = true;
+        }
+        if message.get("method").is_none() {
+            aborted |= message["id"] == abort_id;
+            first_finished |= message["id"] == first_id;
+        }
+        if aborted && first_finished {
+            break;
+        }
+    }
+    let before = std::time::Instant::now();
+    let next_id = rpc.request("prompt", json!({"text":"second", "wait":true}));
+    let done = loop {
+        let message = rpc.read();
+        match message["method"].as_str() {
+            Some("$/cancelRequest") if message["params"]["id"] == input_id => cancelled_input = true,
+            Some("approval.request") => {
+                rpc.send(json!({"jsonrpc":"2.0","id":message["id"],"result":{"decision":"allow"}}))
+            }
+            _ => {}
+        }
+        if message["id"] == next_id && message.get("method").is_none() {
+            break message;
+        }
+    };
+    assert!(cancelled_input, "RPC input callback {input_id} was not retracted; result {done}");
+    assert!(
+        before.elapsed() < std::time::Duration::from_millis(1000),
+        "next tool consumed the abandoned callback timeout"
+    );
+    assert_eq!(done["result"]["result"]["text"], "second done", "{done}");
+    assert!(done.to_string().contains("timed out after 100ms"), "{done}");
+    // A late UI answer must find no pending callback and cannot revive the old request.
+    rpc.send(json!({"jsonrpc":"2.0","id":input_id,"result":{"text":"late"}}));
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(child.wait().unwrap().success());
+}

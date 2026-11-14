@@ -23,6 +23,15 @@ function McpClient:tools_generation() end
 function McpClient:call(name, args, opts) end
 ---@async
 function McpClient:close() end
+--- Elicitation carries its request cancellation token; stop the UI coroutine when it fires.
+---@async
+---@return {type: string, id?: integer, params?: table, cancel?: mare.Token}|nil
+function McpClient:next_event() end
+--- Resolve a pending elicitation once. Late answers return false.
+---@param id integer
+---@param result {action: "accept"|"decline"|"cancel", content?: table}
+---@return boolean pending
+function McpClient:respond(id, result) end
 ---@class mare.McpOAuthLogin
 ---@field url string open this in a browser
 local McpOAuthLogin = {}

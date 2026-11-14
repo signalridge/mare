@@ -862,6 +862,8 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 
 **不做**：sampling；mare 自己作为 MCP server（第 5.8 节，以后再做）；Cursor 的 `placement`（云端运行 server）。
 
+MCP 输入回调由当前 agent 请求拥有：`agent/end` 在成功、失败或取消后撤销 UI 协程并以 cancel 结束 pending elicitation；原生 callback 使用 SDK `RequestContext.ct` 与 RAII 清理 pending/活动时钟暂停，服务器取消、连接关闭或 handler 被丢弃也不得留下暂停。`next_event()` 的 elicit 事件携带公开 `cancel: mare.Token`，Lua 使用既有 task 取消作用域。MCP elicitation 没有标准 parent-tool id，不能猜测它属于哪个并发工具；单个工具取消但 agent 请求仍活跃时，输入由请求继续持有，直到输入完成、服务器取消或请求结束（参照 Codex `core/src/session/mcp.rs:476` 的 active_turn pending 所有权）。
+
 ### 5.3 插件仓库（mare-plugins，之后再开发）
 
 | 插件 | 来源 | 核心要提供 |
