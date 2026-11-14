@@ -105,7 +105,7 @@ impl Server {
                 CreateNamedPipeW(
                     wide(name).as_ptr(),
                     access | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                     1,
                     65536,
                     65536,
@@ -132,35 +132,51 @@ impl Server {
     }
 
     fn connect(pipe: &File, pid: u32, process: HANDLE) -> Result<(), String> {
+        // Like Codex, use a cancellable synchronous connect. Keep pipe ownership in the
+        // worker so timeout cleanup can never race a borrowed/reused HANDLE.
+        let pipe = pipe.try_clone().map_err(io)?;
+        let worker = std::thread::Builder::new()
+            .name("mare-runner-connect".into())
+            .spawn(move || {
+                let connected = unsafe { ConnectNamedPipe(pipe.as_raw_handle().cast(), std::ptr::null_mut()) } != 0;
+                let error = unsafe { GetLastError() };
+                if !connected && error != ERROR_PIPE_CONNECTED {
+                    return Err(format!("runner pipe connect failed: {error}"));
+                }
+                let mut actual = 0;
+                if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle().cast(), &mut actual) } == 0
+                    || actual != pid
+                {
+                    return Err("runner pipe client PID mismatch".into());
+                }
+                Ok(())
+            })
+            .map_err(io)?;
         let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let connected = unsafe { ConnectNamedPipe(pipe.as_raw_handle().cast(), std::ptr::null_mut()) } != 0;
-            let error = unsafe { GetLastError() };
-            if connected || error == ERROR_PIPE_CONNECTED {
-                break;
-            }
-            if error != ERROR_PIPE_LISTENING && error != ERROR_NO_DATA {
-                return Err(format!("runner pipe connect failed: {error}"));
+        let failure = loop {
+            if worker.is_finished() {
+                return worker.join().map_err(|_| "runner connect worker panicked")?;
             }
             if unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0 {
-                return Err("account runner exited before pipe connection".into());
+                break "account runner exited before pipe connection";
             }
             if Instant::now() >= deadline {
-                return Err("timed out connecting account runner".into());
+                break "timed out connecting account runner";
             }
             std::thread::sleep(Duration::from_millis(5));
+        };
+        // Retry cancellation across the race before ConnectNamedPipe starts, with a bounded
+        // cleanup deadline. A detached worker still owns its File; runner process exit closes
+        // it, and the caller closes the job/terminates the account process on this error.
+        let cancel_deadline = Instant::now() + Duration::from_secs(1);
+        while !worker.is_finished() && Instant::now() < cancel_deadline {
+            unsafe { CancelSynchronousIo(worker.as_raw_handle().cast()) };
+            std::thread::sleep(Duration::from_millis(1));
         }
-        let mut actual = 0;
-        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle().cast(), &mut actual) } == 0 || actual != pid {
-            return Err("runner pipe client PID mismatch".into());
+        if worker.is_finished() {
+            let _ = worker.join();
         }
-        let mode = PIPE_READMODE_BYTE | PIPE_WAIT;
-        if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle().cast(), &mode, std::ptr::null(), std::ptr::null()) }
-            == 0
-        {
-            return Err(last("SetNamedPipeHandleState(runner)"));
-        }
-        Ok(())
+        Err(failure.into())
     }
 
     pub fn relay(mut self, pid: u32, process: HANDLE, args: &[String], stdio: [HANDLE; 3]) -> Result<i32, String> {
@@ -193,9 +209,15 @@ impl Server {
         })();
         // Cancel the specific synchronous stdio operation, including a race into its next read.
         // The job owner remains alive until this worker and all runner handles are closed.
-        while !input.is_finished() {
+        let cancel_deadline = Instant::now() + Duration::from_secs(1);
+        while !input.is_finished() && Instant::now() < cancel_deadline {
             unsafe { CancelSynchronousIo(input.as_raw_handle().cast()) };
             std::thread::sleep(Duration::from_millis(1));
+        }
+        if !input.is_finished() {
+            // The worker owns its handles. Do not wait forever or close handles under a
+            // pending operation; the outer runner exits after returning this startup error.
+            return Err("timed out cancelling runner stdin relay".into());
         }
         let _ = input.join();
         result
