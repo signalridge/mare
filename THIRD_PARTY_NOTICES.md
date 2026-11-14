@@ -817,3 +817,17 @@ Modifications: mare error/handle types, shared default/enhanced runner,
 per-login private desktop, restricted-token privilege handling, and existing mare stdio/job lifecycle.
 See [the full Apache-2.0 license](licenses/Codex-Apache-2.0.txt) and
 [the unchanged upstream NOTICE](licenses/Codex-NOTICE.txt), including OpenAI and Ratatui notices.
+
+## OpenAI Codex — Windows NUL capability grants and process startup
+
+`crates/mare-binding/src/winsandbox/default_win.rs` adapts
+`codex-rs/windows-sandbox-rs/src/acl.rs::allow_null_device`, the capability grant
+call sequence in `src/bin/command_runner/win.rs`, and the Unicode environment
+block and console-mode handling in `src/process.rs`, from `openai/codex` commit
+`5548c95d66e29aeb994a982db8a378d9453694b0`. Modified for mare: batch the selected
+capability SIDs into a noninheritable NUL DACL update using the canonical Win32
+device path, carry lossless UTF-16 environment pairs from the launch request to
+both pipe and ConPTY children, and retain mare's existing outer job ownership.
+Copyright 2025 OpenAI, Apache-2.0. See
+[the full license](licenses/Codex-Apache-2.0.txt) and
+[the upstream NOTICE](licenses/Codex-NOTICE.txt).

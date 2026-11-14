@@ -1,4 +1,5 @@
 //! Based on Codex codex-rs/windows-sandbox-rs/src/{token,process,acl}.rs@5548c95d66e29aeb994a982db8a378d9453694b0; modified for mare.
+//! Also adapts bin/command_runner/win.rs capability NUL grants at the same commit; modified for mare UTF-16 IPC and console inheritance.
 //! OpenAI Codex — Copyright 2025 OpenAI. Apache-2.0; see licenses/Codex-Apache-2.0.txt.
 //! Default tier, Win32 side: restricted token, ACL grants, the runner and its ConPTY.
 
@@ -601,13 +602,14 @@ fn allow_null_device(caps: &[LocalSid]) {
 
 /// Serialize the runner environment as UTF-16, preserving non-ASCII values and
 /// private TEMP/proxy settings. CreateProcessAsUserW requires the Unicode flag.
-fn environment_block(mut entries: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Vec<u16> {
-    entries.sort_by_cached_key(|(key, _)| key.to_string_lossy().to_uppercase());
+fn environment_block(entries: &[(Vec<u16>, Vec<u16>)]) -> Vec<u16> {
+    let mut entries: Vec<_> = entries.iter().collect();
+    entries.sort_by_cached_key(|(key, _)| String::from_utf16_lossy(key).to_uppercase());
     let mut block = Vec::new();
     for (key, value) in entries {
-        block.extend(key.encode_wide());
+        block.extend_from_slice(key);
         block.push(b'=' as u16);
-        block.extend(value.encode_wide());
+        block.extend_from_slice(value);
         block.push(0);
     }
     if block.is_empty() {
@@ -678,9 +680,20 @@ impl Drop for PipeStdio {
 /// The runner: start `a.argv` under the confined token on this process's stdio, wait, return
 /// its exit code. With `--pty` the command gets a ConPTY instead ([`run_pty`]).
 pub fn run(a: &RunnerArgs) -> Result<i32, String> {
+    let environment: Vec<_> =
+        std::env::vars_os().map(|(key, value)| (key.encode_wide().collect(), value.encode_wide().collect())).collect();
+    run_with_env(a, &environment)
+}
+
+/// Launch with the IPC request's exact UTF-16 environment, including hidden drive
+/// entries and unpaired surrogates. No process-global environment changes are needed.
+pub(super) fn run_with_env(a: &RunnerArgs, env: &[(Vec<u16>, Vec<u16>)]) -> Result<i32, String> {
+    if env.iter().any(|(key, value)| key.is_empty() || key.contains(&0) || value.contains(&0)) {
+        return Err("sandbox environment contains an empty key or embedded NUL".into());
+    }
     let caps: Vec<LocalSid> = a.sids.iter().map(|s| LocalSid::parse(s)).collect::<Result<_, _>>()?;
     allow_null_device(&caps);
-    let environment = environment_block(std::env::vars_os().collect());
+    let environment = environment_block(env);
     if let Some(size) = a.pty {
         return run_pty(a, &caps, size, &environment);
     }
@@ -1036,10 +1049,24 @@ mod pipe_handle_tests {
 
     #[test]
     fn unicode_environment_is_sorted_and_double_terminated() {
-        let block =
-            environment_block(vec![("z_key".into(), "日本語 🦀".into()), ("A_key".into(), "c:\\私用\\作業".into())]);
+        let entries = [
+            ("z_key".encode_utf16().collect(), "日本語 🦀".encode_utf16().collect()),
+            ("A_key".encode_utf16().collect(), "c:\\私用\\作業".encode_utf16().collect()),
+        ];
+        let block = environment_block(&entries);
         assert_eq!(String::from_utf16(&block).unwrap(), "A_key=c:\\私用\\作業\0z_key=日本語 🦀\0\0");
-        assert_eq!(environment_block(Vec::new()), [0, 0]);
+        assert_eq!(environment_block(&[]), [0, 0]);
+    }
+
+    #[test]
+    fn unicode_environment_preserves_hidden_drive_and_unpaired_surrogates() {
+        let entries = [
+            ("=C:".encode_utf16().collect(), "C:\\作業".encode_utf16().collect()),
+            ("ODD".encode_utf16().collect(), vec![0xD800]),
+        ];
+        let mut expected: Vec<u16> = "=C:=C:\\作業\0ODD=".encode_utf16().collect();
+        expected.extend([0xD800, 0, 0]);
+        assert_eq!(environment_block(&entries), expected);
     }
 
     #[test]
@@ -1096,7 +1123,11 @@ mod pipe_handle_tests {
             let mut command = wide(argv_to_command_line(&argv));
             let mut entries: Vec<_> = std::env::vars_os().filter(|(key, _)| key != "MARE_PIPE_UNICODE").collect();
             entries.push(("MARE_PIPE_UNICODE".into(), "日本語 🦀".into()));
-            let environment = environment_block(entries);
+            let entries: Vec<_> = entries
+                .into_iter()
+                .map(|(key, value)| (key.encode_wide().collect(), value.encode_wide().collect()))
+                .collect();
+            let environment = environment_block(&entries);
             let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
             unsafe {
                 assert_ne!(
