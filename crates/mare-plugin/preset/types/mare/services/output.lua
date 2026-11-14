@@ -39,17 +39,16 @@ function Output:save_bytes(session_id, bytes, opts) end
 ---@async
 ---@param session_id string
 ---@param handle string
----@param opts? {offset?: integer, limit?: integer, cursor?: integer, backend?: string} backend only selects recovery for legacy unwrapped native handles
+---@param opts? {offset?: integer, limit?: integer, cursor?: integer}
 ---@return {content: string, more: boolean, next_byte: integer}
 function Output:read(session_id, handle, opts) end
 ---@async
 ---@param session_id string
 ---@param handle string
----@param opts? {cursor?: integer, limit?: integer, backend?: string} backend only selects recovery for legacy unwrapped native handles
+---@param opts? {cursor?: integer, limit?: integer}
 ---@return {bytes: string, more: boolean, next_byte: integer, size: integer}
 function Output:read_bytes(session_id, handle, opts) end
 ---@async
 ---@param session_id string
 ---@param handle string
----@param opts? {backend?: string} Legacy unwrapped native handles only; wrapped locators keep their backend.
-function Output:remove(session_id, handle, opts) end
+function Output:remove(session_id, handle) end

@@ -19,11 +19,9 @@ return {
 			assert(type(name) == "string" and backends[name], "output backend unavailable: " .. tostring(name))
 			return backends[name]
 		end
-		local function unpack_handle(handle, fallback)
+		local function unpack_handle(handle)
 			assert(type(handle) == "string" and #handle <= 65536, "invalid output locator")
-			if handle:sub(1, #PREFIX) ~= PREFIX then
-				return fallback or cfg.backend, handle -- legacy reference; native owner validation still applies
-			end
+			assert(handle:sub(1, #PREFIX) == PREFIX, "invalid output locator")
 			local name, namespace, encoded =
 				handle:sub(#PREFIX + 1):match("^([a-z][a-z0-9_-]*):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)$")
 			assert(name, "invalid output locator")
@@ -133,15 +131,15 @@ return {
 			return save("save_bytes", owner, content, opts)
 		end
 		function service.read(_, _, owner, handle, opts)
-			local name, raw = unpack_handle(handle, opts and opts.backend)
+			local name, raw = unpack_handle(handle)
 			return backend(name).read(owner, raw, strip_backend(opts) or {})
 		end
 		function service.read_bytes(_, _, owner, handle, opts)
-			local name, raw = unpack_handle(handle, opts and opts.backend)
+			local name, raw = unpack_handle(handle)
 			return backend(name).read_bytes(owner, raw, strip_backend(opts) or {})
 		end
-		function service.remove(_, _, owner, handle, opts)
-			local name, raw = unpack_handle(handle, opts and opts.backend)
+		function service.remove(_, _, owner, handle)
+			local name, raw = unpack_handle(handle)
 			return backend(name).remove(owner, raw)
 		end
 		ctx:provide("output", service)

@@ -81,19 +81,55 @@ pub(super) fn validate(entry: &DenyReadPath) -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve an access target, allowing only a missing final component with a resolved parent.
+/// Resolve an access target, allowing missing trailing components above a resolved ancestor.
 /// This is a policy-layer check, not a race-free open.
 pub(super) fn access_path(path: &Path) -> Option<PathBuf> {
-    match dunce::canonicalize(path) {
-        Ok(p) => Some(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            // A dangling link is not a missing leaf: it can point into a denied tree.
-            if std::fs::symlink_metadata(path).is_ok() {
-                return None;
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let mut cur = abs.as_path();
+    let mut suffix = Vec::new();
+    loop {
+        match dunce::canonicalize(cur) {
+            Ok(mut p) => {
+                for seg in suffix.into_iter().rev() {
+                    p.push(seg);
+                }
+                return Some(p);
             }
-            let parent = dunce::canonicalize(path.parent()?).ok()?;
-            Some(parent.join(path.file_name()?))
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A dangling link is not a missing directory/leaf: it can point into a denied tree.
+                match std::fs::symlink_metadata(cur) {
+                    Err(e2) if e2.kind() == std::io::ErrorKind::NotFound => {}
+                    _ => return None,
+                }
+                suffix.push(cur.file_name()?.to_os_string());
+                cur = cur.parent()?;
+            }
+            Err(_) => return None,
         }
-        Err(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_path_resolves_multi_level_missing_suffix_and_rejects_dangling_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let nested = tmp.path().join("missing-a").join("missing-b");
+        assert_eq!(access_path(&nested), Some(root.join("missing-a").join("missing-b")));
+
+        #[cfg(unix)]
+        {
+            let dangling = tmp.path().join("dangling");
+            std::os::unix::fs::symlink(tmp.path().join("nonexistent-target"), &dangling).unwrap();
+            assert_eq!(access_path(&dangling), None);
+            assert_eq!(access_path(&dangling.join("child")), None);
+        }
     }
 }
