@@ -9,6 +9,7 @@ mod branching;
 mod crash;
 mod damaged_fork;
 mod edit_results;
+mod fork_durability;
 mod lifecycle;
 mod persistence;
 mod picker;
