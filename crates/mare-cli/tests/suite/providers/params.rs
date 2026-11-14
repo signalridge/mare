@@ -675,3 +675,207 @@ async fn models_without_an_effort_parameter_do_not_get_a_global_effort() {
     })
     .await
 }
+
+#[tokio::test]
+async fn scoped_effort_overrides_only_while_scope_is_active_and_restores_global_on_clear() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let h = params_host(&mut env, &server, json!({ "model": "openai/gpt-6.1-terra" })).await;
+        exec(
+            &h,
+            r#"
+            LLM:set_effort(nil, "high", { save = false })
+            LLM:set_effort(nil, "low", { scope = "plan", save = false })
+            assert(LLM:effort(nil) == "high", "global effort must remain high before scope activation")
+            assert(LLM:scoped_effort(nil, "plan") == "low", "scoped effort must be stored")
+            LLM:set_active_scope(nil, "plan")
+            assert(LLM:active_scope(nil) == "plan")
+            local m = LLM:resolve(nil, "openai/gpt-6.1-terra")
+            LLM:stream(nil, { model = m, no_fallback = true,
+              messages = { { role = "user", content = { { type = "text", text = "scoped" } } } } }, function() end)
+            "#,
+        )
+        .await;
+        assert_eq!(server.requests().last().unwrap().json()["reasoning"]["effort"], "low");
+
+        exec(
+            &h,
+            r#"
+            LLM:set_active_scope(nil, nil)
+            assert(LLM:active_scope(nil) == nil)
+            local m = LLM:resolve(nil, "openai/gpt-6.1-terra")
+            LLM:stream(nil, { model = m, no_fallback = true,
+              messages = { { role = "user", content = { { type = "text", text = "global" } } } } }, function() end)
+            "#,
+        )
+        .await;
+        assert_eq!(server.requests().last().unwrap().json()["reasoning"]["effort"], "high");
+
+        let (scoped_after_also, global_after_also, scoped_after_clear, active_after_clear): (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ) = eval(
+            &h,
+            r#"
+            LLM:set_effort(nil, "medium", { scope = "plan", also_global = true, save = false })
+            LLM:set_active_scope(nil, "plan")
+            local s1, g1 = LLM:scoped_effort(nil, "plan"), LLM:effort(nil)
+            LLM:clear_scope(nil, "plan")
+            return s1, g1, LLM:scoped_effort(nil, "plan"), LLM:active_scope(nil)
+            "#,
+        )
+        .await;
+        assert_eq!(scoped_after_also.as_deref(), Some("medium"));
+        assert_eq!(global_after_also.as_deref(), Some("medium"));
+        assert_eq!(scoped_after_clear, None);
+        assert_eq!(active_after_clear, None);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn explicit_plan_and_global_effort_persist_across_restart_resume_and_models_while_temporary_stays_ephemeral() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        env.set_var("ANTHROPIC_API_KEY", "test-anthropic");
+        let server = MockServer::start().await;
+        let base = &server.base;
+        let ok = || (0..10).map(|_| Resp::sse(responses_text("ok"))).collect::<Vec<_>>();
+        server.route("/openai", ok());
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        let plugins_cfg = json!({
+            "plugins": {
+                "provider-openai": { "base_url": format!("{base}/openai") },
+                "provider-anthropic": { "base_url": format!("{base}/anthropic") },
+                "llm": { "retries": 0 }
+            }
+        });
+        let h = env
+            .host()
+            .user_config(false)
+            .config(json!({ "model": "openai/gpt-6.1-terra" }))
+            .config(plugins_cfg.clone())
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        global(&h, "S", h.service_table("session").unwrap());
+        global(&h, "A", h.service_table("agent").unwrap());
+
+        let (session_path, state_ok): (String, bool) = eval(
+            &h,
+            r#"
+            -- Explicit global selection + explicit plan override on Model A (save=true / default).
+            LLM:set_effort(nil, "low")
+            LLM:set_effort(nil, "high", { scope = "plan" })
+            assert(LLM:global_effort(nil) == "low" and LLM:scoped_effort(nil, "plan") == "high")
+
+            -- Activating plan scope must affect active effort without leaking into S.model_recs.
+            LLM:set_active_scope(nil, "plan")
+            assert(LLM:effort(nil) == "high" and LLM:global_effort(nil) == "low")
+            local turn = A:prompt(nil, "create session file while plan active")
+            assert(not turn.error, tostring(turn.error))
+
+            -- Switch to Model B: explicit "all modes" selection persists both plan and global.
+            LLM:set_model(nil, "anthropic/claude-sonnet-5-5", { save = false })
+            LLM:set_effort(nil, "high", { scope = "plan", also_global = true })
+            assert(LLM:effort(nil) == "high" and LLM:global_effort(nil) == "high")
+
+            -- Temporary shortcut adjustments (save=false) remain ephemeral and must not touch state.json.
+            LLM:set_effort(nil, "low", { scope = "plan", save = false })
+            LLM:set_effort(nil, "medium", { save = false })
+            LLM:clear_scope(nil, "plan", "anthropic/claude-sonnet-5-5", { save = false })
+            assert(LLM:scoped_effort(nil, "plan", "anthropic/claude-sonnet-5-5") == nil)
+
+            local st = mare.state.read()
+            local ok = st.model_params["openai/gpt-6.1-terra"].effort == "low"
+                and st.scoped_model_params.plan["openai/gpt-6.1-terra"].effort == "high"
+                and st.model_params["anthropic/claude-sonnet-5-5"].effort == "high"
+                and st.scoped_model_params.plan["anthropic/claude-sonnet-5-5"].effort == "high"
+            return S:info(nil).path, ok
+            "#,
+        )
+        .await;
+        assert!(state_ok, "explicit selections must persist in state.json");
+        h.shutdown().await;
+
+        // Restart + resume with plan scope OFF: global effort must restore "low" (no leak from "plan" high),
+        // persisted plan overrides must survive across both models, and temporary save=false changes must be gone.
+        let h2 = env
+            .host()
+            .user_config(false)
+            .args(json!({ "resume": session_path }))
+            .config(json!({ "model": "openai/gpt-6.1-terra" }))
+            .config(plugins_cfg)
+            .build()
+            .await;
+        global(&h2, "LLM", h2.service_table("llm").unwrap());
+        type ResumedEfforts = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let resumed: ResumedEfforts = eval(
+            &h2,
+            r#"
+            local active = LLM:active_scope(nil)
+            local a_global = LLM:effort(nil)
+            local a_plan = LLM:scoped_effort(nil, "plan", "openai/gpt-6.1-terra")
+            LLM:set_model(nil, "anthropic/claude-sonnet-5-5", { save = false })
+            local b_global = LLM:effort(nil)
+            local b_plan = LLM:scoped_effort(nil, "plan")
+            LLM:set_model(nil, "openai/gpt-6.1-terra", { save = false })
+            LLM:set_active_scope(nil, "plan")
+            local m = LLM:resolve(nil, "openai/gpt-6.1-terra")
+            LLM:stream(nil, { model = m, no_fallback = true,
+              messages = { { role = "user", content = { { type = "text", text = "check plan wire" } } } } }, function() end)
+            LLM:clear_scope(nil, "plan")
+            return active, a_global, a_plan, b_global, b_plan, LLM:effort(nil)
+            "#,
+        )
+        .await;
+        assert_eq!(resumed.0, None);
+        assert_eq!(resumed.1.as_deref(), Some("low"), "global effort must not leak from plan scope on resume");
+        assert_eq!(resumed.2.as_deref(), Some("high"));
+        assert_eq!(resumed.3.as_deref(), Some("medium"), "session-recorded temporary effort restores on resume");
+        assert_eq!(resumed.4.as_deref(), Some("high"));
+        assert_eq!(resumed.5.as_deref(), Some("low"), "persisted clear_scope must restore global low");
+        assert_eq!(server.requests().last().unwrap().json()["reasoning"]["effort"], "high");
+        h2.shutdown().await;
+
+        // Third host (--no-session) confirms persisted clear_scope deleted Model A's plan override,
+        // kept Model A's global low, and Model B's global high was not overwritten by save=false medium.
+        let h3 = env
+            .host()
+            .user_config(false)
+            .no_session()
+            .config(json!({ "model": "openai/gpt-6.1-terra" }))
+            .build()
+            .await;
+        global(&h3, "LLM", h3.service_table("llm").unwrap());
+        let after_clear: (Option<String>, Option<String>, Option<String>, Option<String>) = eval(
+            &h3,
+            r#"
+            local a_global = LLM:effort(nil)
+            local a_plan = LLM:scoped_effort(nil, "plan", "openai/gpt-6.1-terra")
+            local b_plan = LLM:scoped_effort(nil, "plan", "anthropic/claude-sonnet-5-5")
+            LLM:set_model(nil, "anthropic/claude-sonnet-5-5", { save = false })
+            return a_global, a_plan, b_plan, LLM:effort(nil)
+            "#,
+        )
+        .await;
+        assert_eq!(after_clear.0.as_deref(), Some("low"));
+        assert_eq!(after_clear.1, None);
+        assert_eq!(after_clear.2.as_deref(), Some("high"));
+        assert_eq!(after_clear.3.as_deref(), Some("high"));
+        h3.shutdown().await;
+    })
+    .await
+}

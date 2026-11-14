@@ -177,12 +177,32 @@ function LlmService:prepare(model, opts) end
 ---@param opts? {save?: boolean}
 ---@return mare.Model
 function LlmService:set_model(ref, opts) end
----@return string|nil effort clamped to the current model
+---@return string|nil effort clamped to the current model (including active_scope override if set)
 function LlmService:effort() end
+---@param model? mare.Model|string
+---@return string|nil global unscoped effort clamped to the model, ignoring active_scope
+function LlmService:global_effort(model) end
 ---@return string|nil
 function LlmService:raw_effort() end
+--- Sets effort for the current model (`save ~= false` persists to state.json; `save = false` is session-only).
+--- With `scope`, stores a scoped override (`scoped_model_params[scope][ref].effort`); `also_global = true` also updates the global per-model selection.
 ---@param effort string
-function LlmService:set_effort(effort) end
+---@param opts? {save?: boolean, scope?: string, also_global?: boolean, checked?: boolean}
+function LlmService:set_effort(effort, opts) end
+---@param scope string
+---@param model? mare.Model|string
+---@return string|nil effort clamped to the model for this scope
+function LlmService:scoped_effort(scope, model) end
+--- Clears a scoped effort (`save ~= false` removes persisted state.json entry too; `save = false` hides it for this session only).
+---@param scope string
+---@param model? mare.Model|string
+---@param opts? {save?: boolean, checked?: boolean}
+function LlmService:clear_scope(scope, model, opts) end
+---@param scope string|nil
+---@param opts? {checked?: boolean}
+function LlmService:set_active_scope(scope, opts) end
+---@return string|nil
+function LlmService:active_scope() end
 ---@param model mare.Model
 ---@param effort? string
 ---@return string|nil

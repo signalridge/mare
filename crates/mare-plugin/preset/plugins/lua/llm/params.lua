@@ -573,6 +573,22 @@ return function(D)
 			offer("user", -1, mem[name], "state.json")
 			local sess = state.params[model.ref]
 			offer("session", 0, sess and sess[name], "session")
+			local scope_name = state.active_scope
+			if not opts.ignore_scope and type(scope_name) == "string" and scope_name ~= "" then
+				local cleared = state.scoped_cleared
+					and state.scoped_cleared[scope_name]
+					and state.scoped_cleared[scope_name][model.ref]
+				local s_mem = not cleared
+					and state.scoped_remembered
+					and state.scoped_remembered[scope_name]
+					and state.scoped_remembered[scope_name][model.ref]
+				offer("user", 1, s_mem and s_mem[name], "scope:" .. scope_name .. ":state.json")
+				local s_sess = not cleared
+					and state.scoped_params
+					and state.scoped_params[scope_name]
+					and state.scoped_params[scope_name][model.ref]
+				offer("session", 10, s_sess and s_sess[name], "scope:" .. scope_name)
+			end
 			offer("agent", 0, agent and agent[name], "agent")
 			-- --effort and MARE_EFFORT are invocation overrides, above per-model selections.
 			-- Old global init.lua/state.json effort values are deliberately ignored.

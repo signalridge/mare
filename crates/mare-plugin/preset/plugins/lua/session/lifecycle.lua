@@ -748,8 +748,12 @@ return function(D)
 		return true
 	end
 	ctx:on_local("llm/model-changed", function(ev)
-		if S.file and ev.model and not restoring_model then
-			local ok, err = add({ type = "model", model = ev.model.ref, effort = ev.effort, at = S.leaf })
+		if S.file and ev.model and not restoring_model and not ev.scoped_only then
+			local effort = ev.global_effort
+			if effort == nil and ev.scope == nil then
+				effort = ev.effort
+			end
+			local ok, err = add({ type = "model", model = ev.model.ref, effort = effort, at = S.leaf })
 			if not ok then
 				-- not fatal (the next resume picks the default model), but never silent
 				ctx:log("warn", "model switch not recorded in the session: " .. tostring(err))

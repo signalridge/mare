@@ -136,6 +136,12 @@ return {
 			params = {},
 			-- state.json `model_params` (remembered per model, below init.lua's values)
 			remembered = type(mare.config.model_params) == "table" and mare.config.model_params or nil,
+			-- named parameter override scopes (e.g. mode-specific reasoning effort)
+			active_scope = nil,
+			scoped_params = {},
+			scoped_cleared = {},
+			scoped_remembered = type(mare.config.scoped_model_params) == "table" and mare.config.scoped_model_params
+				or nil,
 			-- models picked with set_model, most recent first (state.json `recent_models`)
 			recent = type(mare.config.recent_models) == "table" and mare.config.recent_models or {},
 		}

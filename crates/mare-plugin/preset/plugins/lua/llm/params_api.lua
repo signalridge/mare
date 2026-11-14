@@ -65,6 +65,54 @@ return function(D)
 		remember(ref, name, value)
 	end
 
+	--- remember_scoped_param(scope, ref, name, value) — state.json `scoped_model_params[scope][ref][name]`
+	function llm.remember_scoped_param(_, _, scope, ref, name, value)
+		if type(scope) ~= "string" or scope == "" or type(ref) ~= "string" or ref == "" then
+			return
+		end
+		if mare.mode ~= "child" then
+			local ok, err = pcall(mare.state.update, function(st)
+				st.scoped_model_params = type(st.scoped_model_params) == "table" and st.scoped_model_params or {}
+				if value == nil then
+					if
+						type(st.scoped_model_params[scope]) == "table"
+						and type(st.scoped_model_params[scope][ref]) == "table"
+					then
+						st.scoped_model_params[scope][ref][name] = nil
+						if next(st.scoped_model_params[scope][ref]) == nil then
+							st.scoped_model_params[scope][ref] = nil
+						end
+						if next(st.scoped_model_params[scope]) == nil then
+							st.scoped_model_params[scope] = nil
+						end
+					end
+				else
+					st.scoped_model_params[scope] = type(st.scoped_model_params[scope]) == "table"
+							and st.scoped_model_params[scope]
+						or {}
+					st.scoped_model_params[scope][ref] = type(st.scoped_model_params[scope][ref]) == "table"
+							and st.scoped_model_params[scope][ref]
+						or {}
+					st.scoped_model_params[scope][ref][name] = value
+				end
+				return st
+			end)
+			if not ok then
+				ctx:log("warn", "state.json: " .. tostring(err))
+			end
+		end
+		state.scoped_remembered = type(state.scoped_remembered) == "table" and state.scoped_remembered or {}
+		if value == nil then
+			if state.scoped_remembered[scope] and state.scoped_remembered[scope][ref] then
+				state.scoped_remembered[scope][ref][name] = nil
+			end
+		else
+			state.scoped_remembered[scope] = state.scoped_remembered[scope] or {}
+			state.scoped_remembered[scope][ref] = state.scoped_remembered[scope][ref] or {}
+			state.scoped_remembered[scope][ref][name] = value
+		end
+	end
+
 	local function names_of(list)
 		local out = {}
 		for _, d in ipairs(list) do
@@ -119,7 +167,13 @@ return function(D)
 		end
 		ctx:emit("llm/params-changed", { model = m, param = name, value = used, requested = value })
 		if name == "effort" then
-			ctx:emit_local("llm/model-changed", { model = m, effort = self:effort(caller) })
+			ctx:emit_local("llm/model-changed", {
+				model = m,
+				effort = self:effort(caller),
+				global_effort = self.global_effort and self:global_effort(caller, m) or nil,
+				scope = state.active_scope,
+				scoped_only = false,
+			})
 		end
 		return used
 	end

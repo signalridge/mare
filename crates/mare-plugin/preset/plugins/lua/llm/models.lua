@@ -242,6 +242,31 @@ return function(D)
 		end
 	end
 
+	local function resolve_target_model(self, caller, model)
+		if model == nil then
+			return self:current(caller)
+		end
+		if type(model) == "string" then
+			return self:resolve(caller, model)
+		end
+		if type(model) == "table" and type(model.ref) == "string" then
+			return model
+		end
+		return nil
+	end
+
+	local function emit_model_changed(self, caller, m, opts, scoped_only)
+		local checked = opts and opts.checked
+		local local_emit = checked and ctx.emit_checked_local or ctx.emit_local
+		local_emit(ctx, "llm/model-changed", {
+			model = m,
+			effort = self:effort(caller),
+			global_effort = self:global_effort(caller, m),
+			scope = state.active_scope,
+			scoped_only = scoped_only or false,
+		})
+	end
+
 	--- set_model(ref, opts?) — opts.save = false: this session only (restored on resume), the
 	--- default in state.json stays as it is
 	function llm.set_model(self, caller, ref, opts)
@@ -293,8 +318,7 @@ return function(D)
 		end
 		local checked_restore = opts and opts.restoring and opts.checked
 		local emit = checked_restore and ctx.emit_checked or ctx.emit
-		local local_emit = checked_restore and ctx.emit_checked_local or ctx.emit_local
-		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
+		emit_model_changed(self, caller, m, { checked = checked_restore }, false)
 		-- Public consumers get only the JSON model identity. Local listeners needing the executable
 		-- model data use the process-only `llm/model-changed` event above.
 		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
@@ -342,6 +366,14 @@ return function(D)
 	function llm.effort(self, caller)
 		return self:clamp_effort(caller, self:current(caller))
 	end
+	--- The unscoped/global effort for `model` (default: current), ignoring `active_scope`.
+	function llm.global_effort(self, caller, model)
+		local m = resolve_target_model(self, caller, model)
+		if not m then
+			return nil
+		end
+		return params.select(m, { only = { effort = true }, ignore_scope = true }).params.effort
+	end
 	--- The selected model's effort before clamping; nil when it has no effort parameter.
 	function llm.raw_effort(self, caller)
 		local m = self:current(caller)
@@ -353,12 +385,16 @@ return function(D)
 		if m and state.params[m.ref] then
 			state.params[m.ref].effort = nil
 		end
+		state.scoped_params = {}
+		state.scoped_cleared = {}
 	end
 	function llm.reset_session_model(self, caller)
 		local previous = self:current(caller)
 		if previous and state.params[previous.ref] then
 			state.params[previous.ref].effort = nil
 		end
+		state.scoped_params = {}
+		state.scoped_cleared = {}
 		state.model = state.default_model
 		local m = self:current(caller)
 		local p = m and providers[m.provider]
@@ -402,8 +438,7 @@ return function(D)
 		end
 		apply_pinned(ref, m)
 		local emit = ctx.emit_checked
-		local local_emit = ctx.emit_checked_local
-		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
+		emit_model_changed(self, caller, m, { checked = true }, false)
 		-- Session restoration uses checked emission because this follows mutation in a committed
 		-- switch. A failing listener keeps the host's poison barrier intact.
 		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
@@ -422,14 +457,93 @@ return function(D)
 		if not valid then
 			error("unknown effort: " .. tostring(e))
 		end
-		state.params[m.ref] = state.params[m.ref] or {}
-		state.params[m.ref].effort = e
-		if not (opts and opts.save == false) then
-			self:remember_param(caller, m.ref, "effort", e)
+		local scope = opts and opts.scope
+		if scope ~= nil then
+			if type(scope) ~= "string" or scope == "" then
+				error("effort scope must be a non-empty string")
+			end
+			state.scoped_params[scope] = state.scoped_params[scope] or {}
+			state.scoped_params[scope][m.ref] = state.scoped_params[scope][m.ref] or {}
+			state.scoped_params[scope][m.ref].effort = e
+			if state.scoped_cleared and state.scoped_cleared[scope] then
+				state.scoped_cleared[scope][m.ref] = nil
+			end
+			if not (opts and opts.save == false) then
+				self:remember_scoped_param(caller, scope, m.ref, "effort", e)
+			end
 		end
-		local emit = opts and opts.checked and ctx.emit_checked or ctx.emit
-		local local_emit = opts and opts.checked and ctx.emit_checked_local or ctx.emit_local
-		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
+		local updates_global = scope == nil or (opts and opts.also_global)
+		if updates_global then
+			state.params[m.ref] = state.params[m.ref] or {}
+			state.params[m.ref].effort = e
+			if not (opts and opts.save == false) then
+				self:remember_param(caller, m.ref, "effort", e)
+			end
+		end
+		emit_model_changed(self, caller, m, opts, not updates_global)
+	end
+
+	function llm.scoped_effort(self, caller, scope, model)
+		if type(scope) ~= "string" or scope == "" then
+			return nil
+		end
+		local m = resolve_target_model(self, caller, model)
+		if not m then
+			return nil
+		end
+		if state.scoped_cleared and state.scoped_cleared[scope] and state.scoped_cleared[scope][m.ref] then
+			return nil
+		end
+		local sess = state.scoped_params[scope] and state.scoped_params[scope][m.ref]
+		local mem = state.scoped_remembered and state.scoped_remembered[scope] and state.scoped_remembered[scope][m.ref]
+		local raw = (sess and sess.effort) or (mem and mem.effort)
+		if raw == nil then
+			return nil
+		end
+		return self:clamp_effort(caller, m, raw)
+	end
+
+	function llm.clear_scope(self, caller, scope, model, opts)
+		if type(scope) ~= "string" or scope == "" then
+			return
+		end
+		local m = resolve_target_model(self, caller, model)
+		if m then
+			if state.scoped_params[scope] and state.scoped_params[scope][m.ref] then
+				state.scoped_params[scope][m.ref].effort = nil
+			end
+			if opts and opts.save == false then
+				state.scoped_cleared = state.scoped_cleared or {}
+				state.scoped_cleared[scope] = state.scoped_cleared[scope] or {}
+				state.scoped_cleared[scope][m.ref] = true
+			else
+				if state.scoped_cleared and state.scoped_cleared[scope] then
+					state.scoped_cleared[scope][m.ref] = nil
+				end
+				self:remember_scoped_param(caller, scope, m.ref, "effort", nil)
+			end
+		end
+		if state.active_scope == scope then
+			state.active_scope = nil
+			if m then
+				emit_model_changed(self, caller, m, opts, true)
+			end
+		end
+	end
+
+	function llm.set_active_scope(self, caller, scope, opts)
+		if scope ~= nil and (type(scope) ~= "string" or scope == "") then
+			error("active scope must be nil or a non-empty string")
+		end
+		state.active_scope = scope
+		local m = self:current(caller)
+		if m then
+			emit_model_changed(self, caller, m, opts, true)
+		end
+	end
+
+	function llm.active_scope(_, _)
+		return state.active_scope
 	end
 
 	return { provider_failure = provider_failure }
