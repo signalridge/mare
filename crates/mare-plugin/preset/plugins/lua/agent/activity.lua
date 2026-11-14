@@ -1,7 +1,9 @@
 -- Synchronous detached activity queries; no queue, hooks or persistence.
 return function(D)
 	local ctx, A = D.ctx, D.A
-	local request, streaming, running = nil, {}, {}
+	---@type {tools: table[], system: string, source_message_count: integer, messages: table[], model: any, params: table}|nil
+	local request = nil
+	local streaming, running = {}, {}
 	local function copy(value, seen)
 		if type(value) ~= "table" then
 			return value
@@ -151,9 +153,6 @@ return function(D)
 			else
 				s.extra_errors[name] = tostring(value)
 			end
-		end
-		if mare.projection then
-			return mare.projection.project(s)
 		end
 		return s
 	end

@@ -29,13 +29,14 @@ return function(D)
 		if res.no_truncate then
 			return res
 		end
-		if type(res.content) == "string" then
-			local text, cut = truncate_text(res.content, MAX_LINES, MAX_BYTES, res.max_line_chars)
+		local content = res.content
+		if type(content) == "string" then
+			local text, cut = truncate_text(content, MAX_LINES, MAX_BYTES, res.max_line_chars)
 			res.content = text
 			res.truncated = cut or nil
-		elseif type(res.content) == "table" then
+		elseif type(content) == "table" then
 			local lines_left, bytes_left = MAX_LINES, MAX_BYTES
-			for _, b in ipairs(res.content) do
+			for _, b in ipairs(content) do
 				if type(b) == "table" and b.type == "text" and type(b.text) == "string" then
 					if lines_left <= 0 or bytes_left <= 0 then
 						b.text = "[output truncated]"
@@ -111,11 +112,13 @@ return function(D)
 					"model projection must return text or content blocks"
 				)
 				if type(value) == "table" then
-					value = clone_json(value)
-					if not mare.json.is_array(value) and next(value) == nil then
-						value = mare.json.array(value)
+					local cloned = clone_json(value)
+					assert(type(cloned) == "table", "model projection content must be an array")
+					if not mare.json.is_array(cloned) and next(cloned) == nil then
+						cloned = mare.json.array(cloned)
 					end
-					assert(mare.json.is_array(value), "model projection content must be an array")
+					assert(mare.json.is_array(cloned), "model projection content must be an array")
+					value = cloned
 				end
 				return value
 			end)
@@ -160,19 +163,20 @@ return function(D)
 			return res
 		end
 		local note = "[sandbox: PARTIAL; unavailable: fs_deny_read]"
-		if type(res.content) == "string" then
-			if not res.content:find(note, 1, true) then
-				res.content = res.content .. "\n" .. note
+		local content = res.content
+		if type(content) == "string" then
+			if not content:find(note, 1, true) then
+				res.content = content .. "\n" .. note
 			end
-		elseif type(res.content) == "table" then
+		elseif type(content) == "table" then
 			local has_note = false
-			for _, block in ipairs(res.content) do
+			for _, block in ipairs(content) do
 				if type(block) == "table" and type(block.text) == "string" and block.text:find(note, 1, true) then
 					has_note = true
 				end
 			end
 			if not has_note then
-				table.insert(res.content, 1, { type = "text", text = note })
+				table.insert(content, 1, { type = "text", text = note })
 			end
 		else
 			res.content = note

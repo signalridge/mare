@@ -25,7 +25,7 @@ function M.copy(value)
 			if type(key) == "table" then
 				error("model descriptor contains a table key")
 			end
-			rawset(result, key, copy(item, depth + 1))
+			result[key] = copy(item, depth + 1)
 		end
 		local mt = getmetatable(v)
 		if mare.json.is_array(v) then
@@ -62,7 +62,7 @@ function M.equal(left, right)
 		local n = 0
 		for key, value in next, a do
 			n = n + 1
-			if not equal(value, rawget(b, key), depth + 1) then
+			if not equal(value, b[key], depth + 1) then
 				return false
 			end
 		end

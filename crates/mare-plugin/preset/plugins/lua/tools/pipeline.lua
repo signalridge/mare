@@ -35,11 +35,11 @@ return function(D)
 	end
 
 	local function metadata_current(def, info)
-		return rawget(info, "side_effect") == def.side_effect
-			and rawget(info, "idempotent") == def.idempotent
-			and rawget(info, "unconfined") == def.unconfined
-			and rawget(info, "permission_request") == (def.permission_request == true)
-			and rawget(info, "command_tool") == (def.command_tool == true)
+		return info.side_effect == def.side_effect
+			and info.idempotent == def.idempotent
+			and info.unconfined == def.unconfined
+			and info.permission_request == (def.permission_request == true)
+			and info.command_tool == (def.command_tool == true)
 	end
 
 	local function admission_context_for(call, opts)
@@ -136,12 +136,12 @@ return function(D)
 						frozen
 				end
 				local function frame_current()
-					return rawget(frozen, "id") == snap.id
+					return frozen.id == snap.id
 						and call.id == snap.id
-						and rawget(frozen, "name") == snap.name
-						and rawget(frozen, "cwd") == snap.cwd
-						and rawget(frozen, "snapshot") == snap.hash
-						and rawget(frozen, "approval_key") == approval_key
+						and frozen.name == snap.name
+						and frozen.cwd == snap.cwd
+						and frozen.snapshot == snap.hash
+						and frozen.approval_key == approval_key
 				end
 				---@type table<string, any>
 				local snap_args = snap.arguments
@@ -547,12 +547,12 @@ return function(D)
 		local approved_id, approved_name, approved_cwd = frozen.id, frozen.name, frozen.cwd
 		local function approval_current()
 			return registry[call.name] == def
-				and rawget(frozen, "id") == approved_id
+				and frozen.id == approved_id
 				and call.id == approved_id
-				and rawget(frozen, "name") == approved_name
-				and rawget(frozen, "cwd") == approved_cwd
-				and rawget(frozen, "snapshot") == approved_hash
-				and rawget(frozen, "approval_key") == approval_key
+				and frozen.name == approved_name
+				and frozen.cwd == approved_cwd
+				and frozen.snapshot == approved_hash
+				and frozen.approval_key == approval_key
 				and metadata_current(def, info)
 				and definition_current(def)
 				and def.execute == execute

@@ -76,7 +76,7 @@ return function(D)
 		end
 		if all then
 			local out = {}
-			for _, d in ipairs(mare.fs.list(mare.store.root)) do
+			for _, d in ipairs(mare.fs.list(mare.store.root) or {}) do
 				if d.kind == "dir" then
 					for _, s in ipairs(listed(mare.store.root .. "/" .. d.name)) do
 						out[#out + 1] = s

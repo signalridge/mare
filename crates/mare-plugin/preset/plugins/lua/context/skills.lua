@@ -69,7 +69,7 @@ return function(D)
 			stat(mare.cwd .. "/.mare/" .. name)
 		end
 		for _, d in ipairs(skill_roots()) do
-			for _, e in ipairs(mare.fs.list(d.root)) do
+			for _, e in ipairs(mare.fs.list(d.root) or {}) do
 				if e.kind == "dir" then
 					stat(d.root .. "/" .. e.name .. "/SKILL.md")
 				end
@@ -101,7 +101,7 @@ return function(D)
 		local skills, seen, real_seen, probs = {}, {}, {}, {}
 		for _, d in ipairs(skill_roots()) do
 			local root = d.root
-			for _, e in ipairs((d.project and not mare.trusted) and {} or mare.fs.list(root)) do
+			for _, e in ipairs((d.project and not mare.trusted) and {} or (mare.fs.list(root) or {})) do
 				local p = root .. "/" .. e.name .. "/SKILL.md"
 				local s, err
 				if e.kind == "dir" then

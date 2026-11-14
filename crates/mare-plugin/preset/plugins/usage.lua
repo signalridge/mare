@@ -258,7 +258,7 @@ return {
 					end
 				end
 				if ctx.session and ctx.session.records then
-					for _, side in ipairs(ctx.session:records("usage/side-v1")) do
+					for _, side in ipairs(ctx.session:records("usage/side-v1") or {}) do
 						if type(side) == "table" and type(side.usage) == "table" then
 							add(side.usage, model_of(side), side.subscription, true)
 						end

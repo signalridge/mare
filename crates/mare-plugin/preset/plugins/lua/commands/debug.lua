@@ -10,7 +10,7 @@ return function(ctx)
 		lines[#lines + 1] = ui.Line({ ui.Span(all[i]):hl("MareMuted") })
 	end
 	local crashes = {}
-	for _, e in ipairs(mare.fs.list(mare.paths.state .. "/log")) do
+	for _, e in ipairs(mare.fs.list(mare.paths.state .. "/log") or {}) do
 		if string.match(e.name, "^crash") then
 			crashes[#crashes + 1] = e.name
 		end

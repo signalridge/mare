@@ -245,8 +245,11 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
                     "rawget/rawset bypasses public API type and metatable checks",
                 )
             elif name in {"load", "loadstring"}:
-                if name == "load" and any(
-                    s <= byte_start <= e for s, e in local_load_scopes.get(rel, ())
+                if name == "load" and (
+                    owner == "lua-console"
+                    or any(
+                        s <= byte_start <= e for s, e in local_load_scopes.get(rel, ())
+                    )
                 ):
                     continue
                 add_error(
@@ -255,6 +258,8 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
                     "dynamic code loading via load/loadstring is forbidden",
                 )
             elif name in {"_G", "_ENV"}:
+                if owner == "lua-console" and name == "_ENV":
+                    continue
                 add_error(
                     rel,
                     match["range"]["start"],
@@ -393,6 +398,28 @@ def self_test() -> None:
         if helper_fields != {1}:
             raise RuntimeError(
                 f"submodule boundary checker regression: expected {{1}}, got {sorted(helper_fields)}"
+            )
+        console_ws = Path(directory) / "lua_console"
+        workspace_at(console_ws)
+        (console_ws / "lua-console.lua").write_text(
+            "\n".join(
+                [
+                    'local env = setmetatable({}, { __index = _ENV })',  # 1: ok for lua-console
+                    'local f = load("return 1", "=lua", "t", env)',  # 2: ok for lua-console
+                    'local bad_req = require("agent.queue_shape")',  # 3: private import
+                    'local bad_env = _ENV["require"]("mare_lib")',  # 4: _ENV bracket index
+                    'local bad_ls = loadstring("return 1")',  # 5: loadstring still forbidden
+                    'local bad_g = _G',  # 6: _G still forbidden
+                ]
+            )
+            + "\n"
+        )
+        console_imports = {
+            error["line"] for error in module_violations(console_ws, "lua-console")
+        }
+        if console_imports != {3, 4, 5, 6}:
+            raise RuntimeError(
+                f"lua-console boundary regression: expected {{3, 4, 5, 6}}, got {sorted(console_imports)}"
             )
     print("public Lua type isolation: positive and negative fixtures passed")
 

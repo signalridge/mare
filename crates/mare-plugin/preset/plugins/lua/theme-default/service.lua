@@ -161,7 +161,7 @@ return function(ctx, cfg, defaults)
 	end
 	for _, d in ipairs(directories) do
 		local files = {}
-		for _, e in ipairs(mare.fs.list(d.dir)) do
+		for _, e in ipairs(mare.fs.list(d.dir) or {}) do
 			if e.kind == "file" and (e.name:match("%.lua$") or e.name:match("%.tmTheme$")) then
 				files[#files + 1] = e.name
 			end

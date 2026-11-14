@@ -11,8 +11,11 @@
 ---@field output_notice? string Recovery notice reserved intact within the final output budget (text results).
 ---@field error_code? "tool_timeout"|string set by the tools service (e.g. the call hit its timeout)
 ---@field cancelled? boolean the call was cancelled (Esc, or its plugin was reloaded)
+---@field refused? boolean
 
 ---@class mare.ToolsService
+---@field output_channel? fun(self: mare.ToolsService): any, string?
+---@field send_output? fun(self: mare.ToolsService, channel: any, blocks: table[], opts?: {cancel?: mare.Token}): {status: string, error?: string}
 local ToolsService = {}
 ---@param name string
 ---@param def mare.ToolDef
@@ -112,6 +115,13 @@ function ToolsService:shell() end
 function ToolsService:process_env() end
 ---@return {env_include: string[], env_exclude: string[]} environment filter for mare.proc.run / start / pty
 function ToolsService:env_policy() end
+---@param id string
+---@param definition {api_version: integer, exposures: string[], run: fun(spec: table, caller?: mare.Ctx): table}
+---@return fun() remove
+function ToolsService:register_executor(id, definition) end
+---@param exposure string
+---@return table|nil
+function ToolsService:executor(exposure) end
 
 ---@class mare.QueuedInput
 ---@field id string Stable inbox identity, retained by persistence and abort.
@@ -205,7 +215,15 @@ function AgentService:set_pending_request(rec, opts) end
 ---@return {id: string, attempt: integer}|nil
 function AgentService:pending_request() end
 ---@param msg mare.Message
+---@return boolean ok, string? err
 function AgentService:append(msg) end
+---@param msg table
+---@param mode? "next_turn"|"pending"
+function AgentService:queue_custom(msg, mode) end
+---@async
+---@param opts? table
+---@return {messages: mare.Message[], error?: string}
+function AgentService:continue(opts) end
 ---@return table
 function AgentService:state() end
 --- The persistence fault (SPEC §3.6 part four): the failed session write's error, nil once

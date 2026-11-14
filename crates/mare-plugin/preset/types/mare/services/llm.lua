@@ -44,6 +44,7 @@
 --- malformed_response|payload_too_large|retry_delay_too_long|crash_limit|rate_limit|overloaded|server|
 --- transport|stream_closed (SPEC §8.1 part one)
 ---@field error_kind? string
+---@field error? string
 ---@field tool_call_id? string
 ---@field tool_name? string
 ---@field is_error? boolean

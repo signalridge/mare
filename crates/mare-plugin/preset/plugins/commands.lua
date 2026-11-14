@@ -329,7 +329,7 @@ return {
 				list_dir = (os.getenv("HOME") or "") .. string.sub(list_dir, 2)
 			end
 			local items = {}
-			for _, e in ipairs(mare.fs.list(list_dir)) do
+			for _, e in ipairs(mare.fs.list(list_dir) or {}) do
 				if
 					string.sub(e.name, 1, #base) == base
 					and (string.sub(base, 1, 1) == "." or string.sub(e.name, 1, 1) ~= ".")

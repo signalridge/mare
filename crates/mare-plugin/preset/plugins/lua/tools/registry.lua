@@ -252,6 +252,7 @@ return function(D)
 
 	local function admission_context(model, mode, opts)
 		local session_svc = ctx:inject("session")
+		---@type {id: string, generation: string}|nil
 		local session_info = session_svc and session_svc:info() or nil
 		return {
 			model = model,

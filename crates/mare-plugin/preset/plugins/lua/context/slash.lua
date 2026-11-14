@@ -67,7 +67,7 @@ return function(D)
 			local project = not d.package and not dir:match("^~") and not dir:match("^/") and not dir:match("^%a:[/\\]")
 			if not project or mare.trusted then
 				local root = mare.fs.resolve(dir)
-				for _, e in ipairs(mare.fs.list(root)) do
+				for _, e in ipairs(mare.fs.list(root) or {}) do
 					local name = e.kind == "file" and e.name:match("^(.+)%.md$")
 					if name then
 						local path = root .. "/" .. e.name

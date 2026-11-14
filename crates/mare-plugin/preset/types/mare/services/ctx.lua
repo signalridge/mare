@@ -24,6 +24,7 @@
 ---@field compact mare.CompactService
 ---@field usage mare.UsageService
 ---@field theme mare.ThemeService
+---@field query mare.QueryService
 ---@field ui mare.UiService
 ---@field status mare.StatusService
 ---@field mcp mare.McpService
@@ -271,7 +272,8 @@ function Ctx:problems() end
 ---@field summary? fun(args: table): string e.g. "Read(src/main.rs)"
 ---@field render? fun(args: table, result: table, expanded: boolean): mare.Node
 ---@field enabled? fun(model: table, edit_mode: string): boolean
----@field timeout_ms? number
+---@field allow_nested? boolean
+---@field timeout_ms? number|false
 ---@field timeout_policy? "managed" execution owns its finite timeout; the pipeline still enforces cancellation and cancel_grace_ms
 ---@field is_current? fun(): boolean returns false once this dynamic tool version has been superseded
 ---@field exposure? "nested" hidden from default declarations (`tools:definitions(model)`); included only when explicitly named

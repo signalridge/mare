@@ -333,12 +333,12 @@ mare.exec = {}
 --- approved is matched by it and escapes the inherited ceiling (SPEC §5.9 part six).
 --- lifetime="ephemeral-read-only" skips journal admission only with an explicit confined
 --- read-only sandbox blocking all network. Unknown or unsafe lifetimes fail before fn runs.
----@param ctx {lifetime?: "ephemeral-read-only", tool: string, call_id?: string, approval_key?: string, cwd?: string, sandbox?: any, unconfined?: boolean}
+---@param ctx {lifetime?: "ephemeral-read-only", tool?: string, call_id?: string, approval_key?: string, cwd?: string, sandbox?: any, unconfined?: boolean, cancel?: mare.Token}
 ---@param fn async fun(...): ...
 function mare.exec.run(ctx, fn, ...) end
 --- A detached, read-only view of the calling code's context (nil outside tool calls).
 --- `denials` lists refusals so far; changing this view cannot change the active policy.
----@return {tool: string, call_id?: string, denials?: {sandbox_denied: string, path?: string, host?: string, op: string}[]}|nil
+---@return {tool?: string, call_id?: string, cwd?: string, sandbox?: any, unconfined?: boolean, cancel?: mare.Token, denials?: {sandbox_denied: string, path?: string, host?: string, op: string}[]}|nil
 function mare.exec.current() end
 --- Raise if `op` ("write"|"read"|"network") on `target` is refused for the calling code.
 ---@param op string
@@ -348,6 +348,9 @@ function mare.exec.check(op, target) end
 --- options or service state; filesystem/network/process operations also enforce their policies.
 ---@param operation string
 function mare.exec.check_mutation(operation) end
+--- Raise if `what` cannot be confined while a sandbox policy is active.
+---@param what string
+function mare.exec.refuse_unconfinable(what) end
 
 ---@class mare.Pty
 local Pty = {}

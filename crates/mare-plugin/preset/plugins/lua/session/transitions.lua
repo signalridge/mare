@@ -76,7 +76,7 @@ return function(D)
 				messages = true,
 				initial = true,
 			}
-			for k in pairs(spec) do
+			for k in pairs(spec or {}) do
 				assert(allowed_top[k], "unknown transition spec field: " .. tostring(k))
 			end
 			local mode = mode_override or spec.mode or "new"

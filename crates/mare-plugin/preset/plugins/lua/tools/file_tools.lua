@@ -64,7 +64,7 @@ return function(D)
 			end
 			if st.kind == "dir" then
 				local names = {}
-				for _, e in ipairs(mare.fs.list(path)) do
+				for _, e in ipairs(mare.fs.list(path) or {}) do
 					names[#names + 1] = e.name .. (e.kind == "dir" and "/" or "")
 				end
 				return { content = table.concat(names, "\n") }
@@ -345,7 +345,7 @@ return function(D)
 				end
 				local limit = a.limit or cfg.ls_limit
 				local out, n = {}, 0
-				for _, e in ipairs(mare.fs.list(dir)) do
+				for _, e in ipairs(mare.fs.list(dir) or {}) do
 					n = n + 1
 					if n <= limit then
 						out[#out + 1] = e.name .. (e.kind == "dir" and "/" or "")

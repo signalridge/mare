@@ -45,8 +45,7 @@ return {
 			inherited_untrusted = inherited_untrusted or value == "untrusted"
 			inherited_never = inherited_never or value == "never"
 		end
-		local default =
-			validate((mare.args and mare.args.approval_policy) or rawget(mare.config, "approval_policy") or cfg.policy)
+		local default = validate((mare.args and mare.args.approval_policy) or mare.config.approval_policy or cfg.policy)
 		local function changed()
 			revision = revision + 1
 			ctx:emit("approval/changed", { policy = copy(policy), revision = revision })

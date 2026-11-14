@@ -6,7 +6,7 @@ end
 -- jobs belong to the agent that started them (SPEC §5.7): a child agent's VM carries its
 -- id in mare.agent_id (set by mare.agent.spawn), the main session is "main"
 local function owner_of(tctx)
-	return (tctx and tctx.agent_id) or rawget(mare, "agent_id") or "main"
+	return (tctx and tctx.agent_id) or mare.agent_id or "main"
 end
 
 local function status_text(job)

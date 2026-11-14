@@ -642,6 +642,9 @@ return function(D)
 					return nil
 				end
 				local bytes = mare.crypto.base64_decode(b.data)
+				if not bytes then
+					error("invalid base64 image data", 0)
+				end
 				local name = mare.crypto.sha256(bytes) .. "." .. (IMG_EXT[b.mime or ""] or "bin")
 				local path = dir .. "/" .. name
 				local wrote
@@ -729,8 +732,9 @@ return function(D)
 		if mare.fs.exists(snapshot.planned) then
 			error("session file already exists: " .. snapshot.planned, 0)
 		end
-		if has_images and mare.fs.exists(attachments_dir(snapshot.planned)) then
-			error("session attachment directory already exists: " .. attachments_dir(snapshot.planned), 0)
+		local att_dir = attachments_dir(snapshot.planned)
+		if has_images and att_dir and mare.fs.exists(att_dir) then
+			error("session attachment directory already exists: " .. att_dir, 0)
 		end
 		if has_images then
 			lease.stage = mare.store.reserve_staging_attachments(stage)
