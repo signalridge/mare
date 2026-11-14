@@ -1351,7 +1351,7 @@ mare.plugin("permissions", {
 | RPC | 宿主收到 `status/changed` 通知 | 自己写的程序 |
 
 - **shell 回调的执行规则**：放在后台运行，不阻塞 agent；同一个 hook 的多次触发会合并，最多每 `throttle_ms` 执行一次，而且只执行最新的状态；状态和 `message` 都没变时不触发；超时就结束进程；失败只记日志；
-- **`exit` 一定会触发**：正常退出时，`/quit`、`Ctrl+D`、按两次 `Ctrl+C`、headless 跑完、收到 SIGTERM 或 SIGHUP 都会触发 `exit`，并且会等 `exit` 回调执行完（有超时）再退出。进程收到 SIGINT 或 SIGTERM 后先走正常清理；清理期间再次收到其中一个信号就立即强退；从开始清理起最多等 5 秒，超时也强退。强退会跳过尚未完成的回调和析构，以保证阻塞输出或卡住的运行时不能挡住退出（照 Codex `app-server/src/lib.rs:195-240` 的 Forceable 信号升级和 dsh `apps/cli/src/process-shutdown.ts:1-77`）；
+- **`exit` 一定会触发**：正常退出时，`/quit`、`Ctrl+D`、按两次 `Ctrl+C`、headless 跑完、收到 SIGTERM 或 SIGHUP 都会触发 `exit`，并且会等 `exit` 回调执行完（有超时）再退出。进程收到 SIGINT 或 SIGTERM 后先走正常清理；清理期间再次收到其中一个信号就立即强退；首个原生信号在进入前端之前安装的回调中登记，由独立线程启动 5 秒截止；即使前端已经堵在同步输出、尚未开始清理，也会到期强退。强退会跳过尚未完成的回调和析构，以保证阻塞输出或卡住的运行时不能挡住退出（照 Codex `app-server/src/lib.rs:195-240` 的 Forceable 信号升级和 dsh `apps/cli/src/process-shutdown.ts:1-77`）；
 - 回调都在 `init.lua` 里配置，可以用 Lua 写条件，比如只在 herdr 里启用。
 
 #### 三、例子：接入 herdr（只需要配置，不需要插件）
@@ -2017,7 +2017,7 @@ jcode 公布的实测数据：从启动到打的字显示在屏幕上约 19ms（
 | 9. compaction 进行中 | 取消压缩，会话保持原样，**不弹错误提示** | 同 Esc | 忽略 | Kimi `cancelCompaction`、Claude Code（取消压缩不再报错） |
 | 10. 有后台任务时退出 | — | 两次 Ctrl+C 不直接退出，而是弹窗列出后台任务：“全部停止并退出 / 取消” | 同样确认 | Claude Code（两次按键结束后台代理）、第 8.1 节 exit guard |
 | 11. 多行输入 | 同状态 2（不清空，不换行） | 同状态 2 | 向后删一个字符 | 不做 vi 模式（第 5.3 节以后再做） |
-| 12. headless 或 print 模式 | — | 第一次 SIGINT 取消本轮，正常结束时写出 `settled` 并清理；清理期间第二次 SIGINT 立即强退，退出码 130 | — | Codex `exec/src/lib.rs:881`、Claude Code `-p`；清理升级照 Codex `app-server/src/lib.rs:195-240`、dsh `apps/cli/src/process-shutdown.ts:1-77` |
+| 12. headless 或 print 模式 | — | 第一次 SIGINT 取消本轮，正常结束时写出 `settled` 并清理；第二次原生信号立即强退；同步输出在首信号之前已堵住时，仍由原生入口登记首信号并启动 5 秒截止，SIGINT 退出码 130 | — | Codex `exec/src/lib.rs:881`、Claude Code `-p`；清理升级照 Codex `app-server/src/lib.rs:195-240`、dsh `apps/cli/src/process-shutdown.ts:1-77` |
 
 **另外**：
 - **活动区有选区时 Ctrl+C 复制选区**，不清草稿、不中断（照 jcode `input.rs:2689`）；

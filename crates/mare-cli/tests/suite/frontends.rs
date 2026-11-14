@@ -1244,9 +1244,8 @@ fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
     }
     let LineRpc { r, w, .. } = c;
     drop(w);
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(child.try_wait().unwrap().is_some(), "stdin EOF must close the primary connection");
-    drop(r);
+    // The initialize reply and first stream frame above establish that the connection
+    // is running. Keep its output reader alive while awaiting input-EOF teardown.
     let end = Instant::now() + Duration::from_secs(5);
     let completed = loop {
         if child.try_wait().unwrap().is_some() {
@@ -1259,7 +1258,8 @@ fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    assert!(completed, "RPC process failed to detect output loss after input EOF");
+    assert!(completed, "stdin EOF must close the primary connection while stdout remains open");
+    drop(r);
 }
 
 #[test]
@@ -1738,4 +1738,115 @@ fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
         assert_eq!(lines.last().unwrap()["type"], "settled");
         assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
     }
+}
+
+/// Observe real kernel pipe backpressure before sending any signal. The reader stays open
+/// throughout: signal escalation, rather than an EPIPE, must release the blocked process.
+#[cfg(target_os = "linux")]
+fn signal_after_stdout_is_already_blocked(second: bool) {
+    use std::io::BufRead;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "done" }]).to_string()).unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("fill-output.lua"),
+        r#"return {
+        name = "fill-output", apply = function(ctx)
+            ctx:on("agent/start", function()
+                ctx:emit("agent/notice", { level = "info", text = string.rep("blocked-output", 32768) })
+            end)
+        end,
+    }"#,
+    )
+    .unwrap();
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    // Retain a writer solely to inspect kernel POLLOUT readiness; no bytes are written by it.
+    let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+    let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
+    let mut child = Command::new(mare_bin())
+        .args(["-p", "--json", "--model", "faux/echo", "--no-session", "--yolo", "go"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone().unwrap())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(reader);
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["type"], "session");
+    let fd = output.get_ref().as_raw_fd();
+    let capacity = unsafe { libc::fcntl(fd, libc::F_GETPIPE_SZ) };
+    assert!(capacity > 0);
+    let ready = Instant::now() + Duration::from_secs(20);
+    loop {
+        let mut buffered: libc::c_int = 0;
+        assert_eq!(unsafe { libc::ioctl(fd, libc::FIONREAD, &mut buffered) }, 0);
+        // The next JSON record is much larger than the pipe. Once the kernel pipe is full,
+        // write_line cannot return or poll the async signal future until this reader drains.
+        // This observes backpressure without ptrace access (disabled by CLI hardening).
+        let mut writable = libc::pollfd { fd: writer.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+        assert!(unsafe { libc::poll(&mut writable, 1, 0) } >= 0);
+        // Linux may have no writable pipe slots while a partial page leaves FIONREAD
+        // below F_GETPIPE_SZ. POLLOUT observes the actual kernel admission condition.
+        if buffered > 0 && writable.revents & libc::POLLOUT == 0 {
+            break;
+        }
+        if Instant::now() >= ready || child.try_wait().unwrap().is_some() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("headless did not fill the stdout pipe: {buffered}/{capacity}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let sent = Instant::now();
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT);
+    }
+    if second {
+        // The first callback must have run before a second signal can be delivered; the
+        // native signal counter is set synchronously in that callback, even while Lua is stuck.
+        // A different signal avoids POSIX coalescing two identical pending standard signals.
+        unsafe {
+            libc::kill(child.id() as i32, libc::SIGTERM);
+        }
+    }
+    let limit = if second { Duration::from_secs(2) } else { Duration::from_secs(7) };
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if sent.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("signal did not terminate a headless process whose stdout was already blocked");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(matches!(status.code(), Some(130 | 143)), "native signal exit: {status}");
+    if !second {
+        assert_eq!(status.code(), Some(130), "the first SIGINT deadline preserves exit code130");
+        assert!(sent.elapsed() >= Duration::from_secs(4), "first signal should allow the graceful deadline");
+    }
+    drop(writer);
+    drop(output);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn first_signal_starts_shutdown_deadline_when_stdout_is_already_blocked() {
+    signal_after_stdout_is_already_blocked(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn second_signal_exits_when_stdout_was_blocked_before_the_first_signal() {
+    signal_after_stdout_is_already_blocked(true);
 }

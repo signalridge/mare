@@ -3,7 +3,7 @@
 //! Unix: SIGTERM / SIGHUP. Windows: console close, Ctrl+Break, logoff and system shutdown.
 //! Interrupts (SIGINT / Ctrl+C) that cancel a turn come through [`Interrupts`].
 
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// dsh's process-shutdown.ts: a signal gets five seconds for normal teardown, then the process
@@ -12,6 +12,8 @@ const FORCE_AFTER: Duration = Duration::from_secs(5);
 
 static DRAINING: AtomicBool = AtomicBool::new(false);
 static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
+static NATIVE_SIGNALS: AtomicUsize = AtomicUsize::new(0);
+static INSTALLED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShutdownAction {
@@ -50,22 +52,34 @@ pub fn begin_forceable_shutdown(code: i32) {
         ShutdownAction::ForceExit => force_exit_now(code),
         ShutdownAction::BeginDrain => {}
     }
+}
 
-    if let Err(error) = install_force_exit_handlers() {
-        tracing::warn!("could not install immediate shutdown escalation handler: {error}");
+/// Install before the first frontend write. Native signal callbacks only touch atomics
+/// (or terminate on a second signal); a dedicated thread owns the shutdown deadline.
+/// This remains live when a synchronous pipe write blocks the async runtime.
+pub fn install_forceable_shutdown() -> std::io::Result<()> {
+    if INSTALLED.swap(true, Ordering::SeqCst) {
+        return Ok(());
     }
-
-    let deadline = ShutdownDeadline::from(Instant::now());
-    let timer = std::thread::Builder::new().name("mare-shutdown-deadline".into()).spawn(move || {
-        std::thread::sleep(deadline.remaining(Instant::now()));
-        if DRAINING.load(Ordering::SeqCst) {
-            force_exit_now(EXIT_CODE.load(Ordering::SeqCst));
+    install_force_exit_handlers()?;
+    std::thread::Builder::new().name("mare-shutdown-deadline".into()).spawn(|| {
+        while !DRAINING.load(Ordering::SeqCst) && NATIVE_SIGNALS.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(10));
         }
-    });
-    if let Err(error) = timer {
-        tracing::warn!("could not start shutdown deadline thread; forcing exit: {error}");
+        let deadline = ShutdownDeadline::from(Instant::now());
+        std::thread::sleep(deadline.remaining(Instant::now()));
+        force_exit_now(EXIT_CODE.load(Ordering::SeqCst));
+    })?;
+    Ok(())
+}
+
+// Called in a Unix signal handler or Windows console callback. No allocations, locks,
+// logging, runtime scheduling or stdio operations are permitted here.
+fn native_signal(code: i32) {
+    if NATIVE_SIGNALS.fetch_add(1, Ordering::SeqCst) > 0 || DRAINING.load(Ordering::SeqCst) {
         force_exit_now(code);
     }
+    EXIT_CODE.store(code, Ordering::SeqCst);
 }
 
 /// Force exit without flushing stdio or waiting for Tokio's blocking pool.
@@ -96,30 +110,12 @@ pub fn force_exit_now(code: i32) -> ! {
 }
 
 #[cfg(unix)]
-unsafe extern "C" fn force_exit_signal(signal: libc::c_int) {
-    if DRAINING.load(Ordering::SeqCst) {
-        let code = match signal {
-            libc::SIGINT => 128 + libc::SIGINT,
-            libc::SIGTERM => 128 + libc::SIGTERM,
-            _ => EXIT_CODE.load(Ordering::SeqCst),
-        };
-        force_exit_now(code);
-    }
-}
-
-#[cfg(unix)]
 fn install_force_exit_handlers() -> std::io::Result<()> {
-    for signal in [libc::SIGINT, libc::SIGTERM] {
-        // SAFETY: sigaction is initialized below, and the function pointer has the platform ABI.
-        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
-        action.sa_sigaction = force_exit_signal as *const () as libc::sighandler_t;
-        action.sa_flags = 0;
-        // SAFETY: action is a valid sigaction and the empty mask is valid.
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the callback performs only lock-free atomic operations and _exit.
+        // The registry chains handlers with Tokio instead of replacing its notification path.
         unsafe {
-            libc::sigemptyset(&mut action.sa_mask);
-            if libc::sigaction(signal, &action, std::ptr::null_mut()) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+            signal_hook_registry::register(signal, move || native_signal(128 + signal))?;
         }
     }
     Ok(())
@@ -127,9 +123,13 @@ fn install_force_exit_handlers() -> std::io::Result<()> {
 
 #[cfg(windows)]
 unsafe extern "system" fn force_exit_console(ctrl_type: u32) -> windows_sys::core::BOOL {
-    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
-    if DRAINING.load(Ordering::SeqCst) && matches!(ctrl_type, CTRL_C_EVENT | CTRL_BREAK_EVENT) {
-        force_exit_now(EXIT_CODE.load(Ordering::SeqCst));
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+    };
+    match ctrl_type {
+        CTRL_C_EVENT => native_signal(130),
+        CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => native_signal(1),
+        _ => {}
     }
     0
 }
@@ -137,6 +137,13 @@ unsafe extern "system" fn force_exit_console(ctrl_type: u32) -> windows_sys::cor
 #[cfg(windows)]
 fn install_force_exit_handlers() -> std::io::Result<()> {
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // Windows invokes handlers in reverse registration order. Initialize Tokio's process-wide
+    // handler first, then install ours so it observes every signal before Tokio handles it.
+    let _ = tokio::signal::windows::ctrl_c()?;
+    let _ = tokio::signal::windows::ctrl_break()?;
+    let _ = tokio::signal::windows::ctrl_close()?;
+    let _ = tokio::signal::windows::ctrl_logoff()?;
+    let _ = tokio::signal::windows::ctrl_shutdown()?;
     // SAFETY: the callback has the required system ABI and process lifetime.
     if unsafe { SetConsoleCtrlHandler(Some(force_exit_console), 1) } == 0 {
         return Err(std::io::Error::last_os_error());
