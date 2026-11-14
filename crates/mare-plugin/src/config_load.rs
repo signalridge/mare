@@ -251,8 +251,7 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
     finalize_packages(&mare)?;
     let c: mlua::Value = mare.get("config")?;
     let value = mare_shared::lua::lua_to_json(&lua, c)?;
-    let warnings: Vec<String> = mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default();
-    let mut cfg = Config { value: if value.is_object() { value } else { Value::Object(Map::new()) }, warnings };
+    let mut cfg = Config { value: if value.is_object() { value } else { Value::Object(Map::new()) }, warnings: vec![] };
     cfg.apply_state_defaults();
     let check: mlua::Function = mare.get("_check_config")?;
     for (k, v) in mare_config::env_overrides() {
@@ -261,6 +260,8 @@ pub async fn load_files(cwd: &Path, files: &[PathBuf]) -> Result<Config> {
             .call::<()>((mare_shared::lua::config_to_lua(&lua, &values)?, format!("env MARE_{}", k.to_uppercase())))?;
         cfg.set_dotted(&k, v);
     }
-    cfg.warnings = mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default();
+    let mut warnings = mare_config::env_warnings();
+    warnings.extend(mare.get::<Option<Vec<String>>>("_warnings")?.unwrap_or_default());
+    cfg.warnings = warnings;
     Ok(cfg)
 }

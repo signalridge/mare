@@ -292,22 +292,44 @@ async fn valid_invocation_layers_keep_precedence_and_share_runtime_checks() {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_REDUCE_MOTION", "true");
         env.set_var("MARE_WATCHDOG_MS", "10000");
-        std::fs::create_dir_all(env.config_dir()).unwrap();
-        std::fs::write(env.config_dir().join("init.lua"), "mare.o.reduce_motion = false").unwrap();
+        std::fs::create_dir_all(env.config_dir().join("plugins/probe")).unwrap();
+        std::fs::write(
+            env.config_dir().join("plugins/probe/init.lua"),
+            "return { name='probe', config={count=1}, apply=function() end }",
+        )
+        .unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.o.reduce_motion = false\nmare.plugin('probe', { count = 2 })",
+        )
+        .unwrap();
         let h = env
             .host()
             .user_config(true)
-            .config(json!({"model": "faux/echo", "reduce_motion": false, "effort": "high"}))
+            .config(json!({
+                "model": "faux/echo",
+                "reduce_motion": false,
+                "effort": "high",
+                "plugins": { "probe": { "count": 5 } }
+            }))
             .no_session()
             .build()
             .await;
         assert_eq!(h.kernel.config()["reduce_motion"], false);
+        assert_eq!(h.kernel.config()["plugins"]["probe"]["count"], 5);
         let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(eval::<String>(&h, "return mare.config_sources().reduce_motion.layer").await, "cli");
-        exec(&h, "mare.o.reduce_motion = 'oops'").await;
+        assert_eq!(eval::<String>(&h, "return mare.config_sources()['plugins.probe.count'].layer").await, "cli");
+        exec(&h, "mare.o.reduce_motion = 'oops'; mare.o.approval_policy = 42").await;
         let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
         assert!(warnings.iter().any(|w| w.contains("expects a boolean")), "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.contains("expects a string or table")), "{warnings:?}");
+        // /reload config re-evaluates and keeps invocation precedence and clean warning state.
+        h.reload_config().await.unwrap();
+        assert_eq!(h.kernel.config()["reduce_motion"], false);
+        assert_eq!(h.kernel.config()["plugins"]["probe"]["count"], 5);
+        assert!(eval::<Vec<String>>(&h, "return mare.config_warnings()").await.is_empty());
         h.shutdown().await;
     })
     .await
@@ -318,10 +340,16 @@ async fn diagnostic_config_loader_checks_environment_values_too() {
     local(async {
         let mut env = TestEnv::new().await;
         env.set_var("MARE_REDUCE_MOTION", "oops");
+        env.set_var("MARE_PERF", "{bad");
         let cfg = mare_plugin::config_load::load(&env.cwd, false).await.unwrap();
         assert_eq!(cfg.value["reduce_motion"], "oops");
         assert!(
             cfg.warnings.iter().any(|w| w.contains("expects a boolean") && w.contains("MARE_REDUCE_MOTION")),
+            "{:?}",
+            cfg.warnings
+        );
+        assert!(
+            cfg.warnings.iter().any(|w| w.contains("MARE_PERF") && w.contains("invalid JSON")),
             "{:?}",
             cfg.warnings
         );

@@ -146,6 +146,7 @@ impl Host {
             "_plugin_types",
             "_closest",
             "_warn",
+            "_check_config",
             "_merge",
             "_deepcopy",
             "setup",

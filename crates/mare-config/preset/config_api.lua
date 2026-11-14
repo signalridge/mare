@@ -35,7 +35,7 @@ mare.options = mare.options or {
   models = { type = "table", desc = "per-model overrides" },
   providers = { type = "table", desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy }" },
   fallback_models = { type = "table", desc = "up to 3 models (provider/id or alias) tried in order when the current one is overloaded, missing or out of quota" },
-  peer = { desc = "peer socket + registry (SPEC §5.11): false disables; { name = \"...\", allow = { \"prompt\", \"events\", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user" },
+  peer = { type = { "boolean", "table" }, desc = "peer socket + registry (SPEC §5.11): false disables; { name = \"...\", allow = { \"prompt\", \"events\", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user" },
   border = { type = "string", default = "rounded", desc = "panel/popup borders: rounded|single|double|thick|hidden" },
   icons = { type = "string", desc = "icon set: nerd|unicode|ascii (default: auto-detect)" },
   ambiwidth = { type = "string", desc = "width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)" },
@@ -46,13 +46,13 @@ mare.options = mare.options or {
   flavor = { type = "string", default = "auto", desc = "theme flavor: auto (OSC 11 background query)|dark|light|installed name" },
   flavor_dark = { type = "string", default = "dark", desc = "flavor selected by auto on a dark or unknown terminal background" },
   flavor_light = { type = "string", default = "light", desc = "flavor selected by auto on a light terminal background" },
-  logo = { desc = "startup logo on a new session: true (pixel logo) | false | \"compact\" (one line)" },
+  logo = { type = { "boolean", "string" }, desc = "startup logo on a new session: true (pixel logo) | false | \"compact\" (one line)" },
   terminal_caps = { type = "table", desc = "terminal capability overrides { { match = { TERM_PROGRAM = \"…\" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them" },
   paste_burst = { type = "boolean", desc = "treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed" },
   key_conflicts = { type = "table", desc = "extra known key conflicts { { key = \"ctrl+tab\", terminal = \"ghostty\"|\"any\", by = \"…\", fix = \"…\" }, … } (appended to the built-in table)" },
   char_widths = { type = "table", desc = "display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = \"⚡\", width = 1 }, … }" },
   prompt = { type = "string", default = "❯", desc = "input prompt symbol" },
-  approval_policy = { desc = "independent approval policy: ask|never|untrusted or {mode=granular,categories={tool=true,network=true}}" },
+  approval_policy = { type = { "string", "table" }, desc = "independent approval policy: ask|never|untrusted or {mode=granular,categories={tool=true,network=true}}" },
   permission = { type = "string", desc = "permission preset: read-only|auto|full-access (default: the permissions plugin's `preset`)" },
   update_check = { type = "boolean", default = true, desc = "check GitHub releases for a newer mare (at most daily, interactive sessions; nothing else is sent)" },
   news = { type = "boolean", default = true, desc = "after mare or an enabled extra is upgraded, show its NEWS.md once in the scrollback" },
@@ -60,7 +60,7 @@ mare.options = mare.options or {
     desc = "packages (SPEC §3.3): { url_format = \"https://github.com/%s.git\" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { \"owner/repo\", … } (more extras catalogs) }" },
   public_events = { type = "table", desc = "extra event names (or prefix*) added to the public headless/RPC event stream" },
   reduce_motion = { type = "boolean", default = false, desc = "no spinner animation or other motion: static status text instead (SPEC §6.5)" },
-  working_indicator = { default = "spinner", desc = "the working line: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots) optionally followed by element overrides \"combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot\"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion" },
+  working_indicator = { type = { "string", "table" }, default = "spinner", desc = "the working line: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots) optionally followed by element overrides \"combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot\"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion" },
   favorite_models = { type = "table", desc = "models (provider/id or alias) the model-cycle key steps through; without it, the recently used models" },
   trust_default = { type = "string", default = "ask", desc = "project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust" },
   watchdog_ms = { invocation_only = true, invocation_note = "the watchdog starts before init.lua", type = "number", default = 10000, desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)" },
@@ -128,6 +128,16 @@ local function luatype(v)
   return t
 end
 
+local function check_type(expected, value, label)
+  if value == nil or not expected then return end
+  local choices = type(expected) == "table" and expected or { expected }
+  local actual = luatype(value)
+  for _, choice in ipairs(choices) do
+    if choice == actual then return end
+  end
+  warn(("%s expects a %s, got %s"):format(label, table.concat(choices, " or "), actual))
+end
+
 local function check_option(name, value)
   local o = mare.options[name] or (STRUCT[name] and { type = "table" })
   if not o then
@@ -135,9 +145,7 @@ local function check_option(name, value)
     warn(("unknown option `%s`%s"):format(name, near and (" — did you mean `" .. near .. "`?") or ""))
     return false
   end
-  if value ~= nil and o.type and luatype(value) ~= o.type then
-    warn(("option `%s` expects a %s, got %s"):format(name, o.type, luatype(value)))
-  end
+  check_type(o.type, value, ("option `%s`"):format(name))
   if o.deprecated then
     -- once per evaluation, however often it is set (the warning list is per evaluation)
     local msg = ("option `%s` is unused and will be removed"):format(name)
@@ -211,13 +219,8 @@ local function check_plugin(name, t)
       if k ~= "enabled" and not known[k] and next(known) ~= nil then
         local near = mare._closest(k, known)
         warn(("plugin `%s` has no option `%s`%s"):format(name, k, near and (" — did you mean `" .. near .. "`?") or ""))
-      elseif expected and v ~= nil then
-        local choices = type(expected) == "table" and expected or { expected }
-        local matches = false
-        for _, choice in ipairs(choices) do matches = matches or choice == luatype(v) end
-        if not matches then
-          warn(("plugin `%s` option `%s` expects a %s, got %s"):format(name, k, table.concat(choices, " or "), luatype(v)))
-        end
+      elseif expected then
+        check_type(expected, v, ("plugin `%s` option `%s`"):format(name, k))
       end
     end
   end
@@ -225,6 +228,7 @@ end
 
 -- Shared soft contract for file APIs, invocation layers, and runtime option writes.
 check_options = function(t)
+  if type(t) ~= "table" then return end
   for name, value in pairs(t) do
     check_option(name, value)
     if name == "plugins" and type(value) == "table" then

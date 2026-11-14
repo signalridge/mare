@@ -156,8 +156,19 @@ pub(crate) async fn evaluate_config(
         src(&k, &format!("env MARE_{}", k.to_uppercase()))?;
     }
     if let Some(obj) = cli.as_object() {
-        for k in obj.keys() {
+        for (k, v) in obj {
             src(k, "cli")?;
+            if k == "plugins"
+                && let Some(plugins) = v.as_object()
+            {
+                for (plugin, opts) in plugins {
+                    if let Some(opts) = opts.as_object() {
+                        for opt in opts.keys() {
+                            src(&format!("plugins.{plugin}.{opt}"), "cli")?;
+                        }
+                    }
+                }
+            }
         }
     }
     check.call::<()>((mare_shared::lua::config_to_lua(lua, cli)?, "cli"))?;

@@ -40,7 +40,7 @@ function mare.config_sensitive(path) end
 function mare.config_sensitive_paths() end
 
 ---@class mare.OptionInfo
----@field type string
+---@field type string|string[]
 ---@field default any
 ---@field desc string
 ---@field sensitive? boolean hide this entire option in configuration diagnostics

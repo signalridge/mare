@@ -208,7 +208,8 @@ return function(ctx, args)
 			pv[#pv + 1] = meta("default", show(k, def.default, def, false))
 		end
 		if def and def.type then
-			pv[#pv + 1] = meta("type", def.type)
+			local t = type(def.type) == "table" and table.concat(def.type, " | ") or def.type
+			pv[#pv + 1] = meta("type", t)
 		end
 		if def and def.desc then
 			pv[#pv + 1] = ui.Gap(1)

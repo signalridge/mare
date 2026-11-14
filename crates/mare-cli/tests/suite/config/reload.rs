@@ -314,6 +314,8 @@ async fn failed_reload_preserves_managed_config_events_and_keymaps() {
             assert_eq!(eval::<i64>(&h, "local n = 0; for _, item in ipairs(mare.ui.Status._right) do if item[1]() == 'old' or item[1]() == 'new' then n = n + 1 end end; return n").await, 1);
             h.kernel.emit_json("probe/reload", json!({})).await;
         }
+        exec(&h, "mare._check_config({ approval_policy = 42 }, 'cli')").await;
+        assert!(eval::<Vec<String>>(&h, "return mare.config_warnings()").await.iter().any(|w| w.contains("expects a string or table")));
         assert_eq!(eval::<i64>(&h, "return mare._old_reload_event").await, 2);
         assert!(!eval::<bool>(&h, "return mare._new_reload_event == true").await);
         assert_eq!(eval::<i64>(&h, "return #mare.keymap._maps['ctrl+k']").await, 1);

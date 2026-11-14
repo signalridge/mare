@@ -242,13 +242,19 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(home.path().join("config")).unwrap();
     std::fs::write(home.path().join("config/init.lua"), "mare.options.custom_switch = { type = 'boolean' }\n").unwrap();
-    for (key, value, warning) in [
-        ("modle", "typo", "unknown option `modle`"),
-        ("custom_switch", "oops", "option `custom_switch` expects a boolean, got string"),
-        ("reduce_motion", "oops", "option `reduce_motion` expects a boolean, got string"),
-        ("editor", "42", "option `editor` expects a string, got number"),
-        ("plugins", r#"{"probe":{"count":"oops"}}"#, "plugin `probe` option `count` expects a number"),
-        ("plugins", r#"{"probe":{"coutn":3}}"#, "plugin `probe` has no option `coutn`"),
+    for (key, value, warning, non_strict_code) in [
+        ("modle", "typo", "unknown option `modle`", 0),
+        ("custom_switch", "oops", "option `custom_switch` expects a boolean, got string", 0),
+        ("reduce_motion", "oops", "option `reduce_motion` expects a boolean, got string", 0),
+        ("editor", "42", "option `editor` expects a string, got number", 0),
+        // `approvals` is an essential service that rejects non-policy values at setup (exit 1),
+        // while `--strict-config` refuses earlier on the config warning itself (exit 2).
+        ("approval_policy", "42", "option `approval_policy` expects a string or table, got number", 1),
+        ("logo", "42", "option `logo` expects a boolean or string, got number", 0),
+        ("peer", "42", "option `peer` expects a boolean or table, got number", 0),
+        ("working_indicator", "42", "option `working_indicator` expects a string or table, got number", 0),
+        ("plugins", r#"{"probe":{"count":"oops"}}"#, "plugin `probe` option `count` expects a number", 0),
+        ("plugins", r#"{"probe":{"coutn":3}}"#, "plugin `probe` has no option `coutn`", 0),
     ] {
         let dir = home.path().join("config/plugins/probe");
         std::fs::create_dir_all(&dir).unwrap();
@@ -266,32 +272,65 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
             cmd.args(["--set", &format!("{key}={value}"), "hi"]);
             let output = cmd.output().unwrap();
             let err = String::from_utf8_lossy(&output.stderr);
-            assert_eq!(output.status.code(), Some(if strict { 2 } else { 0 }), "{key}: {err}");
+            assert_eq!(output.status.code(), Some(if strict { 2 } else { non_strict_code }), "{key}: {err}");
             assert!(err.contains(warning) && err.contains("cli"), "{key}: {err}");
         }
     }
     let (code, out, err) = headless(
         home.path(),
-        &["--strict-config", "--set", "custom_switch=true", "--set", "watchdog_ms=10000", "hi"],
+        &[
+            "--strict-config",
+            "--set",
+            "custom_switch=true",
+            "--set",
+            "watchdog_ms=10000",
+            "--set",
+            "approval_policy=ask",
+            "--set",
+            "logo=compact",
+            "--set",
+            "peer=false",
+            "--set",
+            "working_indicator=dots",
+            "hi",
+        ],
         None,
     );
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(out.trim_end(), "echo: hi");
     assert!(!err.contains("config warning"), "{err}");
-    for strict in [false, true] {
-        let mut cmd = Command::new(mare_bin());
-        cmd.args(["-p", "--model", "faux/echo", "--no-session"])
-            .env("MARE_HOME", home.path())
-            .env("MARE_REDUCE_MOTION", "oops")
-            .current_dir(home.path())
-            .stdin(Stdio::null());
-        if strict {
-            cmd.arg("--strict-config");
+    let (code, out, err) = headless(
+        home.path(),
+        &[
+            "--strict-config",
+            "--set",
+            r#"approval_policy={"mode":"granular","categories":{"tool":true}}"#,
+            "hi",
+        ],
+        None,
+    );
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.trim_end(), "echo: hi");
+    assert!(!err.contains("config warning"), "{err}");
+    for (var, val, expected, non_strict_code) in [
+        ("MARE_REDUCE_MOTION", "oops", "expects a boolean", 0),
+        ("MARE_APPROVAL_POLICY", "42", "expects a string or table", 1),
+    ] {
+        for strict in [false, true] {
+            let mut cmd = Command::new(mare_bin());
+            cmd.args(["-p", "--model", "faux/echo", "--no-session"])
+                .env("MARE_HOME", home.path())
+                .env(var, val)
+                .current_dir(home.path())
+                .stdin(Stdio::null());
+            if strict {
+                cmd.arg("--strict-config");
+            }
+            let output = cmd.arg("hi").output().unwrap();
+            let err = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(if strict { 2 } else { non_strict_code }), "{var}: {err}");
+            assert!(err.contains(expected) && err.contains(var), "{var}: {err}");
         }
-        let output = cmd.arg("hi").output().unwrap();
-        let err = String::from_utf8_lossy(&output.stderr);
-        assert_eq!(output.status.code(), Some(if strict { 2 } else { 0 }), "{err}");
-        assert!(err.contains("expects a boolean") && err.contains("MARE_REDUCE_MOTION"), "{err}");
     }
 }
 
@@ -341,16 +380,33 @@ fn strict_config_accepts_declared_optional_plugin_options_and_rejects_wrong_type
 #[test]
 fn strict_config_rpc_startup_rejects_invocation_type_warnings() {
     let home = tempfile::tempdir().unwrap();
+    for (set_arg, expected) in [("editor=42", "expects a string"), ("approval_policy=42", "expects a string or table")]
+    {
+        let output = Command::new(mare_bin())
+            .args(["--rpc", "--strict-config", "--model", "faux/echo", "--set", set_arg, "--no-session"])
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{set_arg}: {err}");
+        assert!(err.contains(expected) && err.contains("cli") && err.contains("--strict-config"), "{set_arg}: {err}");
+    }
     let output = Command::new(mare_bin())
-        .args(["--rpc", "--strict-config", "--model", "faux/echo", "--set", "editor=42", "--no-session"])
+        .args(["--rpc", "--strict-config", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
+        .env("MARE_REDUCE_MOTION", "oops")
         .current_dir(home.path())
         .stdin(Stdio::null())
         .output()
         .unwrap();
     let err = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{err}");
-    assert!(err.contains("expects a string") && err.contains("cli") && err.contains("--strict-config"), "{err}");
+    assert!(
+        err.contains("expects a boolean") && err.contains("MARE_REDUCE_MOTION") && err.contains("--strict-config"),
+        "{err}"
+    );
 }
 
 #[test]
