@@ -530,6 +530,64 @@ unsafe fn restricted_token(caps: &[LocalSid], account: Option<&str>) -> Result<H
     }
 }
 
+/// Owns the attribute storage through process creation. Missing or unusable stdio is
+/// fatal: TRUE inheritance must always be paired with an explicit handle allowlist.
+struct PipeStdio {
+    storage: Vec<usize>,
+    _inherited: Vec<HANDLE>,
+}
+
+impl PipeStdio {
+    fn prepare(si: &mut STARTUPINFOEXW, stdio: [HANDLE; 3]) -> Result<Self, String> {
+        if stdio.iter().any(|h| h.is_null() || *h == INVALID_HANDLE_VALUE) {
+            return Err("pipe launch requires valid stdin, stdout, and stderr handles".into());
+        }
+        unsafe {
+            for h in stdio {
+                if SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
+                    return Err(last("SetHandleInformation(stdio)"));
+                }
+            }
+            si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+            si.StartupInfo.hStdInput = stdio[0];
+            si.StartupInfo.hStdOutput = stdio[1];
+            si.StartupInfo.hStdError = stdio[2];
+            let mut attribute_bytes = 0usize;
+            InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut attribute_bytes);
+            let mut attribute_storage = vec![0usize; attribute_bytes.div_ceil(std::mem::size_of::<usize>())];
+            let attributes = attribute_storage.as_mut_ptr().cast();
+            if InitializeProcThreadAttributeList(attributes, 1, 0, &mut attribute_bytes) == 0 {
+                return Err(last("InitializeProcThreadAttributeList(stdio)"));
+            }
+            let mut inherited = stdio.to_vec();
+            inherited.sort_unstable();
+            inherited.dedup();
+            if UpdateProcThreadAttribute(
+                attributes,
+                0,
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                inherited.as_mut_ptr().cast(),
+                inherited.len() * std::mem::size_of::<HANDLE>(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            ) == 0
+            {
+                let error = last("UpdateProcThreadAttribute(HANDLE_LIST)");
+                DeleteProcThreadAttributeList(attributes);
+                return Err(error);
+            }
+            si.lpAttributeList = attributes;
+            Ok(Self { storage: attribute_storage, _inherited: inherited })
+        }
+    }
+}
+
+impl Drop for PipeStdio {
+    fn drop(&mut self) {
+        unsafe { DeleteProcThreadAttributeList(self.storage.as_mut_ptr().cast()) };
+    }
+}
+
 /// The runner: start `a.argv` under the confined token on this process's stdio, wait, return
 /// its exit code. With `--pty` the command gets a ConPTY instead ([`run_pty`]).
 pub fn run(a: &RunnerArgs) -> Result<i32, String> {
@@ -556,48 +614,14 @@ pub fn run(a: &RunnerArgs) -> Result<i32, String> {
             }
         };
         si.StartupInfo.lpDesktop = desktop.as_mut_ptr();
-        let std = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|k| GetStdHandle(k));
-        if std.iter().all(|h| !h.is_null() && *h != INVALID_HANDLE_VALUE) {
-            for h in std {
-                if SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) == 0 {
-                    CloseHandle(token);
-                    return Err(last("SetHandleInformation(stdio)"));
-                }
+        let stdio = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|k| GetStdHandle(k));
+        let pipe_stdio = match PipeStdio::prepare(&mut si, stdio) {
+            Ok(stdio) => stdio,
+            Err(error) => {
+                CloseHandle(token);
+                return Err(error);
             }
-            si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
-            si.StartupInfo.hStdInput = std[0];
-            si.StartupInfo.hStdOutput = std[1];
-            si.StartupInfo.hStdError = std[2];
-        }
-        // Bound inheritance to stdio, as in Codex's process launch. The desktop handle
-        // belongs to this runner and is never inherited by unrelated children.
-        let mut attribute_bytes = 0usize;
-        InitializeProcThreadAttributeList(std::ptr::null_mut(), 1, 0, &mut attribute_bytes);
-        let mut attribute_storage = vec![0usize; attribute_bytes.div_ceil(std::mem::size_of::<usize>())];
-        let attributes = attribute_storage.as_mut_ptr().cast();
-        if InitializeProcThreadAttributeList(attributes, 1, 0, &mut attribute_bytes) == 0 {
-            CloseHandle(token);
-            return Err(last("InitializeProcThreadAttributeList(stdio)"));
-        }
-        let mut inherited = std.to_vec();
-        inherited.sort_unstable();
-        inherited.dedup();
-        if std.iter().all(|h| !h.is_null() && *h != INVALID_HANDLE_VALUE)
-            && UpdateProcThreadAttribute(
-                attributes,
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                inherited.as_mut_ptr().cast(),
-                inherited.len() * std::mem::size_of::<HANDLE>(),
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            ) == 0
-        {
-            DeleteProcThreadAttributeList(attributes);
-            CloseHandle(token);
-            return Err(last("UpdateProcThreadAttribute(HANDLE_LIST)"));
-        }
-        si.lpAttributeList = attributes;
+        };
         let mut cmdline = wide(argv_to_command_line(&a.argv));
         let cwd = wide(&a.cwd);
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
@@ -615,7 +639,7 @@ pub fn run(a: &RunnerArgs) -> Result<i32, String> {
             &si.StartupInfo,
             &mut pi,
         );
-        DeleteProcThreadAttributeList(attributes);
+        drop(pipe_stdio);
         CloseHandle(token);
         if ok == 0 {
             return Err(last(&format!("starting {:?} confined (CreateProcessAsUserW)", a.argv[0])));
@@ -848,6 +872,99 @@ mod enhanced_token_tests {
                 assert_ne!(EqualSid(actual.Sid, expected), 0);
             }
             CloseHandle(token);
+        }
+    }
+}
+
+#[cfg(test)]
+mod pipe_handle_tests {
+    use super::*;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::GetHandleInformation;
+    use windows_sys::Win32::System::Pipes::CreatePipe;
+    use windows_sys::Win32::System::Threading::CreateProcessW;
+
+    fn pipe() -> (OwnedHandle, OwnedHandle) {
+        unsafe {
+            let mut read = std::ptr::null_mut();
+            let mut write = std::ptr::null_mut();
+            assert_ne!(CreatePipe(&mut read, &mut write, std::ptr::null(), 0), 0);
+            (OwnedHandle::from_raw_handle(read), OwnedHandle::from_raw_handle(write))
+        }
+    }
+
+    #[test]
+    fn pipe_stdio_rejects_missing_and_unusable_handles() {
+        use std::os::windows::io::AsRawHandle;
+        let (read, write) = pipe();
+        let valid = [read.as_raw_handle(), write.as_raw_handle(), write.as_raw_handle()];
+        for index in 0..3 {
+            for invalid in [std::ptr::null_mut(), INVALID_HANDLE_VALUE] {
+                let mut stdio = valid;
+                stdio[index] = invalid;
+                let mut si = unsafe { std::mem::zeroed() };
+                assert!(PipeStdio::prepare(&mut si, stdio).is_err());
+            }
+        }
+        // A non-null value can still be unusable. The kernel must reject it too.
+        let mut si = unsafe { std::mem::zeroed() };
+        assert!(PipeStdio::prepare(&mut si, [std::ptr::dangling_mut::<c_void>(), valid[1], valid[2]]).is_err());
+    }
+
+    #[test]
+    fn pipe_stdio_inherits_only_selected_handles() {
+        use std::os::windows::io::AsRawHandle;
+        let (stdin, _stdin_writer) = pipe();
+        let (_stdout_reader, stdout) = pipe();
+        let (_stderr_reader, stderr) = pipe();
+        let (sentinel, _sentinel_writer) = pipe();
+        let sentinel = sentinel.as_raw_handle();
+        unsafe {
+            assert_ne!(SetHandleInformation(sentinel, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT), 0);
+            let mut flags = 0;
+            assert_ne!(GetHandleInformation(sentinel, &mut flags), 0);
+            assert_ne!(flags & HANDLE_FLAG_INHERIT, 0);
+        }
+        // Exercise separate stderr and the common merged-output duplicate handle.
+        for stderr in [stderr.as_raw_handle(), stdout.as_raw_handle()] {
+            let stdio = [stdin.as_raw_handle(), stdout.as_raw_handle(), stderr];
+            let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+            si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+            let _attributes = PipeStdio::prepare(&mut si, stdio).unwrap();
+            // Check actual child handle table, not merely the parent's inherit flags.
+            let script = format!(
+                r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Native {{ [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetHandleInformation(IntPtr h, out uint f); }}'; $expected=@({},{},{}); $kinds=@(-10,-11,-12); for($i=0;$i -lt 3;$i++) {{ $h=[Native]::GetStdHandle($kinds[$i]); $flags=0; if($h.ToInt64() -ne $expected[$i] -or ![Native]::GetHandleInformation($h,[ref]$flags)) {{ exit 41 }} }}; $flags=0; if([Native]::GetHandleInformation([IntPtr]{},[ref]$flags)) {{ exit 42 }}; exit 0"#,
+                stdio[0] as usize, stdio[1] as usize, stdio[2] as usize, sentinel as usize,
+            );
+            let argv =
+                vec!["powershell.exe".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script];
+            let mut command = wide(argv_to_command_line(&argv));
+            let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+            unsafe {
+                assert_ne!(
+                    CreateProcessW(
+                        std::ptr::null(),
+                        command.as_mut_ptr(),
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        1,
+                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                        &si.StartupInfo,
+                        &mut pi,
+                    ),
+                    0,
+                    "{}",
+                    last("CreateProcessW(pipe inheritance regression)")
+                );
+                let process = OwnedHandle::from_raw_handle(pi.hProcess);
+                let _thread = OwnedHandle::from_raw_handle(pi.hThread);
+                assert_eq!(WaitForSingleObject(process.as_raw_handle(), 30_000), 0);
+                let mut code = 1;
+                assert_ne!(GetExitCodeProcess(process.as_raw_handle(), &mut code), 0);
+                assert_eq!(code, 0, "child stdio/sentinel handle check failed");
+            }
         }
     }
 }
