@@ -185,7 +185,7 @@ fn explicit_root_grants_do_not_materialize_an_implicit_temp_capability() {
 fn enhanced_readonly_has_an_independent_ungranted_capability() {
     let sid = readonly_capability_sid();
     assert!(sid.ends_with("-2"));
-    assert_ne!(sid, readonly_capability_sid());
+    assert_eq!(sid, readonly_capability_sid(), "reuse the ungranted identity without growing NUL ACL per call");
     let a = RunnerArgs {
         mode: "read-only".into(),
         sids: vec![sid],
