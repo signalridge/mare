@@ -2471,3 +2471,28 @@ RPC services.list/call/register/unregister 只发现/调用显式 exports；反�
 - `agent:try_prompt(text, expected, opts)`（以及对等 RPC `prompt.try`）只在会话就绪、可写且 `A.busy` 为 false、无取消中回合、且 `{session_id, generation}` 与当前 `session:info()` 完全一致时原子占坑并启动新回合，返回 `{status = "started", turn_id}`。
 - 忙碌时返回 `{status = "busy"}`，陈旧会话/代次时返回 `{status = "stale"}`，参数非法、未就绪、只读/已毒化或选项冻结失败时返回 `{status = "rejected", error}`；以上拒绝均不入队、不写入历史、不污染 `A.busy`/`A.run_id`/`A.token`/`A.turn_id`。
 - `turn_id` 同步广播于 `agent/start`、`agent/end` 与 `try_prompt` 返回值；`frontend/abort-turn` 按 `turn_id` 精确取消当前回合；取消完成后清理已取消的 `A.token` 使后续空闲 `try_prompt` 可重新准入，且异步执行前深拷贝冻结 `opts`。
+
+### 通用隔离应用状态 CAS（state.snapshot / state.compare_exchange）
+
+mare.state.snapshot({namespace})与compare_exchange({namespace,expected_revision,value,delete?},{cancel?})
+为同一通用应用状态机制，RPC对应state.snapshot/state.compare_exchange。namespace是1–128字节ASCII标识符，
+非路径、非权限凭据；大小写敏感，文件名用SHA256避免Windows case-fold、设备名与超长组件，envelope验证原始标识。
+每namespace独立位于<state>/domains，与legacy state.json隔离，其他namespace和settings不会因Lua往返丢null/空容器。
+公开数据形状为namespace/revision/exists/value；缺失是revision0+exists=false+null，删除写单调revision tombstone防ABA。
+格式v1严格解码、unknown version/corrupt拒绝且不改原文件；safe revision耗尽拒绝，不重置计数。
+
+输入输出复用协议类型与严格JSON边界，值不接受函数、任意userdata/metatable、循环、unsafe数字；null与空object/array
+保持身份。返回ok/conflict/rejected及机器可读错误，conflict附当前snapshot、不写。ok仅在temp fsync、原子rename和
+目录fsync后返回，代表应用状态耐久，不代表任何任务/模型/工具执行。IO在worker且无Lua回调进入；future丢弃与显式cancel
+取消内部child token，锁等待和temp fsync后复核。最后检查只开始不可撤销发布阶段，CAS可见性在线性化rename点；之后取消
+不承诺回滚，发布后IO异常为unknown_state，调用方须重新读取/打开并核验，不能把失败当旧值未改或伪造receipt。
+锁/临时文件由单次操作RAII清理，卸载owner取消等待中的worker。复用paths::write_atomic_checked同一个writer，不另写serializer。
+
+Lua/RPC/child/headless共用实现和类型，调用线程的ephemeral-read-only降权与deny_read限制继续生效；cached API与继承异步线程
+不能提升权限，namespace/input事实不能授权。默认peer未开放这些host管理RPC，显式授权仍受同一验证。新增类型文件state.lua
+列入types_texts并用真实runtime extractor验收；legacy read/update/set不变，未参与namespace数据写入。
+
+机制推导依据dsh packages/storage/storage-domain/src/domain.ts:277提交后观察、storage-sqlite/src/unit.ts:147事务写、
+schedule/schedule/src/index.ts:568-587的revision CAS；本接口名称与JSON envelope为Mare适配，不声称参考已有同名API。
+接口注册/清理参考Neovim runtime/doc/api.txt:2157,2266-2273、Yazi yazi-plugin/src/utils/sync.rs:19-41及scope_ext.rs:16-18、
+WezTerm lua-api-crates/time-funcs/src/lib.rs:151-177；私有原子写复用本仓库paths.rs原实现，不新增插件名/provider名分支。

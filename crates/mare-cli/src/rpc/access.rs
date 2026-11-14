@@ -70,6 +70,8 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::CONFIG_DESCRIBE,
     methods::COMMAND_RUN,
     methods::STATE_GET,
+    methods::STATE_SNAPSHOT,
+    methods::STATE_COMPARE_EXCHANGE,
     methods::COMPACT,
     methods::SHUTDOWN,
     methods::EVENTS_SUBSCRIBE,

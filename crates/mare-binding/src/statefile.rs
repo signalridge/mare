@@ -149,6 +149,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     t.set("path", mare_shared::paths::state_file().to_string_lossy().into_owned())?;
+    crate::state_namespace::install(lua, &t)?;
     mare.set("state", t)?;
     Ok(())
 }

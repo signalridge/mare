@@ -1897,6 +1897,7 @@ dependencies = [
  "landlock",
  "libc",
  "mare-edit",
+ "mare-protocol",
  "mare-shared",
  "mare-store",
  "memchr",

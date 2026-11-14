@@ -19,6 +19,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+mod state_namespace;
+pub use state_namespace::{
+    StateCompareExchangeRequest, StateCompareExchangeResult, StateErrorCode, StateFailure, StateSnapshot,
+    StateSnapshotRequest, StateSnapshotResult,
+};
 
 /// Subagent (`agent.*`) and background job (`jobs.*`) wire types.
 pub mod agent;
@@ -97,7 +102,7 @@ pub use web::*;
 pub mod mutation;
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "2.1";
+pub const PROTOCOL_VERSION: &str = "2.2";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -248,6 +253,8 @@ pub mod methods {
     pub const CONFIG_DESCRIBE: &str = "config.describe";
     pub const COMMAND_RUN: &str = "command.run";
     pub const STATE_GET: &str = "state.get";
+    pub const STATE_SNAPSHOT: &str = "state.snapshot";
+    pub const STATE_COMPARE_EXCHANGE: &str = "state.compare_exchange";
     pub const COMPACT: &str = "compact";
     pub const SHUTDOWN: &str = "shutdown";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";

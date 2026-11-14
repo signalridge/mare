@@ -44,6 +44,7 @@ pub mod shellparse;
 pub mod snapshot;
 pub mod spill;
 pub mod sse;
+pub mod state_namespace;
 pub mod statefile;
 pub mod stopping;
 pub mod store;

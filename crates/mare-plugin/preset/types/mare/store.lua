@@ -21,22 +21,6 @@ function mare.crash.finish(fingerprint) end
 ---@param fingerprint string
 function mare.crash.release(fingerprint) end
 
---- mare's runtime state (`<state>/state.json`): locked, atomic read-modify-write; a corrupt file
---- is backed up to `state.json.bak` and never overwritten (the write fails instead).
----@class mare.state
-mare.state = {}
---- The whole state (`{}` when missing); nil + error when the file is corrupt.
----@return table|nil state, string|nil err
-function mare.state.read() end
---- `fn(state)` edits the table in place or returns a replacement; must not yield.
----@param fn fun(state: table): table|nil
----@return table
-function mare.state.update(fn) end
---- Set (nil removes) one key.
----@param key string
----@param value any
-function mare.state.set(key, value) end
-
 ---@async
 ---@class mare.store
 mare.store = {}

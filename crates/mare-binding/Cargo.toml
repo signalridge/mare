@@ -20,6 +20,7 @@ tree-sitter.workspace = true
 tree-sitter-bash.workspace = true
 dunce.workspace = true
 mare-shared.workspace = true
+mare-protocol.workspace = true
 mare-edit.workspace = true
 mare-store.workspace = true
 mlua.workspace = true

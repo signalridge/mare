@@ -570,6 +570,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             Ok(ok())
         }
         methods::STATE_GET => Ok(host.state().await),
+        methods::STATE_SNAPSHOT => serde_json::to_value(
+            mare_binding::state_namespace::snapshot(host.lua(), p.clone().unwrap_or(J::Null)).await,
+        )
+        .map_err(|e| internal(e.into())),
+        methods::STATE_COMPARE_EXCHANGE => serde_json::to_value(
+            mare_binding::state_namespace::compare_exchange(host.lua(), p.clone().unwrap_or(J::Null), None).await,
+        )
+        .map_err(|e| internal(e.into())),
         methods::SESSION_MESSAGES => {
             let m = call_service(host, "agent", "messages", vec![]).await.map_err(internal)?;
             let messages = match m {

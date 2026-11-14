@@ -144,6 +144,18 @@ fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
 /// creates the temp file with the private DACL of [`crate::private`]. The directory must already
 /// exist.
 pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    write_atomic_checked(path, bytes, mode, || Ok(()))
+}
+
+/// The same atomic writer with a final, non-yielding check after temp fsync and before
+/// publication. A rejected check leaves the old destination intact; after this point a
+/// publication error may have changed the destination (e.g. parent-directory fsync failed).
+pub fn write_atomic_checked(
+    path: &std::path::Path,
+    bytes: &[u8],
+    mode: Option<u32>,
+    before_publish: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     let mut attempt = 0;
     let (tmp, mut f) = loop {
@@ -179,6 +191,7 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> 
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
+        before_publish()?;
         replace_durable(&tmp, path)
     })();
     if res.is_err() {

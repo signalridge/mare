@@ -105,6 +105,11 @@ pub fn opt_token(opts: &Option<Table>) -> Option<CancellationToken> {
     Some(tok.0.clone())
 }
 
+/// Extract an optional cancellation token from an options table, rejecting non-token `cancel` values.
+pub fn checked_token(opts: &Table) -> mlua::Result<Option<CancellationToken>> {
+    opts.get::<Option<AnyUserData>>("cancel")?.map(|ud| Ok(ud.borrow::<Token>()?.0.clone())).transpose()
+}
+
 pub struct Sender(mpsc::UnboundedSender<Value>);
 pub struct Receiver(AsyncMutex<mpsc::UnboundedReceiver<Value>>);
 

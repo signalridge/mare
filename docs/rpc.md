@@ -152,6 +152,8 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `config.describe` | `{keys?}` | `{options: {<key>: OptionDescriptor}, warnings?}`: redacted config metadata, provenance, and redacted warnings |
 | `command.run` | `{text: "/compact"}` | slash commands |
 | `state.get` | `{}` | session, model, usage, busy, jobs |
+| `state.snapshot` | `{namespace}` | Read isolated durable application state, distinct from agent `state.get`. Returns `{status:"ok",snapshot:{namespace,revision,exists,value}}` or `{status:"rejected",error:{code,message}}`; absent/deleted data has `exists:false` and null value, with tombstone revision retained. |
+| `state.compare_exchange` | `{namespace,expected_revision,value,delete?}` | Same typed result as Lua: `ok` after durable replacement, `conflict` with the current snapshot and no write, or `rejected`. Strict JSON preserves null/empty containers. Deletion requires null and preserves a monotonic revision. Cancellation before publication prevents it; after publication admission, loss/cancellation cannot promise rollback. `unknown_state` requires reread/reconciliation, never a fabricated success. |
 | `compact` | `{instructions?}` | |
 | `events.subscribe` | `{include?, exclude?}` | filter the `event` notifications by type |
 | `tools.register` | `{tools: [{name, description, parameters, readonly?, snippet?}]}` | host tools, equal to built-ins |

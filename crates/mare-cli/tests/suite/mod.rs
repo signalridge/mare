@@ -39,6 +39,7 @@ mod service_exports;
 mod session;
 mod shutdown_trees;
 mod spill;
+mod state_namespaces;
 mod status;
 mod stream_coalescing;
 mod subagents;

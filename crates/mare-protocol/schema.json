@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocolVersion": "2.1",
+  "protocolVersion": "2.2",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -3692,6 +3692,265 @@
       },
       "result": {
         "type": "object"
+      }
+    },
+    "state.snapshot": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "StateSnapshotRequest",
+        "type": "object",
+        "properties": {
+          "namespace": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "namespace"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "StateSnapshotResult",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "ok"
+              },
+              "snapshot": {
+                "$ref": "#/methods/state.snapshot/result/$defs/StateSnapshot"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "snapshot"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "rejected"
+              },
+              "error": {
+                "$ref": "#/methods/state.snapshot/result/$defs/StateFailure"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "StateSnapshot": {
+            "type": "object",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "exists": {
+                "type": "boolean"
+              },
+              "value": true
+            },
+            "additionalProperties": false,
+            "required": [
+              "namespace",
+              "revision",
+              "exists",
+              "value"
+            ]
+          },
+          "StateFailure": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "$ref": "#/methods/state.snapshot/result/$defs/StateErrorCode"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "message"
+            ]
+          },
+          "StateErrorCode": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "invalid_namespace",
+              "invalid_value",
+              "read_only",
+              "denied",
+              "cancelled",
+              "lock_timeout",
+              "corrupt",
+              "unsupported_version",
+              "revision_exhausted",
+              "io",
+              "unknown_state"
+            ]
+          }
+        }
+      }
+    },
+    "state.compare_exchange": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "StateCompareExchangeRequest",
+        "type": "object",
+        "properties": {
+          "namespace": {
+            "type": "string"
+          },
+          "expected_revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "value": true,
+          "delete": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "namespace",
+          "expected_revision",
+          "value"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "StateCompareExchangeResult",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "ok"
+              },
+              "snapshot": {
+                "$ref": "#/methods/state.compare_exchange/result/$defs/StateSnapshot"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "snapshot"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "conflict"
+              },
+              "snapshot": {
+                "$ref": "#/methods/state.compare_exchange/result/$defs/StateSnapshot"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "snapshot"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "rejected"
+              },
+              "error": {
+                "$ref": "#/methods/state.compare_exchange/result/$defs/StateFailure"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "StateSnapshot": {
+            "type": "object",
+            "properties": {
+              "namespace": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "exists": {
+                "type": "boolean"
+              },
+              "value": true
+            },
+            "additionalProperties": false,
+            "required": [
+              "namespace",
+              "revision",
+              "exists",
+              "value"
+            ]
+          },
+          "StateFailure": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "$ref": "#/methods/state.compare_exchange/result/$defs/StateErrorCode"
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "code",
+              "message"
+            ]
+          },
+          "StateErrorCode": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "invalid_namespace",
+              "invalid_value",
+              "read_only",
+              "denied",
+              "cancelled",
+              "lock_timeout",
+              "corrupt",
+              "unsupported_version",
+              "revision_exhausted",
+              "io",
+              "unknown_state"
+            ]
+          }
+        }
       }
     },
     "compact": {
