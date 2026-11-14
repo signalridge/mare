@@ -398,6 +398,23 @@ pub struct OkResult {
 // ---------------------------------------------------------------------------
 
 /// `peer.info` result.
+/// Complete durable input transferred back to an RPC caller by cancellation.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct CancelledInput {
+    pub id: String,
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub images: Option<Vec<Value>>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct AbortResult {
+    pub ok: bool,
+    pub cancelled: Vec<CancelledInput>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerInfo {
@@ -946,7 +963,7 @@ pub fn schema() -> Value {
             PROMPT: m(s::<PromptParams>(), s::<PromptResult>()),
             STEER: m(s::<TextParams>(), s::<OkResult>()),
             FOLLOW_UP: m(s::<TextParams>(), s::<OkResult>()),
-            ABORT: m(s::<EmptyParams>(), s::<OkResult>()),
+            ABORT: m(s::<EmptyParams>(), s::<AbortResult>()),
             OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" })),
             OPTIONS_SET: m(s::<OptionsSetParams>(), s::<OkResult>()),
             COMMAND_RUN: m(s::<CommandRunParams>(), s::<OkResult>()),
