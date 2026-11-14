@@ -109,7 +109,7 @@ return function(D)
 	--- snapshot → policy vote → approval → re-check → controlled execution, SPEC §3.6 part
 	--- one). The agent only supplies persistence: `prepared` / `started` records must reach
 	--- the session before the entry goes on (a failure refuses the call).
-	local function run_tool(call, token, declarations)
+	local function run_tool(call, token, declarations, context)
 		-- persistence fault: every tool stops (read-only ones also write prepared + result)
 		-- until the missing records are written again (SPEC §3.6 part 4)
 		local function not_saved(err)
@@ -130,6 +130,9 @@ return function(D)
 				cancel = token,
 				run_cancel = token,
 				declarations = declarations,
+				route_snapshot = context and context.route_snapshot or nil,
+				model = context and context.model or nil,
+				step_id = context and context.step_id or nil,
 				on_state = function(c, state, info)
 					local sok, serr = tool_state(c, state, info)
 					if sok and state == "started" then
@@ -160,7 +163,6 @@ return function(D)
 			return res
 		end
 		local cancelled = res.cancelled == true
-		res = ctx:waterfall("tool/after", res, call) or res
 		res = apply_truncation_policy(res)
 		if type(res.content) == "table" then
 			res.content = array_content(res.content)

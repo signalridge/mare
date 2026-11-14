@@ -56,6 +56,7 @@ mod proc_rpc;
 mod providers;
 mod query;
 mod records;
+mod sandbox;
 mod serve;
 mod services;
 mod web;
@@ -126,6 +127,7 @@ struct Conn {
     owned_disposers: RefCell<HashMap<String, Function>>,
     tool_registrations: RefCell<HashMap<String, Function>>,
     hook_registrations: RefCell<HashMap<String, u64>>,
+    sandbox_runs: RefCell<HashMap<String, mare_binding::task::Token>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,
@@ -278,6 +280,11 @@ impl Conn {
 
     /// Cancel pending callbacks matching a method, refusing their results and notifying the host.
     fn cancel_pending(&self, method: Option<&str>, reason: &str) {
+        if method.is_none() {
+            for token in self.sandbox_runs.borrow().values() {
+                token.0.cancel();
+            }
+        }
         let pending = {
             let mut map = self.pending.borrow_mut();
             let ids: Vec<_> =

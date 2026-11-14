@@ -42,6 +42,10 @@ pub use mcp::*;
 /// Package management, resource directory discovery, and CLI flag query types.
 pub mod packages;
 pub use packages::*;
+mod sandbox;
+pub use sandbox::{
+    SandboxCancelParams, SandboxCellResult, SandboxRunParams, SandboxRunResult, SandboxTimeout, SandboxWaitParams,
+};
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -258,6 +262,14 @@ pub mod methods {
     pub const COMPACT: &str = "compact";
     pub const SHUTDOWN: &str = "shutdown";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
+    pub const SANDBOX_START: &str = "sandbox.start";
+    pub const SANDBOX_WAIT: &str = "sandbox.wait";
+    pub const SANDBOX_RESET: &str = "sandbox.reset";
+    pub const SANDBOX_LIST: &str = "sandbox.list";
+    pub const SANDBOX_STATUS: &str = "sandbox.status";
+    pub const SANDBOX_RUN: &str = "sandbox.run";
+    pub const SANDBOX_CATALOG: &str = "sandbox.catalog";
+    pub const SANDBOX_CANCEL: &str = "sandbox.cancel";
     pub const TOOLS_REGISTER: &str = "tools.register";
     pub const TOOLS_UNREGISTER: &str = "tools.unregister";
     pub const HOOKS_SUBSCRIBE: &str = "hooks.subscribe";

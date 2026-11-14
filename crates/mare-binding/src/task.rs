@@ -229,6 +229,10 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     t.set("token", lua.create_function(|_, ()| Ok(Token(CancellationToken::new())))?)?;
+    t.set(
+        "is_token",
+        lua.create_function(|_, value: Value| Ok(matches!(value, Value::UserData(ud) if ud.is::<Token>())))?,
+    )?;
     // select(f1, f2, ...) -> index, results of the first function to finish; others are aborted
     t.set(
         "select",

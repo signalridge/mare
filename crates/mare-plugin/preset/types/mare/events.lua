@@ -193,3 +193,6 @@ function mare.status.hook(def) end
 -- session/transition-committed {status:"committed",id,mode,source,target,has_initial}: target committed.
 -- session/transition-finished {status:"applied",id,mode,source,target,initial_status?,turn_id?,recovered?}.
 -- session/transition-failed {status:"rejected"|"stale",id,mode,source,target?,error?,recovered?}.
+-- tools/executors-changed {id:string,kind:"registered"|"removed",api_version:1}
+-- tool/program-result (waterfall canonical ToolResult envelope, frozen_call): authoritative post-execute value/error policy before canonical output schema validation.
+-- tool/result (waterfall model_result, frozen_call, {audience:"model"|"program", max_bytes, max_lines}): shared retention stage after canonical settlement.

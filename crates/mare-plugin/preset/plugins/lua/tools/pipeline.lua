@@ -3,68 +3,11 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local protected_call = pcall
-	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
 	local policy_binding = require("mare_lib").policy_binding
+	local clone, coded_failure = D.results.clone, D.results.coded_failure
 	local tools, registry = D.registry.tools, D.registry.registry
 	local policy_version, snapshot_hash = D.approval.policy_version, D.approval.snapshot_hash
 	local approve, granted, denied_text = D.approval.approve, D.approval.granted, D.approval.denied_text
-
-	--- SPEC §5.5 / pi truncate.ts: 2000 lines or 50KB, keep head and tail, mark the omission.
-	local function truncate_text(text, max_lines, max_bytes, line_chars)
-		local out, info = mare.text.truncate(text, {
-			max_lines = max_lines,
-			max_bytes = max_bytes,
-			keep = "middle",
-			max_line_chars = line_chars or 0,
-		})
-		if info.truncated then
-			-- say exactly which lines are shown (the bash notice adds the full-output file)
-			local h, t, n = info.head_lines or 0, info.tail_lines or 0, info.total_lines
-			local which = t > 0 and h > 0 and ("lines 1-%d and %d-%d"):format(h, n - t + 1, n)
-				or t > 0 and ("lines %d-%d"):format(n - t + 1, n)
-				or ("lines 1-%d"):format(h)
-			out = out .. ("\n[output truncated: showing %s of %d]"):format(which, n)
-		end
-		return out, info.truncated
-	end
-
-	--- Every result goes through the same budget (SPEC §5.5–5.6): plain strings and
-	--- structured content blocks alike; text blocks share one line/byte budget.
-	local function truncate_result(res)
-		if type(res.output_notice) == "string" and type(res.content) == "string" then
-			res.content = mare.text.retain(
-				res.content,
-				{ max_bytes = MAX_BYTES, max_lines = MAX_LINES, suffix = res.output_notice }
-			)
-			return res
-		end
-		if res.no_truncate then
-			return res
-		end
-		if type(res.content) == "string" then
-			local text, cut = truncate_text(res.content, MAX_LINES, MAX_BYTES, res.max_line_chars)
-			res.content = text
-			res.truncated = cut or nil
-		elseif type(res.content) == "table" then
-			local lines_left, bytes_left = MAX_LINES, MAX_BYTES
-			for _, b in ipairs(res.content) do
-				if type(b) == "table" and b.type == "text" and type(b.text) == "string" then
-					if lines_left <= 0 or bytes_left <= 0 then
-						b.text = "[output truncated]"
-						res.truncated = true
-					else
-						local text, cut = truncate_text(b.text, lines_left, bytes_left, res.max_line_chars)
-						b.text = text
-						res.truncated = res.truncated or cut or nil
-						local _, nl = string.gsub(text, "\n", "")
-						lines_left = lines_left - nl - 1
-						bytes_left = bytes_left - #text
-					end
-				end
-			end
-		end
-		return res
-	end
 
 	--- The guarded pipeline every tool call takes (SPEC §3.2 / §3.6; Codex hook_runtime →
 	--- exec_policy → orchestrator, dsh pipeline.ts argument freezing). It lives here, in the
@@ -80,6 +23,9 @@ return function(D)
 	---      context with the voted sandbox (capability matching happens there).
 	--- Returns (result, frozen call, sandbox). Errors refused before running carry `refused`.
 	local function definition_current(def)
+		if def._removed then
+			return false
+		end
 		local check = def.is_current or def._is_current
 		if not check then
 			return true
@@ -96,18 +42,33 @@ return function(D)
 			and rawget(info, "command_tool") == (def.command_tool == true)
 	end
 
-	local function guarded(call, opts, def, info)
-		if not definition_current(def) then
-			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
-		end
+	local function admission_context_for(call, opts)
 		local token = opts.declarations and opts.declarations[call.name] or nil
 		local record = token and D.registry.resolve_binding(token) or nil
+		local admit_model = opts.model or (record and record.model)
+		local admit_mode = record and record.edit_mode
+		local admit_opts = {
+			step_id = opts.step_id ~= nil and opts.step_id or (record and record.step_id),
+			session_id = record and record.session_id,
+			session_generation = record and record.session_generation,
+		}
+		return record, admit_model, admit_mode, admit_opts
+	end
+
+	local function guarded(call, opts, def, info, run_cancel, execution_id, session, route_desc, route_snapshot)
+		if registry[call.name] ~= def or not definition_current(def) then
+			return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
+		end
+		local record, admit_model, admit_mode, admit_opts = admission_context_for(call, opts)
 		if opts.declarations and (not record or record.definition ~= def or record.version ~= def._version) then
 			return {
 				content = "Tool call blocked: tool was not declared in this request or its definition changed",
 				is_error = true,
 				refused = true,
 			}
+		end
+		if not D.registry.is_admitted(def, admit_model, admit_mode, admit_opts) then
+			return { content = "Tool call blocked: tool is not admitted", is_error = true, refused = true }
 		end
 		local schema = record and record.schema or def._schema
 		if not schema then
@@ -119,15 +80,12 @@ return function(D)
 		end
 		local schema_fingerprint = schema:fingerprint()
 		-- freeze by value: nobody holding the caller's table (or the voted copy) can change what runs
-		local function clone(v)
-			return mare.json.decode_lossless(mare.json.encode_strict(v))
-		end
 		local args = call.arguments
 		local pristine = clone(args)
 		local requested = opts.sandbox
-		for _ = 1, 3 do
+		for attempt = 1, 3 do
 			do
-				if not definition_current(def) then
+				if registry[call.name] ~= def or not definition_current(def) then
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true }
 				end
 				local rewritten, rerr =
@@ -164,14 +122,16 @@ return function(D)
 				-- the frozen call: one table for the vote, the approval and its result event
 				local frozen = {
 					id = call.id,
+					execution_id = execution_id,
 					name = call.name,
 					arguments = clone(snap.arguments),
 					snapshot = snap.hash,
+					attempt = attempt,
 					approval_key = approval_key,
 					schema = schema:value(),
 					cwd = snap.cwd, -- permission rules with a `cwd` limit check this directory
 				}
-				if not definition_current(def) then
+				if registry[call.name] ~= def or not definition_current(def) then
 					return { content = "Tool call blocked: tool definition changed", is_error = true, refused = true },
 						frozen
 				end
@@ -199,7 +159,19 @@ return function(D)
 						permission_request = def.permission_request == true,
 					})
 				end
-				local verdict = ctx:policy("tool/before", frozen, info)
+				local before_info = table.copy(info)
+				before_info.model = admit_model
+				before_info.step_id = admit_opts.step_id
+				before_info.execution_id = execution_id
+				before_info.session_id = session.id
+				before_info.session_generation = session.generation
+				before_info.snapshot = snap.hash
+				before_info.attempt = attempt
+				before_info.call_id = call.id
+				before_info.cwd = snap.cwd
+				before_info.route = route_desc and table.copy(route_desc) or nil
+				before_info.route_snapshot = route_snapshot
+				local verdict = ctx:policy("tool/before", frozen, before_info)
 				if not metadata_current(def, info) or not frame_current() then
 					return {
 						content = "Tool call blocked: tool metadata changed during policy evaluation",
@@ -347,8 +319,8 @@ return function(D)
 							})
 						end
 					end
-					if a.decision == "abort" and opts.cancel then
-						opts.cancel:cancel()
+					if a.decision == "abort" and (run_cancel or opts.cancel) then
+						(run_cancel or opts.cancel):cancel()
 					end
 					if not granted(a.decision) then
 						return {
@@ -365,8 +337,8 @@ return function(D)
 						sandbox = mare.proc.sandbox.intersect(sandbox, constraint) or sandbox
 					end
 				elseif verdict.decision ~= "allow" then
-					if verdict.abort and opts.cancel then
-						opts.cancel:cancel()
+					if verdict.abort and (run_cancel or opts.cancel) then
+						(run_cancel or opts.cancel):cancel()
 					end
 					return {
 						content = "Tool call blocked: "
@@ -438,7 +410,9 @@ return function(D)
 						approval_key,
 						schema_fingerprint,
 						effective_permissions,
-						permission_scope
+						permission_scope,
+						admit_model,
+						admit_opts
 				end
 				if registry[call.name] ~= def or not definition_current(def) then
 					return {
@@ -460,20 +434,6 @@ return function(D)
 		}
 	end
 
-	--- A coded refusal from the sandbox layer (`SANDBOX_INVALID_ROOT`, `SANDBOX_INSUFFICIENT`,
-	--- `SANDBOX_UNAVAILABLE`, …) raised while a tool ran: an expected outcome, not a crash. The
-	--- result is the code and its one-line reason (which names the fix), without the
-	--- "runtime error:" prefix or the Lua traceback; error_code is the code in lower case.
-	--- Any other error is left as it is.
-	local function coded_failure(err)
-		local code, why = tostring(err):match("(SANDBOX_%u[%u_]*):[ \t]*([^\r\n]*)")
-		if not code then
-			return nil
-		end
-		why = why:gsub("%s+$", "")
-		return { content = code .. ": " .. why, is_error = true, error_code = code:lower() }
-	end
-
 	--- execute(call, opts) -> result, frozen_call. The built-in tools service's entry (SPEC
 	--- §3.6 part one): rewrite, policy vote, approval, snapshot re-check, persistence hooks and
 	--- controlled execution all happen here. opts:
@@ -484,22 +444,48 @@ return function(D)
 	--- The tool runs inside a core execution context: every mare.fs / proc / http / net call
 	--- it makes is checked against the sandbox policy.
 	function tools.execute(_, _, call, opts)
-		opts = opts or {}
-		-- A normal session must not silently skip the prepared/started persistence barrier
-		-- when a replacement agent calls this service directly. Ephemeral sessions (including
-		-- child mode) have no durable session log and intentionally allow an omitted callback.
-		if
-			(opts.on_state ~= nil and type(opts.on_state) ~= "function")
-			or (opts.on_state == nil and not ((mare.args and mare.args.no_session) or mare.mode == "child"))
-		then
-			return {
-				content = "Not run: persistent sessions require an on_state persistence callback for tool execution.",
-				is_error = true,
-				error_code = "persist_failed",
-				refused = true,
-			},
-				call
+		opts = table.copy(opts or {})
+		local execution_id = mare.crypto.uuid()
+		local route_ok, route_or_err, route_snapshot = D.results.validate_route_and_state(opts, call)
+		if not route_ok then
+			return route_or_err, call
 		end
+		local route_desc = route_or_err
+		local session_svc = ctx:inject("session")
+		local session = session_svc and session_svc:info() or {}
+		local retention_max_bytes = cfg.max_bytes
+		local llm_svc = ctx:inject("llm")
+		local model = llm_svc and llm_svc:current()
+		local model_policy = model and model.truncation
+		if model_policy and model_policy.limit then
+			retention_max_bytes = math.min(
+				retention_max_bytes,
+				model_policy.mode == "tokens" and model_policy.limit * 4 or model_policy.limit
+			)
+		end
+		local supplied_cancel = opts.cancel
+		local tok = supplied_cancel and supplied_cancel:child() or mare.task.token()
+		local run_cancel = opts.run_cancel or supplied_cancel or tok
+		opts.cancel = tok
+		local scope_watcher
+		if opts.run_cancel then
+			scope_watcher = mare.task.spawn(function()
+				run_cancel:wait()
+				tok:cancel()
+			end)
+		end
+		local running
+		local _invocation_guard <close> = setmetatable({}, {
+			__close = function()
+				if scope_watcher then
+					scope_watcher:abort()
+				end
+				tok:cancel()
+				if running then
+					running[tok] = nil
+				end
+			end,
+		})
 		local def = registry[call.name]
 		if not def or (tools.is_disabled and tools.is_disabled(tools, ctx, call.name)) then
 			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
@@ -510,6 +496,10 @@ return function(D)
 		if not def then
 			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
 		end
+		running = def._running
+		if running then
+			running[tok] = true
+		end
 		local info = {
 			side_effect = def.side_effect,
 			idempotent = def.idempotent,
@@ -518,36 +508,21 @@ return function(D)
 			command_tool = def.command_tool == true,
 		}
 		local function persisted(state, c)
-			if not opts.on_state then
-				return true
-			end
-			local ok, err = opts.on_state(c, state, info)
-			if ok then
-				return true
-			end
-			return false,
-				{
-					content = "Not run: the session can't be saved ("
-						.. tostring(err)
-						.. "); no tool runs until session writes work again.",
-					is_error = true,
-					error_code = "persist_failed",
-					refused = true,
-				}
+			return D.results.persist_state(opts.on_state, info, state, c)
 		end
 		local pok, perr = persisted("prepared", call)
 		if not pok then
 			return perr, call
 		end
-		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope =
-			pcall(guarded, call, opts, def, info)
+		local ok, refused, frozen, sandbox, args, approved_hash, approval_key, schema_fingerprint, effective_permissions, permission_scope, admit_model, admit_opts =
+			pcall(guarded, call, opts, def, info, run_cancel, execution_id, session, route_desc, route_snapshot)
 		if not ok then
 			return { content = "Invalid arguments: " .. tostring(refused), is_error = true, refused = true }, call
 		end
 		if refused then
 			return refused, frozen or call
 		end
-		if opts.cancel and opts.cancel:is_cancelled() then
+		if opts.cancel:is_cancelled() or run_cancel:is_cancelled() then
 			return { content = "Tool call cancelled", is_error = true, cancelled = true }, frozen
 		end
 		def = registry[call.name]
@@ -601,29 +576,40 @@ return function(D)
 		if mare.agent and mare.agent.permission_lift then
 			mare.agent.permission_lift(frozen)
 		end
-		local tok = opts.cancel and opts.cancel:child() or mare.task.token()
-		local run_cancel = opts.run_cancel or opts.cancel
-		-- the call id doubles as an idempotency key (dsh exec.callId): with --no-session there is
-		-- no crash recovery, so tools that can dedupe external effects should key on it (SPEC §5.1)
 		local tctx = {
 			cancel = tok,
 			run_cancel = run_cancel,
 			update = opts.on_update,
 			cwd = mare.cwd,
 			call_id = call.id,
+			execution_id = execution_id,
 			idempotency_key = call.id,
 			permissions = effective_permissions,
 			permission_scope = permission_scope,
+			model = admit_model,
+			step_id = admit_opts.step_id,
 		}
-		local running = def._running
-		if running then
-			running[tok] = true
+		local close_nested = D.nested.attach(tctx, call, {
+			declarations = opts.declarations,
+			route_snapshot = route_snapshot,
+			model = admit_model,
+			step_id = admit_opts.step_id,
+		})
+		local _nested_guard <close> = setmetatable({}, { __close = close_nested })
+		local timeout = def.timeout_ms
+		if timeout == nil then
+			timeout = cfg.timeout_ms
 		end
-		local timeout = def.timeout_ms or cfg.timeout_ms
 		local permissions = ctx:inject("permissions")
 		local scope_grants = permissions and permissions.grants and permissions:grants() or {}
 		local ectx = {
+			session_id = session.id,
+			session_generation = session.generation,
+			lifetime = opts.lifetime,
+			cancel = tok,
+			run_cancel = run_cancel,
 			tool = call.name,
+			execution_id = execution_id,
 			call_id = call.id,
 			approval_key = approval_key,
 			approval_snapshot = approved_hash,
@@ -637,39 +623,19 @@ return function(D)
 		-- period; a tool that ignores its token is cut off after that
 		local timed_out = false
 		local deny_read_partial = false
-		local function report_partial(res)
-			if not deny_read_partial then
-				return res
-			end
-			local note = "[sandbox: PARTIAL; unavailable: fs_deny_read]"
-			if type(res.content) == "string" then
-				if not res.content:find(note, 1, true) then
-					res.content = res.content .. "\n" .. note
-				end
-			elseif type(res.content) == "table" then
-				local has_note = false
-				for _, block in ipairs(res.content) do
-					if type(block) == "table" and type(block.text) == "string" and block.text:find(note, 1, true) then
-						has_note = true
-					end
-				end
-				if not has_note then
-					table.insert(res.content, 1, { type = "text", text = note })
-				end
-			else
-				res.content = note
-			end
-			return res
-		end
 		-- the host admits a call only once its `started` record is durable in the session
 		-- journal (SPEC §3.6; `EXEC_NOT_DURABLE`): whatever on_state claimed, it never ran
+		if opts.on_prepared then
+			opts.on_prepared(mare.json.decode_lossless(mare.json.encode_strict(frozen)), table.copy(info))
+		end
+		local program_value
 		local not_durable
 		local which, ok, res = mare.task.select(function()
 			local entered, a, b = pcall(mare.exec.run, ectx, function()
 				if not approval_current() then
 					return true, changed_refusal()
 				end
-				if tok:is_cancelled() then
+				if tok:is_cancelled() or run_cancel:is_cancelled() then
 					return true, { content = "Tool call cancelled", is_error = true, cancelled = true }
 				end
 				if effective_permissions then
@@ -687,6 +653,9 @@ return function(D)
 				local effective = mare.exec.current()
 				local policy = effective and effective.sandbox
 				deny_read_partial = type(policy) == "table" and #(policy.deny_read or {}) > 0
+				local binding = opts.declarations and D.registry.resolve_binding(opts.declarations[call.name])
+				local schema = binding and binding.schema or def._schema
+				schema:validate(args)
 				local success, result = protected_call(execute, args, tctx)
 				if not success then
 					result = coded_failure(result) or { content = tostring(result), is_error = true }
@@ -694,30 +663,43 @@ return function(D)
 					result = { content = result }
 				end
 				result = result or { content = "" }
-				local max_bytes = MAX_BYTES
-				local llm = ctx:inject("llm")
-				local model = llm and llm:current()
-				local trunc = model and model.truncation
-				if trunc and trunc.limit then
-					max_bytes = math.min(max_bytes, trunc.mode == "tokens" and trunc.limit * 4 or trunc.limit)
+				if type(result) == "table" and ectx.denials then
+					result.sandbox_denials = mare.json.decode_lossless(mare.json.encode_strict(ectx.denials))
 				end
-				local session = ctx:inject("session")
-				local sinfo = session and session:info()
-				local wf_ok, wf_res = pcall(ctx.waterfall_checked, ctx, "tool/result", result, frozen, {
-					max_bytes = max_bytes,
-					max_lines = MAX_LINES,
-					session_id = sinfo and sinfo.id,
+				local captured
+				if opts.audience == "program" then
+					local pok, value = pcall(D.results.program, result)
+					captured = pok and value
+						or { content = "Invalid tool program value: " .. tostring(value), is_error = true }
+				end
+				if opts.on_settled then
+					opts.on_settled(mare.json.decode_lossless(mare.json.encode_strict(frozen)), table.copy(info))
+				end
+				local finished, display, canonical = pcall(D.results.finish, result, captured, def, frozen, opts, {
+					max_bytes = retention_max_bytes,
+					cancel = tok,
+					run_cancel = run_cancel,
+					execution_id = execution_id,
+					session_id = session.id,
+					session_generation = session.generation,
+					snapshot = frozen.snapshot,
+					attempt = frozen.attempt,
+					call_id = frozen.id,
+					cwd = frozen.cwd,
+					route = route_desc and table.copy(route_desc) or nil,
+					route_snapshot = route_snapshot,
 				})
-				if not wf_ok then
-					return true,
-						{
-							content = ("Tool result post-processing failed: %s"):format(tostring(wf_res)),
-							is_error = true,
-							error_code = "tool_result_failed",
-						}
+				if not finished then
+					display = {
+						content = "Tool postprocessing failed; completed effects were not rolled back: "
+							.. tostring(display),
+						is_error = true,
+						error_code = "postprocessing_failed",
+					}
+					canonical = display
 				end
-				result = wf_res or result
-				return true, result
+				program_value = canonical
+				return true, display
 			end)
 			if entered then
 				return a, b
@@ -727,7 +709,7 @@ return function(D)
 				error(a, 0)
 			end
 		end, function()
-			if def.timeout_policy == "managed" then
+			if def.timeout_policy == "managed" or timeout == false then
 				tok:wait()
 			elseif mare.task.sleep(timeout, tok) then
 				timed_out = true
@@ -751,13 +733,16 @@ return function(D)
 		end
 		if which == 2 then
 			if timed_out then
-				return report_partial({
+				return D.results.report_partial({
 					content = ("Tool timed out after %d ms"):format(timeout),
 					is_error = true,
 					error_code = "tool_timeout",
-				})
+				}, deny_read_partial)
 			end
-			return report_partial({ content = "Tool call cancelled", is_error = true, cancelled = true })
+			return D.results.report_partial(
+				{ content = "Tool call cancelled", is_error = true, cancelled = true },
+				deny_read_partial
+			)
 		end
 		if not ok then
 			res = coded_failure(res) or { content = tostring(res), is_error = true }
@@ -774,7 +759,11 @@ return function(D)
 		if ectx.denials then
 			res.sandbox_denials = ectx.denials
 		end
-		return report_partial(truncate_result(res))
+		local program_out = opts.audience == "program"
+				and program_value ~= nil
+				and clone(program_value)
+			or nil
+		return D.results.report_partial(res, deny_read_partial), frozen, program_out
 	end
 
 	return { coded_failure = coded_failure }

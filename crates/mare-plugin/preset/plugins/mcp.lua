@@ -70,7 +70,7 @@ end
 return {
 	name = "mcp",
 	inject = { "tools" },
-	optional = { "commands", "context", "codemode", "agent", "llm" },
+	optional = { "commands", "context", "sandbox", "agent", "llm" },
 	provide = { "mcp" },
 	config = {
 		-- name → { command, args?, env?, cwd? } | { url, headers?, bearer_token?, oauth? } plus
@@ -87,7 +87,9 @@ return {
 		local servers = {} -- name → entry (see new_entry)
 		local owned = {} -- tool name → server, for every tool this plugin registered
 		local config_errors = {}
-		local codemode = ctx:inject("codemode")
+		local codemode = function()
+			return ctx.tools:executor("codemode") ~= nil
+		end
 		local state_dir = (mare.paths and mare.paths.state or ".")
 		local cache_dir = state_dir .. "/mcp-tools"
 		local approvals_path = state_dir .. "/mcp-approvals.json"
@@ -379,7 +381,23 @@ return {
 		end)
 
 		local mcp_service = A.service
+		ctx:on("tools/executors-changed", function()
+			for _, entry in pairs(servers) do
+				for _, tool in ipairs(entry.tools or {}) do
+					if D.exposure.requested_tier(entry, tool.name) == "codemode" then
+						local name = entry.names[tool.name]
+						if name then
+							D.connection.unregister(entry, name)
+						end
+					end
+				end
+			end
+		end)
+		local public_catalog = require("mcp.catalog")(D)
 		ctx:provide("mcp", {
+			catalog = function(_, _, tier)
+				return public_catalog.catalog(tier)
+			end,
 			--- status() -> { servers = { … }, errors = { … } } (see the top of this file)
 			status = function()
 				return mcp_service.status()

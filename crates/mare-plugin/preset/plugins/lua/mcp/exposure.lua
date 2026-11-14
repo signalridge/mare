@@ -32,7 +32,7 @@ return function(D)
 		return names
 	end
 
-	local function tool_tier(e, tool)
+	local function requested_tier(e, tool)
 		local map = type(e.srv.tools) == "table" and e.srv.tools or {}
 		local t = map[tool]
 		if not TIERS[t or ""] then
@@ -44,6 +44,15 @@ return function(D)
 			end
 		end
 		return TIERS[t or ""] and t or e.tier
+	end
+	local function resolve_tier(tier)
+		if tier == "codemode" and not ctx.tools:executor(tier) then
+			return "deferred"
+		end
+		return tier
+	end
+	local function tool_tier(e, tool)
+		return resolve_tier(requested_tier(e, tool))
 	end
 	--- a per-tool `direct` override on a server of another tier: those tools are declared from
 	--- the start (from the cached list, or by connecting in the background)
@@ -87,6 +96,8 @@ return function(D)
 	return {
 		name_tools = name_tools,
 		tool_tier = tool_tier,
+		requested_tier = requested_tier,
+		resolve_tier = resolve_tier,
 		has_direct_tools = has_direct_tools,
 		eager = eager,
 		filter_tools = filter_tools,

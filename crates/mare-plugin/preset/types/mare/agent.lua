@@ -1,5 +1,5 @@
 ---@meta _
--- LuaLS definitions: sub-agents and the codemode sandbox VM (entry: types/mare.lua)
+-- LuaLS definitions: sub-agents (entry: types/mare.lua)
 
 ---@class mare.agent
 mare.agent = {}
@@ -106,18 +106,3 @@ function mare.agent.permission_lift(call) end
 ---@param permissions mare.PermissionProfile
 ---@param scope? "turn"|"session"
 function mare.agent.permission_commit(call, permissions, scope) end
-
----@class mare.Sandbox
-local Sandbox = {}
----@async
----@param code string
----@return {result: any, output: string}|nil result
----@return string|nil err
-function Sandbox:run(code) end
-
----@class mare.sandbox
-mare.sandbox = {}
---- Whitelist VM for codemode: only table/string/math/utf8/coroutine + exposed functions.
----@param opts? {expose?: table<string, any>, timeout_ms?: number}
----@return mare.Sandbox
-function mare.sandbox.new(opts) end

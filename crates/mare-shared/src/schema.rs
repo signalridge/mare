@@ -14,21 +14,28 @@ enum SchemaMode {
 
 /// An owned tool schema snapshot. Compilation rejects unsupported or malformed keywords.
 #[derive(Clone, Debug)]
-pub struct Schema(Value);
+pub struct Schema(Value, bool);
 
 impl Schema {
     pub fn compile(value: Value) -> Result<Self, String> {
+        let mut schema = Self::compile_value(value)?;
+        if schema.0.get("type") != Some(&Value::String("object".into())) {
+            return Err("$: root schema must have type object".into());
+        }
+        schema.1 = true;
+        Ok(schema)
+    }
+
+    /// A canonical result may be any lossless JSON value; argument schemas remain objects.
+    pub fn compile_value(value: Value) -> Result<Self, String> {
         check_value(&value, "$", 0, &mut MAX_NODES.clone())?;
         let mut budget = MAX_NODES;
         check_schema(&value, "$", 0, &mut budget, SchemaMode::Tool, &value)?;
-        if value.get("type") != Some(&Value::String("object".into())) {
-            return Err("$: root schema must have type object".into());
-        }
-        Ok(Self(value))
+        Ok(Self(value, false))
     }
 
     pub fn validate(&self, value: &Value) -> Result<(), String> {
-        if !value.is_object() {
+        if self.1 && !value.is_object() {
             return Err("$: arguments must be an object".into());
         }
         check_value(value, "$", 0, &mut MAX_NODES.clone())?;
@@ -810,5 +817,16 @@ mod tests {
         .unwrap();
         assert!(mult_cent.validate(&json!(0.03)).is_ok());
         assert!(mult_cent.validate(&json!(0.03000000001)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod value_tests {
+    #[test]
+    fn scalar_output_schema_does_not_weaken_argument_schemas() {
+        let schema = super::Schema::compile_value(serde_json::json!({"type":"boolean"})).unwrap();
+        assert!(schema.validate(&serde_json::json!(false)).is_ok());
+        assert!(schema.validate(&serde_json::json!("false")).is_err());
+        assert!(super::Schema::compile(serde_json::json!({"type":"boolean"})).is_err());
     }
 }

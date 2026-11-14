@@ -206,6 +206,14 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             lua.create_userdata(OutputSchema { schema, wire })
         })?,
     )?;
+    schemas.set(
+        "compile_value",
+        lua.create_function(|lua, value: Value| {
+            let wire = strict_lua_to_json(lua, value)?;
+            let schema = mare_shared::schema::Schema::compile_value(wire.clone()).map_err(rt_err)?;
+            lua.create_userdata(ToolSchema { schema, wire })
+        })?,
+    )?;
     mare.set("schema", schemas)?;
 
     let c = lua.create_table()?;

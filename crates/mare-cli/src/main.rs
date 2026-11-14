@@ -130,6 +130,10 @@ fn expand_attachments(args: &[String], cwd: &std::path::Path) -> String {
 
 /// The `mare` binary's entry point (`src/bin/mare.rs` calls this).
 pub fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some(mare_binding::sandbox::WORKER_ARG) {
+        hardening::apply();
+        return mare_binding::sandbox::worker_main();
+    }
     // `mare __sandbox-exec …`: the Windows sandbox runner (spawned in place of a confined
     // command, like sandbox-exec / bwrap) — no runtime, no config, just start and mirror the child
     if std::env::args().nth(1).as_deref() == Some(mare_binding::winsandbox::RUNNER_ARG) {

@@ -167,9 +167,11 @@ return function(D)
 			mare.ui.notify(("mcp %s: unknown tier %q, using deferred"):format(name, tostring(t)), "warning")
 			t = "deferred"
 		end
-		if t == "codemode" and not codemode then
-			mare.ui.notify(("mcp %s: tier codemode needs a codemode plugin; using deferred"):format(name), "warning")
-			t = "deferred"
+		if t == "codemode" and not codemode() then
+			mare.ui.notify(
+				("mcp %s: no registered executor for codemode exposure; using deferred discovery"):format(name),
+				"warning"
+			)
 		end
 		return t
 	end

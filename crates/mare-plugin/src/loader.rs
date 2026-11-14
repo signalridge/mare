@@ -28,6 +28,7 @@ macro_rules! builtins {
             "query-disk",
             "context",
             "tools",
+            "sandbox",
             "tools-apply-patch",
             "jobs",
             "web",

@@ -4063,6 +4063,440 @@
         ]
       }
     },
+    "sandbox.start": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SandboxRunParams",
+        "description": "Controlled script request; capabilities are existing tool names, never executable host code.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/sandbox.start/params/$defs/SandboxTimeout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "yieldTimeMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "default": null
+          },
+          "maxOutputTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0,
+            "default": null
+          },
+          "stateOwner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "code"
+        ],
+        "$defs": {
+          "SandboxTimeout": {
+            "description": "Missing means provider default; explicit null disables only the elapsed deadline.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SandboxCellResult",
+        "type": "object",
+        "properties": {
+          "cellId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "content": {
+            "type": "array",
+            "items": true
+          },
+          "result": true,
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isError": {
+            "type": "boolean"
+          },
+          "cancelled": {
+            "type": "boolean"
+          },
+          "stopUnconfirmed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cellId",
+          "status",
+          "content",
+          "isError",
+          "cancelled"
+        ]
+      }
+    },
+    "sandbox.wait": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SandboxWaitParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "yieldTimeMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "default": null
+          },
+          "maxOutputTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0,
+            "default": null
+          },
+          "terminate": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SandboxCellResult",
+        "type": "object",
+        "properties": {
+          "cellId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "content": {
+            "type": "array",
+            "items": true
+          },
+          "result": true,
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isError": {
+            "type": "boolean"
+          },
+          "cancelled": {
+            "type": "boolean"
+          },
+          "stopUnconfirmed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cellId",
+          "status",
+          "content",
+          "isError",
+          "cancelled"
+        ]
+      }
+    },
+    "sandbox.reset": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OkResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    "sandbox.list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "cellId": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cellId",
+            "status"
+          ]
+        }
+      }
+    },
+    "sandbox.status": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "type": "object"
+      }
+    },
+    "sandbox.run": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SandboxRunParams",
+        "description": "Controlled script request; capabilities are existing tool names, never executable host code.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          },
+          "timeoutMs": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/sandbox.run/params/$defs/SandboxTimeout"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "yieldTimeMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "default": null
+          },
+          "maxOutputTokens": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0,
+            "default": null
+          },
+          "stateOwner": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "code"
+        ],
+        "$defs": {
+          "SandboxTimeout": {
+            "description": "Missing means provider default; explicit null disables only the elapsed deadline.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SandboxRunResult",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "result": true,
+          "output": {
+            "type": "string"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "isError": {
+            "type": "boolean"
+          },
+          "cancelled": {
+            "type": "boolean"
+          },
+          "stopUnconfirmed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "outputItems": {
+            "type": "array",
+            "items": true,
+            "default": []
+          }
+        },
+        "required": [
+          "id",
+          "output",
+          "isError",
+          "cancelled"
+        ]
+      }
+    },
+    "sandbox.catalog": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "object"
+        }
+      }
+    },
+    "sandbox.cancel": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SandboxCancelParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OkResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
+    },
     "tools.register": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

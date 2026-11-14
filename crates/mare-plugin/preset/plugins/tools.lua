@@ -80,7 +80,10 @@ return {
 		local D = { ctx = ctx, cfg = cfg }
 		D.registry = require("tools.registry")(D)
 		D.approval = require("tools.approval")(D)
+		D.results = require("tools.results")(D)
 		D.pipeline = require("tools.pipeline")(D)
+		D.nested = require("tools.nested")(D)
+		require("tools.executors")(D)
 		D.file_guard = require("tools.file_guard")(D)
 		D.file_tools = require("tools.file_tools")(D)
 		D.shell_env = require("tools.shell_env")(D)

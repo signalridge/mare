@@ -668,6 +668,43 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
             Ok(ok())
         }
+        methods::SANDBOX_START => {
+            let params: proto::SandboxRunParams = params_req(p).map_err(invalid)?;
+            super::sandbox::run(conn, params, true).await.map_err(internal)
+        }
+        methods::SANDBOX_WAIT => {
+            let params: proto::SandboxWaitParams = params_req(p).map_err(invalid)?;
+            super::sandbox::wait(conn, params).await.map_err(internal)
+        }
+        methods::SANDBOX_RESET => super::sandbox::owned_json(conn, "reset", vec![]).await.map_err(internal),
+        methods::SANDBOX_LIST => {
+            let result = super::sandbox::owned_json(conn, "list", vec![]).await.map_err(internal)?;
+            let prefix = format!("rpc-{}/", conn.ctx_id);
+            let result = result
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    let id = entry.get("id")?.as_str()?.strip_prefix(&prefix)?;
+                    Some(json!({"cellId":id,"status":entry.get("status")}))
+                })
+                .collect::<Vec<_>>();
+            Ok(json!(result))
+        }
+        methods::SANDBOX_STATUS => super::sandbox::owned_json(conn, "status", vec![]).await.map_err(internal),
+        methods::SANDBOX_RUN => {
+            let params: proto::SandboxRunParams = params_req(p).map_err(invalid)?;
+            super::sandbox::run(conn, params, false).await.map_err(internal)
+        }
+        methods::SANDBOX_CATALOG => super::sandbox::owned_json(conn, "catalog", vec![]).await.map_err(internal),
+        methods::SANDBOX_CANCEL => {
+            let params: proto::SandboxCancelParams = params_req(p).map_err(invalid)?;
+            let token = conn.sandbox_runs.borrow().get(&params.id).cloned();
+            if let Some(token) = &token {
+                token.0.cancel();
+            }
+            Ok(json!({"ok":token.is_some()}))
+        }
         methods::TOOLS_REGISTER => {
             let tp: proto::ToolsRegisterParams = params_req(p).map_err(invalid)?;
             let ids = register_tools_batch(conn, tp.tools).await.map_err(|(code, msg)| rpc_err(code, msg))?;

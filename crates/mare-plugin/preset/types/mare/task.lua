@@ -88,5 +88,8 @@ function mare.task.spawn_completion(ctx, fn) end
 
 ---@return number monotonic ms
 function mare.task.clock() end
+---@param value any
+---@return boolean
+function mare.task.is_token(value) end
 ---@async
 function mare.task.yield() end

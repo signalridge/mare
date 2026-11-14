@@ -101,6 +101,7 @@ return {
 			return fork(...)
 		end
 		require("session.recorder")(D)
+		require("session.tool_state")(D)
 		D.lifecycle = require("session.lifecycle")(D)
 		D.transitions = require("session.transitions")(D)
 		D.snapshots = require("session.snapshots")(D)

@@ -63,6 +63,9 @@ return function(D)
 		-- Compile before changing the stack or generation; isolate the caller's table.
 		def = table.copy(def)
 		def.name = name
+		if def.admit ~= nil then
+			assert(type(def.admit) == "function", "tool admit must be a function")
+		end
 		if def.param_order ~= nil then
 			-- Validate and detach the original hint even for dynamic parameter functions.
 			local hint = compile_schema(name, { type = "object" }, def.param_order):value()
@@ -76,6 +79,10 @@ return function(D)
 			local schema = compile_schema(name, def.parameters, def.param_order)
 			def._schema = schema
 			def.parameters = schema:value()
+		end
+		if def.output_schema ~= nil then
+			def._output_validator = mare.schema.compile_value(def.output_schema)
+			def.output_schema = def._output_validator:value()
 		end
 		normalize(def)
 		local st = stacks[name]
@@ -141,8 +148,20 @@ return function(D)
 	end
 
 	--- generation() -> number that changes whenever a tool is added or removed
+	function tools.invalidate(_, _)
+		generation = generation + 1
+	end
 	function tools.generation(_, _)
 		return generation
+	end
+	function tools.has_dynamic_admission(_, _)
+		for _, n in ipairs(order) do
+			local d = registry[n]
+			if d and d.admit ~= nil then
+				return true
+			end
+		end
+		return false
 	end
 
 	local function public_definition(def)
@@ -151,6 +170,7 @@ return function(D)
 		end
 		local copy = table.copy(def)
 		copy._running, copy._schema, copy._removed, copy._parent, copy._remove = nil, nil, nil, nil, nil
+		copy._output_validator = nil
 		if def._schema then
 			copy.parameters = def._schema:value()
 		end
@@ -230,9 +250,43 @@ return function(D)
 		return edit_mode(model)
 	end
 
+	local function admission_context(model, mode, opts)
+		local session_svc = ctx:inject("session")
+		local session_info = session_svc and session_svc:info() or nil
+		return {
+			model = model,
+			edit_mode = mode,
+			step_id = opts and opts.step_id or nil,
+			session = session_info,
+		}
+	end
+
+	local function is_admitted(def, model, mode, opts, admit_ctx)
+		if not def then
+			return false
+		end
+		local context = admit_ctx or admission_context(model, mode, opts)
+		if opts and opts.session_id ~= nil then
+			if not context.session or context.session.id ~= opts.session_id then
+				return false
+			end
+		end
+		if opts and opts.session_generation ~= nil then
+			if not context.session or context.session.generation ~= opts.session_generation then
+				return false
+			end
+		end
+		if def.admit == nil then
+			return true
+		end
+		local ok, admitted = pcall(def.admit, context)
+		return ok and admitted == true
+	end
+
 	--- one-line snippets for the system prompt (pi: "- read: Read file contents")
-	function tools.snippets(_, _, model)
+	function tools.snippets(_, _, model, opts)
 		local mode = edit_mode(model)
+		local admit_ctx = admission_context(model, mode, opts)
 		local out = {}
 		for _, n in ipairs(order) do
 			local d = registry[n]
@@ -240,6 +294,7 @@ return function(D)
 				d.snippet
 				and (not d.enabled or d.enabled(model, mode))
 				and not (tools.is_disabled and tools.is_disabled(tools, ctx, n))
+				and is_admitted(d, model, mode, opts, admit_ctx)
 			then
 				out[#out + 1] = { name = n, snippet = d.snippet, guidelines = d.guidelines }
 			end
@@ -247,13 +302,17 @@ return function(D)
 		return out
 	end
 
-	--- definitions(model, names?) -> request tool list
-	function tools.definitions(_, _, model, names)
+	--- definitions(model, names?, opts?) -> request tool list
+	function tools.definitions(_, _, model, names, opts)
 		local mode = edit_mode(model)
+		local admit_ctx = admission_context(model, mode, opts)
 		local out = {}
 		for _, n in ipairs(order) do
 			local d = registry[n]
 			local ok = not (tools.is_disabled and tools.is_disabled(tools, ctx, n))
+			if d.exposure == "nested" and not names then
+				ok = false
+			end
 			if names and not table.find(names, n) then
 				ok = false
 			end
@@ -263,6 +322,9 @@ return function(D)
 			end
 			if ok and d.enabled then
 				ok = d.enabled(model, mode)
+			end
+			if ok then
+				ok = is_admitted(d, model, mode, opts, admit_ctx)
 			end
 			if ok then
 				local desc = d.description
@@ -278,7 +340,16 @@ return function(D)
 					schema = compile_schema(n, params, d.param_order)
 				end
 				local declaration = { name = n, description = desc, parameters = schema:value() }
-				declarations[declaration] = { schema = schema, definition = d, version = d._version }
+				declarations[declaration] = {
+					schema = schema,
+					definition = d,
+					version = d._version,
+					model = model,
+					edit_mode = mode,
+					step_id = opts and opts.step_id or nil,
+					session_id = admit_ctx.session and admit_ctx.session.id or nil,
+					session_generation = admit_ctx.session and admit_ctx.session.generation or nil,
+				}
 				out[#out + 1] = declaration
 			end
 		end
@@ -287,14 +358,26 @@ return function(D)
 
 	-- Bind the exact request declarations after request/build hooks. A hook may select or
 	-- reorder declarations, but cannot replace or mutate a schema behind the validator.
-	function tools.bind_declarations(_, _, list)
+	function tools.bind_declarations(_, _, list, opts)
+		local llm_svc = ctx:inject("llm")
+		local default_model = (opts and opts.model) or (llm_svc and llm_svc:current()) or nil
 		local bound, wire = {}, {}
 		for _, declaration in ipairs(list or {}) do
 			local record = declarations[declaration]
+			local bound_model = (opts and opts.model) or (record and record.model) or default_model
+			local bound_mode = edit_mode(bound_model)
+			local bound_step_id = (opts and opts.step_id ~= nil) and opts.step_id or (record and record.step_id) or nil
+			local bind_opts = {
+				step_id = bound_step_id,
+				session_id = record and record.session_id or nil,
+				session_generation = record and record.session_generation or nil,
+			}
+			local admit_ctx = admission_context(bound_model, bound_mode, bind_opts)
 			if
 				not record
 				or registry[declaration.name] ~= record.definition
 				or record.definition._version ~= record.version
+				or not is_admitted(record.definition, bound_model, bound_mode, bind_opts, admit_ctx)
 				or bound[declaration.name]
 			then
 				error("unregistered, changed or duplicate tool declaration: " .. tostring(declaration.name))
@@ -304,7 +387,16 @@ return function(D)
 				error("changed or invalid tool schema: " .. tostring(declaration.name))
 			end
 			local token = {}
-			bindings[token] = record
+			bindings[token] = {
+				schema = record.schema,
+				definition = record.definition,
+				version = record.version,
+				model = bound_model,
+				edit_mode = bound_mode,
+				step_id = bound_step_id,
+				session_id = admit_ctx.session and admit_ctx.session.id or record.session_id,
+				session_generation = admit_ctx.session and admit_ctx.session.generation or record.session_generation,
+			}
 			bound[declaration.name] = token
 			wire[#wire + 1] =
 				{ name = declaration.name, description = declaration.description, parameters = record.schema:value() }
@@ -315,6 +407,7 @@ return function(D)
 	return {
 		tools = tools,
 		registry = registry,
+		is_admitted = is_admitted,
 		resolve_binding = function(token)
 			return bindings[token]
 		end,

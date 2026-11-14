@@ -235,6 +235,10 @@ return {
 			"release_operation",
 		},
 	},
+	["sandbox"] = {
+		required = { "catalog", "execute", "run", "cancel", "reset", "status", "start", "wait", "list" },
+		optional = {},
+	},
 	["status"] = { required = { "get" }, optional = {} },
 	["tools"] = {
 		required = {
@@ -260,6 +264,7 @@ return {
 			"shell_command",
 			"shell",
 			"process_env",
+			"register_executor",
 		},
 		optional = {},
 	},

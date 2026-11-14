@@ -155,6 +155,7 @@ async fn serve_inner<R, W>(
         owned_disposers: RefCell::new(HashMap::new()),
         tool_registrations: RefCell::new(HashMap::new()),
         hook_registrations: RefCell::new(HashMap::new()),
+        sandbox_runs: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),

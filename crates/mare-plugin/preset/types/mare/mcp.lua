@@ -183,6 +183,13 @@ function mare.mcp.redact(s) end
 
 ---@class mare.McpService
 local McpService = {}
+--- Prepare/discover one exposure tier using existing lazy connection and tool registration.
+--- codemode tools are registered with nested exposure, excluded from default declarations.
+--- Use returned names in tools:definitions(model,names), then ToolContext.bind_tools().
+--- Hidden/disabled/rejected tools are excluded; failures may return an incomplete catalog.
+---@param tier? "direct"|"deferred"|"codemode" default codemode
+---@return {name:string,server:string,description?:string,parameters:table}[]
+function McpService:catalog(tier) end
 ---@return {servers: mare.McpServerStatus[], errors: string[]}
 function McpService:status() end
 ---@async
