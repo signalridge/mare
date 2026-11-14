@@ -536,3 +536,73 @@ async fn left_runs_its_binding_on_an_empty_input_else_moves_the_cursor() {
     })
     .await
 }
+
+#[tokio::test]
+async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbox() {
+    local(async {
+        for selection in [1,2] {
+            let mut t=Term::new(json!([{"text":"sent original inputs"}]),100,32).await;
+            expose(&t.vt.host);
+            exec(&t.vt.host,r#"
+                local moved_tx,moved_rx=mare.task.channel()
+                MOVED=moved_rx
+                C:on('agent/queue',function() if MENU_PENDING then MENU_PENDING=false;moved_tx:send(true) end end,{priority=1000})
+                local ready_tx,ready_rx=mare.task.channel()
+                local release_tx,release_rx=mare.task.channel()
+                READY,RELEASE=ready_rx,release_tx
+                local first=true
+                C:on('request/ready',function()
+                    if first then first=false;ready_tx:send(true);release_rx:recv() end
+                end)
+                local consume_tx,consume_rx=mare.task.channel()
+                local accept_tx,accept_rx=mare.task.channel()
+                CONSUME,ACCEPT=consume_rx,accept_tx
+                C:on('session/commit-ready',function(batch)
+                    if #batch.messages>0 then
+                        CONSUMING=batch.messages
+                        consume_tx:send(true)
+                        accept_rx:recv()
+                    end
+                end)
+            "#).await;
+            t.submit("held initial turn").await;
+            exec(&t.vt.host,"READY:recv()").await;
+            for text in ["first menu input","second menu input"] {
+                t.vt.type_str(text);
+                t.key(KeyCode::Enter,Modifiers::NONE);
+                t.until("queued input",|screen|screen.contains(text)).await;
+            }
+            let before:String=eval(&t.vt.host,"local q=A:queued(nil).follow;return q[1].id..','..q[2].id").await;
+            exec(&t.vt.host,"MENU_PENDING=true").await;
+            t.key(KeyCode::Enter,Modifiers::NONE);
+            t.until("queue menu",|screen|screen.contains("Steer now") && screen.contains("Interrupt and send")).await;
+            if selection==2 {t.key(KeyCode::Down,Modifiers::NONE);}
+            t.key(KeyCode::Enter,Modifiers::NONE);
+            exec(&t.vt.host,"MOVED:recv()").await;
+            if selection==1 {
+                t.until("both steering entries",|screen|screen.matches("(steering)").count()==2).await;
+                let after:String=eval(&t.vt.host,"local q=A:queued(nil);assert(#q.follow==0 and #q.steer==2);return q.steer[1].id..','..q.steer[2].id").await;
+                assert_eq!(after,before,"Steer now must move the whole batch without replacing identities");
+                exec(&t.vt.host,"A:abort(nil,{keep_queued=true});RELEASE:send(true)").await;
+                t.until_vt("cancelled held turn",|t|!t.vt.busy()).await;
+            } else {
+                exec(&t.vt.host,"RELEASE:send(true);CONSUME:recv()").await;
+                let after:String=eval(&t.vt.host,"assert(#CONSUMING==2);return CONSUMING[1]._queue_id..','..CONSUMING[2]._queue_id").await;
+                assert_eq!(after,before,"Interrupt and send consumes the original identified messages");
+                exec(&t.vt.host,"ACCEPT:send(true)").await;
+                t.until_vt("queued turn completed",|t|!t.vt.busy()).await;
+            }
+            t.vt.host.shutdown().await;
+            let h=t._env.host().resume().build().await;
+            expose(&h);
+            if selection==1 {
+                let after:String=eval(&h,"local q=A:queued(nil).follow;assert(#q==2);return q[1].id..','..q[2].id").await;
+                assert_eq!(after,before,"every moved item survives restart");
+            } else {
+                let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:messages(nil)) do if m._queue_id then n=n+1 end end;return #A:queued(nil).follow,n").await;
+                assert_eq!((queued,delivered),(0,2),"sent menu inputs never replay after restart");
+            }
+            h.shutdown().await;
+        }
+    }).await
+}
