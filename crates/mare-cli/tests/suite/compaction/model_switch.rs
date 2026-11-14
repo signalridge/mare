@@ -702,7 +702,7 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
                 &h,
                 r#"
                 ORIGINAL = mare.json.encode(A:messages(nil))
-                local listener = C:on("llm/model-changing", function()
+                local listener = C:on_local("llm/model-changing", function()
                     if TIMEOUT then
                         local _, rx = mare.task.channel()
                         rx:recv()

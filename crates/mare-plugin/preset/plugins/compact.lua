@@ -355,7 +355,7 @@ return {
 		ctx:provide("compact", compact)
 
 		-- Admission precedes changes to the model, pinned parameters and saved defaults.
-		ctx:on("llm/model-changing", function(ev)
+		ctx:on_local("llm/model-changing", function(ev)
 			-- The loaded context already belongs to the restored model. An explicit override
 			-- is admitted separately, after restoring that model as the summarization source.
 			if ev.restoring then

@@ -251,7 +251,7 @@ return function(D)
 		end
 		local commit
 		local pinned = (mare.config.model_alias_params or {})[ref]
-		ctx:emit_checked("llm/model-changing", {
+		ctx:emit_checked_local("llm/model-changing", {
 			previous = self:current(caller),
 			model = m,
 			effort = self:clamp_effort(caller, m, pinned and pinned.effort),
@@ -287,8 +287,9 @@ return function(D)
 			state.recent = recent
 			lib.save_state(ctx, "recent_models", recent, true)
 		end
-		local emit = ctx.emit
-		local local_emit = ctx.emit_local
+		local checked_restore = opts and opts.restoring and opts.checked
+		local emit = checked_restore and ctx.emit_checked or ctx.emit
+		local local_emit = checked_restore and ctx.emit_checked_local or ctx.emit_local
 		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
 		-- Public consumers get only the JSON model identity. Local listeners needing the executable
 		-- model data use the process-only `llm/model-changed` event above.

@@ -577,7 +577,10 @@ return function(D)
 						end
 					end
 					if requested and not source_model and #msgs > 0 then
-						ctx:emit_checked("llm/model-changing", { model = ctx.llm:current(), source_unknown = true })
+						ctx:emit_checked_local(
+							"llm/model-changing",
+							{ model = ctx.llm:current(), source_unknown = true }
+						)
 					end
 					if rec or source_model then
 						rec = rec or {}
@@ -597,7 +600,7 @@ return function(D)
 							if not restored then
 								warn("session model not restored: " .. tostring(err))
 								if requested then
-									ctx:emit_checked(
+									ctx:emit_checked_local(
 										"llm/model-changing",
 										{ model = ctx.llm:current(), source_unknown = true }
 									)
