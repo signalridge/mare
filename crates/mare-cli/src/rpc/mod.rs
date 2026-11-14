@@ -48,13 +48,6 @@ mod output;
 mod serve;
 mod services;
 
-tokio::task_local! {
-    static REQUEST_CANCEL: tokio_util::sync::CancellationToken;
-}
-fn request_cancel() -> tokio_util::sync::CancellationToken {
-    REQUEST_CANCEL.try_with(Clone::clone).unwrap_or_default()
-}
-
 pub use serve::{run, serve_peer};
 
 tokio::task_local! {
@@ -293,33 +286,7 @@ impl Conn {
         params: J,
         timeout: Option<Duration>,
     ) -> Result<J, mare_kernel::ServiceCallError> {
-        let mut rx = {
-            if self.closed.get() {
-                return Err(mare_kernel::ServiceCallError::Disconnected("client disconnected".into()));
-            }
-            let seq = self.next_seq.get();
-            self.next_seq.set(seq + 1);
-            let id = RequestId::String(format!("cb-{seq}"));
-            let (tx, rx) = oneshot::channel();
-            self.pending.borrow_mut().insert(id.clone(), PendingCallback {
-                method: method.to_string(),
-                tool_call_id: None,
-                reply: tx,
-            });
-            self.send(&Message::request(id, method, params));
-            rx
-        };
-        let timeout = timeout.unwrap_or_else(|| self.callback_timeout.get());
-        match tokio::time::timeout(timeout, &mut rx).await {
-            Ok(Ok(Ok(v))) => Ok(v),
-            Ok(Ok(Err(e))) => Err(mare_kernel::ServiceCallError::Rpc {
-                code: e.code,
-                message: e.message,
-                data: e.data,
-            }),
-            Ok(Err(_)) => Err(mare_kernel::ServiceCallError::Disconnected("callback cancelled".into())),
-            Err(_) => Err(mare_kernel::ServiceCallError::Timeout("callback timed out".into())),
-        }
+        self.call_result_tagged(method, None, params, timeout).await
     }
 
     async fn call_with_timeout_tagged(
@@ -329,6 +296,16 @@ impl Conn {
         params: J,
         timeout: Option<Duration>,
     ) -> Option<J> {
+        self.call_result_tagged(method, tool_call_id, params, timeout).await.ok()
+    }
+
+    async fn call_result_tagged(
+        &self,
+        method: &str,
+        tool_call_id: Option<String>,
+        params: J,
+        timeout: Option<Duration>,
+    ) -> Result<J, mare_kernel::ServiceCallError> {
         if self.closed.get() {
             return Err(mare_kernel::ServiceCallError::CallbackDisconnected);
         }

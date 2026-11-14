@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! mare RPC protocol (SPEC §5.8): JSON-RPC 2.0 over JSONL on stdin/stdout (`mare --rpc`).
 //!
 //! All wire types live here (Codex `app-server-protocol` style) and a catalog of JSON Schemas
@@ -23,6 +24,27 @@ use serde_json::Value;
 pub mod events;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
+mod output;
+pub use output::*;
+mod schema;
+#[cfg(test)]
+mod tests;
+
+pub use schema::{schema, schema_text, validate_schema_at};
+/// Host tool registration, invocation, and incremental progress wire types.
+pub mod tools;
+
+pub use tools::{
+    ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams,
+    ToolUpdatePartial, ToolsRegisterParams,
+};
+/// Typed option and config introspection payloads (`options.get`, `options.set`, `config.describe`).
+pub mod options;
+
+pub use options::*;
+/// Unified media content types, capability negotiation, and realtime audio contracts.
+pub mod realtime;
+
 pub use realtime::{
     Attachment, AttachmentKind, AudioChunk, ContentPart, MediaCapabilities, RealtimeAppendParams,
     RealtimeAppendResult, RealtimeAudioDelta, RealtimeClosed, RealtimeError, RealtimeOutputModality,

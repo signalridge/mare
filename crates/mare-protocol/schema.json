@@ -29,14 +29,7 @@
       "params": true,
       "result": true,
       "error": {
-        "anyOf": [
-          {
-            "$ref": "#/envelope/$defs/RpcError"
-          },
-          {
-            "type": "null"
-          }
-        ]
+        "$ref": "#/envelope/$defs/RpcError"
       }
     },
     "required": [
@@ -75,6 +68,183 @@
     }
   },
   "methods": {
+    "services.list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Array_of_ServiceInfo",
+        "type": "array",
+        "items": {
+          "$ref": "#/methods/services.list/result/$defs/ServiceInfo"
+        },
+        "$defs": {
+          "ServiceInfo": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "methods": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/methods/services.list/result/$defs/MethodInfo"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "methods"
+            ]
+          },
+          "MethodInfo": {
+            "type": "object",
+            "properties": {
+              "parameters": true,
+              "result": true,
+              "unconfined": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "parameters",
+              "result"
+            ]
+          }
+        }
+      }
+    },
+    "services.call": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "CallParams",
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "arguments": {
+            "default": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "service",
+          "method"
+        ]
+      },
+      "result": {}
+    },
+    "services.register": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "RegisterParams",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "methods": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/methods/services.register/params/$defs/MethodSpec"
+            }
+          },
+          "replace": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "methods"
+        ],
+        "$defs": {
+          "MethodSpec": {
+            "type": "object",
+            "properties": {
+              "parameters": true,
+              "result": true,
+              "paramOrder": {
+                "description": "Positional Lua arguments, in order, mapped to keys of the JSON parameters object.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "optional": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "parameters",
+              "result"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Registration",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name"
+        ]
+      }
+    },
+    "services.unregister": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UnregisterParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UnregisterResult",
+        "type": "object",
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "removed"
+        ]
+      }
+    },
     "initialize": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -104,6 +274,7 @@
             "description": "Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply).",
             "$ref": "#/methods/initialize/params/$defs/ClientCapabilities",
             "default": {
+              "services": false,
               "tools": false,
               "hooks": false,
               "ui": false,
@@ -153,6 +324,11 @@
           "ClientCapabilities": {
             "type": "object",
             "properties": {
+              "services": {
+                "description": "host answers `service.call` for explicitly registered JSON service providers",
+                "type": "boolean",
+                "default": false
+              },
               "tools": {
                 "description": "host answers `tool.call` for tools it registers",
                 "type": "boolean",
@@ -255,6 +431,11 @@
           "ClientCapabilities": {
             "type": "object",
             "properties": {
+              "services": {
+                "description": "host answers `service.call` for explicitly registered JSON service providers",
+                "type": "boolean",
+                "default": false
+              },
               "tools": {
                 "description": "host answers `tool.call` for tools it registers",
                 "type": "boolean",
@@ -4319,6 +4500,40 @@
     }
   },
   "callbacks": {
+    "service.call": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "CallbackParams",
+        "type": "object",
+        "properties": {
+          "registrationId": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "arguments": true,
+          "callerId": {
+            "description": "Server-derived correlation only; not a permission grant or a client-supplied id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "registrationId",
+          "service",
+          "method",
+          "arguments"
+        ]
+      },
+      "result": {}
+    },
     "tool.call": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8556,6 +8771,10 @@
     "busy": -32001,
     "unsupportedVersion": -32002,
     "requestIdConflict": -32003,
-    "unsupported": -32004
+    "unsupported": -32004,
+    "serviceTimeout": -32010,
+    "serviceDisconnected": -32011,
+    "serviceDenied": -32012,
+    "serviceCancelled": -32800
   }
 }

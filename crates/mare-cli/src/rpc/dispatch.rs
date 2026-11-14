@@ -190,7 +190,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
     }
     match method {
         methods::SERVICES_LIST | methods::SERVICES_CALL | methods::SERVICES_REGISTER | methods::SERVICES_UNREGISTER => {
-            super::services::handle(conn, method, p).await
+            super::services::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
         }
         methods::INITIALIZE => {
             let ip: proto::InitializeParams = params(p).map_err(invalid)?;
@@ -218,6 +218,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if !caps.tools {
                 conn.active_tool_calls.borrow_mut().clear();
             }
+            let withdraw_services = conn.caps.borrow().services && !caps.services;
             *conn.caps.borrow_mut() = caps;
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
@@ -226,8 +227,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             {
                 *conn.session_id.borrow_mut() = Some(id.to_string());
             }
-            let withdraw_services = conn.caps.borrow().services && !caps.services;
-            *conn.caps.borrow_mut() = caps;
             if withdraw_services {
                 conn.cancel_pending(Some(methods::SERVICE_CALL), "services capability withdrawn");
                 super::services::withdraw_all(conn).await;

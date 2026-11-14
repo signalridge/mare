@@ -1,7 +1,7 @@
 //! Protocol JSON Schema catalog generation, snapshot verification, and validation helpers.
 
 use crate::{
-    AbortResult, ApprovalRequestParams, ApprovalRequestResult, CancelRequestParams, CompactParams,
+    services, AbortResult, ApprovalRequestParams, ApprovalRequestResult, CancelRequestParams, CompactParams,
     CommandRunParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams, EventsSubscribeParams, HookCallParams, HookCallResult,
     HooksSubscribeParams, InitializeParams, InitializeResult, Message, ModelsListResult, OkResult,
     OptionsGetParams, OptionsSetParams, OutputBackendInfo, OutputReadBytesParams, OutputReadBytesResult,
