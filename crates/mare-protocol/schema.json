@@ -575,22 +575,49 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
+        "title": "AbortResult",
         "type": "object",
         "properties": {
           "ok": {
             "type": "boolean"
           },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
+          "cancelled": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CancelledInput"
+            }
           }
         },
         "required": [
-          "ok"
-        ]
+          "ok",
+          "cancelled"
+        ],
+        "$defs": {
+          "CancelledInput": {
+            "description": "`peer.info` result.\nComplete durable input transferred back to an RPC caller by cancellation.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              },
+              "images": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": true
+              }
+            },
+            "required": [
+              "id",
+              "text"
+            ],
+            "additionalProperties": true
+          }
+        }
       }
     },
     "options.get": {
@@ -1051,7 +1078,6 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "PeerInfo",
-        "description": "`peer.info` result.",
         "type": "object",
         "properties": {
           "name": {
