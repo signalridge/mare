@@ -62,6 +62,7 @@ async fn unknown_and_mistyped_options_warn_with_their_location() {
 async fn root_agent_limits_are_registered_public_options() {
     local(async {
         let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup({ agents = { max_active = 2, max_depth = 1 } })")
             .unwrap();
         let h = env.host().faux(json!([])).build().await;
