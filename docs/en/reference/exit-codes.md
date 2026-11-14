@@ -55,7 +55,7 @@ esac
 | `mare login`, `mare logout`, `mare models refresh` | 0 on success, 1 on failure, 2 when the host could not start or `--with-api-key` has no key on stdin. |
 | `mare mcp ...` | 0, or 1 when the action reports a config error or a failure. |
 | `mare peer send` | 0 once the receiving session accepted the message (it prints `held`, `delivered` or `handled`). 1 for a missing target, a refused message or no answer within 30 seconds. |
-| `mare sandbox status` | 0. With `--require-full`, 1 unless the enhanced sandbox is fully active. |
+| `mare sandbox status` | 0. With `--require-full`, 1 unless all sandbox isolation capabilities are fully enforced (currently exits 1 on Windows even when the enhanced self-test passes because per-call network isolation is not enforced). |
 | `mare sandbox setup` | 0 on success, 1 on failure. 2 on platforms other than Windows. |
 | `mare trust`, `mare init`, `mare runtime`, `mare pkg ...`, `mare completion`, `mare rpc schema` | 0 on success. Any error is reported on stderr with exit code 1. |
 

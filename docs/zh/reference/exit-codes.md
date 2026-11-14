@@ -55,7 +55,7 @@ esac
 | `mare login`、`mare logout`、`mare models refresh` | 成功为 0，失败为 1；宿主无法启动或 `--with-api-key` 在标准输入上没有密钥时为 2。 |
 | `mare mcp ...` | 0；当操作报告配置错误或失败时为 1。 |
 | `mare peer send` | 接收会话接受消息后为 0（打印 `held`、`delivered` 或 `handled`）。目标缺失、消息被拒绝或 30 秒内没有回答时为 1。 |
-| `mare sandbox status` | 0。带 `--require-full` 时，除非增强沙箱完全生效，否则为 1。 |
+| `mare sandbox status` | 0。带 `--require-full` 时，除非所有沙箱隔离能力都已完全强制执行，否则为 1（目前在 Windows 上即使增强自检通过也会因未强制每次调用的网络隔离而返回 1）。 |
 | `mare sandbox setup` | 成功为 0，失败为 1。在 Windows 以外的平台为 2。 |
 | `mare trust`、`mare init`、`mare runtime`、`mare pkg ...`、`mare completion`、`mare rpc schema` | 成功为 0。任何错误都报告在标准错误上，退出码为 1。 |
 

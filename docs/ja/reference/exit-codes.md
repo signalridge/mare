@@ -55,7 +55,7 @@ esac
 | `mare login`、`mare logout`、`mare models refresh` | 成功なら 0、失敗なら 1。ホストを起動できなかった、または `--with-api-key` で stdin にキーがない場合は 2。 |
 | `mare mcp ...` | 0。アクションが設定エラーや失敗を報告した場合は 1。 |
 | `mare peer send` | 受信側のセッションがメッセージを受け入れたら 0 (`held`、`delivered`、`handled` を出力)。宛先がない、メッセージが拒否された、30 秒以内に応答がない場合は 1。 |
-| `mare sandbox status` | 0。`--require-full` を指定すると、拡張サンドボックスが完全に有効でない限り 1。 |
+| `mare sandbox status` | 0。`--require-full` を指定すると、すべてのサンドボックス分離機能が完全に強制されていない限り 1（現在は Windows で拡張セルフテストに成功しても、呼び出しごとのネットワーク分離が強制されないため 1 を返します）。 |
 | `mare sandbox setup` | 成功なら 0、失敗なら 1。Windows 以外のプラットフォームでは 2。 |
 | `mare trust`、`mare init`、`mare runtime`、`mare pkg ...`、`mare completion`、`mare rpc schema` | 成功なら 0。エラーは stderr に報告され、終了コード 1。 |
 

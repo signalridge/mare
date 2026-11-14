@@ -77,6 +77,26 @@ pub fn setup(cfg: &serde_json::Value, remove: bool, extra: &[std::path::PathBuf]
     }
 }
 
+fn gate_status(gate: &Gate, require_full: bool) -> (Vec<String>, i32) {
+    match gate {
+        Gate::Full(_) => (
+            vec![
+                "self-test: passed — enhanced tier active (enforcement: partial)".into(),
+                "network: per-call isolation unavailable: proxy ports are shared across sandbox calls".into(),
+            ],
+            // A successful account self-test does not establish per-call network isolation.
+            // Keep the complete-enforcement contract separate from enhanced availability.
+            i32::from(require_full),
+        ),
+        Gate::NotConfigured => {
+            (vec!["self-test: skipped — default tier (enforcement: partial)".into()], i32::from(require_full))
+        }
+        Gate::Fallback(why) => {
+            (vec![format!("self-test: {why}\nusing the default tier (enforcement: partial)")], i32::from(require_full))
+        }
+    }
+}
+
 pub fn status(require_full: bool) -> i32 {
     let dir = wsu::sandbox_dir();
     match wsu::SetupState::load(&dir) {
@@ -94,21 +114,69 @@ pub fn status(require_full: bool) -> i32 {
         Ok(None) => println!("setup: not installed (`mare sandbox setup`)"),
         Err(e) => println!("setup: unreadable: {e}"),
     }
-    match wsu::gate() {
-        Gate::Full(_) => {
-            println!("self-test: passed — enhanced tier active (enforcement: partial)");
-            println!("network: per-call isolation unavailable: proxy ports are shared across sandbox calls");
-            // A successful account self-test does not establish per-call network isolation.
-            // Keep the complete-enforcement contract separate from enhanced availability.
-            if require_full { 1 } else { 0 }
+    let (lines, code) = gate_status(wsu::gate(), require_full);
+    for line in lines {
+        println!("{line}");
+    }
+    code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn sample_setup_state() -> wsu::SetupState {
+        let acct = |name: &str, sid: &str| wsu::Account {
+            name: name.into(),
+            sid: sid.into(),
+            password: "dpapi-placeholder".into(),
+        };
+        wsu::SetupState {
+            version: 1,
+            offline: acct("mare-sbx-off", "S-1-5-21-1"),
+            online: acct("mare-sbx-on", "S-1-5-21-2"),
+            group_sid: "S-1-5-21-3".into(),
+            helper: PathBuf::from("mare.exe"),
+            helper_sha256: "0".repeat(64),
+            deny_read: vec![],
+            deny_read_user: Some(vec![]),
+            canary: PathBuf::from("canary"),
+            proxy_range: (40000, 40010),
+            wfp_filters: 4,
         }
-        Gate::NotConfigured => {
-            println!("self-test: skipped — default tier (enforcement: partial)");
-            if require_full { 1 } else { 0 }
-        }
-        Gate::Fallback(why) => {
-            println!("self-test: {why}\nusing the default tier (enforcement: partial)");
-            if require_full { 1 } else { 0 }
-        }
+    }
+
+    #[test]
+    fn gate_status_full_reports_partial_network_and_fails_only_when_full_required() {
+        let gate = Gate::Full(Box::new(sample_setup_state()));
+
+        let (lines, code) = gate_status(&gate, false);
+        assert_eq!(code, 0);
+        assert_eq!(
+            lines,
+            vec![
+                "self-test: passed — enhanced tier active (enforcement: partial)",
+                "network: per-call isolation unavailable: proxy ports are shared across sandbox calls",
+            ]
+        );
+
+        let (lines_req, code_req) = gate_status(&gate, true);
+        assert_eq!(code_req, 1);
+        assert_eq!(lines_req, lines);
+    }
+
+    #[test]
+    fn gate_status_not_configured_and_fallback_fail_only_when_full_required() {
+        let (lines, code) = gate_status(&Gate::NotConfigured, false);
+        assert_eq!(code, 0);
+        assert_eq!(lines, vec!["self-test: skipped — default tier (enforcement: partial)"]);
+        assert_eq!(gate_status(&Gate::NotConfigured, true).1, 1);
+
+        let fallback = Gate::Fallback("missing WinSta0".into());
+        let (fb_lines, fb_code) = gate_status(&fallback, false);
+        assert_eq!(fb_code, 0);
+        assert_eq!(fb_lines, vec!["self-test: missing WinSta0\nusing the default tier (enforcement: partial)"]);
+        assert_eq!(gate_status(&fallback, true).1, 1);
     }
 }
