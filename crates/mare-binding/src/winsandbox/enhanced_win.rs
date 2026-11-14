@@ -871,9 +871,13 @@ mod startup_tests {
         let workspace = std::env::temp_dir().join(format!("mare-invalid-stdio-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&workspace).unwrap();
         let marker = workspace.join("must-not-run.txt");
+        // Make the baseline executable: both normal account access and capability access
+        // must allow this owned workspace, or an absent marker would be a false positive.
+        let sids = crate::winsandbox::prepare_root_grants(std::slice::from_ref(&workspace)).unwrap();
+        grant_group(&state.group_sid, std::slice::from_ref(&workspace), &[]).unwrap();
         let args = RunnerArgs {
             mode: "workspace-write".into(),
-            sids: vec![crate::winsandbox::workspace_write_sid(&workspace)],
+            sids,
             cwd: workspace.clone(),
             argv: vec!["cmd.exe".into(), "/c".into(), "echo forbidden>must-not-run.txt".into()],
             as_user: None,
@@ -885,6 +889,9 @@ mod startup_tests {
         let input = ipc::eof_input().unwrap();
         let output = std::fs::OpenOptions::new().write(true).open("NUL").unwrap();
         let valid = [input.as_raw_handle().cast(), output.as_raw_handle().cast(), output.as_raw_handle().cast()];
+        assert_eq!(run_as(&state.offline, &state.helper, &request, &workspace, valid).unwrap(), 0);
+        assert!(marker.exists(), "valid stdio baseline must execute the account payload");
+        std::fs::remove_file(&marker).unwrap();
         let event = unsafe { windows_sys::Win32::System::Threading::CreateEventW(null(), 1, 0, null()) };
         assert!(!event.is_null());
         for index in 0..3 {
