@@ -252,6 +252,9 @@ return {
 	},
 	M = M,
 	apply = function(ctx, cfg)
+		ctx:declare_local("provider/request")
+		ctx:declare_local("provider/event")
+		ctx:declare_local("provider/transport")
 		local llm = ctx.llm
 
 		local function api_key()

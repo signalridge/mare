@@ -19,6 +19,10 @@ impl UserData for Ctx {
             let k = this.k()?;
             subscribe(lua, &k, this.id, &event, func, opts.as_ref(), false, false)
         });
+        m.add_method("declare_local", |_, this, event: String| {
+            this.k()?.declare_local_event(this.id, &event);
+            Ok(())
+        });
         m.add_method("on_local", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
             let k = this.k()?;
             let unsubscribe = subscribe(lua, &k, this.id, &event, func, opts.as_ref(), false, true)?;

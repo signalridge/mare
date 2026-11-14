@@ -308,6 +308,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 return Err(invalid("policy hook subscription requires capabilities.hooks".into()));
             }
 
+            if let Some(hook) = hp.hooks.iter().find(|hook| host.kernel.is_local_event(&hook.event)) {
+                return Err(invalid(format!("private process-local hook: {}", hook.event)));
+            }
             for h in hp.hooks {
                 subscribe_hook(conn, h).map_err(|e| internal(e.into()))?;
             }

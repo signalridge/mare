@@ -10,6 +10,9 @@
 --   replay_unsigned_thinking = replay unsigned thinking within the current tool loop }
 return function(D)
 	local ctx, cfg, llm, M = D.ctx, D.cfg, D.llm, D.M
+	ctx:declare_local("provider/request")
+	ctx:declare_local("provider/event")
+	ctx:declare_local("provider/transport")
 
 	local function stream(endpoint, req, sink)
 		local model = req.model

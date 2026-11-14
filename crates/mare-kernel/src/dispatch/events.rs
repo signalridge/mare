@@ -49,7 +49,22 @@ impl Kernel {
         self.on_with(ctx, event, func, priority, None)
     }
 
+    /// Declare an in-process channel before lazy producers first emit it.
+    pub fn declare_local_event(&self, ctx: u64, event: &str) {
+        self.st().local_events.entry(event.to_owned()).or_default().insert(ctx);
+    }
+
+    pub fn is_local_event(&self, event: &str) -> bool {
+        self.st().local_events.contains_key(event)
+    }
+
     pub fn set_listener_local(&self, id: u64) {
+        let channel = self.st().listeners.iter().find_map(|(event, listeners)| {
+            listeners.iter().find(|listener| listener.id == id).map(|listener| (listener.ctx, event.clone()))
+        });
+        if let Some((ctx, event)) = channel {
+            self.declare_local_event(ctx, &event);
+        }
         for listeners in self.st().listeners.values_mut() {
             if let Some(listener) = listeners.iter_mut().find(|listener| listener.id == id) {
                 listener.local_only = true;

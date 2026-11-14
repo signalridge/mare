@@ -50,6 +50,10 @@ function Ctx:on(event, fn, opts) end
 ---@param opts? table
 ---@return function unsubscribe
 function Ctx:on_local(event, fn, opts) end
+
+--- Declare a local producer channel before its first emission. Reclaimed on plugin disposal.
+---@param event string
+function Ctx:declare_local(event) end
 --- `ctx:on` with `once = true` (Cordis `once`).
 ---@param event string
 ---@param fn fun(...): any

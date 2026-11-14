@@ -117,6 +117,7 @@ struct State {
     taps: Vec<Tap>,
     reliable_taps: Vec<ReliableTap>,
     headless_taps: Vec<HeadlessTap>,
+    local_events: HashMap<String, std::collections::HashSet<u64>>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
     /// (plugin, what failed) with a problem line: every handler error is notified (SPEC §3.6

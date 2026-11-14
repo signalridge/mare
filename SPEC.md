@@ -1132,7 +1132,7 @@ mare.tool.command {
 - 宿主工具、hook、界面回调有超时（默认 30 秒，`callbackTimeoutMs`）；人工审批另按上表处理。宿主没响应、或者没有声明支持某种回调时，**按第 3.6 节第三部分的分类处理**：宿主工具返回错误；观察类 hook（`emit`）记日志并忽略；**所有策略类 hook（`mode = "policy"`，含所有经 `ctx:policy` / `Kernel::policy` 派发的事件，以实际派发类别为准，不按事件名或订阅 mode 判断）和 `approval.request` 按拒绝处理**；其他 `bail` / `waterfall` hook 视为不干预；界面类调用取消。mare 不再等待某个回调时发送 `$/cancelRequest {id}`，迟到的回答丢弃；
 - 宿主注册的工具和 hook 归属于这次 RPC 连接，断开时自动撤销（复用插件内核的 ctx 和 dispose）。
 - **主连接输出失败**（stdout 写入或 flush 出错）：取消本宿主当前回合（按 `turn_id` 条件取消），清理全部待回复的反向请求；不跟踪回合属于哪条连接。peer 断开只撤销它自己的注册和待回复请求，不取消回合（Codex `app-server/src/request_processors/thread_processor.rs:3021-3034`：连接关闭只移除订阅）。
-- **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流默认只发公开事件，`public_events` 选项或 `events.subscribe { include }` 可以加入更多事件；含鉴权信息或原始请求的 `provider/request`、`provider/transport`、`provider/event`，以及带进程句柄或可执行模型映射的 `jobs/internal-changed`、`llm/model-changed`，仅供进程内插件使用，不进入外部事件流，RPC 的 `hooks.subscribe` 也拒绝这些内部钩子。
+- **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流默认只发公开事件，`public_events` 选项或 `events.subscribe { include }` 可以加入更多事件；含鉴权信息或原始请求的 `provider/request`、`provider/transport`、`provider/event`，以及带进程句柄或可执行模型映射的 `jobs/internal-changed`、`llm/model-changed`，生产者使用显式 `emit_local` / `emit_checked_local` / `bail_local` / `waterfall_local` 进程内通道，监听者使用 `ctx:on_local`（init.lua 使用 `mare.on_local`）。这些通道和普通事件即使同名也不互收；RPC 的 `hooks.subscribe` 只注册普通通道，因此收不到进程内数据。内核不按插件名或事件名判断私密性。
 
 **四、协议定义和兼容**
 

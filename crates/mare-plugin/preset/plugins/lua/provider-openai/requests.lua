@@ -3,6 +3,9 @@
 -- part of the `provider-openai` plugin (plugins/provider-openai.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg, M = D.ctx, D.cfg, D.M
+	ctx:declare_local("provider/request")
+	ctx:declare_local("provider/event")
+	ctx:declare_local("provider/transport")
 	local llm, oauth, api_key, has_key, fresh_oauth =
 		D.auth.llm, D.auth.oauth, D.auth.api_key, D.auth.has_key, D.auth.fresh_oauth
 	local login, revoke = D.login.login, D.login.revoke

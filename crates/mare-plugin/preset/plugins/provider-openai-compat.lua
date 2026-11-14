@@ -441,6 +441,9 @@ return {
 	},
 	M = M,
 	apply = function(ctx, cfg)
+		ctx:declare_local("provider/request")
+		ctx:declare_local("provider/event")
+		ctx:declare_local("provider/transport")
 		local llm = ctx.llm
 
 		-- mare.provider(name, { base_url = ..., api_key = ... }) with a name no builtin provider
