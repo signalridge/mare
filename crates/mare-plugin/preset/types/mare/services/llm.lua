@@ -356,7 +356,9 @@ function LlmService:text_of(msg) end
 function LlmService:auth_get(key) end
 ---@param key string
 ---@param value any
-function LlmService:auth_set(key, value) end
+---@param opts? {locked?: boolean, expected?: table} expected compares the current persisted record under the same lock; mismatch writes nothing
+---@return boolean committed
+function LlmService:auth_set(key, value, opts) end
 --- Run a provider's login (`io`: say/ask/choose/key/method; defaults to the TUI), then refresh
 --- its model list. SPEC §3.3.2.
 ---@async

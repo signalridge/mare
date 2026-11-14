@@ -100,33 +100,64 @@ return function(D)
 		if not force and valid(a) then
 			return a
 		end
-		local guard = mare.lock.file(mare.paths.auth .. ".lock", { cancel = cancel, timeout_ms = 30000 })
-		local ok, res = pcall(function()
-			local d = oauth()
-			if not d then
-				return nil
-			end
-			if a.account_id and d.account_id and d.account_id ~= a.account_id then
-				-- Codex manager.rs:1715: logged out / into another account meanwhile
-				error({
-					message = "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
-					kind = "auth",
-				})
-			end
-			if d.access ~= a.access and valid(d) then
-				return d -- refreshed by another process while we waited
-			end
-			if not force and valid(d) then
-				return d
-			end
-			local n =
-				token_request({ grant_type = "refresh_token", refresh_token = d.refresh, client_id = CLIENT_ID }, 15000)
-			n.refresh = n.refresh or d.refresh
-			n.account_id = n.account_id or d.account_id
-			llm:auth_set("openai-codex", n, { locked = true }) -- the refresh holds the auth lock
-			return n
+		-- A cancelled admission withdraws its waiter, not an already dispatched rotation.
+		-- The independent owner keeps the existing lock and 15s exchange through persistence.
+		-- Codex @336b19ab26e0d4e36b16d8a21d668632cd800207 manager.rs:3744-3816,
+		-- :1760-1802: refresh+persist one attempted generation; reject a changed login.
+		local waiting = cancel and cancel:child() or mare.task.token()
+		local withdraw <close> = setmetatable({}, {
+			__close = function()
+				waiting:cancel()
+			end,
+		})
+		local owner = mare.task.spawn(function()
+			local guard
+			local release <close> = setmetatable({}, {
+				__close = function()
+					if guard then
+						guard:release()
+					end
+				end,
+			})
+			local ok, res = pcall(function()
+				guard = mare.lock.file(mare.paths.auth .. ".lock", { cancel = waiting, timeout_ms = 30000 })
+				if waiting:is_cancelled() then
+					error("OAuth preparation cancelled before dispatch", 0)
+				end
+				local d = oauth()
+				if not d then
+					return nil
+				end
+				if a.account_id and d.account_id and d.account_id ~= a.account_id then
+					-- Codex manager.rs:1715: logged out / into another account meanwhile
+					error({
+						message = "Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
+						kind = "auth",
+					})
+				end
+				if d.access ~= a.access and valid(d) then
+					return d -- refreshed by another process while we waited
+				end
+				if not force and valid(d) then
+					return d
+				end
+				if waiting:is_cancelled() then
+					error("OAuth preparation cancelled before dispatch", 0)
+				end
+				local n = token_request(
+					{ grant_type = "refresh_token", refresh_token = d.refresh, client_id = CLIENT_ID },
+					15000
+				)
+				n.refresh = n.refresh or d.refresh
+				n.account_id = n.account_id or d.account_id
+				if not llm:auth_set("openai-codex", n, { locked = true, expected = d }) then
+					error({ message = "Account credentials changed during refresh.", kind = "auth" }, 0)
+				end
+				return n
+			end)
+			return ok, res
 		end)
-		guard:release()
+		local ok, res = owner:wait()
 		if not ok then
 			error(res, 0)
 		end

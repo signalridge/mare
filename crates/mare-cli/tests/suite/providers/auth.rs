@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod refresh_owner;
+
 #[tokio::test]
 async fn a_key_helper_runs_once_per_interval_and_again_after_a_401() {
     local(async {

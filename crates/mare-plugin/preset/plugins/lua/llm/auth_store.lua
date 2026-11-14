@@ -52,6 +52,27 @@ return function(D)
 	--- set (value = nil removes) one entry. The read-modify-write holds the cross-process
 	--- auth lock (pi auth-storage withLock) unless the caller already holds it (`opts.locked`,
 	--- e.g. an OAuth refresh); a corrupt file is never overwritten.
+	-- Compare the persisted credential record, including its current token generation.
+	-- Never compare only account_id: a new login to the same account must also win.
+	local function same(a, b)
+		if type(a) ~= type(b) then
+			return false
+		end
+		if type(a) ~= "table" then
+			return a == b
+		end
+		for k, v in pairs(a) do
+			if not same(v, b[k]) then
+				return false
+			end
+		end
+		for k in pairs(b) do
+			if a[k] == nil then
+				return false
+			end
+		end
+		return true
+	end
 	function llm.auth_set(_, _, key, value, opts)
 		local guard = not (opts and opts.locked) and mare.lock.file(mare.paths.auth .. ".lock", { timeout_ms = 30000 })
 		local ok, err = pcall(function()
@@ -59,10 +80,14 @@ return function(D)
 			if not t then
 				error(rerr, 0)
 			end
+			if opts and opts.expected ~= nil and not same(t[key], opts.expected) then
+				return false
+			end
 			t[key] = value
 			assert(
 				mare.fs.write(mare.paths.auth, mare.json.encode(t, { pretty = true }), { mode = 384, atomic = true })
 			)
+			return true
 		end)
 		if guard then
 			guard:release()
@@ -70,6 +95,7 @@ return function(D)
 		if not ok then
 			error(err, 0)
 		end
+		return err
 	end
 
 	return { read_auth = read_auth }
