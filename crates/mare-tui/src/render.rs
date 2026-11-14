@@ -42,11 +42,24 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
             }
             cache::WRAP.get_or_insert(cache::key(&(line, indent), width), wrap)
         }
-        Node::Lines(items) => items.iter().flat_map(|n| render_node(n, width, theme, frame)).collect(),
-        Node::Markdown(text) => cache::MARKDOWN
-            .get_or_insert(cache::key(&(text, super::image::generation()), width), || {
+        Node::Lines(items) => {
+            let mut lines = vec![];
+            for item in items {
+                let _offset = super::image::row_offset(lines.len());
+                lines.extend(render_node(item, width, theme, frame));
+            }
+            lines
+        }
+        Node::Markdown(text) => {
+            if mare_shared::markdown::has_images(text) {
                 markdown::render_markdown(text, width, theme)
-            }),
+            } else {
+                cache::MARKDOWN.get_or_insert(cache::key(&(text, super::image::generation()), width), || {
+                    markdown::render_markdown(text, width, theme)
+                })
+            }
+        }
+        Node::PresentedMarkdown { text, blocks } => markdown::render_presented(text, width, theme, blocks, frame),
         Node::Code { code, lang } => {
             highlight::highlight(code, lang, theme).into_iter().flat_map(|l| wrap_line(&l, width)).collect()
         }
@@ -68,13 +81,21 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
                 .collect()
         }
         Node::Gap(n) => vec![Line::empty(); *n],
-        Node::Image { path, bytes, max_rows, max_cols } => {
-            let src = match (path, bytes) {
-                (_, Some(b)) => super::image::Source::Bytes(b.clone()),
-                (Some(p), None) => super::image::Source::Path(p.clone()),
-                (None, None) => return vec![],
+        Node::Image { image_id, resource, fallback, path, bytes, max_rows, max_cols } => {
+            let src = match (resource, path, bytes) {
+                (Some(resource), _, _) => super::image::Source::Resource(resource.clone()),
+                (_, _, Some(b)) => super::image::Source::Bytes(b.clone()),
+                (_, Some(p), None) => super::image::Source::Path(p.clone()),
+                (None, None, None) => return vec![],
             };
-            super::image::render(&src, *max_rows, (*max_cols).min(width), width, theme)
+            if let Some(fallback) = fallback
+                && (super::image::protocol() == super::image::Protocol::None
+                    || matches!(&src,super::image::Source::Resource(r) if r.resolver.closed())
+                    || super::image::failed(&src, *max_cols, *max_rows, width))
+            {
+                return render_node(fallback, width, theme, frame);
+            }
+            super::image::render_with_id(&src, *max_rows, (*max_cols).min(width), width, theme, *image_id)
         }
         Node::Frames { frames, ms, still } => {
             let pick = if frame == STATIC_FRAME || frames.is_empty() {
@@ -112,7 +133,10 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
                     o.scroll = Some(scroll);
                     rows
                 }
-                c => render_node(c, inner, theme, frame),
+                c => {
+                    let _offset = super::image::row_offset(1);
+                    render_node(c, inner, theme, frame)
+                }
             };
             frame::boxed(&rows, width, &o)
         }
@@ -122,6 +146,7 @@ pub fn render_node(node: &Node, width: usize, theme: &Theme, frame: usize) -> Ve
         Node::Split { left, right, ratio, stack_below } => {
             if width < *stack_below {
                 let mut out = render_node(left, width, theme, frame);
+                let _offset = super::image::row_offset(out.len());
                 out.extend(render_node(right, width, theme, frame));
                 return out;
             }
@@ -224,7 +249,7 @@ pub mod cache {
 
         pub fn get_or_insert(&self, key: u64, make: impl FnOnce() -> Vec<Line>) -> Vec<Line> {
             let cap = self.cap.load(Ordering::Relaxed);
-            if cap == 0 {
+            if cap == 0 || crate::image::layout_pass_active() {
                 return make();
             }
             if let Some(hit) =
@@ -295,6 +320,7 @@ pub mod cache {
                 }
             }
             Node::Markdown(t) => t.hash(h),
+            Node::PresentedMarkdown { .. } => return None,
             Node::Unified { diff, path, lines } => (diff, path, lines).hash(h),
             Node::Code { code, lang } => (code, lang).hash(h),
             Node::Diff { old, new, path } => (old, new, path).hash(h),

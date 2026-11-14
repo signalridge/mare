@@ -103,7 +103,8 @@ impl App {
             self.ui.theme.write().unwrap().md.osc8 = b;
             mare_shared::style::theme_changed();
         }
-        *self.ui.caps.write().unwrap() = caps;
+        *self.ui.caps.write().unwrap() = caps.clone();
+        self.emit("ui/caps-changed", caps);
     }
 }
 

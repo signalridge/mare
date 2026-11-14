@@ -69,6 +69,7 @@ return {
 	},
 	["changes"] = { required = { "turns", "diffs", "rewind" }, optional = {} },
 	["commands"] = { required = { "register", "local_only", "alias", "run", "list", "get" }, optional = {} },
+	["output"] = { required = { "read_bytes" }, optional = {} },
 	["compact"] = {
 		required = { "run", "register_stage", "measure", "abort" },
 		optional = { "threshold", "busy", "offload_images" },
@@ -268,7 +269,19 @@ return {
 		},
 		optional = {},
 	},
-	["ui"] = { required = { "widget", "status", "invalidate", "key", "action" }, optional = { "card" } },
+	["ui"] = {
+		required = { "widget", "status", "invalidate", "key", "action" },
+		optional = {
+			"card",
+			"artifact_image",
+			"markdown_presenter",
+			"markdown_document",
+			"markdown_snapshot",
+			"markdown_cancel",
+			"markdown_forget",
+			"markdown_presenters",
+		},
+	},
 	["update-check"] = { required = { "check" }, optional = {} },
 	["usage"] = { required = { "totals", "context_tokens", "set_context", "cost_text", "rate_limits" }, optional = {} },
 }

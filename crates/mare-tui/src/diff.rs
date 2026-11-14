@@ -113,8 +113,16 @@ fn render_row(row: &Row, gutter: usize, path: Option<&str>, width: usize, theme:
         Kind::Del => &["markup.deleted", "diff.deleted"],
         Kind::Ctx => &[],
     };
-    let sign_st = crate::highlight::scope_style(theme, scopes, sign_st);
-    let bg = sign_st.bg.or(bg);
+    let mut sign_st = crate::highlight::scope_style(theme, scopes, sign_st);
+    // Alpha 0x01 (#00000001, decoded as Color::Reset) disables the diff fill and gutter bg.
+    let bg = match sign_st.bg {
+        Some(Color::Reset) => {
+            sign_st.bg = None;
+            None
+        }
+        Some(c) => Some(c),
+        None => bg,
+    };
     let mut line = Line::new(vec![
         Span::styled(format!("{:>gutter$} ", row.num), theme.fg("dim")),
         Span::styled(format!("{sign} "), sign_st),
@@ -423,5 +431,32 @@ mod tests {
         for l in render_diff(&old, &new, Some("a.rs"), 60, &t) {
             println!("{}", line_to_ansi(&l, 60, ColorMode::TrueColor));
         }
+    }
+
+    #[test]
+    fn terminal_default_diff_background_clears_fill_and_gutter_bg() {
+        let doc = |bg: &str| {
+            format!(
+                r##"<?xml version="1.0"?>
+<plist version="1.0"><dict><key>settings</key><array>
+<dict><key>settings</key><dict><key>foreground</key><string>#D0D0D0</string></dict></dict>
+<dict><key>scope</key><string>markup.inserted</string><key>settings</key><dict><key>foreground</key><string>#00AF00</string><key>background</key><string>{bg}</string></dict></dict>
+<dict><key>scope</key><string>markup.deleted</string><key>settings</key><dict><key>foreground</key><string>#FF5F5F</string><key>background</key><string>{bg}</string></dict></dict>
+</array></dict></plist>"##
+            )
+        };
+        let no_fill = Theme { syntax: Some(doc("#00000001")), ..Default::default() };
+        let lines = render_diff("old\n", "new\n", None, 40, &no_fill);
+        for line in &lines[1..] {
+            assert!(line.fill_bg.is_none(), "terminal-default diff bg must clear line fill: {line:?}");
+            assert!(
+                line.spans.iter().take(2).all(|s| s.style.bg.is_none()),
+                "gutter/sign bg must stay unset when diff fill is disabled: {line:?}"
+            );
+        }
+
+        let tinted = Theme { syntax: Some(doc("#213A2B")), ..Default::default() };
+        let tinted_lines = render_diff("", "new\n", None, 40, &tinted);
+        assert!(tinted_lines.iter().any(|l| l.fill_bg == Some(Color::Rgb(0x21, 0x3a, 0x2b))));
     }
 }

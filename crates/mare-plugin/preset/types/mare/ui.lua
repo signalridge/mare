@@ -66,6 +66,8 @@ function Line:push(x) end
 
 ---@alias mare.Node mare.Line|mare.Span|table|string|nil
 
+---@alias mare.NodeWire table|string|nil JSON-safe existing component descriptions; images use base64 data
+
 -- ---------------------------------------------------------------------------
 -- ui (component constructors + UI commands); also available as global `ui`
 -- ---------------------------------------------------------------------------
@@ -265,7 +267,7 @@ function ui.set_markdown(opts) end
 function ui.set_ambiwidth(name) end
 --- An image node (SPEC §6.5.1): the terminal's protocol (Kitty / iTerm2 / sixel) or a one-line
 --- placeholder; fitted into max_rows × max_cols cells (defaults 16 × 80).
----@param opts {path?: string, bytes?: string, max_rows?: integer, max_cols?: integer}
+---@param opts {resource?:table, fallback?:mare.Node, path?: string, bytes?: string, image_id?: integer, max_rows?: integer, max_cols?: integer}
 ---@return table node
 function ui.image(opts) end
 --- Named style for a path by file type (Yazi filetype; rules in `ui.filetypes`).
@@ -666,3 +668,96 @@ function ui.slow_frames() end
 ---@param document? string
 ---@param validate_only? boolean Validate without publishing
 function ui.syntax_theme(document, validate_only) end
+
+---@class mare.MarkdownBlock
+---@field start integer Zero-based UTF-8 source byte offset; identifies an occurrence.
+---@field end integer Exclusive source byte offset.
+---@field source string Parser-normalized code, without container prefixes or fence markers.
+---@field language string First information-string word, ASCII lowercase.
+---@field info string Full information string.
+---@field closed boolean False while the closing fence is absent.
+
+--- Native Markdown parser boundaries, shared by live/replayed code presentation. Indented
+--- code and inline code are not fenced blocks. This function does not invoke renderers or IO.
+---@param text string
+---@return mare.MarkdownBlock[]
+function ui.markdown_blocks(text) end
+
+--- Pure cached presentation node. Invalid/duplicate block offsets are rejected; absent
+--- offsets render the original code card. Images use the existing frontend image protocol.
+--- The caller must retain source fallback when an artifact or image capability is absent.
+---@param text string
+---@param blocks {start: integer, node: mare.Node}[]
+---@return mare.Node
+function ui.PresentedMarkdown(text, blocks) end
+
+--- Validate conversion to a cached frontend node. Returns false for nil/unsupported empty
+--- descriptors, throws for invalid typed fields; performs no rendering or filesystem IO.
+---@param node mare.Node
+---@return boolean accepted, {images:boolean} info Native traversal includes images inside Markdown children
+function ui.validate_node(node) end
+
+--- Bounded immutable component-description copy, preserving binary image bytes. No callbacks,
+--- userdata or cycles; <=64 nesting levels/50000 entries/32MiB content. Does not render or do IO.
+---@param node mare.Node
+---@return mare.Node
+function ui.snapshot_node(node) end
+--- Existing component descriptions as JSON-safe wire values. Images require bytes (<=8MiB
+--- each), become canonical padded base64 `data`, and omit local paths. Plain text must be UTF-8.
+--- Empty component arrays retain their array identity. No closures, handles or terminal IO.
+---@param node mare.Node
+---@return mare.NodeWire wire
+function ui.node_to_wire(node) end
+--- Decode that same description into Lua component tables. Image data is strictly bounded
+--- canonical base64; incoming raw bytes/local image paths are refused. No image validity claim.
+---@param wire mare.NodeWire
+---@return mare.Node
+function ui.node_from_wire(wire) end
+
+--- Allocate a nonzero native image occurrence id (fails on exhaustion). ui.image allocates
+--- once when omitted. Keep the id with that logical component across redraws; create a distinct
+--- id per occurrence even for identical pixels. Content encoding caches remain shared.
+--- Caller scope/document disposal removes components; ids are not authorization or durable
+--- artifact handles. Wire ids belong to the source frontend namespace; node_from_wire allocates
+--- fresh local ids, so keep the decoded description across redraws.
+---@return integer
+function ui.image_id() end
+
+--- Opaque process layout revision; changes on theme/style/width-rule writes. Pure observation,
+--- not a session identity. Used to coalesce presentation invalidation without polling or IO.
+---@return integer
+function ui.layout_revision() end
+
+--- Register a scoped, asynchronous image-byte resolver (64 namespaces maximum). Callback
+--- executes in a fresh ephemeral read-only execution. Native workers queue at most 16
+--- pending requests per resolver; reads settle within 30s. Disposal cancels loads and
+--- evicts that registration's materialized bytes. Re-registration has a new identity.
+---@param namespace string ASCII letters/digits/_/-; <=64 bytes
+---@param load async fun(key:string):string raw image bytes, <=8MiB
+---@return fun() dispose
+function ui.image_resolver(namespace, load) end
+--- Create a small immutable resource description without reading storage. key must include
+--- the storage owner/generation; the resolver must enforce actual storage authorization.
+--- Wire descriptions omit native resolver identity and rebind only to a local namespace.
+---@param namespace string
+---@param key string opaque resolver payload, <=128KiB
+---@param width integer 1..4096
+---@param height integer 1..4096
+---@return {namespace:string,key:string,width:integer,height:integer,resolver_id:integer} resource
+function ui.image_resource(namespace, key, width, height) end
+---@return {materialized_bytes:integer,entries:integer,budget_bytes:integer,max_image_bytes:integer,max_pending_per_resolver:integer}
+function ui.image_cache_info() end
+---@class mare.UiService
+local ArtifactUi={}
+--- Bind a saved output image to the current session generation. Locator/digest/dimensions
+--- remain in history; reads use the same output service, with authorization and digest check.
+---@param artifact {session_id:string,handle:string,sha256:string,width:integer,height:integer}
+---@param opts? {max_rows?:integer,max_cols?:integer,image_id?:integer,fallback?:mare.Node}
+---@return mare.Node
+function ArtifactUi:artifact_image(artifact,opts) end
+
+---@class mare.OutputImageKey
+---@field session_id string Storage owner; validated against the originating session
+---@field generation string Presentation owner generation
+---@field handle string Opaque output locator; never parse it or treat it as a path
+---@field sha256 string Lowercase SHA-256 of the complete bytes

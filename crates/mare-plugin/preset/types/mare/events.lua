@@ -1,3 +1,8 @@
+-- ui/caps-changed(caps): effective native frontend capabilities have been applied. This is
+-- an observation event; unlike ui/caps it cannot override the capability table.
+-- ui/presenter-changed {language,registration,action="registered"|"removed"}: scoped language
+-- presenter lifecycle; no callback or binary bytes enter the event payload.
+-- ui/presentation-invalidate {}: request owned document recomputation after a display change.
 ---@meta _
 -- LuaLS definitions: kernel events and the unified status (entry: types/mare.lua)
 

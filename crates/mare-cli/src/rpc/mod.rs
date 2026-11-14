@@ -52,6 +52,7 @@ mod options;
 mod output;
 mod packages;
 mod peer_client;
+mod presentations;
 mod proc_rpc;
 mod providers;
 mod query;
@@ -59,6 +60,7 @@ mod records;
 mod sandbox;
 mod serve;
 mod services;
+mod themes;
 mod web;
 
 pub use serve::{run, serve_peer};

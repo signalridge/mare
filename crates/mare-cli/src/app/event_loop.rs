@@ -555,6 +555,8 @@ pub async fn run(
             }
             // a picture finished preprocessing: the next frame draws it in its reserved rows
             _ = mare_tui::image::ready() => {
+                app.transcript.invalidate_cache();
+                if mare_tui::image::take_replay_pending() {app.reflow.invalidated(Instant::now());}
                 dirty = true;
             }
             // backpressure: the previous frame is still being written — wait for the writer

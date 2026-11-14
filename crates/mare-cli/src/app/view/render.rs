@@ -70,8 +70,9 @@ impl App {
             // a picture still being prepared: the block stays live (rows reserved) until it's
             // ready, or until the wait limit turns it into text (SPEC §6.5.1)
             let (block, expand_all) = (&mut self.blocks[idx], self.expand_all);
-            let (lines, settled) =
-                self.image_hold.draw(block.id, Instant::now(), || block.render(w, &theme, frame, expand_all));
+            let (lines, settled) = self
+                .image_hold
+                .draw(block.id, Instant::now(), || block.render_tail(w, &theme, frame, expand_all, self.height));
             if !settled {
                 break;
             }
@@ -133,7 +134,12 @@ impl App {
             }
             match stream_rows.take_if(|(si, _, _)| *si == i) {
                 Some((_, skip, rows)) => live.extend(rows.into_iter().skip(partial.saturating_sub(skip))),
-                None => live.extend(self.blocks[i].render(w, &theme, frame, self.expand_all).into_iter().skip(partial)),
+                None => live.extend(
+                    self.blocks[i]
+                        .render_tail(w, &theme, frame, self.expand_all, self.height)
+                        .into_iter()
+                        .skip(partial),
+                ),
             }
         }
         // the rows above hold the live stream (held commits, the answer and tools still running): a

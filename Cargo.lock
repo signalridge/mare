@@ -2076,6 +2076,7 @@ dependencies = [
 name = "mare-protocol"
 version = "0.1.0"
 dependencies = [
+ "mare-shared",
  "schemars 1.2.3",
  "serde",
  "serde_json",
@@ -2088,10 +2089,14 @@ dependencies = [
  "dirs",
  "file-rotate",
  "mlua",
+ "pulldown-cmark",
  "regex",
+ "schemars 1.2.3",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
  "tracing",
  "unicode-properties",
  "unicode-segmentation",

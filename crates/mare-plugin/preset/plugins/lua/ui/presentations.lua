@@ -1,0 +1,523 @@
+-- Generic fenced-code presentation registry. Parser offsets identify occurrences; cached
+-- nodes never replace source text. All callbacks run in owned tasks, outside the draw path.
+return function(D, service)
+	local ctx, U = D.ctx, D.U
+	local stacks, documents, owners, generation, next_registration = {}, {}, {}, 0, 0
+	local refresh
+	local registry_revision = 0
+
+	local function cancel(doc)
+		for _, request in pairs(doc.requests) do
+			request.token:cancel()
+		end
+		doc.requests = {}
+	end
+
+	local function node(doc, expanded)
+		local blocks = {}
+		local sources = {}
+		if expanded then
+			for _, fence in ipairs(U.markdown_blocks(doc.source)) do
+				sources[fence.start] = fence
+			end
+		end
+		for start, value in pairs(doc.blocks) do
+			if expanded then
+				local expanded_value = doc.expanded_blocks and doc.expanded_blocks[start]
+				if expanded_value then
+					value = expanded_value
+				end
+				if sources[start] then
+					local fence = sources[start]
+					value = U.Lines({ value, U.Code(fence.source, fence.language) })
+				end
+			end
+			blocks[#blocks + 1] = { start = start, node = value }
+		end
+		table.sort(blocks, function(a, b)
+			return a.start < b.start
+		end)
+		local result = U.PresentedMarkdown(doc.source, blocks)
+		if not doc.base then
+			return result
+		end
+		local function project(value)
+			if type(value) ~= "table" then
+				return value
+			end
+			if value.type == "markdown" and value.text == doc.source then
+				return result
+			end
+			local copy = {}
+			for key, child in pairs(value) do
+				copy[key] = project(child)
+			end
+			return copy
+		end
+		return project(doc.base)
+	end
+
+	local function locate_images(value, previous, used, path)
+		if type(value) ~= "table" then
+			return
+		end
+		if value.type == "image" then
+			local id = previous[path] or U.image_id()
+			value.image_id, used[path] = id, id
+		end
+		for key, child in pairs(value) do
+			locate_images(child, previous, used, path .. "/" .. mare.json.encode(key))
+		end
+	end
+
+	local function snapshot(doc)
+		local pending = 0
+		for _, request in pairs(doc.requests) do
+			if not request.done then
+				pending = pending + 1
+			end
+		end
+		return {
+			id = doc.id,
+			source = doc.source,
+			revision = doc.revision,
+			generation = generation,
+			session_id = doc.session.id,
+			session_generation = doc.session.generation,
+			pending = pending,
+			enhanced = next(doc.blocks) ~= nil,
+			supports_artifact_images = doc.viewport and doc.viewport.supports_artifact_images == true,
+			diagnostic = doc.diagnostic,
+			node = U.snapshot_node(node(doc)),
+			expanded_node = U.snapshot_node(node(doc, true)),
+		}
+	end
+
+	local function deliver(doc)
+		local state = snapshot(doc)
+		if doc.update then
+			local ok, err = pcall(doc.update, state.node, state.revision, state)
+			if not ok then
+				ctx:log("warn", "Markdown presentation update: " .. tostring(err))
+			end
+		end
+	end
+
+	refresh = function(doc, force)
+		if doc.cancelled then
+			return false
+		end
+		local viewport = doc.viewport or {}
+		local width, height = viewport.width or U.width(), viewport.height or U.height()
+		local theme_service = ctx:inject("theme")
+		local theme = theme_service and theme_service:get() or {}
+		local theme_info = {
+			active = theme.active,
+			appearance = theme.appearance,
+			revision = theme.revision,
+			code_background = U.style("MareCodeBlock").bg,
+		}
+		local capabilities = U.caps()
+		local layout_revision = U.layout_revision()
+		local image_capability = capabilities.images
+		local supports_images = viewport.supports_images
+		if supports_images == nil then
+			supports_images = U.connected() and image_capability ~= nil and image_capability ~= "none"
+		end
+		local supports_artifacts = doc.viewport == nil or viewport.supports_artifact_images == true
+		local profile = mare.json.encode({
+			width,
+			height,
+			theme_info,
+			capabilities,
+			layout_revision,
+			supports_images,
+			supports_artifacts,
+			doc.environment,
+			registry_revision,
+			doc.replay,
+			doc.session.id,
+			doc.session.generation,
+		})
+		if not force and doc.rendered_source == doc.source and doc.profile == profile then
+			return false
+		end
+		doc.rendered_source, doc.profile = doc.source, profile
+		doc.revision = doc.revision + 1
+		local previous, previous_ids = doc.requests, doc.image_ids or {}
+		doc.requests, doc.blocks, doc.expanded_blocks, doc.image_ids = {}, {}, {}, {}
+		doc.diagnostic = nil
+		local revision, owned_generation = doc.revision, generation
+		for _, block in ipairs(next(stacks) and U.markdown_blocks(doc.source) or {}) do
+			local stack = stacks[block.language]
+			local registration = stack and stack[#stack]
+			if
+				registration
+				and registration.requires_artifact_images
+				and supports_images
+				and not supports_artifacts
+			then
+				registration = nil
+				doc.diagnostic = "Consumer did not negotiate artifact images; complete source is shown."
+			end
+			if registration then
+				doc.image_ids[block.start] = previous_ids[block.start] or {}
+			end
+			if registration and (block.closed or registration.preview) then
+				local prior = previous[block.start]
+				local key = mare.json.encode({
+					registration.id,
+					block.source,
+					block.info,
+					block.closed,
+					width,
+					height,
+					doc.replay,
+					doc.environment,
+					supports_images,
+					theme_info,
+					capabilities,
+					layout_revision,
+					doc.session.id,
+					doc.session.generation,
+				})
+				if prior and prior.key == key and not prior.token:is_cancelled() then
+					doc.requests[block.start] = prior
+					doc.blocks[block.start] = prior.node
+					doc.expanded_blocks[block.start] = prior.expanded_node
+					previous[block.start] = nil
+					goto continue
+				end
+				local token = mare.task.token()
+				local pending = { key = key, token = token }
+				doc.requests[block.start] = pending
+				local request = {
+					document_id = doc.id,
+					session_id = doc.session.id,
+					session_generation = doc.session.generation,
+					block_id = doc.id .. ":" .. block.start,
+					start = block.start,
+					source = block.source,
+					language = block.language,
+					info = block.info,
+					phase = block.closed and "closed" or "open",
+					revision = revision,
+					generation = owned_generation,
+					width = width,
+					height = height,
+					capabilities = U.snapshot_node(capabilities),
+					layout_revision = layout_revision,
+					supports_images = supports_images,
+					supports_artifact_images = doc.viewport == nil or doc.viewport.supports_artifact_images == true,
+					theme = U.snapshot_node(theme_info),
+					replay = doc.replay,
+					cancel = token,
+				}
+				registration.caller:spawn(function()
+					if token:is_cancelled() or not registration.active or doc.requests[block.start] ~= pending then
+						return
+					end
+					local ok, finished, value = pcall(mare.task.timeout, registration.timeout_ms, function()
+						return registration.render(request)
+					end)
+					if
+						token:is_cancelled()
+						or not registration.active
+						or documents[doc] ~= doc
+						or doc.requests[block.start] ~= pending
+						or generation ~= owned_generation
+					then
+						if documents[doc] == doc and doc.requests[block.start] == pending then
+							pending.done = true
+							deliver(doc)
+						end
+						return
+					end
+					if ok and finished and value ~= nil then
+						-- Validate before accepting; malformed descriptors keep the source fallback.
+						local compact_raw, expanded_raw
+						if type(value) == "table" then
+							if value.type ~= nil then
+								compact_raw = value
+							elseif value.compact ~= nil then
+								local valid_keys = true
+								for key in pairs(value) do
+									if key ~= "compact" and key ~= "expanded" then
+										valid_keys = false
+										break
+									end
+								end
+								if valid_keys then
+									compact_raw, expanded_raw = value.compact, value.expanded
+								end
+							end
+						end
+						local function accept(raw)
+							if raw == nil then
+								return nil, true
+							end
+							local copied, candidate = pcall(U.snapshot_node, raw)
+							local valid, accepted, info = pcall(U.validate_node, copied and candidate or nil)
+							if copied and valid and accepted and (supports_images or not info.images) then
+								return candidate, true
+							end
+							return nil, false
+						end
+						local candidate, compact_ok = accept(compact_raw)
+						local expanded_candidate, expanded_ok = accept(expanded_raw)
+						if compact_raw ~= nil and compact_ok and expanded_ok then
+							local image_ids = {}
+							locate_images(candidate, doc.image_ids[block.start], image_ids, "")
+							if expanded_candidate then
+								locate_images(expanded_candidate, doc.image_ids[block.start], image_ids, "expanded")
+							end
+							doc.blocks[block.start] = candidate
+							doc.expanded_blocks[block.start] = expanded_candidate
+							if
+								pcall(U.snapshot_node, node(doc))
+								and (not expanded_candidate or pcall(U.snapshot_node, node(doc, true)))
+							then
+								doc.image_ids[block.start] = image_ids
+								pending.node = candidate
+								pending.expanded_node = expanded_candidate
+							else
+								doc.blocks[block.start] = nil
+								doc.expanded_blocks[block.start] = nil
+							end
+						end
+					end
+					if not ok or not finished then
+						token:cancel()
+					end
+					pending.done = true
+					deliver(doc)
+				end)
+			end
+			::continue::
+		end
+		for _, pending in pairs(previous) do
+			pending.token:cancel()
+		end
+		return true
+	end
+
+	function service.markdown_presenter(_, caller, language, def)
+		assert(type(language) == "string" and language:match("^[%w_+%-]+$"), "invalid fence language")
+		assert(type(def) == "table" and type(def.render) == "function", "presenter requires render callback")
+		for key in pairs(def) do
+			assert(
+				key == "render" or key == "preview" or key == "timeout_ms" or key == "requires_artifact_images",
+				"unknown presenter option: " .. tostring(key)
+			)
+		end
+		assert(def.preview == nil or type(def.preview) == "boolean", "invalid preview flag")
+		assert(
+			def.requires_artifact_images == nil or type(def.requires_artifact_images) == "boolean",
+			"invalid artifact capability flag"
+		)
+		local timeout = def.timeout_ms == nil and 15000 or def.timeout_ms
+		assert(
+			type(timeout) == "number" and timeout % 1 == 0 and timeout >= 1 and timeout <= 120000,
+			"invalid presenter timeout"
+		)
+		language = language:lower()
+		next_registration = next_registration + 1
+		local registration = {
+			id = next_registration,
+			caller = caller,
+			render = def.render,
+			preview = def.preview == true,
+			requires_artifact_images = def.requires_artifact_images == true,
+			timeout_ms = timeout,
+			active = true,
+		}
+		stacks[language] = stacks[language] or {}
+		table.insert(stacks[language], registration)
+		registry_revision = registry_revision + 1
+		local function redraw()
+			for _, doc in pairs(documents) do
+				if refresh(doc) then
+					deliver(doc)
+				end
+			end
+		end
+		local function remove()
+			if not registration.active then
+				return
+			end
+			registration.active = false
+			registry_revision = registry_revision + 1
+			local stack = stacks[language]
+			for index, value in ipairs(stack) do
+				if value == registration then
+					table.remove(stack, index)
+					break
+				end
+			end
+			if #stack == 0 then
+				stacks[language] = nil
+			end
+			redraw()
+			ctx:emit(
+				"ui/presenter-changed",
+				{ language = language, registration = registration.id, action = "removed" }
+			)
+		end
+		caller:on_dispose(remove)
+		redraw()
+		ctx:emit("ui/presenter-changed", { language = language, registration = registration.id, action = "registered" })
+		return remove
+	end
+
+	function service.markdown_document(_, caller, id, source, opts)
+		assert(type(id) == "string" and id ~= "" and #id <= 256 and not id:find("%c"), "invalid document id")
+		assert(type(source) == "string" and #source <= 8 * 1024 * 1024, "document source must be a string up to 8 MiB")
+		assert(utf8.len(source) ~= nil, "document source must be UTF-8")
+		if opts == nil then
+			opts = {}
+		end
+		assert(type(opts) == "table", "document options must be a table")
+		for key in pairs(opts) do
+			assert(
+				key == "on_update" or key == "replay" or key == "base_node" or key == "viewport",
+				"unknown document option: " .. tostring(key)
+			)
+		end
+		assert(opts.replay == nil or type(opts.replay) == "boolean", "invalid replay flag")
+		if opts.viewport ~= nil then
+			assert(type(opts.viewport) == "table", "viewport must be a table")
+			for key, value in pairs(opts.viewport) do
+				if key == "width" or key == "height" then
+					assert(
+						type(value) == "number" and value % 1 == 0 and value >= 1 and value <= 10000,
+						"invalid viewport size"
+					)
+				elseif key == "supports_images" or key == "supports_artifact_images" then
+					assert(type(value) == "boolean", "invalid image capability")
+				else
+					error("unknown viewport option: " .. tostring(key))
+				end
+			end
+		end
+		assert(opts.on_update == nil or type(opts.on_update) == "function", "invalid update callback")
+		local base = opts.base_node ~= nil and U.snapshot_node(opts.base_node) or nil
+		assert(base == nil or U.validate_node(base), "invalid base node")
+		local viewport = opts.viewport and U.snapshot_node(opts.viewport) or nil
+		local owned = owners[caller.id]
+		if not owned then
+			owned = {}
+			owners[caller.id] = owned
+			caller:on_dispose(function()
+				for _, doc in pairs(owned) do
+					cancel(doc)
+					documents[doc] = nil
+				end
+				owners[caller.id] = nil
+			end)
+		end
+		local doc = owned[id]
+		if not doc then
+			doc = {
+				id = id,
+				owner = caller.id,
+				revision = 0,
+				requests = {},
+				blocks = {},
+				environment = 0,
+			}
+			documents[doc], owned[id] = doc, doc
+		end
+		doc.cancelled = false
+		local session_service = ctx:inject("session")
+		local info = session_service and session_service:info() or {}
+		doc.session = { id = info.id, generation = info.generation }
+		doc.source, doc.replay, doc.update = source, opts.replay == true, opts.on_update
+		doc.base, doc.viewport = base, viewport
+		refresh(doc, true)
+		local state = snapshot(doc)
+		return state.node, state
+	end
+
+	function service.markdown_forget(_, caller, id)
+		local doc = owners[caller.id] and owners[caller.id][id]
+		if not doc then
+			return false
+		end
+		assert(doc.owner == caller.id, "document belongs to another plugin")
+		cancel(doc)
+		documents[doc], owners[caller.id][id] = nil, nil
+		return true
+	end
+
+	function service.markdown_snapshot(_, caller, id)
+		local doc = owners[caller.id] and owners[caller.id][id]
+		return doc and snapshot(doc) or nil
+	end
+
+	function service.markdown_presenters()
+		local out = {}
+		for language, stack in pairs(stacks) do
+			local top = stack[#stack]
+			out[#out + 1] = {
+				language = language,
+				preview = top.preview,
+				timeout_ms = top.timeout_ms,
+				requires_artifact_images = top.requires_artifact_images,
+			}
+		end
+		table.sort(out, function(a, b)
+			return a.language < b.language
+		end)
+		return out
+	end
+
+	function service.markdown_cancel(_, caller, id)
+		local doc = owners[caller.id] and owners[caller.id][id]
+		if not doc then
+			return false
+		end
+		cancel(doc)
+		doc.cancelled = true
+		doc.blocks = {}
+		doc.expanded_blocks = {}
+		doc.revision = doc.revision + 1
+		deliver(doc)
+		return true
+	end
+
+	local function reset()
+		generation = generation + 1
+		for _, doc in pairs(documents) do
+			cancel(doc)
+		end
+		for _, owned in pairs(owners) do
+			for id in pairs(owned) do
+				owned[id] = nil
+			end
+		end
+		documents = {}
+	end
+	ctx:on("session/changed", reset, { priority = 1000 })
+	ctx:on("session/loaded", reset, { priority = 1000 })
+	ctx:on("session/new", reset, { priority = 1000 })
+	ctx:on_dispose(reset)
+	for _, event in ipairs({
+		"ui/resize",
+		"ui/background",
+		"theme/changed",
+		"ui/reflow",
+		"ui/caps-changed",
+		"ui/presentation-invalidate",
+	}) do
+		ctx:on(event, function()
+			for _, doc in pairs(documents) do
+				if event == "ui/presentation-invalidate" then
+					doc.environment = doc.environment + 1
+				end
+				if refresh(doc) then
+					deliver(doc)
+				end
+			end
+		end)
+	end
+end

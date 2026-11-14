@@ -111,8 +111,23 @@ end
 --- the terminal's protocol (Kitty / iTerm2 / sixel) or a one-line placeholder
 function ui.image(opts)
 	opts = opts or {}
-	return { type = "image", path = opts.path, bytes = opts.bytes, max_rows = opts.max_rows, max_cols = opts.max_cols }
+	return {
+		type = "image",
+		image_id = opts.image_id or ui.image_id(),
+		path = opts.path,
+		bytes = opts.bytes,
+		resource = opts.resource,
+		fallback = opts.fallback,
+		max_rows = opts.max_rows,
+		max_cols = opts.max_cols,
+	}
 end
+--- Render cached fenced-block nodes in the original Markdown context. Source offsets are
+--- returned by markdown_blocks(), and all blocks without an entry keep their source card.
+function ui.PresentedMarkdown(text, blocks)
+	return { type = "presented_markdown", text = text, blocks = blocks or {} }
+end
+
 function ui.Code(code, lang)
 	return { type = "code", code = code or "", lang = lang or "" }
 end

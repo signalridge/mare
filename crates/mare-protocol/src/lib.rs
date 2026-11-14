@@ -42,6 +42,8 @@ pub use mcp::*;
 /// Package management, resource directory discovery, and CLI flag query types.
 pub mod packages;
 pub use packages::*;
+mod presentations;
+pub use presentations::*;
 mod sandbox;
 pub use sandbox::{
     SandboxCancelParams, SandboxCellResult, SandboxRunParams, SandboxRunResult, SandboxTimeout, SandboxWaitParams,
@@ -49,6 +51,8 @@ pub use sandbox::{
 mod schema;
 #[cfg(test)]
 mod tests;
+mod themes;
+pub use themes::*;
 
 pub use schema::{schema, schema_text, validate_schema_at};
 mod registrations;
@@ -252,6 +256,16 @@ pub mod methods {
     pub const STEER: &str = "steer";
     pub const FOLLOW_UP: &str = "follow_up";
     pub const ABORT: &str = "abort";
+    pub const THEME_LIST: &str = "theme.list";
+    pub const THEME_GET: &str = "theme.get";
+    pub const THEME_INSPECT: &str = "theme.inspect";
+    pub const THEME_SELECT: &str = "theme.select";
+    pub const THEME_PREVIEW: &str = "theme.preview";
+    pub const THEME_CANCEL_PREVIEW: &str = "theme.cancel_preview";
+    pub const THEME_REGISTER: &str = "theme.register";
+    pub const THEME_UNREGISTER: &str = "theme.unregister";
+    pub const THEME_OVERRIDE: &str = "theme.override";
+    pub const THEME_RESET: &str = "theme.reset";
     pub const OPTIONS_GET: &str = "options.get";
     pub const OPTIONS_SET: &str = "options.set";
     pub const CONFIG_DESCRIBE: &str = "config.describe";
@@ -370,6 +384,12 @@ pub mod methods {
 
     /// host → mare notifications
     pub const TOOL_UPDATE: &str = "tool.update";
+    pub const MARKDOWN_PRESENT: &str = "ui.markdown.present";
+    pub const MARKDOWN_SNAPSHOT: &str = "ui.markdown.snapshot";
+    pub const MARKDOWN_CANCEL: &str = "ui.markdown.cancel";
+    pub const MARKDOWN_RELEASE: &str = "ui.markdown.release";
+    pub const MARKDOWN_PRESENTERS: &str = "ui.markdown.presenters";
+    pub const MARKDOWN_CHANGED: &str = "ui.markdown.changed";
 
     /// mare → host notifications
     pub const EVENT: &str = "event";

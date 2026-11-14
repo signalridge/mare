@@ -286,27 +286,54 @@ end
 -- Custom tmTheme documents take precedence and retain their full scope selectors.
 local function syntax(p)
 	local parts = { '<?xml version="1.0"?><plist version="1.0"><dict><key>settings</key><array>' }
-	local function rule(scope, color)
+	local function rule(scope, color, font_style)
 		parts[#parts + 1] = "<dict>"
 			.. (scope and ("<key>scope</key><string>" .. scope .. "</string>") or "")
 			.. "<key>settings</key><dict><key>foreground</key><string>"
 			.. color
-			.. "</string></dict></dict>"
+			.. "</string>"
+			.. (font_style and ("<key>fontStyle</key><string>" .. font_style .. "</string>") or "")
+			.. "</dict></dict>"
 	end
 	rule(nil, p.text)
-	for _, pair in ipairs({
-		{ "comment", p.muted },
-		{ "keyword, storage", p.accent },
-		{ "string", p.green },
-		{ "constant.numeric, constant.language", p.yellow },
-		{ "entity.name.function, support.function", p.blue },
-		{ "entity.name.type, support.type", p.accent2 },
-		{ "invalid", p.red },
-		{ "markup.inserted", p.green },
-		{ "markup.deleted", p.red },
-		{ "meta.diff.range", p.accent },
+	for _, entry in ipairs({
+		{ "comment, punctuation.definition.comment", p.muted, "italic" },
+		{
+			"keyword, storage, keyword.control, keyword.operator.new, keyword.operator.expression, keyword.operator.logical, keyword.operator.word",
+			p.accent,
+		},
+		{ "keyword.operator", p.accent2 },
+		{
+			"punctuation.definition.tag, punctuation.separator, punctuation.terminator, punctuation.accessor, punctuation.section",
+			p.dim,
+		},
+		{ "string, markup.inline.raw.string", p.green },
+		{ "string.regexp, constant.character.escape", p.accent2 },
+		{ "constant.numeric, constant.language, constant.character, support.constant", p.yellow },
+		{ "variable.parameter", p.yellow, "italic" },
+		{ "variable.language, variable.other.constant", p.red },
+		{ "entity.name.function, support.function, meta.function-call", p.blue },
+		{
+			"entity.name.type, entity.name.struct, entity.name.enum, entity.name.trait, entity.name.interface, entity.other.inherited-class, support.type, support.class",
+			p.accent2,
+		},
+		{ "entity.name.namespace, entity.name.module", p.blue },
+		{ "entity.name.tag, meta.tag.sgml", p.red },
+		{ "entity.other.attribute-name", p.yellow },
+		{ "invalid, invalid.deprecated", p.red },
+		{ "markup.heading, entity.name.section", p.accent, "bold" },
+		{ "markup.bold", p.text, "bold" },
+		{ "markup.italic", p.text, "italic" },
+		{ "markup.underline, markup.underline.link", p.blue, "underline" },
+		{ "markup.quote", p.muted, "italic" },
+		{ "markup.raw, markup.inline.raw", p.green },
+		{ "markup.list", p.accent },
+		{ "markup.inserted, diff.inserted", p.green },
+		{ "markup.deleted, diff.deleted", p.red },
+		{ "markup.changed, diff.changed", p.yellow },
+		{ "meta.diff.range, meta.diff.header", p.accent },
 	}) do
-		rule(pair[1], pair[2])
+		rule(entry[1], entry[2], entry[3])
 	end
 	parts[#parts + 1] = "</array></dict></plist>"
 	return table.concat(parts)

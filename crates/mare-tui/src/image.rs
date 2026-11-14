@@ -323,6 +323,7 @@ pub fn kitty_delete(id: u32) -> String {
 pub enum Source {
     Path(String),
     Bytes(Arc<[u8]>),
+    Resource(mare_shared::image_resource::Reference),
 }
 
 impl Source {
@@ -332,6 +333,7 @@ impl Source {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| p.clone()),
+            Self::Resource(_) => "stored image".into(),
             Self::Bytes(b) => format!("{} bytes", b.len()),
         }
     }
@@ -345,16 +347,23 @@ impl Source {
                 std::fs::read(p).map_err(|e| e.to_string())?
             }
             Self::Bytes(b) => b.to_vec(),
+            Self::Resource(reference) => reference.load()?.to_vec(),
         };
         let reader =
             image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
         let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
+        if let Self::Resource(reference) = self
+            && (w, h) != (reference.width, reference.height)
+        {
+            return Err("image resource dimensions changed".into());
+        }
         if w as u64 * h as u64 > MAX_PIXELS * 4 {
             return Err(format!("{w}×{h} is too large"));
         }
         let bytes = match self {
             Self::Path(p) => std::fs::read(p).map_err(|e| e.to_string())?,
             Self::Bytes(b) => b.to_vec(),
+            Self::Resource(reference) => reference.load()?.to_vec(),
         };
         image::load_from_memory(&bytes).map_err(|e| e.to_string())
     }
@@ -404,6 +413,11 @@ static QUEUE: LazyLock<super::image_queue::Queue<CacheKey, Done>> = LazyLock::ne
     )
 });
 
+static REPLAY_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn take_replay_pending() -> bool {
+    REPLAY_PENDING.swap(false, std::sync::atomic::Ordering::AcqRel)
+}
+
 static READY: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
 
 fn ready_notify() -> &'static tokio::sync::Notify {
@@ -415,6 +429,49 @@ fn ready_notify() -> &'static tokio::sync::Notify {
 pub async fn ready() {
     ready_notify().notified().await
 }
+
+thread_local! {
+    static WINDOW:std::cell::Cell<Option<(usize,usize)>>=const {std::cell::Cell::new(None)};
+    static BASE_ROW:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
+    static SUPPRESSED:std::cell::Cell<u64>=const {std::cell::Cell::new(0)};
+}
+pub fn layout_pass_active() -> bool {
+    MEASURE_ONLY.with(|v| v.get()) || WINDOW.with(|v| v.get().is_some())
+}
+pub fn suppressed() -> u64 {
+    SUPPRESSED.with(|v| v.get())
+}
+pub fn window(start: usize, end: usize) -> Window {
+    Window(WINDOW.with(|v| v.replace(Some((start, end)))), BASE_ROW.with(|v| v.replace(0)))
+}
+pub struct Window(Option<(usize, usize)>, usize);
+impl Drop for Window {
+    fn drop(&mut self) {
+        WINDOW.with(|v| v.set(self.0));
+        BASE_ROW.with(|v| v.set(self.1));
+    }
+}
+pub fn row_offset(rows: usize) -> RowOffset {
+    RowOffset(BASE_ROW.with(|v| v.replace(v.get().saturating_add(rows))))
+}
+pub struct RowOffset(usize);
+impl Drop for RowOffset {
+    fn drop(&mut self) {
+        BASE_ROW.with(|v| v.set(self.0));
+    }
+}
+
+/// Layout-only passes reserve rows from known dimensions without IO, queueing or protocol bytes.
+pub fn measure_only() -> MeasureOnly {
+    MeasureOnly(MEASURE_ONLY.with(|v| v.replace(true)))
+}
+pub struct MeasureOnly(bool);
+impl Drop for MeasureOnly {
+    fn drop(&mut self) {
+        MEASURE_ONLY.with(|v| v.set(self.0));
+    }
+}
+thread_local! {static MEASURE_ONLY:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
 
 thread_local! {
     /// Reserved areas this thread drew for pictures still being prepared.
@@ -479,11 +536,20 @@ fn encode(src: &Source, max_cols: usize, max_rows: usize, proto: Protocol) -> Op
         return Some(v);
     }
     let job = QUEUE.submit(key);
-    if BLOCKING.with(|b| b.get()) {
+    if BLOCKING.with(|b| b.get()) && !matches!(src, Source::Resource(_)) {
         return Some(job.wait());
     }
-    // finished between the look and the submit
-    job.get()
+    // Resource loaders need the Lua event loop; never block that thread during replay.
+    let result = job.get();
+    if result.is_none() && BLOCKING.with(|b| b.get()) && matches!(src, Source::Resource(_)) {
+        REPLAY_PENDING.store(true, std::sync::atomic::Ordering::Release);
+    }
+    result
+}
+
+/// Cache-only failure observation for a node's complete source fallback; never performs IO.
+pub fn failed(src: &Source, max_cols: usize, max_rows: usize, width: usize) -> bool {
+    matches!(cached(&(src.clone(), max_cols.min(width).max(1), max_rows.max(1), protocol(), cell_px())), Some(Err(_)))
 }
 
 fn prepare(key: &CacheKey) -> Done {
@@ -544,8 +610,35 @@ pub fn placeholder(src: &Source, note: Option<&str>, width: usize, theme: &Theme
 
 /// An image as layout lines (`mare.ui.image`, Markdown images, the `images` plugin).
 pub fn render(src: &Source, max_rows: usize, max_cols: usize, width: usize, theme: &Theme) -> Vec<Line> {
+    render_inner(src, max_rows, max_cols, width, theme, None)
+}
+
+/// A stable image occurrence, independent of the shared source/PNG encoding cache. Reusing a
+/// Kitty content id would delete every other placement when that data is retransmitted.
+pub fn render_with_id(
+    src: &Source,
+    max_rows: usize,
+    max_cols: usize,
+    width: usize,
+    theme: &Theme,
+    image_id: u32,
+) -> Vec<Line> {
+    render_inner(src, max_rows, max_cols, width, theme, Some(image_id))
+}
+
+fn render_inner(
+    src: &Source,
+    max_rows: usize,
+    max_cols: usize,
+    width: usize,
+    theme: &Theme,
+    occurrence: Option<u32>,
+) -> Vec<Line> {
     use std::fmt::Write as _;
     let proto = protocol();
+    if matches!(src,Source::Resource(reference) if reference.resolver.closed()) {
+        return placeholder(src, Some("image resolver closed"), width, theme);
+    }
     let (max_cols, max_rows) = (max_cols.min(width).max(1), max_rows.max(1));
     if proto == Protocol::None || max_cols < MIN_COLS {
         return placeholder(src, None, width, theme);
@@ -556,6 +649,16 @@ pub fn render(src: &Source, max_rows: usize, max_cols: usize, width: usize, them
     };
     if w as u64 * h as u64 > MAX_PIXELS * 4 {
         return placeholder(src, Some(&format!("{w}×{h} is too large")), width, theme);
+    }
+    let rows = fit_in(w, h, max_cols, max_rows, cell_px()).1;
+    let outside = WINDOW.with(|window| {
+        window.get().is_some_and(|(start, end)| {
+            BASE_ROW.with(|base| base.get() >= end || base.get().saturating_add(rows) <= start)
+        })
+    });
+    if MEASURE_ONLY.with(|v| v.get()) || outside {
+        SUPPRESSED.with(|v| v.set(v.get() + 1));
+        return vec![Line::empty(); rows];
     }
     let enc = match encode(src, max_cols, max_rows, proto) {
         Some(Ok(e)) => e,
@@ -576,9 +679,23 @@ pub fn render(src: &Source, max_rows: usize, max_cols: usize, width: usize, them
     if up > 0 {
         let _ = write!(raw, "\x1b[{up}A");
     }
-    for s in enc.seqs.iter() {
-        super::out::allow_image(s.as_bytes());
-        raw.push_str(s);
+    for sequence in enc.seqs.iter() {
+        let located = if proto == Protocol::Kitty
+            && let Some(id) = occurrence
+            && let Some((header, data)) = sequence.split_once(';')
+            && header.starts_with("\x1b_Ga=T,")
+        {
+            let header = header
+                .split(',')
+                .map(|field| if field.starts_with("i=") { format!("i={id}") } else { field.to_owned() })
+                .collect::<Vec<_>>()
+                .join(",");
+            std::borrow::Cow::Owned(format!("{header};{data}"))
+        } else {
+            std::borrow::Cow::Borrowed(sequence.as_str())
+        };
+        super::out::allow_image(located.as_bytes());
+        raw.push_str(&located);
     }
     match proto {
         // the terminal leaves the cursor on the row below the image

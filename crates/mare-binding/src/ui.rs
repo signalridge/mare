@@ -55,6 +55,37 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
         };
     }
 
+    crate::ui_wire::install(lua, &ui)?;
+    crate::ui_image_resource::install(lua, &ui)?;
+    ui.set("image_id", lua.create_function(|_, ()| crate::ui_node::new_image_id())?)?;
+    ui.set("layout_revision", lua.create_function(|_, ()| Ok(mare_shared::style::theme_gen()))?)?;
+    ui.set(
+        "markdown_blocks",
+        lua.create_function(|lua, text: String| {
+            let out = lua.create_table()?;
+            for (index, block) in mare_shared::markdown::fences(&text).into_iter().enumerate() {
+                let value = lua.create_table()?;
+                value.set("start", block.start)?;
+                value.set("end", block.end)?;
+                value.set("source", block.source)?;
+                value.set("language", block.language)?;
+                value.set("info", block.info)?;
+                value.set("closed", block.closed)?;
+                out.set(index + 1, value)?;
+            }
+            Ok(out)
+        })?,
+    )?;
+    let s = sh!();
+    ui.set(
+        "validate_node",
+        lua.create_function(move |lua, value: Value| {
+            let node = node_from(&s.theme.read().unwrap(), value)?;
+            let info = lua.create_table()?;
+            info.set("images", node.contains_images())?;
+            Ok((!matches!(node, Node::Empty), info))
+        })?,
+    )?;
     let s = sh!();
     ui.set("connected", lua.create_function(move |_, ()| Ok(s.connected()))?)?;
     let s = sh!();

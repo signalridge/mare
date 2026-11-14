@@ -27,8 +27,26 @@ impl App {
                 self.blocks.push(b);
             }
             UiCmd::BlockUpdate { id, patch } => {
-                if let Some(b) = self.blocks.iter_mut().rev().find(|b| b.id == id) {
-                    b.apply(patch);
+                if let Some(index) = self.blocks.iter().rposition(|block| block.id == id) {
+                    let block = &mut self.blocks[index];
+                    let replaces_layout = patch.node.is_some()
+                        || patch.markdown.is_some()
+                        || patch.expanded.is_some()
+                        || patch.kind.is_some();
+                    let replaces_partial = block.partial > 0 && replaces_layout;
+                    block.apply(patch);
+                    if replaces_partial {
+                        // A source-based stream cursor cannot index a replacement component's
+                        // rows. Replay prior history and keep this entire component live.
+                        block.partial = 0;
+                        block.sc = Default::default();
+                    }
+                    if index < self.committed || replaces_partial {
+                        // Late asynchronous presentation updates use the same bounded,
+                        // debounced history replay as resize/theme changes.
+                        self.transcript.invalidate_cache();
+                        self.reflow.invalidated(Instant::now());
+                    }
                 }
             }
             UiCmd::BlockFinish { id } => {

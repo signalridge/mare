@@ -7,6 +7,7 @@ pub mod exec_ctx;
 pub mod flags;
 pub mod logfile;
 pub mod lua;
+pub mod markdown;
 pub mod paths;
 pub mod private;
 pub mod profile;
@@ -15,3 +16,5 @@ pub mod schema;
 pub mod session_barrier;
 pub mod style;
 pub mod ui;
+
+pub mod image_resource;

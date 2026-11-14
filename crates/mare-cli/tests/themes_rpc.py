@@ -2,12 +2,24 @@
 """Real RPC theme lifecycle and faux prompt continuity; isolated home, no network."""
 import json
 import os
+import selectors
 import sys
 import tempfile
 import socket
-import time
 from pathlib import Path
 from rpc_client import Client
+
+
+def wait_theme_changed(client):
+    sel = selectors.DefaultSelector()
+    sel.register(client.p.stdout, selectors.EVENT_READ)
+    try:
+        while not any(e.get("type") == "theme/changed" for e in client.events):
+            assert sel.select(timeout=5), "timed out waiting for theme/changed"
+            client.dispatch(client.read())
+    finally:
+        sel.close()
+
 
 with tempfile.TemporaryDirectory(prefix="mt-", dir=Path.home() / ".cache") as directory:
     root = Path(directory)
@@ -26,6 +38,7 @@ with tempfile.TemporaryDirectory(prefix="mt-", dir=Path.home() / ".cache") as di
     client.call = lambda method, params=None: wire_call(*route(method, params))
     try:
         initialized = client.call("initialize", {"client": {"name": "themes-rpc"}})
+        client.call("events.subscribe", {"include": ["theme/changed"]})
         assert "services.call" in initialized["capabilities"]["methods"]
         assert any(item["name"]=="theme" and "inspect" in item["methods"] for item in wire_call("services.list"))
         assert isinstance(client.call("theme.list"), list)
@@ -49,13 +62,37 @@ with tempfile.TemporaryDirectory(prefix="mt-", dir=Path.home() / ".cache") as di
         peer_call("theme.register", {"definition":{"name":"connection-owned", "palette":{}}})
         peer_call("theme.preview", {"name":"connection-owned"})
         assert client.call("theme.get")["active"] == "connection-owned"
+        client.events.clear()
         stream.close()
         peer.close()
-        deadline = time.monotonic() + 5
-        while client.call("theme.get")["active"] == "connection-owned":
-            assert time.monotonic() < deadline, "disconnect did not withdraw preview"
-            time.sleep(.01)
+        wait_theme_changed(client)
+        assert client.call("theme.get")["active"] != "connection-owned"
         assert all(d["name"] != "connection-owned" for d in client.call("theme.list"))
+
+        peer2 = socket.socket(socket.AF_UNIX)
+        peer2.settimeout(5)
+        peer2.connect(str(root / "home/state/peers" / (str(client.p.pid) + ".sock")))
+        stream2 = peer2.makefile("rw")
+        def peer2_call(method, params):
+            method, params = route(method, params)
+            stream2.write(json.dumps({"jsonrpc":"2.0", "id": 2, "method":method, "params":params}) + "\n")
+            stream2.flush()
+            while True:
+                value = json.loads(stream2.readline())
+                if value.get("id") == 2:
+                    assert "error" not in value, value
+                    return value["result"]
+        peer2_call("initialize", {"protocolVersion":initialized["protocolVersion"]})
+        peer2_call("theme.register", {"definition": {"name": "peer-owned", "palette": {}}})
+        peer2_call("theme.preview", {"name": "peer-owned"})
+        client.call("theme.preview", {"name": "dark"})
+        client.events.clear()
+        stream2.close()
+        peer2.close()
+        wait_theme_changed(client)
+        assert all(d["name"] != "peer-owned" for d in client.call("theme.list")), "peer2 disconnect did not unregister peer-owned"
+        assert client.call("theme.get")["preview"] == "dark", "disposing old owner must not clear newer preview owner"
+        client.call("theme.cancel_preview")
         client.call("prompt", {"text": "before", "wait": True})
         registered = client.call("theme.register", {"definition": {"name": "rpc-custom", "base": "dark", "styles": {"RpcOnly": {"fg": "#123456"}}, "icons": {"file": "F"}}})
         preview = client.call("theme.preview", {"name": "rpc-custom"})

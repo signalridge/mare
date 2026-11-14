@@ -382,3 +382,151 @@ async fn theme_registry_preview_cancel_and_owned_layers() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn bundled_codex_themes_aliases_and_owned_icon_withdrawal() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        exec(&h, r##"
+            local theme = C:inject("theme")
+            local defaults = require("theme-default.defaults")
+            local listed = {}
+            for _, d in ipairs(theme:list()) do
+                listed[d.name] = d
+            end
+            for _, name in ipairs({
+                "ansi",
+                "base16",
+                "base16-256",
+                "base16-eighties-dark",
+                "base16-mocha-dark",
+                "base16-ocean-dark",
+                "base16-ocean-light",
+                "inspired-github",
+            }) do
+                assert(listed[name] and listed[name].origin == "builtin", "missing builtin " .. name)
+                local snap = theme:select(name)
+                assert(snap.active == name and type(snap.syntax) == "string")
+                mare.ui.syntax_theme(snap.syntax, true)
+            end
+            assert(#listed["ansi"].variants == 2 and #listed["base16"].variants == 2 and #listed["base16-256"].variants == 2)
+
+            local rm_half = theme:register({ name = "one-halfdark", palette = { accent = "#112233" } })
+            local aliased = theme:select("one-half-dark")
+            assert(aliased.active == "one-halfdark" and aliased.preference == "one-half-dark")
+            theme:preview("one-half-dark")
+            rm_half()
+            assert(theme:get().preference == "auto" and theme:get().preview == nil)
+
+            assert(not pcall(function()
+                theme:register({
+                    name = "bad-variant-base",
+                    variants = {
+                        dark = { base = "light", palette = {} },
+                        light = { base = "light", palette = {} },
+                    },
+                })
+            end))
+
+            local rm_icons = theme:register({
+                name = "icon-owner-a",
+                palette = {},
+                icons = { file = "A_FILE", theme_only = "A_ONLY" },
+            })
+            theme:select("icon-owner-a")
+            assert(mare.ui.icon("file") == "A_FILE" and mare.ui.icon("theme_only") == "A_ONLY")
+            for _, icons in pairs(mare.ui.icons) do
+                icons.file = "USR_FILE"
+                icons.user_custom = "USR_CUSTOM"
+            end
+            theme:select("dark")
+            assert(mare.ui.icon("file") == "USR_FILE", "user-modified icon must survive theme withdrawal")
+            assert(mare.ui.icon("theme_only") == "", "unmodified theme-added icon must be withdrawn")
+            for _, icons in pairs(mare.ui.icons) do
+                assert(icons.theme_only == nil, "theme-added icon key must be withdrawn")
+                assert(icons.user_custom == "USR_CUSTOM", "user-added icon must survive apply")
+            end
+            rm_icons()
+
+            local sem = defaults.syntax(defaults.colors.dark)
+            mare.ui.syntax_theme(sem, true)
+            for _, scope in ipairs({
+                "keyword.operator",
+                "variable.parameter",
+                "entity.name.type",
+                "markup.heading",
+                "markup.bold",
+                "diff.inserted",
+                "diff.deleted",
+            }) do
+                assert(sem:find(scope, 1, true), "missing semantic scope: " .. scope)
+            end
+        "##).await;
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn codex_model_themes_accents_terminal_default_diff_and_custom_override() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        exec(&h, r##"
+            local theme = C:inject("theme")
+            local listed = {}
+            for _, d in ipairs(theme:list()) do
+                listed[d.name] = d
+            end
+            local expected_accents = {
+                ada = "#5fafff",
+                babbage = "#008700",
+                curie = "#d7af00",
+                cushman = "#0087ff",
+                dali = "#d7af00",
+                davinci = "#d75f00",
+                ["dark-neon"] = "#66ccff",
+            }
+            for name, accent in pairs(expected_accents) do
+                assert(listed[name] and listed[name].origin == "builtin", "missing model theme " .. name)
+                local snap = theme:select(name)
+                assert(snap.active == name and type(snap.syntax) == "string")
+                assert(snap.styles.MareAccent and snap.styles.MareAccent.fg == accent, name .. " accent mismatch")
+                mare.ui.syntax_theme(snap.syntax, true)
+                local diff_rendered = mare.ui.render_text(
+                    ui.Diff({ path = "src/a.rs", old = "let a = 1;\n", new = "let a = 2;\n" }),
+                    60
+                )
+                assert(diff_rendered:find("let a = 2", 1, true), "diff failed to render for " .. name)
+            end
+
+            -- Verify custom .tmTheme precedence in config/themes/ over bundled model theme.
+            local dir = mare.paths.config .. "/themes"
+            mare.fs.mkdir(dir)
+            mare.fs.write(dir .. "/ada.tmTheme", table.concat({
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+                "<plist version=\"1.0\"><dict><key>settings</key><array>",
+                "<dict><key>settings</key><dict><key>foreground</key><string>#112233</string></dict></dict>",
+                "<dict><key>scope</key><string>keyword</string><key>settings</key><dict><key>foreground</key><string>#445566</string></dict></dict>",
+                "</array></dict></plist>",
+            }, "\n"))
+        "##).await;
+        h.shutdown().await;
+
+        let h2 = env.host().user_plugins().no_session().build().await;
+        expose(&h2);
+        exec(&h2, r##"
+            local theme = C:inject("theme")
+            local after = {}
+            for _, d in ipairs(theme:list()) do
+                after[d.name] = d
+            end
+            assert(after.ada and after.ada.origin == "user", "custom ada.tmTheme must take precedence")
+            local snap = theme:select("ada")
+            assert(snap.syntax:find("#445566", 1, true), "custom ada.tmTheme syntax should be active")
+        "##).await;
+        h2.shutdown().await;
+    }).await
+}

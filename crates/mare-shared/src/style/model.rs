@@ -227,6 +227,15 @@ impl Line {
     }
     /// Prepend spans (e.g. a gutter / indent).
     pub fn prefixed(mut self, prefix: Vec<Span>) -> Self {
+        let width: usize = prefix.iter().map(Span::width).sum();
+        if width > 0
+            && let Some(raw) = &self.raw
+            && let Some(rest) = raw.strip_prefix('\r')
+        {
+            // Core image commands restore column one before drawing. Preserve the layout's
+            // accumulated gutter/list/quote indentation without changing the image payload.
+            self.raw = Some(format!("\r\x1b[{width}C{rest}").into());
+        }
         let mut spans = prefix;
         spans.append(&mut self.spans);
         self.spans = spans;

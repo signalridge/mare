@@ -141,6 +141,9 @@ impl StreamingMarkdown {
     /// first `skip` rows are in the scrollback. Only the source after the stable prefix is
     /// scanned and parsed, and only the rows asked for are copied (SPEC §6.7).
     pub fn render_from(&mut self, width: usize, theme: &Theme, skip: usize) -> Vec<Line> {
+        if super::image::layout_pass_active() && mare_shared::markdown::has_images(&self.text) {
+            return render_markdown(&self.text, width, theme).into_iter().skip(skip).collect();
+        }
         // a stable split is right after a blank line outside any fence, where the scanner's
         // state is fresh: scanning on from the cached split finds the same later splits
         let images = super::image::generation();

@@ -414,3 +414,72 @@ fn streaming_markdown_does_not_cache_a_pending_picture_or_failure() {
     set_protocol(Protocol::None);
     set_cell_px(9, 18);
 }
+
+#[test]
+fn identical_pixels_keep_independent_image_occurrences() {
+    let _g = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _blocking = blocking();
+    let prior = protocol();
+    set_protocol(Protocol::Kitty);
+    let source = Source::Bytes(tiny().into());
+    let theme = Theme::default();
+    let a = render_with_id(&source, 8, 40, 80, &theme, 0x01000001);
+    let b = render_with_id(&source, 8, 40, 80, &theme, 0x01000002);
+    set_protocol(prior);
+    let a = a.iter().find_map(|line| line.raw.as_deref()).unwrap();
+    let b = b.iter().find_map(|line| line.raw.as_deref()).unwrap();
+    assert_eq!(kitty_ids(a).collect::<Vec<_>>(), [0x01000001]);
+    assert_eq!(kitty_ids(b).collect::<Vec<_>>(), [0x01000002]);
+    assert_eq!(a.split_once(';').unwrap().1, b.split_once(';').unwrap().1);
+}
+
+#[test]
+fn resource_layout_and_large_document_window_do_not_load_offscreen_images() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    set_protocol(Protocol::Kitty);
+    set_cell_px(8, 16);
+    let (resolver, mut requests) = mare_shared::image_resource::Resolver::register();
+    let reference = mare_shared::image_resource::Reference::new(resolver.id(), "layout-only".into(), 32, 16).unwrap();
+    {
+        let _measure = measure_only();
+        assert_eq!(render(&Source::Resource(reference), 16, 80, 80, &Theme::default()).len(), 1);
+    }
+    assert!(requests.try_recv().is_err(), "layout measurement queued storage IO");
+    let mut nodes = vec![];
+    for index in 0..1000 {
+        nodes.push(mare_shared::ui::Node::Image {
+            image_id: 10000 + index,
+            resource: Some(
+                mare_shared::image_resource::Reference::new(resolver.id(), format!("source-{index}"), 32, 16).unwrap(),
+            ),
+            fallback: None,
+            path: None,
+            bytes: None,
+            max_rows: 16,
+            max_cols: 80,
+        });
+        nodes.push(mare_shared::ui::Node::Gap(1));
+    }
+    let _window = window(1998, 2000);
+    let lines = crate::render::render_node(&mare_shared::ui::Node::Lines(nodes), 80, &Theme::default(), 0);
+    assert_eq!(lines.len(), 2000);
+    assert!(lines.iter().all(|line| line.raw.is_none()));
+    let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let _enter = rt.enter();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    let request = rt
+        .block_on(async { tokio::time::timeout_at(deadline, requests.recv()).await })
+        .expect("visible image was not queued")
+        .expect("resolver request channel closed");
+    assert_eq!(request.reference.key.as_ref(), "source-999");
+    assert!(requests.try_recv().is_err(), "offscreen images were queued");
+    let source = Source::Resource(request.reference.clone());
+    resolver.close();
+    request.complete(Err("test completed".into()));
+    // the worker stores the result before `ready_notify`, whose permit is kept until awaited
+    while cached(&(source.clone(), 80, 16, Protocol::Kitty, (8, 16))).is_none() {
+        rt.block_on(async { tokio::time::timeout_at(deadline, super::ready()).await })
+            .expect("image worker did not settle");
+    }
+    set_protocol(Protocol::None);
+}

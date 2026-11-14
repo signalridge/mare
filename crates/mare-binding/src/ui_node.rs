@@ -121,6 +121,10 @@ pub(crate) fn line_value(theme: &Theme, v: Value) -> mlua::Result<Line> {
     })
 }
 
+pub(crate) fn new_image_id() -> mlua::Result<u32> {
+    mare_shared::ui::next_image_id().ok_or_else(|| mlua::Error::external("image identity space is exhausted"))
+}
+
 pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
     let t = match v {
         Value::Nil => return Ok(Node::Empty),
@@ -164,6 +168,23 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             Node::Lines(out)
         }
         "markdown" => Node::Markdown(t.get::<Option<String>>("text")?.unwrap_or_default()),
+        "presented_markdown" => {
+            let text: String = t.get("text")?;
+            let valid = mare_shared::markdown::fences(&text);
+            let mut blocks = std::collections::BTreeMap::new();
+            for entry in t.get::<Table>("blocks")?.sequence_values::<Table>() {
+                let entry = entry?;
+                let start: usize = entry.get("start")?;
+                let end: Option<usize> = entry.get("end")?;
+                if !valid.iter().any(|block| block.start == start && end.is_none_or(|end| block.end == end))
+                    || blocks.contains_key(&start)
+                {
+                    return Err(mlua::Error::external("invalid or duplicate fenced-block start"));
+                }
+                blocks.insert(start, node_from(theme, entry.get("node")?)?);
+            }
+            Node::PresentedMarkdown { text, blocks }
+        }
         "code" => Node::Code {
             code: t.get::<Option<String>>("code")?.unwrap_or_default(),
             lang: t.get::<Option<String>>("lang")?.unwrap_or_default(),
@@ -188,12 +209,35 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
             Node::Indent { first, rest, child: Box::new(node_from(theme, t.get("child")?)?) }
         }
         "gap" => Node::Gap(t.get::<Option<usize>>("n")?.unwrap_or(1)),
-        "image" => Node::Image {
-            path: t.get("path")?,
-            bytes: t.get::<Option<mlua::LuaString>>("bytes")?.map(|b| b.as_bytes().to_vec().into()),
-            max_rows: t.get::<Option<usize>>("max_rows")?.unwrap_or(16),
-            max_cols: t.get::<Option<usize>>("max_cols")?.unwrap_or(80),
-        },
+        "image" => {
+            if t.get::<Option<Table>>("resource")?.is_some() && (t.contains_key("bytes")? || t.contains_key("path")?) {
+                return Err(mlua::Error::external("image resource cannot retain inline bytes or path"));
+            }
+            Node::Image {
+                fallback: t.get::<Option<Value>>("fallback")?.map(|v| node_from(theme, v).map(Box::new)).transpose()?,
+                resource: t
+                    .get::<Option<Table>>("resource")?
+                    .map(|r| {
+                        mare_shared::image_resource::Reference::new(
+                            r.get("resolver_id")?,
+                            r.get("key")?,
+                            r.get("width")?,
+                            r.get("height")?,
+                        )
+                        .map_err(mlua::Error::external)
+                    })
+                    .transpose()?,
+                image_id: match t.get::<Option<u32>>("image_id")? {
+                    Some(0) => return Err(mlua::Error::external("image_id must be nonzero")),
+                    Some(id) => id,
+                    None => new_image_id()?,
+                },
+                path: t.get("path")?,
+                bytes: t.get::<Option<mlua::LuaString>>("bytes")?.map(|b| b.as_bytes().to_vec().into()),
+                max_rows: t.get::<Option<usize>>("max_rows")?.unwrap_or(16),
+                max_cols: t.get::<Option<usize>>("max_cols")?.unwrap_or(80),
+            }
+        }
         "spinner" => Node::Spinner(Line::new(spans_from(theme, t.get("label")?)?)),
         "frames" => {
             let mut frames = vec![];
@@ -255,4 +299,38 @@ pub fn node_from(theme: &Theme, v: Value) -> mlua::Result<Node> {
         },
         _ => Node::Empty,
     })
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+    #[test]
+    fn presentation_offsets_are_validated_and_binary_images_remain_bytes() {
+        let lua = mlua::Lua::new();
+        let source = "```drawing\nx\n```";
+        let t = lua.create_table().unwrap();
+        t.set("type", "presented_markdown").unwrap();
+        t.set("text", source).unwrap();
+        let entries = lua.create_table().unwrap();
+        let entry = lua.create_table().unwrap();
+        entry.set("start", 0).unwrap();
+        let image = lua.create_table().unwrap();
+        image.set("type", "image").unwrap();
+        image.set("bytes", lua.create_string([0, 255, 137, 80, 78, 71]).unwrap()).unwrap();
+        entry.set("node", image).unwrap();
+        entries.set(1, entry.clone()).unwrap();
+        t.set("blocks", entries.clone()).unwrap();
+        let theme = Theme::default();
+        let node = node_from(&theme, Value::Table(t.clone())).unwrap();
+        let Node::PresentedMarkdown { text, blocks } = node else { panic!("wrong node") };
+        assert_eq!(text, source);
+        assert!(
+            matches!(blocks.get(&0), Some(Node::Image { bytes: Some(bytes), .. }) if bytes.as_ref() == [0, 255, 137, 80, 78, 71])
+        );
+        entry.set("start", 1).unwrap();
+        assert!(node_from(&theme, Value::Table(t.clone())).is_err());
+        entry.set("start", 0).unwrap();
+        entries.set(2, entry).unwrap();
+        assert!(node_from(&theme, Value::Table(t)).is_err());
+    }
 }

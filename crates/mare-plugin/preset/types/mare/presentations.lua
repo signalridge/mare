@@ -1,0 +1,76 @@
+---@meta _
+--- Generic Markdown presentations. Source is authoritative; all render callbacks run in
+--- caller-owned async tasks outside the draw path, and every absent/failed result keeps code.
+---@class mare.MarkdownViewport
+---@field width? integer 1..10000; defaults to the connected frontend width
+---@field height? integer 1..10000
+---@field supports_images? boolean This consumer can display binary image descriptors
+---@field supports_artifact_images? boolean RPC consumer can read output resource locators on its original connection
+---@class mare.MarkdownRequest
+---@field document_id string Scoped to the caller that owns the document
+---@field block_id string Occurrence identity; equal sources in two positions remain distinct
+---@field start integer Zero-based UTF-8 source byte position
+---@field source string Parser-normalized code
+---@field language string ASCII lowercase
+---@field info string Full fenced-code information string
+---@field phase "open"|"closed"
+---@field revision integer Revision at admission; a later unchanged block can reuse this work
+---@field generation integer Presentation generation (changes on session replacement)
+---@field session_id? string Owning session identity captured with the source
+---@field session_generation? string Owning session generation; facts, not execution authority
+---@field width integer
+---@field height integer
+---@field layout_revision integer Opaque effective native styling/layout revision
+---@field capabilities table Native frontend capabilities, never overwritten for remote clients
+---@field supports_images boolean Capability of this document's actual consumer
+---@field supports_artifact_images boolean Native consumer or explicitly negotiated resource-aware RPC frontend
+---@field theme {active?:string,appearance?:"dark"|"light",revision?:integer,code_background?:string}
+---@field replay boolean
+---@field cancel mare.Token Supersede/dispose/cancel requests cancellation and rejects late results
+---@class mare.MarkdownSnapshot
+---@field id string
+---@field source string Complete original Markdown
+---@field revision integer
+---@field generation integer
+---@field session_id? string
+---@field session_generation? string
+---@field pending integer In-flight occurrence requests
+---@field enhanced boolean At least one cached presentation is available
+---@field node mare.Node Existing node description; RPC converts inline image bytes to canonical base64
+---@field expanded_node mare.Node Same Markdown with each enhanced fence followed by its complete source
+---@class mare.UiService
+local Ui = {}
+--- Topmost registration for a language wins. Removing it restores the previous provider.
+--- Disposing the registering caller removes it and cancels its work. Callback results are
+--- bounded immutable snapshots. nil/invalid/error/timeout leaves original code. Opening fences
+--- keep source unless preview=true; closed blocks are scheduled once per source/profile.
+--- This service grants no permission to execute helpers: use the public guarded tools pipeline.
+---@param language string ASCII letters/digits/underscore/plus/hyphen; case insensitive
+---@param def {render: async fun(request:mare.MarkdownRequest):(mare.Node|{compact:mare.Node,expanded?:mare.Node})?,preview?:boolean,timeout_ms?:integer,requires_artifact_images?:boolean}
+---@return fun() dispose Idempotent, registration-specific
+function Ui:markdown_presenter(language, def) end
+--- id is caller-scoped (nonempty printable text, <=256 bytes), source <=8MiB. Replacing source
+--- cancels obsolete work; unchanged occurrences can retain their in-flight request/result.
+--- base_node preserves custom message wrappers: only Markdown children matching source gain
+--- presentations. The expanded transcript retains the original Markdown source.
+---@param id string
+---@param source string
+---@param opts? {replay?:boolean,base_node?:mare.Node,viewport?:mare.MarkdownViewport,on_update?:fun(node:mare.Node,revision:integer,snapshot:mare.MarkdownSnapshot)}
+---@return mare.Node, mare.MarkdownSnapshot
+function Ui:markdown_document(id, source, opts) end
+---@param id string
+---@return mare.MarkdownSnapshot?
+function Ui:markdown_snapshot(id) end
+--- Cancel outstanding work and display source. Resize/theme changes do not restart a cancelled
+--- document; an explicit markdown_document call starts a new request. Does not claim that an
+--- external process tree or remote effect has stopped.
+---@param id string
+---@return boolean
+function Ui:markdown_cancel(id) end
+--- Remove a document and reject all late results. Caller disposal removes all its documents;
+--- session replacement forgets the previous generation. Cancellation is cooperative.
+---@param id string
+---@return boolean
+function Ui:markdown_forget(id) end
+---@return {language:string,preview:boolean,timeout_ms:integer,requires_artifact_images:boolean}[] Sorted active registrations
+function Ui:markdown_presenters() end

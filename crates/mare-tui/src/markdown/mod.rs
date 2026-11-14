@@ -29,12 +29,7 @@ mod table;
 pub use stream::{StreamingMarkdown, stable_split};
 
 fn options() -> Options {
-    Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_GFM
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_MATH
+    mare_shared::markdown::options()
 }
 
 /// Longest horizontal rule (pi, Kimi).
@@ -63,7 +58,32 @@ fn render_parts_streaming(
     src: &str,
     width: usize,
     theme: &Theme,
+    highlight: Option<&mut super::highlight::StreamingHighlight>,
+) -> (Vec<Line>, Vec<Line>) {
+    render_parts_presented(src, width, theme, highlight, &std::collections::BTreeMap::new(), 0)
+}
+
+/// Render cached, pure-node presentations in the original parser context (lists and quotes
+/// retain their frames). Source fallback and non-target blocks use exactly the ordinary path.
+pub fn render_presented(
+    src: &str,
+    width: usize,
+    theme: &Theme,
+    blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
+    frame: usize,
+) -> Vec<Line> {
+    let (mut body, notes) = render_parts_presented(src, width, theme, None, blocks, frame);
+    join_blocks(&mut body, notes);
+    body
+}
+
+fn render_parts_presented(
+    src: &str,
+    width: usize,
+    theme: &Theme,
     mut highlight: Option<&mut super::highlight::StreamingHighlight>,
+    blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
+    frame: usize,
 ) -> (Vec<Line>, Vec<Line>) {
     let width = width.max(4);
     let events = loose_footnote_refs(Parser::new_ext(src, options()).into_offset_iter().collect());
@@ -80,8 +100,9 @@ fn render_parts_streaming(
         }
         if into_notes { notes.push((ev, range)) } else { body.push((ev, range)) }
     }
-    let body = run(&body, width, theme, src, highlight.as_deref_mut());
-    let notes = run(&notes, width, theme, src, highlight);
+    let body = run(&body, width, theme, src, highlight.as_deref_mut(), blocks, frame);
+    let _offset = crate::image::row_offset(if body.is_empty() { 0 } else { body.len() + 1 });
+    let notes = run(&notes, width, theme, src, highlight, blocks, frame);
     (body, notes)
 }
 
@@ -91,8 +112,12 @@ fn run(
     theme: &Theme,
     src: &str,
     highlight: Option<&mut super::highlight::StreamingHighlight>,
+    blocks: &std::collections::BTreeMap<usize, mare_shared::ui::Node>,
+    frame: usize,
 ) -> Vec<Line> {
     let mut r = Renderer::new(width, theme, src, highlight);
+    r.presentations = blocks.clone();
+    r.presentation_frame = frame;
     for i in 0..events.len() {
         let (ev, range) = events[i].clone();
         if let Event::Start(Tag::List(Some(_))) = &ev {
@@ -241,6 +266,9 @@ struct Renderer<'t> {
     code: Option<(String, String)>, // (lang, text)
     /// the open code block has no closing fence yet (it's streaming)
     code_open: bool,
+    code_start: usize,
+    presentations: std::collections::BTreeMap<usize, mare_shared::ui::Node>,
+    presentation_frame: usize,
     highlight: Option<&'t mut super::highlight::StreamingHighlight>,
     table: Option<TableState>,
     links: Vec<Link>,
@@ -270,6 +298,9 @@ impl<'t> Renderer<'t> {
             pending_blank: false,
             code: None,
             code_open: false,
+            code_start: 0,
+            presentations: std::collections::BTreeMap::new(),
+            presentation_frame: 0,
             highlight,
             table: None,
             links: Vec::new(),
@@ -324,10 +355,7 @@ impl<'t> Renderer<'t> {
 
     fn emit(&mut self, line: Line, consume: bool) {
         let p = self.prefix(consume);
-        let raw = line.raw.clone();
-        let mut l = line.prefixed(p);
-        l.raw = raw;
-        self.push_out(l, false);
+        self.push_out(line.prefixed(p), false);
     }
 
     fn emit_code(&mut self, line: Line) {
@@ -534,6 +562,7 @@ impl<'t> Renderer<'t> {
             }
             Tag::CodeBlock(kind) => {
                 self.block_start();
+                self.code_start = self.range.start;
                 let (lang, fenced) = match kind {
                     CodeBlockKind::Fenced(l) => (l.split_whitespace().next().unwrap_or("").to_string(), true),
                     CodeBlockKind::Indented => (String::new(), false),
@@ -667,7 +696,26 @@ impl<'t> Renderer<'t> {
             TagEnd::CodeBlock => {
                 if let Some((lang, text)) = self.code.take() {
                     let open = self.code_open;
-                    self.render_code(&lang, &text, open);
+                    if let Some(node) = self.presentations.remove(&self.code_start) {
+                        let _offset = crate::image::row_offset(self.out.len());
+                        let suppressed = crate::image::suppressed();
+                        let lines =
+                            crate::render::render_node(&node, self.avail(), self.theme, self.presentation_frame);
+                        if node.contains_images()
+                            && !lines.iter().any(|line| line.raw.is_some())
+                            && crate::image::suppressed() == suppressed
+                        {
+                            // Missing capability, failed decoding, or a pending artifact must
+                            // never replace readable source with a generic image placeholder.
+                            self.render_code(&lang, &text, open);
+                        } else {
+                            for line in lines {
+                                self.emit(line, true);
+                            }
+                        }
+                    } else {
+                        self.render_code(&lang, &text, open);
+                    }
                 }
                 self.pending_blank = true;
             }
@@ -750,6 +798,7 @@ impl<'t> Renderer<'t> {
                 if let Some(path) = self.image.take() {
                     // a local image: its own rows (SPEC §6.5.1)
                     self.flush_inline();
+                    let _offset = crate::image::row_offset(self.out.len());
                     let avail = self.avail();
                     let lines =
                         super::image::render(&super::image::Source::Path(path), IMAGE_ROWS, avail, avail, self.theme);

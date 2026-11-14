@@ -48,6 +48,30 @@ impl Block {
         self.md.as_ref().map(|md| md.text())
     }
 
+    /// Materialize only the visible tail of a possibly large live/committing block. Historical
+    /// references retain their layout; the owned transcript viewport can revisit older rows.
+    pub(in crate::app) fn render_tail(
+        &mut self,
+        width: usize,
+        theme: &Theme,
+        frame: usize,
+        expanded: bool,
+        height: usize,
+    ) -> Vec<Line> {
+        let images = if expanded { self.expanded.as_ref().or(self.node.as_ref()) } else { self.node.as_ref() }
+            .is_some_and(Node::contains_images)
+            || self.md.as_ref().is_some_and(|md| mare_shared::markdown::has_images(md.text()));
+        if !images {
+            return self.render(width, theme, frame, expanded);
+        }
+        let measured = {
+            let _measure = mare_tui::image::measure_only();
+            self.render(width, theme, frame, expanded)
+        };
+        let _window = mare_tui::image::window(measured.len().saturating_sub(height), measured.len());
+        self.render(width, theme, frame, expanded)
+    }
+
     pub(in crate::app) fn render(&mut self, width: usize, theme: &Theme, frame: usize, expanded: bool) -> Vec<Line> {
         // /show-thinking: finished thinking shows its expanded form instead of "Thought for N s"
         let expanded =

@@ -2472,6 +2472,7 @@ RPC services.list/call/register/unregister 只发现/调用显式 exports；反�
 - 忙碌时返回 `{status = "busy"}`，陈旧会话/代次时返回 `{status = "stale"}`，参数非法、未就绪、只读/已毒化或选项冻结失败时返回 `{status = "rejected", error}`；以上拒绝均不入队、不写入历史、不污染 `A.busy`/`A.run_id`/`A.token`/`A.turn_id`。
 - `turn_id` 同步广播于 `agent/start`、`agent/end` 与 `try_prompt` 返回值；`frontend/abort-turn` 按 `turn_id` 精确取消当前回合；取消完成后清理已取消的 `A.token` 使后续空闲 `try_prompt` 可重新准入，且异步执行前深拷贝冻结 `opts`。
 
+<<<<<<< HEAD
 ### 通用隔离应用状态 CAS（state.snapshot / state.compare_exchange）
 
 mare.state.snapshot({namespace})与compare_exchange({namespace,expected_revision,value,delete?},{cancel?})
@@ -2496,3 +2497,49 @@ Lua/RPC/child/headless共用实现和类型，调用线程的ephemeral-read-only
 schedule/schedule/src/index.ts:568-587的revision CAS；本接口名称与JSON envelope为Mare适配，不声称参考已有同名API。
 接口注册/清理参考Neovim runtime/doc/api.txt:2157,2266-2273、Yazi yazi-plugin/src/utils/sync.rs:19-41及scope_ext.rs:16-18、
 WezTerm lua-api-crates/time-funcs/src/lib.rs:151-177；私有原子写复用本仓库paths.rs原实现，不新增插件名/provider名分支。
+||||||| parent of 31761c37 (feat(c21): add theme rendering, image resources, and presentation RPC support)
+=======
+#### Scoped fenced-code presenters
+
+The replaceable `ui` service adds `markdown_presenter(language, {render,preview?,timeout_ms?})`,
+`markdown_document(id, source, opts?)`, snapshot/cancel/forget and presenter-list methods.
+Registration stacks are caller-owned and disposal restores the previous provider. Documents
+are scoped to caller ctx identity; matching source/profile occurrences retain in-flight work,
+while changed/removed occurrences cancel and reject late results. A native-parser start offset
+identifies an occurrence independently of content cache keys. Requests include source, info,
+phase, revision, presentation and session generations, viewport/capability facts and a token.
+These facts do not grant execution authority. Callback descriptors are bounded immutable copies;
+errors, timeout, invalid descriptors or missing image support retain the complete source.
+
+Both streamed/finished assistant blocks and session replay use this one document path. Custom
+message wrappers are preserved by enhancing their matching Markdown children. Theme snapshots
+and resize trigger recomputation; cancelled documents remain source until explicitly restarted.
+The frame renderer reads cached pure nodes and invokes no Lua callbacks or helper processes.
+`ui.snapshot_node/node_to_wire/node_from_wire` retain existing component descriptions, with
+bounded base64 only at the wire image boundary. RPC exposes connection-owned document
+methods and update notifications; source is always present, and disconnect disposes ownership.
+
+### Output-backed image materialization
+
+UI images may carry a scoped resource descriptor rather than inline PNG bytes.
+`ctx.ui:artifact_image` uses the existing output service and owner/generation,
+locator, digest and pixel dimensions. The raw materialization cache is globally
+bounded by 32 MiB and 64 entries; each image is at most 8 MiB. Resolver registration
+identity is part of every key, and owner/session replacement revokes the built-in
+output resolver. Callbacks run asynchronously under ephemeral read-only execution;
+16 pending requests per resolver, a 30-second deadline and cancellation bound work.
+No image IO occurs in a resource layout measurement or on the draw thread.
+
+Historical transcript caches retain layout and source, not PNG protocol strings.
+Ctrl+T materializes its visible image rows from the same locators and shows each
+enhanced fence with complete code source. Native terminal scrollback has no app
+visibility callbacks; reflow uploads the visible tail, and the owned transcript
+viewport rematerializes older references. Missing/revoked/invalid bytes retain the
+complete source fallback. See `docs/image-resources.md` for budgets and provenance.
+
+RPC requires explicit `supportsArtifactImages` viewport negotiation for
+resource-based presenters. Older consumers receive complete source and a diagnostic
+without executing such a presenter. Wire descriptions use the typed resource/key
+schemas and never native resolver identities or arbitrary paths; output bytes are
+read on the originating connection through the existing authorized output method.
+>>>>>>> 31761c37 (feat(c21): add theme rendering, image resources, and presentation RPC support)

@@ -7,12 +7,14 @@ pub(in crate::app) struct TranscriptCache {
     /// blocks rendered into `prefix`
     blocks: usize,
     prefix: std::sync::Arc<Vec<Line>>,
+    ranges: Vec<(usize, usize, usize)>,
 }
 
 /// A stable prefix shared with the cache plus the freshly rendered live suffix.
 struct TranscriptLines {
     prefix: std::sync::Arc<Vec<Line>>,
     suffix: Vec<Line>,
+    ranges: Vec<(usize, usize, usize)>,
 }
 
 impl TranscriptLines {
@@ -78,6 +80,9 @@ pub(in crate::app) struct TranscriptView {
 }
 
 impl TranscriptView {
+    pub(in crate::app) fn invalidate_cache(&mut self) {
+        self.cache = None;
+    }
     pub(in crate::app) fn is_open(&self) -> bool {
         self.top.is_some()
     }
@@ -108,8 +113,9 @@ impl App {
         if let Some((title, node)) = &self.transcript.src {
             let help = self.view_keys_help().unwrap_or(help);
             let mut lines = vec![Line::styled(format!(" {title} — {help}"), theme.fg("dim")), Line::empty()];
+            let _measure = mare_tui::image::measure_only();
             lines.extend(render_node(node, w, &theme, frame).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
-            return TranscriptLines { prefix: Default::default(), suffix: lines };
+            return TranscriptLines { prefix: Default::default(), suffix: lines, ranges: vec![] };
         }
         // committed blocks never change: render them once per open overlay (and width)
         let committed = self.committed.min(self.blocks.len());
@@ -118,6 +124,7 @@ impl App {
             self.transcript.cache = Some(TranscriptCache {
                 width: w,
                 blocks: 0,
+                ranges: vec![],
                 prefix: std::sync::Arc::new(vec![
                     match &self.transcript.hint {
                         Some(h) => Line::styled(format!(" Transcript · {h} — {help}"), theme.fg("dim")),
@@ -128,18 +135,24 @@ impl App {
             });
         }
         let c = self.transcript.cache.as_mut().expect("just set");
-        for b in &mut self.blocks[c.blocks..committed] {
+        let _measure = mare_tui::image::measure_only();
+        for (index, b) in self.blocks[c.blocks..committed].iter_mut().enumerate() {
             let prefix = std::sync::Arc::make_mut(&mut c.prefix);
+            let start = prefix.len();
             prefix.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
+            c.ranges.push((c.blocks + index, start, prefix.len() - start));
             prefix.push(Line::empty());
         }
         c.blocks = committed;
         let mut suffix = Vec::new();
-        for b in &mut self.blocks[committed..] {
+        let mut ranges = c.ranges.clone();
+        for (index, b) in self.blocks[committed..].iter_mut().enumerate() {
+            let start = c.prefix.len() + suffix.len();
             suffix.extend(b.render(w, &theme, frame, true).into_iter().map(|l| l.prefixed(vec![Span::raw(" ")])));
+            ranges.push((committed + index, start, c.prefix.len() + suffix.len() - start));
             suffix.push(Line::empty());
         }
-        TranscriptLines { prefix: c.prefix.clone(), suffix }
+        TranscriptLines { prefix: c.prefix.clone(), suffix, ranges }
     }
 
     /// Ctrl+T: expanded transcript on the alternate screen. Non-blocking — the event loop keeps
@@ -434,6 +447,33 @@ impl App {
         for (i, l) in lines.iter().skip(top).take(rows).enumerate() {
             screen[i] = if query.is_empty() { l.clone() } else { mare_tui::search::highlight(l, query, hl) };
         }
+        // History retains layout/text only; materialize pictures for intersecting blocks.
+        let frame = self.anim_frame();
+        let width = self.width.saturating_sub(2).max(20);
+        if let Some((_, node)) = &self.transcript.src {
+            let _window = mare_tui::image::window(top.saturating_sub(2), (top + rows).saturating_sub(2));
+            let actual = render_node(node, width, &theme, frame);
+            for (index, line) in actual.into_iter().enumerate() {
+                let at = index + 2;
+                if at >= top && at < top + rows {
+                    screen[at - top] = line.prefixed(vec![Span::raw(" ")]);
+                }
+            }
+        } else {
+            for (block, start, count) in &lines.ranges {
+                if *start < top + rows && start + count > top {
+                    let _window =
+                        mare_tui::image::window(top.saturating_sub(*start), (top + rows).saturating_sub(*start));
+                    let actual = self.blocks[*block].render(width, &theme, frame, true);
+                    for (index, line) in actual.into_iter().enumerate() {
+                        let at = start + index;
+                        if at >= top && at < top + rows {
+                            screen[at - top] = line.prefixed(vec![Span::raw(" ")]);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(st) = status {
             screen[page] = st;
         }
@@ -508,6 +548,7 @@ mod tests {
         let prefix = std::sync::Arc::new(vec![Line::raw("first Needle"), Line::raw("second")]);
         let lines = TranscriptLines {
             prefix: prefix.clone(),
+            ranges: vec![],
             suffix: vec![Line::raw("third needle"), Line::raw("fourth Needle")],
         };
         assert_eq!(lines.len(), 4);

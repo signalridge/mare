@@ -15,13 +15,17 @@ workspace = true
 file-rotate.workspace = true
 mlua.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+schemars.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 unicode-width.workspace = true
 unicode-properties.workspace = true
 unicode-segmentation.workspace = true
 dirs.workspace = true
 tracing.workspace = true
 regex.workspace = true
+pulldown-cmark.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

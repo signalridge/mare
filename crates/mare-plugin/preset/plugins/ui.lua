@@ -9,7 +9,7 @@
 return {
 	name = "ui",
 	provide = { "ui" },
-	optional = { "agent", "tools", "llm", "session" },
+	optional = { "agent", "tools", "llm", "session", "output" },
 	config_types = { diff_fold_lines = "number" },
 	config = {
 		-- compact view (Ctrl+O toggles): lines of command / output shown per tool call

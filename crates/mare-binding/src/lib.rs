@@ -56,6 +56,7 @@ pub mod trees;
 pub mod ui;
 mod ui_node;
 mod ui_select;
+mod ui_wire;
 pub mod winsandbox;
 pub mod workspace;
 pub mod ws;
@@ -63,3 +64,5 @@ pub mod yaml;
 
 pub use ossandbox::{deny_read, read_mask};
 pub use winsandbox::enhanced as winsandbox_user;
+
+mod ui_image_resource;

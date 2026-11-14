@@ -671,5 +671,12 @@ mod tests {
         assert!(crate::out::image_allowed(del(8).as_bytes()));
         let removed = s(t.frame(&[], &[Line::raw("done")], None));
         assert!(removed.contains(&del(9)) && !removed.contains(&del(8)), "{removed:?}");
+        // Identical cached pixels can have independent occurrence ids. Removing one live
+        // placement must not erase the other occurrence.
+        let mut pair = r(20, 10);
+        pair.frame(&[], &[img(31), img(32)], None);
+        let one = s(pair.frame(&[], &[img(32)], None));
+        assert_eq!(one.matches(&del(31)).count(), 1, "{one:?}");
+        assert!(!one.contains(&del(32)), "{one:?}");
     }
 }

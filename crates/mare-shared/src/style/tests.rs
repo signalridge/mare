@@ -147,3 +147,12 @@ fn wcwidth_counts_every_code_point() {
 fn sanitize_ansi() {
     assert_eq!(sanitize("\x1b[31mred\x1b[0m\r\n"), "red\n");
 }
+
+#[test]
+fn image_prefix_offsets_accumulate_without_touching_payload() {
+    let payload = "\r\x1b_Ga=T,i=17,p=1;PNGDATA\x1b\x5c";
+    let image = Line { spans: vec![], fill_bg: None, raw: Some(payload.into()) };
+    assert_eq!(image.clone().prefixed(vec![]).raw.as_deref(), Some(payload));
+    let nested = image.prefixed(vec![Span::raw("中")]).prefixed(vec![Span::raw("  ")]);
+    assert_eq!(nested.raw.as_deref(), Some("\r\x1b[2C\x1b[2C\x1b_Ga=T,i=17,p=1;PNGDATA\x1b\x5c"));
+}

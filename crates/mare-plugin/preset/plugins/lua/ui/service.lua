@@ -198,6 +198,9 @@ return function(D)
 		return block_id or true
 	end
 
+	require("ui.images")(D, service)
+	require("ui.presentations")(D, service)
+
 	ctx:provide("ui", service)
 
 	local function redraw_all()

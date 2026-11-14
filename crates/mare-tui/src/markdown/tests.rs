@@ -253,3 +253,49 @@ fn incremental_code_styles_match_the_full_renderer_at_every_character() {
         }
     }
 }
+
+#[test]
+fn presented_fences_keep_source_and_nested_parser_frames() {
+    use mare_shared::ui::Node;
+    let source =
+        "> intro\n>\n> ```diagram\n> x\n> ```\n\n- item\n\n  ~~~diagram\n  x\n  ~~~\n\n```rust\nfn untouched() {}\n```";
+    let t = Theme::default();
+    let fences = mare_shared::markdown::fences(source);
+    let blocks = fences[..2].iter().map(|b| (b.start, Node::Line(Line::raw("PICTURE")))).collect();
+    let lines = plain(&render_presented(source, 40, &t, &blocks, 0));
+    assert_eq!(lines.iter().filter(|l| l.contains("PICTURE")).count(), 2);
+    assert!(lines.iter().any(|l| l.contains("▎ PICTURE")), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "  PICTURE"), "{lines:?}");
+    assert!(lines.iter().any(|l| l.contains("fn untouched()")));
+    assert_eq!(
+        plain(&render_presented(source, 40, &t, &std::collections::BTreeMap::new(), 0)),
+        plain(&render_markdown(source, 40, &t))
+    );
+}
+
+#[test]
+fn unavailable_artifacts_keep_complete_source_instead_of_image_placeholder() {
+    use mare_shared::ui::Node;
+    let _g = crate::image::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let protocol = crate::image::protocol();
+    crate::image::set_protocol(crate::image::Protocol::None);
+    let source = "```diagram\nfirst\nsecond\n```";
+    let blocks = [(
+        0,
+        Node::Lines(vec![Node::Image {
+            resource: None,
+            fallback: None,
+            image_id: 1,
+            path: None,
+            bytes: Some(std::sync::Arc::from(&b"bad image"[..])),
+            max_rows: 16,
+            max_cols: 80,
+        }]),
+    )]
+    .into();
+    let lines = plain(&render_presented(source, 40, &Theme::default(), &blocks, 0));
+    crate::image::set_protocol(protocol);
+    assert!(lines.iter().any(|line| line.contains("first")));
+    assert!(lines.iter().any(|line| line.contains("second")));
+    assert!(!lines.iter().any(|line| line.contains("[image:")));
+}

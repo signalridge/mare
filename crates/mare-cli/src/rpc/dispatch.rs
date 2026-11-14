@@ -180,6 +180,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
     if !conn.initialized.get() && !matches!(method, methods::INITIALIZE | methods::SHUTDOWN) {
         return Err(rpc_err(codes::INVALID_REQUEST, "connection not initialized; call `initialize` first"));
     }
+    if method.starts_with("theme.") {
+        return super::themes::handle(conn, method, p).await.map_err(|e| invalid(e.to_string()));
+    }
     match method {
         methods::SERVICES_LIST | methods::SERVICES_CALL | methods::SERVICES_REGISTER | methods::SERVICES_UNREGISTER => {
             super::services::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
@@ -755,6 +758,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         | methods::OUTPUT_READ_BYTES => {
             let request = super::output::parse(method, p).map_err(invalid)?;
             super::output::output(conn, request).await.map_err(internal)
+        }
+        methods::MARKDOWN_PRESENT
+        | methods::MARKDOWN_SNAPSHOT
+        | methods::MARKDOWN_CANCEL
+        | methods::MARKDOWN_RELEASE
+        | methods::MARKDOWN_PRESENTERS => {
+            super::presentations::handle(conn, method, p).await.map_err(|e| invalid(e.to_string()))
         }
         methods::STATUS_GET => call_service(host, "status", "get", vec![]).await.map_err(internal),
         methods::PEER_MESSAGE => {

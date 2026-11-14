@@ -10,6 +10,59 @@ return function(D)
 	-- transcript rendering
 	---------------------------------------------------------------------------
 	local cur = { text = nil, thinking = nil, thinking_start = 0, tools = {}, out_chars = 0, last_working = 0 }
+	local presentation_service = D.service.service
+	local presentation_views, turn_documents = {}, {}
+	local function present_text(id, source, base_node, replay)
+		local key = tostring(id)
+		local view = presentation_views[key]
+		if not view then
+			local ok, marker = pcall(U.AssistantMessage.marker, U.AssistantMessage)
+			if not ok or type(marker) ~= "string" or utf8.len(marker) == nil then
+				marker = "● "
+			end
+			view = { projected = base_node ~= nil, marker = marker, rest = string.rep(" ", mare.text.width(marker)) }
+			presentation_views[key] = view
+			if not replay then
+				turn_documents[key] = true
+			end
+		end
+		if base_node then
+			local ok, accepted = pcall(U.validate_node, base_node)
+			local copied = pcall(U.snapshot_node, base_node)
+			if not ok or not accepted or not copied then
+				base_node = nil
+			end
+		end
+		local function source_node(text)
+			return base_node or U.Indent({ U.Span(view.marker):hl("MareAssistantMarker") }, U.Markdown(text), view.rest)
+		end
+		local function update(node, _, snapshot)
+			if view.projected or snapshot.enhanced then
+				U.update(id, { node = node, expanded = snapshot.expanded_node or source_node(snapshot.source) })
+				view.projected = true
+			end
+		end
+		local ok, node, snapshot =
+			pcall(presentation_service.markdown_document, presentation_service, ctx, key, source, {
+				replay = replay == true,
+				base_node = source_node(source),
+				on_update = update,
+			})
+		if not ok then
+			if not view.warned then
+				ctx:log("warn", "Markdown presentation unavailable: " .. tostring(node))
+				view.warned = true
+			end
+			if view.projected then
+				U.update(id, { node = source_node(source), expanded = source_node(source) })
+			end
+			return
+		end
+		if base_node then
+			view.projected = true
+		end
+		update(node, snapshot.revision, snapshot)
+	end
 
 	local function user_text(m)
 		local parts = {}
@@ -135,6 +188,7 @@ return function(D)
 		if node then
 			U.update(cur.text.id, { node = node })
 		end
+		present_text(cur.text.id, cur.text.text, node, false)
 		U.finish(cur.text.id)
 		cur.text = nil
 	end
@@ -162,6 +216,7 @@ return function(D)
 	end
 
 	ctx:on("agent/start", function(ev)
+		turn_documents = {}
 		interrupted_shown = false
 		-- the user's prompt, given back to the input box if it isn't sent
 		cur.prompt = type(ev) == "table" and not ev.source and ev.text or nil
@@ -201,6 +256,7 @@ return function(D)
 			end
 			cur.text.text = cur.text.text .. ev.delta
 			U.append(cur.text.id, ev.delta)
+			present_text(cur.text.id, cur.text.text, nil, false)
 			cur.out_chars = cur.out_chars + #ev.delta
 		elseif ev.type == "thinking_delta" then
 			if not cur.thinking then
@@ -297,6 +353,11 @@ return function(D)
 	ctx:on("agent/end", function(res)
 		finish_thinking()
 		finish_text()
+		if res and (res.error or res.termination_reason == "interrupted") then
+			for id in pairs(turn_documents) do
+				presentation_service.markdown_cancel(presentation_service, ctx, id)
+			end
+		end
 		close_group()
 		U.working(nil)
 		for _, t in pairs(cur.tools) do
@@ -353,6 +414,8 @@ return function(D)
 		if ev.reset then
 			-- the partial answer is discarded and the request re-sent: drop what was streamed
 			if cur.text then
+				presentation_service.markdown_forget(presentation_service, ctx, tostring(cur.text.id))
+				presentation_views[tostring(cur.text.id)] = nil
 				U.remove(cur.text.id)
 				cur.text = nil
 			end
@@ -386,6 +449,7 @@ return function(D)
 
 	-- replay history after resume / tree navigation
 	ctx:on("session/loaded", function(ev)
+		presentation_views, turn_documents = {}, {}
 		U.clear()
 		group = nil -- its block went with the clear
 		interrupted_shown = false
@@ -485,7 +549,10 @@ return function(D)
 				for _, b in ipairs(m.content or {}) do
 					if b.type == "text" and b.text ~= "" then
 						local node = render_assistant(b.text)
-						push_done("assistant", node and { node = node } or { markdown = b.text })
+						close_group()
+						local id = U.push("assistant", node and { node = node } or { markdown = b.text })
+						present_text(id, b.text, node, true)
+						U.finish(id)
 					elseif b.type == "tool_call" then
 						pending[b.id] = b
 					end
@@ -520,6 +587,7 @@ return function(D)
 	end)
 
 	ctx:on("session/new", function()
+		presentation_views, turn_documents = {}, {}
 		push_done("info", { node = ui.Line({ ui.Span("⎯ New session ⎯"):hl("MareDim") }) })
 	end)
 

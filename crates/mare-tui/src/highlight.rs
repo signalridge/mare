@@ -222,7 +222,10 @@ fn diff_lines(code: &str, theme: &Theme) -> Vec<Line> {
             } else {
                 &["source.diff"]
             };
-            let st = scope_style(theme, scopes, st);
+            let mut st = scope_style(theme, scopes, st);
+            if st.bg == Some(Color::Reset) {
+                st.bg = None;
+            }
             Line::styled(l, st)
         })
         .collect()
@@ -517,5 +520,32 @@ mod tests {
         for lang in ["ts", "tsx", "lua", "zsh", "toml", "yaml", "go", "cpp", "json", "py"] {
             assert!(find_syntax(lang).is_some(), "{lang}");
         }
+    }
+
+    #[test]
+    fn ansi_and_base16_256_tmthemes_preserve_ansi_indices_and_reset() {
+        let t = Theme {
+            syntax: Some(
+                r##"<?xml version="1.0"?>
+<plist version="1.0"><dict><key>settings</key><array>
+<dict><key>settings</key><dict><key>foreground</key><string>#00000001</string><key>background</key><string>#00000001</string></dict></dict>
+<dict><key>scope</key><string>keyword, storage</string><key>settings</key><dict><key>foreground</key><string>#05000000</string></dict></dict>
+<dict><key>scope</key><string>constant.numeric</string><key>settings</key><dict><key>foreground</key><string>#10000000</string></dict></dict>
+<dict><key>scope</key><string>string</string><key>settings</key><dict><key>foreground</key><string>#02000000</string></dict></dict>
+</array></dict></plist>"##
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        let lines = highlight("fn main() { let x = 42; \"ok\"; }\n", "rust", &t);
+        let fgs: Vec<Option<Color>> = lines[0].spans.iter().map(|s| s.style.fg).collect();
+        assert!(fgs.contains(&Some(Color::Ansi(5))), "expected keyword Ansi(5): {fgs:?}");
+        assert!(fgs.contains(&Some(Color::Ansi(16))), "expected numeric Ansi(16): {fgs:?}");
+        assert!(fgs.contains(&Some(Color::Ansi(2))), "expected string Ansi(2): {fgs:?}");
+        assert!(
+            lines[0].spans.iter().all(|s| s.style.bg.is_none()),
+            "terminal-default bg (#00000001) should stay unset: {:?}",
+            lines[0].spans
+        );
     }
 }

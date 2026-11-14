@@ -117,7 +117,19 @@ impl App {
             if rows.len() >= cap {
                 break;
             }
-            let mut r = self.blocks[idx].render(w, &theme, 0, self.expand_all);
+            // Historical image payloads are materialized only for the current visible tail.
+            // Ctrl+T has its own observable viewport for older rows.
+            let measured = {
+                let _measure = mare_tui::image::measure_only();
+                self.blocks[idx].render(w, &theme, 0, self.expand_all)
+            };
+            let mut r = if rows.len() < self.height {
+                let _window =
+                    mare_tui::image::window(measured.len().saturating_sub(self.height - rows.len()), measured.len());
+                self.blocks[idx].render(w, &theme, 0, self.expand_all)
+            } else {
+                measured
+            };
             if let Some(md) = self.blocks[idx].md.as_mut() {
                 md.drop_cache();
             }

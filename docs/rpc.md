@@ -313,3 +313,28 @@ Errors use -32602 for arguments, -32601 for unavailable methods, -32603 for hand
 failures, -32010 timeout, -32011 callback disconnect, -32012 confinement refusal and -32800
 cancellation. Completed side effects are not rolled back. Reply loss is an unknown outcome,
 never an automatic retry. A wire request ID is not a durable operation identity.
+
+### Fenced-code presentations
+
+RPC exposes `ui.markdown.present {id,source,replay?,viewport?}`. Documents belong to the
+connection context, and equal ids on different connections are independent. `viewport` accepts
+width/height (1..10000), `supportsImages`, and `supportsArtifactImages`; this describes this
+consumer and never alters native terminal capabilities. The same registered language presenters
+serve TUI live/replayed Markdown, Lua, child/headless callers and remote documents; RPC cannot
+register executable callbacks.
+
+The result and `ui.markdown.changed` notifications contain `{id,source,revision,generation,
+sessionId,sessionGeneration,pending,enhanced,supportsArtifactImages,diagnostic?,node,expandedNode}`.
+`node` is the existing component description: image `bytes` become canonical padded base64 `data`
+(or scoped `resource` when `supportsArtifactImages` is true), local image paths are omitted, and
+no closures, tokens or process handles cross the wire. Each image is bounded to 8 MiB and total
+raw component content to 32 MiB/50000 entries/64 levels. Decode with `mare.ui.node_from_wire` in
+a Lua frontend. Source remains complete and available immediately while asynchronous artifacts are
+prepared.
+
+`ui.markdown.snapshot {id}` returns the current description (or null), `ui.markdown.cancel {id}`
+rejects outstanding results and restores source, and `ui.markdown.release {id}` removes it.
+`ui.markdown.presenters {}` lists active language descriptors. Unload/disconnect cancels owned
+work; session replacement invalidates the old generation. Cancelled documents do not restart
+on a resize/theme event until explicitly presented again. None of these methods bypasses tool
+approval, sandbox policy or durable execution admission. They are not in the default peer set.

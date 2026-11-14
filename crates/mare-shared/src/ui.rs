@@ -1,7 +1,7 @@
 //! UI protocol shared by the binding layer (`mare.ui`) and the frontends: renderable nodes,
 //! UI commands and the shared UI state.
 
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64};
 use std::sync::{Arc, RwLock};
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -45,6 +45,12 @@ pub enum Node {
     },
     Lines(Vec<Self>),
     Markdown(String),
+    /// Cached presentations keyed by the parser's fenced-block start byte. Source remains the
+    /// truth; absent entries render ordinary code. No callbacks or IO on the draw path.
+    PresentedMarkdown {
+        text: String,
+        blocks: std::collections::BTreeMap<usize, Self>,
+    },
     Code {
         code: String,
         lang: String,
@@ -72,6 +78,10 @@ pub enum Node {
     /// An image (SPEC §6.5.1): `path` or `bytes`, fitted into `max_rows` × `max_cols` cells; the
     /// renderer picks the terminal's protocol or a one-line text placeholder.
     Image {
+        /// Stable occurrence identity, independent of cached source bytes.
+        image_id: u32,
+        resource: Option<crate::image_resource::Reference>,
+        fallback: Option<Box<Self>>,
         path: Option<String>,
         bytes: Option<std::sync::Arc<[u8]>>,
         max_rows: usize,
@@ -122,6 +132,43 @@ pub enum Node {
         ratio: f32,
         stack_below: usize,
     },
+}
+
+/// Image occurrences occupy a different id range from legacy 24-bit content hashes.
+static NEXT_IMAGE_ID: AtomicU32 = AtomicU32::new(0x0100_0000);
+
+/// Allocate a process-wide terminal image identity. Exhaustion fails rather than reusing a
+/// live occurrence. The component description retains it across layout/descriptor copies.
+pub fn next_image_id() -> Option<u32> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut current = NEXT_IMAGE_ID.load(Relaxed);
+    loop {
+        let next = current.checked_add(1)?;
+        match NEXT_IMAGE_ID.compare_exchange_weak(current, next, Relaxed, Relaxed) {
+            Ok(_) => return Some(current),
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+impl Node {
+    /// Whether any presentation branch depends on an image artifact/capability.
+    pub fn contains_images(&self) -> bool {
+        match self {
+            Self::Image { .. } => true,
+            Self::Lines(items) | Self::Row(items) => items.iter().any(Self::contains_images),
+            Self::Markdown(text) => crate::markdown::has_images(text),
+            Self::PresentedMarkdown { text, blocks } => {
+                crate::markdown::has_images(text) || blocks.values().any(Self::contains_images)
+            }
+            Self::Indent { child, .. } | Self::Clip { child, .. } | Self::Block { child, .. } => {
+                child.contains_images()
+            }
+            Self::Frames { frames, still, .. } => frames.iter().any(Self::contains_images) || still.contains_images(),
+            Self::Split { left, right, .. } => left.contains_images() || right.contains_images(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]

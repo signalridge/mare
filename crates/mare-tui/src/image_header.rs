@@ -19,6 +19,7 @@ pub fn dimensions(src: &Source) -> Option<(u32, u32)> {
         return Some(d);
     }
     let d = match src {
+        Source::Resource(reference) => (reference.width, reference.height),
         Source::Path(p) => {
             if std::fs::metadata(p).ok()?.len() > MAX_FILE {
                 return None;
@@ -58,7 +59,7 @@ mod tests {
         assert!(
             image::load_from_memory(match &broken {
                 Source::Bytes(b) => b,
-                Source::Path(_) => unreachable!(),
+                Source::Path(_) | Source::Resource(_) => unreachable!(),
             })
             .is_err()
         );

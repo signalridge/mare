@@ -29,12 +29,54 @@ https://github.com/sublimehq/Packages at commit 1ba99a47ee234311f7e87fc9d6153d2d
 
 ## syntect default theme
 
-`crates/mare-tui/assets/theme.themedump` is the `base16-ocean.dark` theme shipped with syntect (MIT), originally
-from Chris Kempson's base16 (MIT).
+`crates/mare-tui/assets/theme.themedump` is the `base16-ocean.dark` theme shipped with syntect
+(MIT, Copyright (c) 2017 Tristan Hume, Keith Hall, Google Inc and other contributors; full text
+in [`licenses/syntect-MIT.txt`](licenses/syntect-MIT.txt)), originally from Chris Kempson's base16
+(MIT, [`licenses/base16-MIT.txt`](licenses/base16-MIT.txt)).
 
-`crates/mare-tui/assets/theme-light.themedump` (the light flavor's syntax colors) is the `InspiredGitHub` theme
-shipped with syntect (MIT) — also one of two_face's / bat's bundled light themes — by sethlopezme
-(InspiredGitHub.tmtheme, MIT).
+`crates/mare-tui/assets/theme-light.themedump` (the light flavor's syntax colors) is the
+`InspiredGitHub` theme shipped with syntect (MIT) — also one of `two_face`'s / `bat`'s bundled
+light themes — by Seth Lopez (`sethlopez/InspiredGitHub.tmtheme`, MIT,
+[`licenses/InspiredGitHub-MIT.txt`](licenses/InspiredGitHub-MIT.txt)).
+
+## theme-default bundled themes — syntect, base16, InspiredGitHub, bat, and DarkNeon
+
+The bundled theme modules under `crates/mare-plugin/preset/plugins/lua/theme-default/bundled*.lua`
+separate third-party TextMate syntax themes from Mare's UI palettes and record each upstream
+verbatim below (none of these eight themes are OpenAI Codex original works):
+
+- **`base16-eighties-dark`**, **`base16-mocha-dark`**, **`base16-ocean-dark`**,
+  **`base16-ocean-light`** (`bundled_base16_eighties.lua`, `bundled_base16_mocha.lua`,
+  `bundled_base16_ocean_dark.lua`, `bundled_base16_ocean_light.lua`): Chris Kempson's Base16
+  TextMate themes (MIT, [`licenses/base16-MIT.txt`](licenses/base16-MIT.txt)), as distributed by
+  `syntect` 5.3.0 (MIT, [`licenses/syntect-MIT.txt`](licenses/syntect-MIT.txt)) and `two_face` /
+  `bat`. **Modifications:** Mare added Mare UI semantic `palette` tables and packaged each theme
+  as a Lua data module.
+- **`inspired-github`** (`bundled_inspired_github_a.lua`, `bundled_inspired_github_b.lua`):
+  `InspiredGitHub.tmTheme` by Seth Lopez (`sethlopez/InspiredGitHub.tmtheme`, MIT,
+  [`licenses/InspiredGitHub-MIT.txt`](licenses/InspiredGitHub-MIT.txt)), as distributed by `syntect`
+  5.3.0 (MIT, [`licenses/syntect-MIT.txt`](licenses/syntect-MIT.txt)) and `two_face` / `bat`.
+  **Modifications:** Mare added a Mare UI semantic `palette` table and split the unmodified XML
+  plist across two Lua string modules (`bundled_inspired_github_a.lua` and
+  `bundled_inspired_github_b.lua`) to stay within the per-file line budget.
+- **`ansi`**, **`base16`**, **`base16-256`** (`bundled_ansi.lua`, `bundled_base16_256.lua`):
+  Derived from `sharkdp/bat` (`assets/themes/ansi.tmTheme`, `base16.tmTheme`,
+  `base16-256.tmTheme`; dual-licensed MIT or Apache-2.0,
+  [`licenses/bat-MIT.txt`](licenses/bat-MIT.txt),
+  [`licenses/bat-Apache-2.0.txt`](licenses/bat-Apache-2.0.txt); originally Template: Chris Kempson,
+  Scheme: Mitchell Kember), using the `#RRGGBB00` / `#00000001` ANSI alpha encoding paired with
+  Codex's ANSI alpha conversion (`codex-rs/tui/src/render/highlight.rs`, Apache-2.0).
+  **Modifications:** Mare trimmed scopes to built-in dark/light variant pairs with empty palette
+  overrides so terminal defaults pass through.
+- **`dark-neon`** (`bundled_dark_neon_a.lua`, `bundled_dark_neon_b.lua`): `DarkNeon.tmTheme` by
+  RainyDayMedia (`https://github.com/RainyDayMedia/DarkNeon`, commit
+  `174bd535dafffd68df7a6a8fd21312aff32600a4`), redistributed by `sharkdp/bat` (`assets/themes/DarkNeon`)
+  and `two_face` (bundled in OpenAI Codex `BUILTIN_THEME_NAMES`). Licensed under Creative Commons
+  Attribution-ShareAlike 3.0 Unported (`CC-BY-SA-3.0`; upstream notice and legal code in
+  [`licenses/DarkNeon-CC-BY-SA-3.0.txt`](licenses/DarkNeon-CC-BY-SA-3.0.txt)).
+  **Modifications:** The `.tmTheme` XML payload is unmodified and split across
+  `bundled_dark_neon_a.lua` and `bundled_dark_neon_b.lua` only to fit the Lua file line budget;
+  Mare UI semantic palette entries in `bundled_dark_neon_b.lua` are derived from the theme's colors.
 
 ## OpenAI Codex — reverse JSONL scanning (Apache License 2.0)
 
@@ -878,3 +920,23 @@ The existing full [Apache license](licenses/Codex-Apache-2.0.txt) and
 [Codex NOTICE](licenses/Codex-NOTICE.txt) remain applicable.
 Flush ordering also follows dsh `packages/sdk/protocol/src/transport.ts:168-178` at
 `39163dd30f703a79079e2d2446545cff3c453738` (MIT; see DeepSeek Harness section).
+
+## OpenAI Codex — bundled model themes (Apache License 2.0)
+
+`crates/mare-plugin/preset/plugins/lua/theme-default/bundled_codex_models.lua` includes the six
+model-named TextMate themes (`ada`, `babbage`, `curie`, `cushman`, `dali`, `davinci`) from OpenAI
+Codex (`openai/codex@336b19ab26`, originally added in `907b751eab`),
+`codex-rs/tui/assets/themes/*.tmTheme` and `codex-rs/tui/src/render/model_themes.rs`.
+**Modifications:** Packaged as Mare Lua theme tables with each theme's `codex.accent` mapped to
+the Mare palette `accent` slot and bundled via `bundled.lua`.
+
+OpenAI Codex
+Copyright 2025 OpenAI
+
+Licensed under the Apache License, Version 2.0 ([`licenses/Codex-Apache-2.0.txt`](licenses/Codex-Apache-2.0.txt)
+and the first Codex section above). Upstream `NOTICE` attribution retained in
+[`licenses/Codex-NOTICE.txt`](licenses/Codex-NOTICE.txt):
+
+    This project includes code derived from Ratatui (https://github.com/ratatui/ratatui), licensed under the MIT license.
+    Copyright (c) 2016-2022 Florian Dehau
+    Copyright (c) 2023-2025 The Ratatui Developers
