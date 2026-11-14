@@ -131,6 +131,7 @@ Defined in `types/mare/proc.lua`.
 | `mare.exec.current()` | A detached, read-only view of the calling code's context (nil outside tool calls). `denials` lists refusals so far; changing this view cannot change the active policy. |
 | `mare.exec.check(op, target)` | Raise if `op` ("write"\|"read"\|"network") on `target` is refused for the calling code. |
 | `mare.exec.check_mutation(operation)` | Refuse a host-state mutation inside ephemeral-read-only execution. Called before changing options or service state; filesystem/network/process operations also enforce their policies. |
+| `mare.exec.refuse_unconfinable(what)` | Raise if `what` cannot be confined while a sandbox policy is active. |
 
 ## mare.flags
 
@@ -176,6 +177,7 @@ Defined in `types/mare/net.lua`.
 | `mare.http.listen_once(opts)` | `ports`: the first free one is used; `on_bound(port)` runs once listening (build the redirect URL). |
 | `mare.http.url_encode(s)` |  |
 | `mare.http.build_url(base, query)` |  |
+| `mare.http.websocket(opts)` |  |
 
 ## mare.image
 
@@ -378,6 +380,7 @@ Defined in `types/mare/schema.lua`, `types/mare/text.lua`.
 |---|---|
 | `mare.schema.compile(schema)` |  |
 | `mare.schema.compile_value(schema)` | Canonical outputs may be any JSON type; does not relax argument-schema validation. |
+| `mare.schema.compile(value)` |  |
 | `mare.schema.compile_output(schema)` |  |
 
 ## mare.snapshot
@@ -445,7 +448,8 @@ Defined in `types/mare/store.lua`.
 | `mare.store.dir(cwd)` |  |
 | `mare.store.read_from_compaction(path)` | Reverse read back to the latest compaction (and the message it keeps from). Strict and read-only like `read`. |
 | `mare.store.read_tail(path, n)` |  |
-| `mare.store.index_append(entry)` | A row of the session index (`<sessions dir>/index.sqlite`, SPEC §6.7): metadata derived from the session file, which stays the only source of truth (the index can be rebuilt). After appending to a session file, bring… |
+| `mare.store.search(path, query)` |  |
+| `mare.store.index_append(entry)` | After appending to a session file, bring its index row up to date with the file: every field is derived from the file (a catch-up parses only what was appended), `cwd` records where a live writer runs. The row moves… |
 | `mare.store.index_read(opts)` | Sessions from the index, newest first (by `seq`); built from the session files on first use. When the index can't be opened the session files are scanned instead (slower, logged). `scope`: "all" (default), "cwd"… |
 | `mare.store.index_warn_unsupported(paths)` |  |
 | `mare.store.index_reconcile()` | Make the index agree with the session files: unchanged files are only stat'ed, changed ones caught up, unknown ones added, rows of deleted files dropped (the session plugin runs it in the background at startup). |
@@ -495,6 +499,7 @@ Defined in `types/mare/text.lua`.
 
 | | |
 |---|---|
+| `mare.text.redact(value)` | Redact credential-looking strings and sensitive keys in tables recursively. |
 | `mare.text.regex(pattern)` |  |
 | `mare.text.truncate(s, opts)` |  |
 | `mare.text.cut(s, n, opts)` | The first (`keep = "head"`, default) or last `n` units of `s`, never splitting a UTF-8 sequence. `unit = "bytes"` (default): at most `n` bytes, the cut moved inward to a character boundary; `unit = "chars"`: `n` code… |
@@ -535,7 +540,7 @@ Defined in `types/mare/config.lua`.
 
 ## mare.workspace
 
-Defined in `types/mare/workspace.lua`.
+Defined in `types/mare.lua`, `types/mare/workspace.lua`.
 
 | | |
 |---|---|
@@ -543,3 +548,6 @@ Defined in `types/mare/workspace.lua`.
 | `mare.workspace.add(dir)` | Add a workspace directory (resolved via `mare.fs.resolve`); returns true if newly added. |
 | `mare.workspace.remove(dir)` | Remove an added workspace directory (the primary root cannot be removed). |
 | `mare.workspace.contains(p)` | Whether path `p` lies inside any active workspace directory. |
+| `mare.workspace.add(path)` |  |
+| `mare.workspace.remove(path)` |  |
+| `mare.workspace.contains(path)` |  |
