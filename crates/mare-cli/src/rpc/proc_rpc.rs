@@ -254,11 +254,11 @@ pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
             }
         }
         Target::Pty(pty) => {
-            if !bytes.is_empty() {
-                pty.write(&bytes).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
-            }
             if req.close_stdin {
                 return Err((codes::INVALID_PARAMS, "cannot close stdin on a PTY process".into()));
+            }
+            if !bytes.is_empty() {
+                pty.write(&bytes).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
             }
         }
     }

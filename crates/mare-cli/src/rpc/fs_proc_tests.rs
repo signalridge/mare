@@ -821,3 +821,100 @@ async fn rpc_fs_watch_reports_unreadable_dir_and_does_not_claim_untruncated() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_process_write_pty_close_stdin_writes_zero_bytes_on_error() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+
+            let sp = call_rpc(
+                &mut cw,
+                &mut cr,
+                2,
+                "process.spawn",
+                json!({
+                    "processHandle": "p-pty-err",
+                    "command": ["sh", "-c", "read line; echo got:$line"],
+                    "tty": true,
+                    "size": {"rows": 24, "cols": 80}
+                }),
+            )
+            .await;
+            assert!(sp.get("error").is_none(), "{sp}");
+
+            // Failing write with closeStdin=true on a PTY must not write any bytes.
+            let bad_w = call_rpc(
+                &mut cw,
+                &mut cr,
+                3,
+                "process.write",
+                json!({
+                    "processHandle": "p-pty-err",
+                    "dataBase64": STANDARD.encode(b"forbidden\n"),
+                    "closeStdin": true
+                }),
+            )
+            .await;
+            assert!(bad_w.get("error").is_some(), "closeStdin=true on PTY must fail: {bad_w}");
+
+            // Subsequent valid write must be the first data the child receives.
+            let ok_w = call_rpc(
+                &mut cw,
+                &mut cr,
+                4,
+                "process.write",
+                json!({
+                    "processHandle": "p-pty-err",
+                    "dataBase64": STANDARD.encode(b"allowed\n")
+                }),
+            )
+            .await;
+            assert!(ok_w.get("error").is_none(), "{ok_w}");
+
+            let mut pty_out = String::new();
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                match msg.get("method").and_then(J::as_str) {
+                    Some("process/outputDelta") if msg["params"]["processHandle"] == "p-pty-err" => {
+                        let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
+                        pty_out.push_str(&String::from_utf8_lossy(&bytes));
+                    }
+                    Some("process/exited") if msg["params"]["processHandle"] == "p-pty-err" => {
+                        assert_eq!(msg["params"]["exitCode"], 0);
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(!pty_out.contains("forbidden"), "failed write must send 0 bytes: {pty_out:?}");
+            assert!(pty_out.contains("got:allowed"), "child must receive only the valid write: {pty_out:?}");
+
+            drop(cr);
+            drop(cw);
+            server_task.await.unwrap();
+            assert_eq!(proc_rpc::active_proc_count(), 0);
+            host.shutdown().await;
+        })
+        .await;
+}
