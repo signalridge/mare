@@ -151,7 +151,7 @@ pub(crate) fn parse_contracts(value: Value) -> mlua::Result<BTreeMap<String, Ser
 
 impl Kernel {
     pub(crate) fn service_available(&self, name: &str) -> bool {
-        self.st().services.get(name).map(|v| !v.is_empty()).unwrap_or(false)
+        self.st().services.get(name).is_some_and(|entries| entries.iter().any(|entry| !entry.lifetime.is_cancelled()))
     }
 
     /// Register a service. The stack is ordered by origin priority (builtin < package < user <
@@ -178,6 +178,17 @@ impl Kernel {
     }
 
     pub fn provide(&self, ctx: u64, name: &str, value: Value) -> mlua::Result<()> {
+        self.provide_options(ctx, name, value, None).map(|_| ())
+    }
+
+    pub(crate) fn provide_options(
+        &self,
+        ctx: u64,
+        name: &str,
+        value: Value,
+        options: Option<Table>,
+    ) -> mlua::Result<u64> {
+        let options = super::service_rpc::parse_options(self.lua(), name, options)?;
         let (rank, plugin, contract) = {
             let mut st = self.st();
             let (rank, plugin) = match st.ctxs.get(&ctx) {
@@ -190,7 +201,8 @@ impl Kernel {
                     names.push(name.to_string());
                 }
             }
-            if plugin != "<root>"
+            if options.contract.is_none()
+                && plugin != "<root>"
                 && let Some(d) = st.defs.iter().find(|d| d.name == plugin)
                 && !d.provide.iter().any(|p| p == name)
             {
@@ -204,9 +216,25 @@ impl Kernel {
                 .into_iter()
                 .chain(st.defs.iter().filter_map(|d| d.contracts.get(name)))
                 .collect();
-            let contract = match declarations.as_slice() {
-                [one] => Ok((*one).clone()),
-                [] => Err(format!("service `{name}` has no declared contract")),
+            let previous = st
+                .services
+                .get(name)
+                .and_then(|entries| entries.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
+                .map(|entry| entry.contract.clone());
+            let same = |one: &ServiceContract, two: &ServiceContract| {
+                one.required.iter().collect::<BTreeSet<_>>() == two.required.iter().collect::<BTreeSet<_>>()
+                    && one.optional.iter().collect::<BTreeSet<_>>() == two.optional.iter().collect::<BTreeSet<_>>()
+            };
+            let contract = match (declarations.as_slice(), options.contract.as_ref()) {
+                ([one], Some(proposed)) if !same(one, proposed) => {
+                    Err(format!("service `{name}` contract cannot be replaced"))
+                }
+                ([one], _) => Ok((*one).clone()),
+                ([], Some(proposed)) if previous.as_ref().is_some_and(|previous| !same(previous, proposed)) => {
+                    Err(format!("service `{name}` runtime contract cannot be replaced"))
+                }
+                ([], Some(proposed)) => Ok(proposed.clone()),
+                ([], None) => previous.ok_or_else(|| format!("service `{name}` has no declared contract")),
                 _ => Err(format!("service `{name}` has multiple declared contracts")),
             };
             (rank, plugin, contract)
@@ -218,6 +246,9 @@ impl Kernel {
                 return Err(mlua::Error::runtime(message));
             }
         };
+        if let Some(exports) = &options.exports {
+            exports.validate_contract(&contract)?;
+        }
         // Table::get performs Lua indexing, including __index. Do not hold the kernel lock:
         // an __index function may call back into the kernel.
         let validate = || -> mlua::Result<()> {
@@ -253,10 +284,21 @@ impl Kernel {
         st.next_id += 1;
         let v = st.services.entry(name.to_string()).or_default();
         let pos = v.iter().position(|e| e.rank > rank).unwrap_or(v.len());
-        v.insert(pos, ServiceEntry { ctx, seq, rank, value });
+        v.insert(
+            pos,
+            ServiceEntry {
+                ctx,
+                seq,
+                rank,
+                value,
+                contract,
+                lifetime: tokio_util::sync::CancellationToken::new(),
+                exports: options.exports,
+            },
+        );
         drop(st);
         self.watchers_follow(name);
-        Ok(())
+        Ok(seq)
     }
 
     /// The services plugin `plugin` called `ctx:provide` for since its latest apply, including
@@ -266,14 +308,18 @@ impl Kernel {
     }
 
     pub fn service(&self, name: &str) -> Option<Value> {
-        self.st().services.get(name).and_then(|v| v.last()).map(|e| e.value.clone())
+        self.st()
+            .services
+            .get(name)
+            .and_then(|v| v.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
+            .map(|e| e.value.clone())
     }
 
     /// The currently selected service provider, for diagnostics. This identifies who supplied
     /// the service; it does not assert that the provider enforces a particular policy.
     pub fn service_provider(&self, name: &str) -> Option<(String, Origin)> {
         let st = self.st();
-        let service = st.services.get(name)?.last()?;
+        let service = st.services.get(name)?.iter().rev().find(|entry| !entry.lifetime.is_cancelled())?;
         let ctx = st.ctxs.get(&service.ctx)?;
         let def = st.defs.iter().find(|def| def.name == ctx.plugin)?;
         Some((ctx.plugin.clone(), def.source.origin))

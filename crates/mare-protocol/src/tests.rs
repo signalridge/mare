@@ -1,6 +1,21 @@
 use super::*;
 
 #[test]
+fn explicit_null_callback_result_is_present() {
+    let result: Message =
+        serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":"call","result":null})).unwrap();
+    assert_eq!(result.result, Some(Value::Null));
+    let missing: Message = serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":"call"})).unwrap();
+    assert_eq!(missing.result, None);
+    assert!(
+        serde_json::from_value::<Message>(
+            serde_json::json!({"jsonrpc":"2.0","id":"call","result":null,"error":null})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn host_tool_results_require_typed_content() {
     for invalid in [
         r#"{}"#,

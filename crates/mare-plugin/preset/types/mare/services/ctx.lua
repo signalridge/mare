@@ -144,9 +144,33 @@ function Ctx:profile_mark(label) end
 ---@return any
 function Ctx:waterfall(event, value, ...) end
 --- Provide a service. Methods are called as impl.method(impl, caller_ctx, ...).
+--- Options add explicitly declared JSON exports to this same provider registration.
+--- A runtime contract must match an already declared contract; it cannot replace that ABI.
 ---@param name string
 ---@param impl table
-function Ctx:provide(name, impl) end
+---@param opts? mare.ServiceProvideOptions
+---@return async fun():boolean remove idempotent, owned exact-registration withdrawal
+function Ctx:provide(name, impl, opts) end
+
+---@class mare.ServiceExport
+---@field parameters table JSON Schema with object root; the existing bounded schema subset
+---@field result table JSON Schema for one JSON result value
+---@field handler async fun(impl:table,caller:mare.Ctx,arguments:table):any returns JSON data only
+---@field unconfined? boolean backend executes outside local confinement; active sandboxes refuse it
+---@class mare.ServiceProvideOptions
+---@field contract? {required:string[],optional?:string[]} explicit contract for a new runtime service
+---@field exports? table<string,mare.ServiceExport> names must be declared by that contract
+
+--- Invoke the selected provider's explicit JSON export. Same schema, caller ownership and
+--- cancellation as RPC services.call. The inherited execution context is preserved; no grant
+--- is created. Provider/caller disposal cancels the call and closes its Lua coroutine.
+---@async
+---@param service string
+---@param method string
+---@param arguments? table JSON object, empty when absent
+---@param opts? {cancel?:mare.Token}
+---@return any result JSON data; invalid arguments/results and handler failures raise
+function Ctx:call_service(service, method, arguments, opts) end
 ---@overload fun(self: mare.Ctx, name: "theme"): mare.ThemeService|nil
 ---@overload fun(self: mare.Ctx, name: "agent"): mare.AgentService|nil
 ---@overload fun(self: mare.Ctx, name: "approvals"): mare.ApprovalsService|nil

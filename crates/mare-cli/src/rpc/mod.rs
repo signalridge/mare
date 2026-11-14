@@ -46,6 +46,14 @@ mod inbound;
 mod options;
 mod output;
 mod serve;
+mod services;
+
+tokio::task_local! {
+    static REQUEST_CANCEL: tokio_util::sync::CancellationToken;
+}
+fn request_cancel() -> tokio_util::sync::CancellationToken {
+    REQUEST_CANCEL.try_with(Clone::clone).unwrap_or_default()
+}
 
 pub use serve::{run, serve_peer};
 
@@ -55,6 +63,17 @@ struct PendingRequest {
     reply: oneshot::Sender<Result<J, proto::RpcError>>,
 }
 type Pending = RefCell<HashMap<String, PendingRequest>>;
+
+struct RequestGuard {
+    connection: Rc<Conn>,
+    id: RequestId,
+}
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        self.connection.requests.borrow_mut().remove(&self.id);
+        self.connection.inflight.set(self.connection.inflight.get().saturating_sub(1));
+    }
+}
 
 /// A dropped callback future must not leave a stale request at the host.
 struct PendingGuard<'a> {
@@ -82,6 +101,8 @@ struct Conn {
     out_budget: Arc<tokio::sync::Semaphore>,
     out_slots: Arc<tokio::sync::Semaphore>,
     pending: Pending,
+    requests: RefCell<HashMap<RequestId, tokio_util::sync::CancellationToken>>,
+    service_registrations: RefCell<HashMap<String, services::Registration>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,
@@ -251,6 +272,41 @@ impl Conn {
         self.call_with_timeout_tagged(method, None, params, timeout).await
     }
 
+    async fn call_result(
+        &self,
+        method: &str,
+        params: J,
+        timeout: Option<Duration>,
+    ) -> Result<J, mare_kernel::ServiceCallError> {
+        let mut rx = {
+            if self.closed.get() {
+                return Err(mare_kernel::ServiceCallError::Disconnected("client disconnected".into()));
+            }
+            let seq = self.next_seq.get();
+            self.next_seq.set(seq + 1);
+            let id = RequestId::String(format!("cb-{seq}"));
+            let (tx, rx) = oneshot::channel();
+            self.pending.borrow_mut().insert(id.clone(), PendingCallback {
+                method: method.to_string(),
+                tool_call_id: None,
+                reply: tx,
+            });
+            self.send(&Message::request(id, method, params));
+            rx
+        };
+        let timeout = timeout.unwrap_or_else(|| self.callback_timeout.get());
+        match tokio::time::timeout(timeout, &mut rx).await {
+            Ok(Ok(Ok(v))) => Ok(v),
+            Ok(Ok(Err(e))) => Err(mare_kernel::ServiceCallError::Rpc {
+                code: e.code,
+                message: e.message,
+                data: e.data,
+            }),
+            Ok(Err(_)) => Err(mare_kernel::ServiceCallError::Disconnected("callback cancelled".into())),
+            Err(_) => Err(mare_kernel::ServiceCallError::Timeout("callback timed out".into())),
+        }
+    }
+
     async fn call_with_timeout_tagged(
         &self,
         method: &str,
@@ -259,7 +315,7 @@ impl Conn {
         timeout: Option<Duration>,
     ) -> Option<J> {
         if self.closed.get() {
-            return None;
+            return Err(mare_kernel::ServiceCallError::CallbackDisconnected);
         }
         let n = self.next_id.get();
         self.next_id.set(n + 1);
@@ -271,16 +327,19 @@ impl Conn {
         let _guard = PendingGuard { conn: self, id: id.clone() };
         self.send(&Message::request(RequestId::String(id), method, params));
         if self.closed.get() {
-            return None;
+            return Err(mare_kernel::ServiceCallError::CallbackDisconnected);
         }
-        let result = wait_callback(rx, timeout).await?;
-        match result {
-            Ok(Ok(v)) => Some(v),
-            Ok(Err(e)) => {
-                tracing::debug!("rpc callback {method} failed: {}", e.message);
-                None
+        match wait_callback(rx, timeout).await {
+            Some(Ok(Ok(v))) => Ok(v),
+            Some(Ok(Err(error))) => {
+                if self.closed.get() {
+                    Err(mare_kernel::ServiceCallError::CallbackDisconnected)
+                } else {
+                    Err(mare_kernel::ServiceCallError::CallbackRejected(error.message))
+                }
             }
-            Err(_) => None,
+            Some(Err(_)) => Err(mare_kernel::ServiceCallError::CallbackDisconnected),
+            None => Err(mare_kernel::ServiceCallError::CallbackTimeout),
         }
     }
 }

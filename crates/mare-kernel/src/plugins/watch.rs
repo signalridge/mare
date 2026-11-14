@@ -72,7 +72,11 @@ impl Kernel {
                 return Ok(());
             };
             let (name, func, caller) = (w.name.clone(), w.func.clone(), w.ctx);
-            let Some(provider) = st.services.get(&name).and_then(|v| v.last()) else { return Ok(()) };
+            let Some(provider) =
+                st.services.get(&name).and_then(|v| v.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
+            else {
+                return Ok(());
+            };
             if !st.ctxs.get(&provider.ctx).is_some_and(|c| !c.disposed) {
                 return Ok(());
             }
@@ -84,6 +88,7 @@ impl Kernel {
                 disposers: vec![],
                 tasks: vec![],
                 disposed: false,
+                cancel: tokio_util::sync::CancellationToken::new(),
                 config: c.config.clone(),
             };
             let scope = st.next_id;
@@ -157,7 +162,8 @@ impl Kernel {
         let scope = {
             let mut st = self.st();
             let Some(w) = st.watchers.iter().find(|w| w.id == id) else { return };
-            let top = st.services.get(&w.name).and_then(|v| v.last());
+            let top =
+                st.services.get(&w.name).and_then(|v| v.iter().rev().find(|entry| !entry.lifetime.is_cancelled()));
             if w.stopped || w.cleaning.is_some() || top.map(|e| e.seq) == w.entry {
                 return;
             }
@@ -189,12 +195,21 @@ impl Kernel {
     /// service entry it provides. Those watchers rerun on a fallback provider afterwards
     /// ([`Self::watchers_after_dispose`]).
     pub(crate) async fn watchers_before_dispose(&self, id: u64) {
+        let mine: Vec<u64> =
+            self.st().services.values().flatten().filter(|entry| entry.ctx == id).map(|entry| entry.seq).collect();
+        self.watchers_before_withdraw(Some(id), &mine).await;
+    }
+
+    pub(crate) async fn watchers_before_service(&self, registration: u64) {
+        self.watchers_before_withdraw(None, &[registration]).await;
+    }
+
+    async fn watchers_before_withdraw(&self, owner: Option<u64>, mine: &[u64]) {
         let scopes: Vec<(u64, u64)> = {
             let mut st = self.st();
-            let mine: Vec<u64> = st.services.values().flatten().filter(|e| e.ctx == id).map(|e| e.seq).collect();
             let mut scopes = vec![];
             st.watchers.retain_mut(|w| {
-                if w.ctx == id {
+                if owner == Some(w.ctx) {
                     scopes.extend(w.scope.take().into_iter().chain(w.cleaning.take()).map(|scope| (w.id, scope)));
                     return false;
                 }

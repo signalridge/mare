@@ -244,3 +244,41 @@ host paths, do not infer MIME/image validity, and are absent from the default pe
 The Lua equivalents `mare.spill.save_bytes/read_bytes` and `ctx.output:save_bytes/read_bytes` use binary Lua strings directly.
 Text APIs remain compatible: byte reads accept text handles; UTF-8 text reads reject invalid
 binary text. Disconnect/resume retain output; a fork's different owner cannot read it.
+
+
+### Generic JSON services
+
+The existing service provider publishes explicit JSON exports; there is no provider-specific
+host dispatcher. services.list returns visible names and method parameters/result schemas
+plus unconfined metadata. services.call takes {service, method, arguments}; arguments are an
+object and the result is one JSON value, including explicit null. Unexported methods are
+unavailable. The existing bounded offline schema subset validates input before handler entry
+and validates output; unsupported keywords and opaque Lua values are errors.
+
+Lua uses ctx:provide(name, impl, {exports, contract?}) and ctx:call_service(name, method,
+arguments, {cancel?}). Each export supplies parameters, result and handler(impl, caller,
+arguments). Its provider owns positional-to-JSON adaptation and caller-owned resources.
+For example, preview a theme through services.call with service="theme", method="preview",
+arguments={name="dark"}. The same exact-registration disposer and with_service cleanup apply.
+
+A host declares capabilities.services=true, then services.register {name, methods, replace?}.
+Each method declares parameters, result, paramOrder? and optional?. paramOrder names declared
+properties in positional Lua order. Replacement is explicit and retains the declared
+required/optional interface. Registration returns {id,name}; services.unregister {id} returns
+{removed} for that connection only. Reverse service.call carries registrationId, service,
+method, arguments and optional server-derived callerId. This ID is correlation, never a
+permission grant. Reply with the declared JSON result or a JSON-RPC error. A reply requires
+exactly one result/error; explicit result:null differs from a missing member.
+
+Peer access needs services.call/list permission plus service:<name>.<method>. Component
+punctuation is percent-escaped: service:theme.* cannot grant a separate theme.private
+service. Registration also requires service-register:<name> and the callback capability.
+None is a default peer permission. Remote code is unconfined and cannot bypass a local
+sandbox through a wrapper. Provider/caller disposal, capability withdrawal and disconnect
+cancel pending calls; late replies are ignored. $/cancelRequest {id} cancels the exact
+cooperative call on that connection, including its reverse callback wait.
+
+Errors use -32602 for arguments, -32601 for unavailable methods, -32603 for handler/result
+failures, -32010 timeout, -32011 callback disconnect, -32012 confinement refusal and -32800
+cancellation. Completed side effects are not rolled back. Reply loss is an unknown outcome,
+never an automatic retry. A wire request ID is not a durable operation identity.

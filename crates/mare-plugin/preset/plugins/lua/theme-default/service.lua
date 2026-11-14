@@ -467,7 +467,7 @@ return function(ctx, cfg, defaults)
 		end
 		mare.ui.syntax_theme(nil)
 	end)
-	ctx:provide("theme", service)
+	ctx:provide("theme", service, { exports = require("theme-default.exports")() })
 	-- Invalid startup config is reported, not silently represented as a successful choice.
 	local ok, err = pcall(resolved, preference())
 	if not ok then

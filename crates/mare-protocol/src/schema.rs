@@ -65,6 +65,10 @@ pub fn schema() -> Value {
         "protocolVersion": PROTOCOL_VERSION,
         "envelope": s::<Message>(),
         "methods": {
+            SERVICES_LIST: m(s::<EmptyParams>(), s::<Vec<services::ServiceInfo>>()),
+            SERVICES_CALL: m(s::<services::CallParams>(), serde_json::json!({})),
+            SERVICES_REGISTER: m(s::<services::RegisterParams>(), s::<services::Registration>()),
+            SERVICES_UNREGISTER: m(s::<services::UnregisterParams>(), s::<services::UnregisterResult>()),
             INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>()),
             SESSION_NEW: m(s::<SessionNewParams>(), s::<SessionInfo>()),
             SESSION_RESUME: m(s::<SessionResumeParams>(), s::<SessionInfo>()),
@@ -115,6 +119,7 @@ pub fn schema() -> Value {
             REALTIME_AUDIO_DELTA: s::<RealtimeAudioDelta>(),
         },
         "callbacks": {
+            SERVICE_CALL: m(s::<services::CallbackParams>(), serde_json::json!({})),
             TOOL_CALL: m(s::<ToolCallParams>(), s::<ToolCallResult>()),
             HOOK_CALL: m(s::<HookCallParams>(), s::<HookCallResult>()),
             APPROVAL_REQUEST: m(s::<ApprovalRequestParams>(), s::<ApprovalRequestResult>()),
@@ -142,6 +147,10 @@ pub fn schema() -> Value {
             "unsupportedVersion": codes::UNSUPPORTED_VERSION,
             "requestIdConflict": codes::REQUEST_ID_CONFLICT,
             "unsupported": codes::UNSUPPORTED,
+            "serviceTimeout": codes::SERVICE_TIMEOUT,
+            "serviceDisconnected": codes::SERVICE_DISCONNECTED,
+            "serviceDenied": codes::SERVICE_DENIED,
+            "serviceCancelled": codes::SERVICE_CANCELLED,
         },
     });
     catalog_references(&mut catalog, "", "");

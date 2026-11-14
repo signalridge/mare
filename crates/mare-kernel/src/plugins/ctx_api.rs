@@ -17,7 +17,7 @@ impl UserData for Ctx {
         // (`policy_timeout_ms`, 30 s), `0` or `false` = none (a listener that waits for a person)
         m.add_method("on", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
             let k = this.k()?;
-            subscribe(lua, &k, this.id, &event, func, opts.as_ref(), false, false)
+            subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), false, false)
         });
         m.add_method("declare_local", |_, this, event: String| {
             this.k()?.declare_local_event(this.id, &event);
@@ -25,13 +25,13 @@ impl UserData for Ctx {
         });
         m.add_method("on_local", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
             let k = this.k()?;
-            let unsubscribe = subscribe(lua, &k, this.id, &event, func, opts.as_ref(), false, true)?;
+            let unsubscribe = subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), false, true)?;
             Ok(unsubscribe)
         });
         // ctx:once(event, fn [, opts]) -> unsubscribe(): the listener is removed before its first call
         m.add_method("once", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
             let k = this.k()?;
-            subscribe(lua, &k, this.id, &event, func, opts.as_ref(), true, false)
+            subscribe(lua, (&k, this.id), &event, func, opts.as_ref(), true, false)
         });
         // ctx:after(ms, fn) / ctx:every(ms, fn) -> task: timers owned by the plugin (cancelled on
         // dispose, Cordis `timer`); `every` stops when fn returns false; errors are shown in the UI
@@ -92,7 +92,44 @@ impl UserData for Ctx {
                 Ok(k.waterfall_local(&event, value, rest).await)
             },
         );
-        m.add_method("provide", |_, this, (name, value): (String, Value)| this.k()?.provide(this.id, &name, value));
+        m.add_method("provide", |lua, this, (name, value, options): (String, Value, Option<Table>)| {
+            let kernel = this.k()?;
+            let owner = this.id;
+            let weak = kernel.weak();
+            let registration = std::rc::Rc::new(std::cell::Cell::new(None));
+            let registered = registration.clone();
+            let remove = lua.create_async_function(move |_, ()| {
+                let weak = weak.clone();
+                let id = registered.take();
+                async move {
+                    match (Kernel::from_weak(&weak), id) {
+                        (Some(kernel), Some(id)) => kernel.remove_service(owner, id).await,
+                        _ => Ok(false),
+                    }
+                }
+            })?;
+            let id = kernel.provide_options(this.id, &name, value, options)?;
+            registration.set(Some(id));
+            Ok(remove)
+        });
+        m.add_async_function("call_service", |lua, (caller, name, method, arguments, options): (AnyUserData, String, String, Value, Option<Table>)| async move {
+            let kernel = {
+                let ctx = caller.borrow::<Self>()?;
+                ctx.k()?
+            };
+            if let Some(options) = &options {
+                for key in options.clone().pairs::<String, Value>() {
+                    if key?.0 != "cancel" { return Err(mlua::Error::runtime("unknown service call option")); }
+                }
+            }
+            let cancel = match options.and_then(|options| options.get::<Option<AnyUserData>>("cancel").transpose()).transpose()? {
+                Some(token) => token.borrow::<mare_binding::task::Token>()?.0.clone(),
+                None => tokio_util::sync::CancellationToken::new(),
+            };
+            let arguments = if arguments.is_nil() { serde_json::json!({}) } else { mare_shared::lua::strict_lua_to_json(&lua, arguments)? };
+            let value = kernel.call_service_export(caller, &name, &method, arguments, cancel).await.map_err(mlua::Error::external)?;
+            mare_shared::lua::json_to_lua_lossless(&lua, &value)
+        });
         // ctx:inject(name) -> proxy | nil  (also available as ctx.<name>)
         m.add_function("inject", |_, (ud, name): (AnyUserData, String)| {
             let this = ud.borrow::<Self>()?;
@@ -227,14 +264,14 @@ pub const DEFAULT_POLICY_TIMEOUT: std::time::Duration = std::time::Duration::fro
 
 fn subscribe(
     lua: &Lua,
-    k: &Kernel,
-    ctx: u64,
+    owner: (&Kernel, u64),
     event: &str,
     func: Function,
     opts: Option<&Table>,
     once: bool,
     local_only: bool,
 ) -> mlua::Result<Function> {
+    let (k, ctx) = owner;
     let prio = opts.and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
     let timeout = match opts.map(|o| o.get::<Value>("timeout_ms")).transpose()? {
         None | Some(Value::Nil) => Some(
@@ -321,6 +358,7 @@ pub fn root_ctx(k: &Kernel) -> mlua::Result<AnyUserData> {
                 disposers: vec![],
                 tasks: vec![],
                 disposed: false,
+                cancel: tokio_util::sync::CancellationToken::new(),
                 config: None,
             },
         );

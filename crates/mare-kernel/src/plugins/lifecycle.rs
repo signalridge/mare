@@ -66,6 +66,7 @@ impl Kernel {
                     disposers: vec![],
                     tasks: vec![],
                     disposed: false,
+                    cancel: tokio_util::sync::CancellationToken::new(),
                     config: Some(cfg.clone()),
                 },
             );
@@ -141,10 +142,14 @@ impl Kernel {
                 return;
             }
             c.disposed = true;
+            c.cancel.cancel();
             let d = std::mem::take(&mut c.disposers);
             let t = std::mem::take(&mut c.tasks);
             (d, t, c.plugin.clone())
         };
+        for entry in self.st().services.values().flatten().filter(|entry| entry.ctx == id) {
+            entry.lifetime.cancel();
+        }
         self.watchers_before_dispose(id).await;
         for f in disposers.into_iter().rev() {
             if let Err(e) = f.call_async::<()>(()).await {

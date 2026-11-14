@@ -57,6 +57,7 @@ clap.workspace = true
 clap_complete.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 mimalloc.workspace = true
 libmimalloc-sys.workspace = true
 tracing.workspace = true

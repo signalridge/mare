@@ -1704,7 +1704,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 
 - **能替换**：`theme-default` 是普通插件，主题包可以整体替换；`ui.Logo`（`bitmap`、`render`、`compact`、`lines`）和提示符都是可以覆盖的 Lua 组件和选项；
 - **能接入**：`theme/palette`（waterfall）在混色之后、生成命名样式之前改写调色板；背景变化发 `ui/background {dark, r, g, b}`；
-- **主题服务**：可替换 `theme` 契约提供 `list/get/inspect/register/unregister/select/preview/cancel_preview/override/reset`，通过调用者生命周期回收注册、覆盖层和未确认预览；变更发 `theme/changed`。快照和组件是 JSON 数据，Lua、子代理和 headless 复用同一公开服务；本批尚未接线 RPC，RPC 映射须复用通用服务注册/调用机制，不增加主题专用宿主分发。重复名、非法配色和未知选择在提交前拒绝；持久化失败保留原选择。
+- **主题服务**：可替换 `theme` 契约提供 `list/get/inspect/register/unregister/select/preview/cancel_preview/override/reset`，通过调用者生命周期回收注册、覆盖层和未确认预览；变更发 `theme/changed`。快照和组件是 JSON 数据，Lua、子代理和 headless 复用同一公开服务；RPC 通过通用 services.call 调用同一显式 JSON exports，不增加主题专用宿主分发。重复名、非法配色和未知选择在提交前拒绝；持久化失败保留原选择。
 - **自动主题对**：`flavor="auto"` 按真实 OSC11 背景选择 `flavor_dark` 或 `flavor_light`，默认 dark/light；单主题支持双变体。预览不写选项或状态，Esc 撤回，确认保存；启动时允许同一初始化周期中稍后注册的持久化主题恢复。切换清除旧主题独有样式，显式 `ui.style` 保持最高优先级。
 - **语法与检查**：主题声明可提供 `syntax` tmTheme XML，包 `themes/*.tmTheme` 也可直接发现；公开 `ui.syntax_theme(document, validate_only?)` 验证后发布，限制 1 MiB。scope、diff scope、ANSI/base16 索引和终端默认色保留原义；缓存含实际主题身份，流式 checkpoint 重建，历史通过已有有界 reflow 重绘。palette-only 包使用语义 scope fallback，不冒充上游完整语法映射。`icons` 声明可打印 glyph 替换并随主题撤回；`inspect` 含内置、动态与 override-only token。
 
@@ -2437,6 +2437,12 @@ end
 - 核心照 pi / dsh 的风格精简：内置 6 个工具，grep、find 等由用户自己注册（第 5.6 节）、核心不决定权限偏好（策略由内置的 permissions 插件决定，核心强制执行）、除权限插件里一份小的危险命令询问清单外没有风险分级、配置不做 schema 校验、token 存文件不接钥匙串。省下的精力放在 UI 的渲染质量上。
 
 RPC自动传输断连只取消活动回合，已确认输入保留在持久队列，重启后继续；显式 `abort` 返回完整删除项，成功后重复调用返回空数组，不重复归还。客户端须保留原始输入：成功的显式 `abort` 若在传输中丢失回执，不承诺跨断连重放（照 dsh discard/Codex本地pending steer边界）。
+持久图片引用：写入图片原始字节时复用 `mare.fs.write(...,{atomic=true,sync_boundary=持久目录})`，先同步文件与目录项，再确认日志引用。`sync_boundary` 必须是目标祖先，工具内经过写权限检查且与目标位于同一受控可写根；未指定时只同步文件直接父目录与此次新建父链。已有附件路径不证明完整性，必须以原始字节原子替换；目录同步失败阻止确认。
+
+
+公开 JSON 服务仍由同一 ctx:provide(name, impl, {exports?, contract?}) 注册，exports 附于原 ServiceEntry/provider stack；返回的异步撤销函数仅撤销本条注册。每方法声明 parameters/result 的有界离线 JSON Schema 与 handler(impl, caller, arguments)，Lua ctx:call_service 和 RPC services.call 复用验证、真实 caller、执行上下文和生命周期。positional ctx:inject ABI 不变，JSON 适配由提供者声明，宿主不按插件名分发。
+
+RPC services.list/call/register/unregister 只发现/调用显式 exports；反向 service.call 需 capabilities.services，远端注册也调用同一 provide。连接持有精确撤销句柄，能力撤回/断连撤销其 provider；取消会先终止 Rust async future/关闭 Lua scope，再清可复用线程的 tag。callerId 是服务器相关信息，不授权。schema 各限64KiB，每服务最多64方法，每连接最多64注册。peer 需 services.* 方法许可及 service:<name>.<method> 的分量转义许可，注册另需 service-register:<name>；无默认 peer 服务权限。远端 backend 始终 unconfined，不能借本地 wrapper 绕过 native sandbox。wire id 仅控制临时请求，不是 durable operation receipt。
 持久图片引用：附件对象名使用完整 SHA-256 的 64 个十六进制字符，不生成短摘要别名或迁移兼容分支。写入图片原始字节时复用 `mare.fs.write(...,{atomic=true,sync_boundary=持久目录})`，先同步文件与目录项，再确认日志引用。`sync_boundary` 必须是目标祖先，工具内经过写权限检查且与目标位于同一受控可写根；未指定时只同步文件直接父目录与此次新建父链。已有附件路径不证明完整性，必须以原始字节原子替换；目录同步失败阻止确认。
 公开 `mare.stream.buffer()` 与 `mare.stream.coalescer()` 复用原生流累积实现，返回仅限当前Lua VM的userdata，不可跨RPC传递且不授予执行权限。buffer按字节追加、快照不可变；coalescer只合并相同kind/id，key改变时append返回false且不消费输入，由调用方flush、分发再重试。50ms阈值使用调用方提供的monotonic毫秒时钟，不创建定时任务；non-delta与最终完成/错误/取消的flush时机由调用方负责。`append_after_flush`保留同步listener重入产生的pending key，不持有userdata可变借用跨callback。完整方法见已安装`types/mare/stream.lua`。依据dsh `packages/llm/llm/src/assistant-stream.ts:100–136,402–410`的同key聚合与原序列拼接；Mare保留既有事件名和50ms调度行为。
 

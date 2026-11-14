@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Real JSON service registration, ownership, callbacks and cancellation; no network backend."""
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+import tempfile
+import time
+
+from rpc_client import Client
+
+SILENT = object()
+
+
+class ServicesClient(Client):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.callbacks = []
+        self.handler = lambda message: message["params"]["registrationId"] + ":" + message["params"]["arguments"]["text"]
+
+    def dispatch(self, message):
+        if message.get("method") == "service.call":
+            self.callbacks.append(message)
+            result = self.handler(message)
+            if result is not SILENT:
+                self.send({"id": message["id"], "result": result})
+            return None
+        return super().dispatch(message)
+
+
+def refused(function, text=None):
+    try:
+        function()
+    except RuntimeError as error:
+        if text is not None:
+            assert text in str(error), error
+    else:
+        raise AssertionError("invalid service operation succeeded")
+
+
+def schema(properties, required=()):
+    return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
+
+
+with tempfile.TemporaryDirectory(prefix="ms-", dir=Path.home() / ".cache") as directory:
+    root = Path(directory)
+    home = root / "home"
+    (home / "config/plugins").mkdir(parents=True)
+    (home / "config/init.lua").write_text('mare.setup { peer = { allow = {"services.*","service:rpc-demo.echo","service:allowed.*","service-register:peer-demo"} } }\n')
+    (home / "config/plugins/service-probe.lua").write_text(r'''
+return {name="service-probe",provide={"lua-probe"},contracts={["lua-probe"]={required={"run"}}},apply=function(ctx)
+    local service={run=function(_,_,arguments)
+        local function invoke()return ctx:inject("rpc-demo"):echo(arguments.text)end
+        if arguments.confined then
+            return mare.exec.run({tool="service-probe",call_id="confined",sandbox={level="read-only",network=false}},invoke)
+        end
+        return invoke()
+    end}
+    ctx:provide("lua-probe",service,{exports={run={
+        parameters={type="object",properties={text={type="string"},confined={type="boolean"}},required=mare.json.array({"text"}),additionalProperties=false},
+        result={type="string"},handler=function(value,caller,arguments)return value.run(value,caller,arguments)end
+    }}})
+end}
+''')
+    faux = root / "faux.json"
+    faux.write_text("[]")
+    env = dict(os.environ, MARE_HOME=str(home), MARE_FAUX_SCRIPT=str(faux))
+    client = ServicesClient([sys.argv[1], "--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"], env, root)
+    echo = {"parameters": schema({"text": {"type": "string"}}, ["text"]), "result": {"type": "string"}, "paramOrder": ["text"]}
+    roundtrip = {"parameters": schema({"value": {}}, ["value"]), "result": {}, "paramOrder": ["value"]}
+    definition = {"name": "rpc-demo", "methods": {"echo": echo, "roundtrip": roundtrip}}
+    def invoke(method, arguments):
+        return client.call("services.call", {"service": "rpc-demo", "method": method, "arguments": arguments})
+    try:
+        initialized = client.call("initialize", {"capabilities": {"services": True}, "callbackTimeoutMs": 1500})
+        for method in ["services.list", "services.call", "services.register", "services.unregister"]:
+            assert method in initialized["capabilities"]["methods"], initialized
+        first = client.call("services.register", definition)
+        assert invoke("echo", {"text": "hello"}) == first["id"] + ":hello"
+        rpc_caller = client.callbacks[-1]["params"]["callerId"]
+        assert client.call("services.call", {"service": "lua-probe", "method": "run", "arguments": {"text": "Lua"}}) == first["id"] + ":Lua"
+        assert client.callbacks[-1]["params"]["callerId"] != rpc_caller, "native Lua caller identity was replaced by the RPC caller"
+        count = len(client.callbacks)
+        refused(lambda: client.call("services.call", {"service":"lua-probe","method":"run","arguments":{"text":"must stay confined","confined":True}}), "unconfined")
+        assert len(client.callbacks) == count, "a local wrapper bypassed remote-backend confinement"
+        assert next(row for row in client.call("services.list") if row["name"]=="rpc-demo")["methods"]["echo"]["unconfined"] is True
+        refused(lambda: invoke("echo", {"text": 12}))
+        refused(lambda: invoke("echo", {"text": "hello", "unknown": True}))
+        refused(lambda: invoke("_private", {}))
+        refused(lambda: client.call("services.register", definition), "replacement must be explicit")
+        replacement = client.call("services.register", dict(definition, replace=True))
+        assert invoke("echo", {"text": "new"}) == replacement["id"] + ":new"
+        assert client.call("services.unregister", {"id": replacement["id"]})["removed"] is True
+        assert invoke("echo", {"text": "fallback"}) == first["id"] + ":fallback"
+        assert client.call("services.unregister", {"id": replacement["id"]})["removed"] is False
+        for bad in [
+            {"name": "_private", "methods": {"echo": echo}},
+            {"name": "bad-schema", "methods": {"echo": dict(echo, parameters={"type": "object", "bogus": True})}},
+            {"name": "bad-order", "methods": {"echo": dict(echo, paramOrder=["missing"])}}]:
+            refused(lambda bad=bad: client.call("services.register", bad))
+        before = len(client.callbacks)
+        client.handler = lambda message: message["params"]["arguments"]["value"]
+        for value in [None, [], {}, {"a": [], "b": None}, "日本語"]:
+            assert invoke("roundtrip", {"value": value}) == value
+        assert len(client.callbacks) == before + 5
+        client.handler = lambda message: 12
+        refused(lambda: invoke("echo", {"text": "wrong result"}), "invalid service result")
+        def malformed(message):
+            client.send({"id": message["id"]})
+            return SILENT
+        client.handler = malformed
+        refused(lambda: invoke("echo", {"text": "missing reply value"}), "exactly one")
+        client.handler = lambda message: SILENT
+        refused(lambda: invoke("echo", {"text": "timeout"}), "timed out")
+        request = client.request("services.call", {"service": "rpc-demo", "method": "echo", "arguments": {"text": "cancel"}})
+        while True:
+            callback = client.read()
+            if callback.get("method") == "service.call":
+                break
+            client.dispatch(callback)
+        client.send({"method": "$/cancelRequest", "params": {"id": request}})
+        cancelled = False
+        while True:
+            reply = client.read()
+            if reply.get("method") == "$/cancelRequest" and reply["params"]["id"] == callback["id"]:
+                cancelled = True
+            if reply.get("id") == request:
+                assert reply["error"]["code"] == -32800, reply
+                break
+            client.dispatch(reply)
+        assert cancelled, "request cancellation did not cancel its reverse callback"
+        client.send({"id": callback["id"], "result": "late"})
+        client.handler = lambda message: message["params"]["registrationId"] + ":" + message["params"]["arguments"]["text"]
+        assert invoke("echo", {"text": "after cancel"}) == first["id"] + ":after cancel"
+        peer = socket.socket(socket.AF_UNIX)
+        peer.settimeout(5)
+        peer.connect(str(home / "state/peers" / (str(client.p.pid) + ".sock")))
+        stream = peer.makefile("rw")
+        def peer_call(method, params):
+            stream.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n")
+            stream.flush()
+            while True:
+                reply = json.loads(stream.readline())
+                if reply.get("id") == 1:
+                    return reply
+        peer_call("initialize", {"protocolVersion": initialized["protocolVersion"], "capabilities": {"services": True}})
+        client.call("services.register", {"name":"allowed.private","methods":{"echo":echo}})
+        listed = peer_call("services.list", {})["result"]
+        assert [(row["name"], sorted(row["methods"])) for row in listed] == [("rpc-demo", ["echo"])]
+        denied = peer_call("services.call", {"service": "rpc-demo", "method": "roundtrip", "arguments": {"value": "secret"}})
+        assert "error" in denied
+        assert "error" in peer_call("services.call", {"service":"allowed.private","method":"echo","arguments":{"text":"not the allowed service"}})
+        assert peer_call("services.unregister", {"id": first["id"]})["result"]["removed"] is False
+        peer_call("services.register", {"name": "peer-demo", "methods": {"echo": echo}})
+        assert any(row["name"] == "peer-demo" for row in client.call("services.list"))
+        stream.close(); peer.close()
+        deadline = time.monotonic() + 5
+        while any(row["name"] == "peer-demo" for row in client.call("services.list")):
+            assert time.monotonic() < deadline, "disconnected provider survived"
+            time.sleep(.01)
+        client.handler = lambda message: SILENT
+        inflight = client.request("services.call", {"service":"rpc-demo","method":"echo","arguments":{"text":"withdraw capability"}})
+        while True:
+            callback = client.read()
+            if callback.get("method") == "service.call":
+                break
+            client.dispatch(callback)
+        withdrawn = client.request("initialize", {"capabilities": {"services": False}})
+        pending = {inflight, withdrawn}
+        while pending:
+            reply = client.read()
+            if reply.get("id") in pending:
+                if reply["id"] == inflight:
+                    assert "error" in reply, reply
+                else:
+                    assert reply["result"]["capabilities"]["callbacks"]["services"] is False
+                pending.remove(reply["id"])
+            else:
+                client.dispatch(reply)
+        client.send({"id":callback["id"],"result":"late after withdrawal"})
+        assert all(row["name"] != "rpc-demo" for row in client.call("services.list"))
+        refused(lambda: client.call("services.register", definition), "capability")
+        client.call("initialize", {"capabilities": {"services": True}})
+        client.call("services.register", definition)
+        assert client.call("services.unregister", {"id": first["id"]})["removed"] is False
+        client.call("shutdown")
+        assert client.p.wait(timeout=20) == 0
+    finally:
+        if client.p.poll() is None:
+            client.p.kill(); client.p.wait()
+print("generic service RPC schemas, callbacks, caller identity, ownership and cancellation passed")

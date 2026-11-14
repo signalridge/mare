@@ -28,6 +28,7 @@ mod source;
 
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
 pub use dispatch::events::recent_events;
+pub use dispatch::service_rpc::{SERVICE_SCHEMA_MAX_BYTES, ServiceCallError};
 pub use dispatch::tap::{
     HeadlessEvent, HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableEvent, TAP_CAPACITY,
     TapEvent,
@@ -65,6 +66,9 @@ struct ServiceEntry {
     /// (origin priority, load index): builtin < package < user < project, then load order
     rank: (u8, usize),
     value: Value,
+    contract: ServiceContract,
+    lifetime: tokio_util::sync::CancellationToken,
+    exports: Option<dispatch::service_rpc::ServiceExports>,
 }
 
 /// `ctx:with_service(name, fn)`: `fn` ran for the provider entry `entry` inside the child ctx
@@ -90,6 +94,7 @@ struct CtxState {
     disposers: Vec<Function>,
     tasks: Vec<AbortHandle>,
     disposed: bool,
+    cancel: tokio_util::sync::CancellationToken,
     config: Option<Table>,
 }
 

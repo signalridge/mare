@@ -189,6 +189,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         return Err(rpc_err(codes::INVALID_REQUEST, "connection not initialized; call `initialize` first"));
     }
     match method {
+        methods::SERVICES_LIST | methods::SERVICES_CALL | methods::SERVICES_REGISTER | methods::SERVICES_UNREGISTER => {
+            super::services::handle(conn, method, p).await
+        }
         methods::INITIALIZE => {
             let ip: proto::InitializeParams = params(p).map_err(invalid)?;
             if let Some(v) = &ip.protocol_version
@@ -222,6 +225,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 && let Some(id) = info.get("id").and_then(|v| v.as_str())
             {
                 *conn.session_id.borrow_mut() = Some(id.to_string());
+            }
+            let withdraw_services = conn.caps.borrow().services && !caps.services;
+            *conn.caps.borrow_mut() = caps;
+            if withdraw_services {
+                conn.cancel_pending(Some(methods::SERVICE_CALL), "services capability withdrawn");
+                super::services::withdraw_all(conn).await;
             }
             let methods: Vec<String> = ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
             let video = supports_video(host).await;

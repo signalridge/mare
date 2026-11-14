@@ -23,33 +23,13 @@ use serde_json::Value;
 pub mod events;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
-mod output;
-pub use output::*;
-mod schema;
-#[cfg(test)]
-mod tests;
-
-pub use schema::{schema, schema_text, validate_schema_at};
-/// Host tool registration, invocation, and incremental progress wire types.
-pub mod tools;
-
-pub use tools::{
-    ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams,
-    ToolUpdatePartial, ToolsRegisterParams,
-};
-/// Typed option and config introspection payloads (`options.get`, `options.set`, `config.describe`).
-pub mod options;
-
-pub use options::*;
-/// Unified media content types, capability negotiation, and realtime audio contracts.
-pub mod realtime;
-
 pub use realtime::{
     Attachment, AttachmentKind, AudioChunk, ContentPart, MediaCapabilities, RealtimeAppendParams,
     RealtimeAppendResult, RealtimeAudioDelta, RealtimeClosed, RealtimeError, RealtimeOutputModality,
     RealtimeStartParams, RealtimeStartResult, RealtimeStarted, RealtimeStopParams, RealtimeStopResult,
     RealtimeTranscriptDelta, RealtimeTransport, RealtimeVoice,
 };
+pub mod services;
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.0";
@@ -82,10 +62,20 @@ pub struct Message {
     pub method: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present_result", skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "present_error", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "RpcError")]
     pub error: Option<RpcError>,
+}
+
+// JSON-RPC distinguishes an explicit null result from a missing result member.
+fn present_result<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+fn present_error<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<RpcError>, D::Error> {
+    RpcError::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -111,6 +101,10 @@ pub mod codes {
     pub const REQUEST_ID_CONFLICT: i64 = -32003;
     /// requested capability or media type has no supporting backend/model
     pub const UNSUPPORTED: i64 = -32004;
+    pub const SERVICE_TIMEOUT: i64 = -32010;
+    pub const SERVICE_DISCONNECTED: i64 = -32011;
+    pub const SERVICE_DENIED: i64 = -32012;
+    pub const SERVICE_CANCELLED: i64 = -32800;
 }
 
 impl Message {
@@ -148,6 +142,11 @@ impl Message {
 /// Method names (host → mare requests).
 pub mod methods {
     pub const INITIALIZE: &str = "initialize";
+    pub const SERVICES_LIST: &str = "services.list";
+    pub const SERVICES_CALL: &str = "services.call";
+    pub const SERVICES_REGISTER: &str = "services.register";
+    pub const SERVICES_UNREGISTER: &str = "services.unregister";
+    pub const SERVICE_CALL: &str = "service.call";
     pub const SESSION_NEW: &str = "session.new";
     pub const SESSION_RESUME: &str = "session.resume";
     pub const SESSION_FORK: &str = "session.fork";
@@ -253,6 +252,9 @@ pub struct ClientInfo {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientCapabilities {
+    /// host answers `service.call` for explicitly registered JSON service providers
+    #[serde(default)]
+    pub services: bool,
     /// host answers `tool.call` for tools it registers
     #[serde(default)]
     pub tools: bool,

@@ -32,6 +32,7 @@ mod readiness;
 mod render;
 mod rpc_tool_updates;
 mod sandbox;
+mod service_exports;
 mod session;
 mod shutdown_trees;
 mod spill;

@@ -18,6 +18,18 @@ mod terminal;
 #[cfg(target_os = "linux")]
 mod headless_pressure;
 
+#[cfg(unix)]
+#[test]
+fn generic_service_rpc_registration_callbacks_and_owned_lifecycle() {
+    python_helper("services_rpc.py");
+}
+
+#[cfg(unix)]
+#[test]
+fn theme_rpc_lifecycle_and_faux_continuity() {
+    python_helper("themes_rpc.py");
+}
+
 #[cfg(target_os = "linux")]
 mod signals_process_trees;
 

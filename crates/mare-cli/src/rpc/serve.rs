@@ -147,6 +147,8 @@ async fn serve_inner<R, W>(
         out_budget,
         out_slots: Arc::new(tokio::sync::Semaphore::new(OUT_QUEUE)),
         pending: RefCell::new(HashMap::new()),
+        requests: RefCell::new(HashMap::new()),
+        service_registrations: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
@@ -345,9 +347,14 @@ async fn serve_inner<R, W>(
                     if let Some(call_id) = &request.tool_call_id {
                         conn.active_tool_calls.borrow_mut().remove(call_id);
                     }
-                    let _ = request.reply.send(match msg.error {
-                        Some(e) => Err(e),
-                        None => Ok(msg.result.unwrap_or(J::Null)),
+                    let _ = request.reply.send(match (msg.result, msg.error) {
+                        (Some(result), None) => Ok(result),
+                        (None, Some(error)) => Err(error),
+                        _ => Err(proto::RpcError {
+                            code: codes::INVALID_REQUEST,
+                            message: "callback reply requires exactly one of result or error".into(),
+                            data: None,
+                        }),
                     });
                 }
             }
@@ -361,18 +368,25 @@ async fn serve_inner<R, W>(
                     ));
                     continue;
                 }
+                if conn.requests.borrow().contains_key(&id) {
+                    conn.send(&Message::error(Some(id), codes::INVALID_REQUEST, "duplicate in-flight request ID"));
+                    continue;
+                }
+                let cancel = tokio_util::sync::CancellationToken::new();
+                conn.requests.borrow_mut().insert(id.clone(), cancel.clone());
                 conn.inflight.set(conn.inflight.get() + 1);
                 let c = conn.clone();
                 let params = msg.params.clone();
                 tokio::task::spawn_local(async move {
-                    let reply = match handle(&c, &method, &params).await {
-                        Ok(v) => Message::response(id, v),
-                        Err(e) => Message::rpc_error(Some(id), e),
+                    let guard = RequestGuard { connection: c.clone(), id: id.clone() };
+                    let reply = match REQUEST_CANCEL.scope(cancel, handle(&c, &method, &params)).await {
+                        Ok(v) => Message::response(id.clone(), v),
+                        Err(e) => Message::rpc_error(Some(id.clone()), e),
                     };
                     if !c.closed.get() && c.flush_events().await {
                         c.send(&reply);
                     }
-                    c.inflight.set(c.inflight.get().saturating_sub(1));
+                    drop(guard);
                 });
             }
             // notification from the host (unknown methods ignored for forward compatibility)
@@ -381,6 +395,12 @@ async fn serve_inner<R, W>(
                     && let Ok(tp) = params_req::<proto::ToolUpdateParams>(&msg.params)
                 {
                     host_tools::handle_tool_update(&conn, tp);
+                } else if method == methods::CANCEL_REQUEST
+                    && let Some(value) = msg.params.as_ref().and_then(|params| params.get("id"))
+                    && let Ok(id) = serde_json::from_value::<RequestId>(value.clone())
+                    && let Some(cancel) = conn.requests.borrow().get(&id)
+                {
+                    cancel.cancel();
                 }
             }
             (None, None) => {
@@ -403,6 +423,12 @@ async fn serve_inner<R, W>(
     }
     conn.cancel_pending(None, "disconnected");
     conn.closed.set(true);
+    if !primary || conn.output_lost.get() || signaled || input_closed || conn.shutdown.get() {
+        for cancel in conn.requests.borrow().values() {
+            cancel.cancel();
+        }
+    }
+    services::withdraw_all(&conn).await;
     // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
     if primary {
