@@ -269,6 +269,8 @@ function Ctx:problems() end
 ---@field timeout_ms? number
 ---@field timeout_policy? "managed" execution owns its finite timeout; the pipeline still enforces cancellation and cancel_grace_ms
 ---@field is_current? fun(): boolean returns false once this dynamic tool version has been superseded
+---@field exposure? "nested" hidden from default declarations (`tools:definitions(model)`); included only when explicitly named
+---@field allow_nested? boolean false forbids calling this tool from nested/codemode scripts
 ---@field freeform? {description?: string, syntax?: "lark"|"regex", definition: string} grammar form; providers that support custom tools (OpenAI Responses) declare it instead of `parameters`, the raw input arrives as `args.input`
 
 ---@class mare.RateLimitWindow

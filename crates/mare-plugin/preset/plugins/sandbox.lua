@@ -68,8 +68,10 @@ return {
 				for _, d in ipairs(mcp:catalog("codemode")) do
 					names[#names + 1] = d.name
 				end
-				for _, d in ipairs(ctx.tools:definitions(ctx.llm:current(), names)) do
-					defs[#defs + 1] = d
+				if #names > 0 then
+					for _, d in ipairs(ctx.tools:definitions(ctx.llm:current(), names)) do
+						defs[#defs + 1] = d
+					end
 				end
 			end
 			local result, seen = mare.json.array(), {}
@@ -105,6 +107,14 @@ return {
 			})
 			local args = table.copy(options or {})
 			args.code = code
+			if mcp and type(args.capabilities) == "table" then
+				for _, name in ipairs(args.capabilities) do
+					if type(name) == "string" and not ctx.tools:get(name) then
+						mcp:catalog("codemode")
+						break
+					end
+				end
+			end
 			args.on_output = runtime_options.on_output
 			args.on_notify = runtime_options.on_notify
 			args.on_yield = runtime_options.on_yield

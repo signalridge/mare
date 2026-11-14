@@ -5,6 +5,9 @@ return function(D)
 		if tier ~= "codemode" and tier ~= "deferred" and tier ~= "direct" then
 			error("MCP catalog exposure must be direct, deferred or codemode")
 		end
+		if D.exposure.resolve_tier(tier) ~= tier then
+			return {}
+		end
 		local out = {}
 		for _, name in ipairs(D.config.order) do
 			local e = D.servers[name]

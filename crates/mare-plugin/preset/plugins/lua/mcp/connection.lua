@@ -153,10 +153,12 @@ return function(D)
 			return source == nil and e.client == nil
 				or source ~= nil and e.client == source and source:tools_generation() == generation
 		end
+		local tt = tool_tier(e, t.name)
 		local ok
 		ok, remove = pcall(ctx.tools.register, ctx.tools, tname, {
 			description = ("[MCP %s] %s"):format(e.name, type(t.description) == "string" and t.description or t.name),
 			parameters = t.inputSchema,
+			exposure = tt == "codemode" and "nested" or nil,
 			unconfined = true,
 			timeout_policy = "managed", -- native call owns cancellable idle/total active-time budgets
 			is_current = current,
@@ -255,7 +257,7 @@ return function(D)
 			local tt = tool_tier(e, t.name)
 			if tt == "direct" then
 				direct[#direct + 1] = register(e, t)
-			elseif tt == "codemode" and codemode then
+			elseif tt == "codemode" and codemode() then
 				cm[#cm + 1] = t
 			end
 		end

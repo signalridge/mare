@@ -5,7 +5,7 @@ return function(D)
 	local servers = D.servers
 	local enabled = D.approvals.enabled
 	local order, blocked = D.config.order, D.config.blocked
-	local tool_tier = D.exposure.tool_tier
+	local tool_tier, resolve_tier = D.exposure.tool_tier, D.exposure.resolve_tier
 	local connect, register = D.connection.connect, D.connection.register
 
 	-- ---- tool_search (after Claude Code's ToolSearch) and the resource tools ----------
@@ -13,11 +13,11 @@ return function(D)
 	local function has_tier(tier)
 		for _, e in pairs(servers) do
 			if not e.rejected and enabled(e) and e.tier ~= "hidden" then
-				if e.tier == tier then
+				if resolve_tier(e.tier) == tier then
 					return true
 				end
 				for _, t in pairs(type(e.srv.tools) == "table" and e.srv.tools or {}) do
-					if t == tier then
+					if resolve_tier(t) == tier then
 						return true
 					end
 				end
@@ -31,7 +31,7 @@ return function(D)
 		-- deferred servers without a cached tool list connect now (first use)
 		for _, n in ipairs(order) do
 			local e = servers[n]
-			if e.tier == "deferred" and not e.client and not e.cached and not blocked(e) then
+			if resolve_tier(e.tier) == "deferred" and not e.client and not e.cached and not blocked(e) then
 				if connect(n, true) then
 					e.cached = true
 				end

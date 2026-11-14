@@ -297,8 +297,9 @@ return {
 					for _, n in ipairs(order) do
 						local e = servers[n]
 						if not blocked(e) then
-							local how = e.tier == "direct" and "tools listed below"
-								or e.tier == "codemode" and "from codemode scripts"
+							local effective_tier = D.exposure.resolve_tier(e.tier)
+							local how = effective_tier == "direct" and "tools listed below"
+								or effective_tier == "codemode" and "from codemode scripts"
 								or "find its tools with tool_search"
 							local d = description_of(e)
 							lines[#lines + 1] = ("- %s%s (%s)"):format(n, d and (": " .. d) or "", how)
