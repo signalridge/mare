@@ -125,10 +125,10 @@ pub fn take_permission_reads(lua: &Lua, id: Option<&str>, key: Option<&str>) -> 
 /// Scope-based child lifts are rebuilt for each call and revoked at scope boundaries.
 pub fn lift_permission_ceiling(lua: &Lua, call_id: &str, key: &str, policy: Policy) {
     lift_ceiling(lua, Some(call_id), key, Some(policy));
-    if let Some(state) = lua.app_data_ref::<PolicyState>() {
-        if let Some(last) = state.0.write().unwrap_or_else(|e| e.into_inner()).lifts.last_mut() {
-            last.permission_scope = true;
-        }
+    if let Some(state) = lua.app_data_ref::<PolicyState>()
+        && let Some(last) = state.0.write().unwrap_or_else(|e| e.into_inner()).lifts.last_mut()
+    {
+        last.permission_scope = true;
     }
 }
 
