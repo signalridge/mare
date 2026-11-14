@@ -360,18 +360,22 @@
 
 ## mare.sandbox
 
-定義元 `types/mare/agent.lua`.
+定義元 `types/mare/sandbox.lua`.
 
 | | |
 |---|---|
-| `mare.sandbox.new(opts)` | Whitelist VM for codemode: only table/string/math/utf8/coroutine + exposed functions. |
+| `mare.sandbox.complete()` |  |
+| `mare.sandbox.new(opts)` |  |
+| `mare.sandbox.output_ledger(max_bytes)` |  |
 
 ## mare.schema
 
-定義元 `types/mare/text.lua`.
+定義元 `types/mare/schema.lua`, `types/mare/text.lua`.
 
 | | |
 |---|---|
+| `mare.schema.compile(schema)` |  |
+| `mare.schema.compile_value(schema)` | Canonical outputs may be any JSON type; does not relax argument-schema validation. |
 | `mare.schema.compile(schema)` |  |
 | `mare.schema.compile_output(schema)` |  |
 
@@ -481,6 +485,7 @@
 | `mare.task.session_error()` | Current unrecoverable session publication diagnostic, or nil when healthy. |
 | `mare.task.spawn_completion(ctx, fn)` | Start a completion task owned by ctx. Registration failure poisons the Host synchronously. Refused in tool contexts, including full-access/inherited tools. |
 | `mare.task.clock()` |  |
+| `mare.task.is_token(value)` |  |
 | `mare.task.yield()` |  |
 
 ## mare.text
