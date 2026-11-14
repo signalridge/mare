@@ -107,3 +107,41 @@ fn doctor_fix_creates_directories_and_tightens_permissions() {
     assert!(after.contains("credentials and sessions are private"), "{after}");
     assert!(!after.contains("directories") || !after.contains("missing:"), "{after}");
 }
+
+/// `mare doctor` and `mare doctor --fix` inspect nested `sessions/<slug>/*.jsonl` files.
+#[test]
+fn doctor_scans_and_fixes_nested_session_file_permissions() {
+    let home = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    mare_shared::private::testing::open_to_everyone(home.path());
+    let nested_dir = home.path().join("state/sessions/project-slug");
+    std::fs::create_dir_all(&nested_dir).unwrap();
+    let session = nested_dir.join("test.jsonl");
+    std::fs::write(&session, "{\"type\":\"session\",\"version\":2,\"id\":\"s1\",\"cwd\":\"/x\"}\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let doctor = |fix: bool| {
+        let mut c = Command::new(mare_bin());
+        c.arg("doctor").env("MARE_HOME", home.path()).current_dir(home.path()).stdin(Stdio::null());
+        if fix {
+            c.arg("--fix");
+        }
+        String::from_utf8_lossy(&c.output().unwrap().stdout).to_string()
+    };
+    let before = doctor(false);
+    let loose = if cfg!(windows) { "readable by other users" } else { "readable by group/others" };
+    assert!(before.contains(loose) && before.contains("test.jsonl"), "{before}");
+    let _ = doctor(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&session).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    #[cfg(windows)]
+    assert_eq!(mare_shared::private::check(&session), Ok(()));
+    let after = doctor(false);
+    assert!(after.contains("credentials and sessions are private"), "{after}");
+}

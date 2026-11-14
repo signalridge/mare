@@ -41,21 +41,61 @@ use cli::{Cli, Cmd, McpCmd, ModelsCmd, PeerCmd, PkgCmd, RpcCmd, SandboxCmd, Sess
 use diagnostics::{CrashGuard, init_logging, install_crash_hook};
 pub(crate) use diagnostics::{TUI_ACTIVE, write_crash_report};
 
-/// `@path` prompt arguments: text files are attached inline; anything else stays as written.
+const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES: u64 = 256 * 1024;
+
+fn expand_one_attachment(p: &str, cwd: &std::path::Path, remaining: &mut u64) -> Option<String> {
+    let path = cwd.join(p);
+    let is_image = matches!(
+        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
+    );
+    if is_image {
+        return None;
+    }
+    let meta = std::fs::metadata(&path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    if meta.len() > MAX_ATTACHMENT_BYTES {
+        return Some(format!(
+            "[@{p} not attached: {} bytes, over the {MAX_ATTACHMENT_BYTES}-byte limit per file — use the read tool if it is needed]",
+            meta.len()
+        ));
+    }
+    if meta.len() > *remaining {
+        return Some(format!(
+            "[@{p} not attached: the attachments of this message would exceed {MAX_TOTAL_ATTACHMENT_BYTES} bytes — use the read tool if it is needed]"
+        ));
+    }
+    let content = std::fs::read_to_string(&path).ok()?;
+    let len = content.len() as u64;
+    if len > MAX_ATTACHMENT_BYTES {
+        return Some(format!(
+            "[@{p} not attached: {len} bytes, over the {MAX_ATTACHMENT_BYTES}-byte limit per file — use the read tool if it is needed]"
+        ));
+    }
+    if len > *remaining {
+        return Some(format!(
+            "[@{p} not attached: the attachments of this message would exceed {MAX_TOTAL_ATTACHMENT_BYTES} bytes — use the read tool if it is needed]"
+        ));
+    }
+    *remaining -= len;
+    Some(format!("<file path=\"{p}\">\n{content}\n</file>"))
+}
+
+/// `@path` prompt arguments: text files within size limits are attached inline; oversized files
+/// emit a skip note; anything else stays as written.
 fn expand_attachments(args: &[String], cwd: &std::path::Path) -> String {
     let mut text = vec![];
     let mut files = vec![];
+    let mut remaining = MAX_TOTAL_ATTACHMENT_BYTES;
     for a in args {
-        if let Some(p) = a.strip_prefix('@') {
-            let path = cwd.join(p);
-            let is_image = matches!(
-                path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
-                Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
-            );
-            if !is_image && let Ok(content) = std::fs::read_to_string(&path) {
-                files.push(format!("<file path=\"{p}\">\n{content}\n</file>"));
-                continue;
-            }
+        if let Some(p) = a.strip_prefix('@')
+            && let Some(block) = expand_one_attachment(p, cwd, &mut remaining)
+        {
+            files.push(block);
+            continue;
         }
         text.push(a.clone());
     }
@@ -630,5 +670,37 @@ pub(crate) fn start_peer(host: &std::sync::Arc<Host>) {
         eprintln!("mare: warning: {msg}");
     } else if let Err(e) = notify() {
         tracing::warn!("peer socket notice: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, expand_attachments};
+
+    #[test]
+    fn expand_attachments_caps_per_file_and_total_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let small = dir.path().join("small.txt");
+        let big = dir.path().join("big.txt");
+        std::fs::write(&small, "hello").unwrap();
+        std::fs::write(&big, "x".repeat(MAX_ATTACHMENT_BYTES as usize + 1)).unwrap();
+
+        let args = vec!["read".into(), "@small.txt".into(), "@big.txt".into(), "@missing.txt".into()];
+        let out = expand_attachments(&args, dir.path());
+        assert!(out.starts_with("read @missing.txt\n\n"), "{out}");
+        assert!(out.contains("<file path=\"small.txt\">\nhello\n</file>"), "{out}");
+        assert!(out.contains("[@big.txt not attached:"), "{out}");
+        assert!(out.contains("over the 102400-byte limit per file"), "{out}");
+        assert!(!out.contains(&"x".repeat(1000)), "oversized file must not be attached");
+
+        let chunk = "y".repeat(MAX_ATTACHMENT_BYTES as usize);
+        std::fs::write(dir.path().join("a.txt"), &chunk).unwrap();
+        std::fs::write(dir.path().join("b.txt"), &chunk).unwrap();
+        std::fs::write(dir.path().join("c.txt"), &chunk).unwrap();
+        let out = expand_attachments(&["@a.txt".into(), "@b.txt".into(), "@c.txt".into()], dir.path());
+        assert!(out.contains("<file path=\"a.txt\">"));
+        assert!(out.contains("<file path=\"b.txt\">"));
+        assert!(!out.contains("<file path=\"c.txt\">"));
+        assert!(out.contains(&format!("exceed {MAX_TOTAL_ATTACHMENT_BYTES} bytes")), "{out}");
     }
 }

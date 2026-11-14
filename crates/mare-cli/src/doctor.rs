@@ -469,14 +469,7 @@ fn fs_checks(fix: bool) -> Vec<(&'static str, String, bool)> {
         check(paths::auth_file(), 0o600);
         check(paths::sessions_dir(), 0o700);
         check(paths::state_dir(), 0o700);
-        if let Ok(rd) = std::fs::read_dir(paths::sessions_dir()) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().is_some_and(|x| x == "jsonl") {
-                    check(p, 0o600);
-                }
-            }
-        }
+        visit_session_jsonl(&paths::sessions_dir(), &mut |p| check(p, 0o600));
         out.push((
             "permissions",
             if loose.is_empty() {
@@ -503,5 +496,22 @@ fn set_mode(p: &std::path::Path, mode: u32) {
     {
         let _ = mode;
         let _ = mare_shared::private::restrict(p);
+    }
+}
+
+/// Recursively visit `.jsonl` session files under `root` without following symlinks.
+fn visit_session_jsonl(root: &Path, visit: &mut impl FnMut(std::path::PathBuf)) {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() && path.extension().is_some_and(|x| x == "jsonl") {
+                visit(path);
+            }
+        }
     }
 }

@@ -353,3 +353,28 @@ fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
         assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
     }
 }
+
+/// `--timeout` with active streaming events must still emit both `turn.failed` and `settled`.
+#[test]
+fn headless_timeout_during_streaming_emits_turn_failed_and_settled() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{ "text": "x".repeat(4000), "delay_ms": 20 }]).to_string()).unwrap();
+    let out = Command::new(mare_bin())
+        .args(["--json", "--stream-deltas", "--model", "faux/echo", "--no-session", "--timeout", "300ms", "go"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    let lines: Vec<Value> =
+        String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(lines.iter().filter(|line| line["type"] == "turn.failed").count(), 1, "{lines:?}");
+    assert_eq!(lines.iter().filter(|line| line["type"] == "settled").count(), 1, "{lines:?}");
+    let last = lines.last().unwrap();
+    assert_eq!(last["type"], "settled", "{lines:?}");
+    assert_eq!(last["data"]["reason"], "timeout", "{last}");
+    assert_eq!(last["data"]["exit_code"], 4, "{last}");
+}
