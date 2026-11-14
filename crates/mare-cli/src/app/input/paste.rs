@@ -5,14 +5,21 @@ use crate::app::*;
 impl App {
     /// Images live in the input as an atomic `[Image #N]` marker; deleting the marker drops the
     /// attachment (SPEC §6.8). The marker stays in the text so the model can refer to it.
-    pub(super) fn attach(&mut self, img: mare_binding::image::Encoded) {
-        let token = loop {
+    fn fresh_image_marker(&mut self, reserved: &str) -> String {
+        loop {
             self.image_counter += 1;
-            let token = format!("[Image #{}]", self.image_counter);
-            if !self.editor.text().contains(&token) && !self.attachments.iter().any(|(marker, _)| marker == &token) {
-                break token;
+            let marker = format!("[Image #{}]", self.image_counter);
+            if !reserved.contains(&marker)
+                && !self.editor.text().contains(&marker)
+                && !self.attachments.iter().any(|(existing, _)| existing == &marker)
+            {
+                return marker;
             }
-        };
+        }
+    }
+
+    pub(super) fn attach(&mut self, img: mare_binding::image::Encoded) {
+        let token = self.fresh_image_marker("");
         let block = serde_json::json!({ "type": "image", "data": img.data, "mime": img.mime });
         self.editor.insert_token(&token, &token);
         self.attachments.push((token, block));
@@ -65,14 +72,12 @@ impl App {
                 restored.push_str(rest);
                 consumed = text.len();
                 rest = "";
-                self.image_counter += 1;
                 restored.push(' ');
-                format!("[Image #{}]", self.image_counter)
+                self.fresh_image_marker(text)
             };
             let marker =
                 if self.attachments.iter().any(|(token, _)| token == &marker) || self.editor.text().contains(&marker) {
-                    self.image_counter += 1;
-                    format!("[Image #{}]", self.image_counter)
+                    self.fresh_image_marker(text)
                 } else {
                     marker
                 };

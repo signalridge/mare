@@ -434,3 +434,32 @@ async fn deleting_the_actual_restored_image_marker_does_not_bind_to_lookalike_pr
         assert_eq!(count,0,"ordinary image-like prose must never inherit a deleted attachment");
     }).await
 }
+
+#[tokio::test]
+async fn restored_image_uses_a_fresh_marker_when_the_editor_counter_is_still_zero() {
+    local(async {
+        let mut t=Term::new(json!([{"text":"text after removing restored image"}]),100,30).await;
+        expose(&t.vt.host);
+        t.vt.type_str("ordinary [Image #1] [Image #2]");
+        exec(&t.vt.host,r#"
+            mare.ui.set_editor('[Image #1]',{
+                prepend=true,
+                images={{type='image',mime='image/png',data='AQIDBA=='}},
+                image_markers={{text='[Image #1]',offset=0}},
+            })
+        "#).await;
+        t.until_vt("fresh restored marker",|t|t.vt.editor_text()=="[Image #3]\n\nordinary [Image #1] [Image #2]").await;
+        // set_text leaves the cursor at the last row. Return to the restored attachment and
+        // delete its one atomic element; both literal lookalikes remain ordinary prose.
+        t.key(KeyCode::Up,Modifiers::NONE);
+        t.key(KeyCode::Up,Modifiers::NONE);
+        t.key(KeyCode::Home,Modifiers::NONE);
+        t.key(KeyCode::Delete,Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(),"\n\nordinary [Image #1] [Image #2]");
+        t.ended=t.vt.turns_ended();
+        t.key(KeyCode::Enter,Modifiers::NONE);
+        t.idle().await;
+        let count:i64=eval(&t.vt.host,"local n=0;for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then n=n+1 end end end;return n").await;
+        assert_eq!(count,0,"restored attachment identity must never bind either existing literal marker");
+    }).await
+}
