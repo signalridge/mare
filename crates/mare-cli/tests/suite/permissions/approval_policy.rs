@@ -447,7 +447,7 @@ async fn explicit_invalid_review_model_does_not_fall_back_to_main_model() {
             &h,
             r#"
             L:register_provider(C,{name="main-only",is_configured=function() return true end,
-                models={{id="m",context_window=10000,max_output=1024}},stream=function()
+                models={{id="m",context_window=100000,max_output=1024}},stream=function()
                     reviewed=reviewed+1
                     return {role="assistant",stop_reason="stop",content={{type="text",text='{"decision":"allow"}'}}}
                 end})
