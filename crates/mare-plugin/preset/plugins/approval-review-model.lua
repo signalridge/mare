@@ -34,8 +34,8 @@ return {
 						.. "Deny if authorization or effects are uncertain. You have no tools; do not propose or execute other actions.",
 					messages = { { role = "user", content = { { type = "text", text = mare.json.encode(action) } } } },
 				}, function() end)
-				if message.error or message.stop_reason == "tool_use" then
-					error(message.error or "reviewer attempted tool use")
+				if message.error or message.stop_reason ~= "stop" then
+					error(message.error or ("reviewer did not complete: " .. tostring(message.stop_reason)))
 				end
 				local text = {}
 				for _, block in ipairs(message.content or {}) do

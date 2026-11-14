@@ -171,6 +171,48 @@ async fn model_reviewer_uses_real_llm_request_without_tools() {
 }
 
 #[tokio::test]
+async fn model_reviewer_rejects_allow_json_from_incomplete_or_failed_responses() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(json!({"plugins": {
+                "permissions":{"preset":"full-access"}, "approvals":{"reviewer":"model"}
+            }}))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, SETUP).await;
+        exec(
+            &h,
+            r#"
+            L:register_provider(C, {name="incomplete-review", is_configured=function() return true end,
+                models={{id="m",context_window=100000,max_output=1024}},
+                stream=function(req)
+                    reviewed=reviewed+1
+                    assert(#req.tools == 0)
+                    return {role="assistant",stop_reason=REVIEW_STOP,content={{type="text",
+                        text='{"decision":"allow","reason":"authorized"}'}}}
+                end})
+            L:set_model(nil,"incomplete-review/m",{save=false})
+            for _, reason in ipairs({"length", "aborted", "filtered", "paused", "other", "error", "tool_use"}) do
+                REVIEW_STOP = reason
+                assert(RUN().refused == true, "unfinished reviewer authorized an action: " .. reason)
+                assert(ran == 0 and answered == 0)
+            end
+            REVIEW_STOP = "stop"
+            assert(RUN().content == "ran")
+            assert(ran == 1 and answered == 0 and reviewed == 8)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn durable_policy_survives_restart_and_new_session_resets_default() {
     local(async {
         let env = TestEnv::new().await;
