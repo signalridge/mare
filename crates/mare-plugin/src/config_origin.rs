@@ -1,20 +1,24 @@
 //! Configuration provenance belongs to the coroutine evaluating that layer, not a mutable
 //! global seen by unrelated runtime work while init.lua yields.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use mlua::{Lua, Table, Thread, Value};
 
 #[derive(Clone)]
 struct Origin {
-    thread: usize,
     layer: String,
     file: String,
 }
 
+#[derive(Default)]
+struct Origins(HashMap<usize, Origin>);
+
 pub(crate) struct Scope {
     lua: Lua,
     mare: Table,
+    thread: usize,
     previous: Option<Origin>,
     previous_thread: Value,
 }
@@ -23,22 +27,47 @@ impl Scope {
     pub(crate) fn enter(lua: &Lua, mare: &Table, thread: &Thread, layer: &str, file: &Path) -> mlua::Result<Self> {
         let previous_thread = mare.raw_get("_config_coroutine")?;
         mare.raw_set("_config_coroutine", thread.clone())?;
-        let previous = lua.set_app_data(Origin {
-            thread: thread.to_pointer() as usize,
-            layer: layer.to_owned(),
-            file: file.to_string_lossy().into_owned(),
-        });
-        Ok(Self { lua: lua.clone(), mare: mare.clone(), previous, previous_thread })
+        let thread = thread.to_pointer() as usize;
+        if lua.app_data_ref::<Origins>().is_none() {
+            lua.set_app_data(Origins::default());
+        }
+        let previous = lua
+            .app_data_mut::<Origins>()
+            .expect("origin map installed")
+            .0
+            .insert(thread, Origin { layer: layer.to_owned(), file: file.to_string_lossy().into_owned() });
+        Ok(Self { lua: lua.clone(), mare: mare.clone(), thread, previous, previous_thread })
     }
 }
 
 impl Drop for Scope {
     fn drop(&mut self) {
-        self.lua.remove_app_data::<Origin>();
-        if let Some(previous) = self.previous.take() {
-            self.lua.set_app_data(previous);
+        let (empty, previous_thread) = {
+            let Some(mut origins) = self.lua.app_data_mut::<Origins>() else { return };
+            origins.0.remove(&self.thread);
+            if let Some(previous) = self.previous.take() {
+                origins.0.insert(self.thread, previous);
+            }
+            let previous_thread = match &self.previous_thread {
+                Value::Thread(previous) if origins.0.contains_key(&(previous.to_pointer() as usize)) => {
+                    self.previous_thread.clone()
+                }
+                _ => Value::Nil,
+            };
+            (origins.0.is_empty(), previous_thread)
+        };
+        if empty {
+            self.lua.remove_app_data::<Origins>();
         }
-        let _ = self.mare.raw_set("_config_coroutine", self.previous_thread.clone());
+        // A non-LIFO completion must neither clear another active coroutine's legacy
+        // marker nor restore a coroutine whose scope has already ended.
+        if self
+            .mare
+            .raw_get::<Value>("_config_coroutine")
+            .is_ok_and(|value| matches!(value, Value::Thread(thread) if thread.to_pointer() as usize == self.thread))
+        {
+            let _ = self.mare.raw_set("_config_coroutine", previous_thread);
+        }
     }
 }
 
@@ -47,9 +76,8 @@ pub(crate) fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "config_origin",
         lua.create_function(|lua, ()| {
             let origin = lua
-                .app_data_ref::<Origin>()
-                .filter(|origin| origin.thread == lua.current_thread().to_pointer() as usize)
-                .map(|origin| origin.clone());
+                .app_data_ref::<Origins>()
+                .and_then(|origins| origins.0.get(&(lua.current_thread().to_pointer() as usize)).cloned());
             let out = lua.create_table()?;
             out.set("layer", origin.as_ref().map_or("runtime", |origin| origin.layer.as_str()))?;
             if let Some(origin) = origin {
@@ -85,8 +113,37 @@ mod tests {
             assert_eq!(current.get::<String>("file").unwrap(), ".mare/init.lua");
         }
         assert!(mare.get::<Value>("_config_coroutine").unwrap().is_nil());
-        assert!(lua.app_data_ref::<Origin>().is_none());
+        assert!(lua.app_data_ref::<Origins>().is_none());
         let after: Table = read.call(()).unwrap();
         assert_eq!(after.get::<String>("layer").unwrap(), "runtime");
+    }
+
+    #[test]
+    fn overlapping_config_coroutines_keep_their_origins_when_scopes_end_out_of_order() {
+        let lua = Lua::new();
+        let mare = lua.create_table().unwrap();
+        lua.globals().set("mare", mare.clone()).unwrap();
+        install(&lua, &mare).unwrap();
+        let read: mlua::Function = lua
+            .load("return function() coroutine.yield(mare.config_origin()); return mare.config_origin() end")
+            .eval()
+            .unwrap();
+        let user = lua.create_thread(read.clone()).unwrap();
+        let project = lua.create_thread(read).unwrap();
+        let user_scope = Scope::enter(&lua, &mare, &user, "user", Path::new("user/init.lua")).unwrap();
+        let project_scope = Scope::enter(&lua, &mare, &project, "project", Path::new("project/init.lua")).unwrap();
+        let observed_user: Table = user.resume(()).unwrap();
+        let observed_project: Table = project.resume(()).unwrap();
+        assert_eq!(observed_user.get::<String>("layer").unwrap(), "user");
+        assert_eq!(observed_project.get::<String>("layer").unwrap(), "project");
+        drop(user_scope);
+        let ended_user: Table = user.resume(()).unwrap();
+        assert_eq!(ended_user.get::<String>("layer").unwrap(), "runtime");
+        let active_project: Table = project.resume(()).unwrap();
+        assert_eq!(active_project.get::<String>("layer").unwrap(), "project");
+        assert_eq!(active_project.get::<String>("file").unwrap(), "project/init.lua");
+        drop(project_scope);
+        assert!(lua.app_data_ref::<Origins>().is_none());
+        assert!(mare.get::<Value>("_config_coroutine").unwrap().is_nil());
     }
 }
