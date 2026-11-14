@@ -164,6 +164,13 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::PEER_IDLE_SUBSCRIBE,
     methods::PEER_IDLE_UNSUBSCRIBE,
     methods::UI_SELECT_HIGHLIGHT,
+    methods::TERMINAL_OPEN,
+    methods::TERMINAL_SEND,
+    methods::TERMINAL_READ,
+    methods::TERMINAL_SIGNAL,
+    methods::TERMINAL_RESIZE,
+    methods::TERMINAL_CLOSE,
+    methods::TERMINAL_LIST,
 ];
 
 /// The session's `peer.allow` list, read live from the effective config (a change applies to the

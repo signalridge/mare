@@ -245,6 +245,10 @@ return {
 		optional = {},
 	},
 	["status"] = { required = { "get" }, optional = {} },
+	["terminal"] = {
+		required = { "open", "send", "read", "signal", "resize", "close", "list" },
+		optional = {},
+	},
 	["tools"] = {
 		required = {
 			"snippets",

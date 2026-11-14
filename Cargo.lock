@@ -1925,6 +1925,7 @@ dependencies = [
  "tree-sitter-bash",
  "url",
  "uuid",
+ "vt100",
  "which",
  "windows-sys 0.61.2",
  "yaml-rust2",

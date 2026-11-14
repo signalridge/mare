@@ -28,6 +28,7 @@
 ---@field status mare.StatusService
 ---@field mcp mare.McpService
 ---@field web mare.WebService
+---@field terminal mare.TerminalService
 --- Closed marker type for unresolved service names returned by `ctx:inject(name)`.
 ---@class mare.InjectedService
 --- Custom injected services declare a caller-visible class extension and a service contract;

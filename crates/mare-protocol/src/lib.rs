@@ -79,14 +79,18 @@ pub use realtime::{
 };
 /// History search, event reading, and lineage tracing wire contracts.
 pub mod history;
+/// Custom message / session entry / Markdown transform wire types (C10).
+pub mod message;
 /// Outbound peer-client resources and idle subscriptions.
 pub mod peer_client;
 pub mod services;
-/// Custom message / session entry / Markdown transform wire types (C10).
-pub mod message;
 pub use message::*;
 
 pub use peer_client::*;
+
+/// Typed terminal / PTY RPC payloads.
+pub mod terminal;
+pub use terminal::*;
 
 pub use history::*;
 
@@ -367,6 +371,13 @@ pub mod methods {
     pub const PEER_IDLE_SUBSCRIBE: &str = "peer.idle_subscribe";
     pub const PEER_IDLE_UNSUBSCRIBE: &str = "peer.idle_unsubscribe";
     pub const PEER_NOTIFY_WHEN_IDLE: &str = "peer.notify_when_idle";
+    pub const TERMINAL_OPEN: &str = "terminal.open";
+    pub const TERMINAL_SEND: &str = "terminal.send";
+    pub const TERMINAL_READ: &str = "terminal.read";
+    pub const TERMINAL_SIGNAL: &str = "terminal.signal";
+    pub const TERMINAL_RESIZE: &str = "terminal.resize";
+    pub const TERMINAL_CLOSE: &str = "terminal.close";
+    pub const TERMINAL_LIST: &str = "terminal.list";
     /// realtime audio session lifecycle (explicitly returns unsupported when no backend exists)
     pub const REALTIME_START: &str = "realtime.start";
     pub const REALTIME_APPEND: &str = "realtime.append";

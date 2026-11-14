@@ -959,6 +959,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             };
             Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview }).unwrap_or(J::Null))
         }
+        methods::TERMINAL_OPEN => terminal::open(conn, params(p).map_err(invalid)?).await.map_err(internal),
+        methods::TERMINAL_SEND => terminal::send(conn, params_req(p).map_err(invalid)?).await.map_err(internal),
+        methods::TERMINAL_READ => terminal::read(conn, params_req(p).map_err(invalid)?).await.map_err(internal),
+        methods::TERMINAL_SIGNAL => terminal::signal(conn, params_req(p).map_err(invalid)?).await.map_err(internal),
+        methods::TERMINAL_RESIZE => terminal::resize(conn, params_req(p).map_err(invalid)?).await.map_err(internal),
+        methods::TERMINAL_CLOSE => terminal::close(conn, params_req(p).map_err(invalid)?).await.map_err(internal),
+        methods::TERMINAL_LIST => {
+            let _: proto::EmptyParams = params(p).map_err(invalid)?;
+            terminal::list(conn).await.map_err(internal)
+        }
         other => Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
     }
 }

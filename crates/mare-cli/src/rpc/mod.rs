@@ -61,6 +61,7 @@ mod records;
 mod sandbox;
 mod serve;
 mod services;
+mod terminal;
 mod themes;
 mod web;
 

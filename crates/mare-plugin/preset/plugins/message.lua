@@ -41,7 +41,10 @@ return {
 			local out, count = {}, 0
 			for k in pairs(content) do
 				count = count + 1
-				assert(type(k) == "number" and k % 1 == 0 and k >= 1 and k <= #content, "content blocks must be a dense array")
+				assert(
+					type(k) == "number" and k % 1 == 0 and k >= 1 and k <= #content,
+					"content blocks must be a dense array"
+				)
 			end
 			assert(count == #content, "content blocks must be a dense array")
 			for _, b in ipairs(content) do
@@ -102,7 +105,10 @@ return {
 		local service = {}
 
 		function service.register_type(_, caller, custom_type, spec)
-			assert(type(custom_type) == "string" and custom_type ~= "", "custom message type must be a non-empty string")
+			assert(
+				type(custom_type) == "string" and custom_type ~= "",
+				"custom message type must be a non-empty string"
+			)
 			local entry = normalize_spec(spec)
 			local st = stacks[custom_type] or {}
 			stacks[custom_type] = st
@@ -165,7 +171,10 @@ return {
 		function service.append(_, _, msg, delivery)
 			assert(type(msg) == "table", "custom message must be a table")
 			local custom_type = msg.type or msg.custom_type
-			assert(type(custom_type) == "string" and custom_type ~= "", "custom message type must be a non-empty string")
+			assert(
+				type(custom_type) == "string" and custom_type ~= "",
+				"custom message type must be a non-empty string"
+			)
 			assert(msg.display == nil or type(msg.display) == "boolean", "custom message display must be a boolean")
 			local d = normalize_delivery(delivery)
 

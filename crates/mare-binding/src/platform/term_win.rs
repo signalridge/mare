@@ -199,6 +199,9 @@ impl Imp {
     pub fn pid(&self) -> u32 {
         self.pid
     }
+    pub fn exit_status(&mut self) -> io::Result<Option<super::TerminalExitStatus>> {
+        Ok(self.try_wait()?.map(|code| (Some(code), None)))
+    }
     pub fn try_wait(&mut self) -> io::Result<Option<u32>> {
         unsafe {
             if WaitForSingleObject(self.process, 0) != WAIT_OBJECT_0 {

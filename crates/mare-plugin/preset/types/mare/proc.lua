@@ -331,7 +331,9 @@ mare.exec = {}
 ---@async
 --- `approval_key` names the frozen call (tools service): in a sub-agent, a call the parent
 --- approved is matched by it and escapes the inherited ceiling (SPEC §5.9 part six).
----@param ctx {tool: string, call_id?: string, approval_key?: string, cwd?: string, sandbox?: any, unconfined?: boolean}
+--- lifetime="ephemeral-read-only" skips journal admission only with an explicit confined
+--- read-only sandbox blocking all network. Unknown or unsafe lifetimes fail before fn runs.
+---@param ctx {lifetime?: "ephemeral-read-only", tool: string, call_id?: string, approval_key?: string, cwd?: string, sandbox?: any, unconfined?: boolean}
 ---@param fn async fun(...): ...
 function mare.exec.run(ctx, fn, ...) end
 --- A detached, read-only view of the calling code's context (nil outside tool calls).
@@ -342,14 +344,52 @@ function mare.exec.current() end
 ---@param op string
 ---@param target string
 function mare.exec.check(op, target) end
+--- Refuse a host-state mutation inside ephemeral-read-only execution. Called before changing
+--- options or service state; filesystem/network/process operations also enforce their policies.
+---@param operation string
+function mare.exec.check_mutation(operation) end
 
 ---@class mare.Pty
 local Pty = {}
+--- Enqueue at most 16384 bytes. Input queue holds at most 32 chunks; a full/closed queue
+--- raises PTY_INPUT_UNAVAILABLE without accepting this write. Success means queued, not delivered.
+--- Every write checks the launch sandbox generation and effective caller policy.
 ---@param data string
 function Pty:write(data) end
 ---@async
 ---@return string|nil chunk nil when the program exited
 function Pty:read() end
+--- Safe incremental UTF-8 text: removes terminal controls across chunk boundaries (SPEC §6.5).
+--- Use one read API consistently for a PTY; read and read_text share the same consuming cursor.
+--- Raw output is backpressured in at most 32 chunks of 8192 bytes (plus an in-flight chunk).
+---@async
+---@return string|nil
+function Pty:read_text() end
+--- Verified kernel foreground group. Unknown readiness is nil, never inferred from silence.
+--- Linux may positively identify read(0) on the terminal; other platforms may return nil.
+---@return {pgid: integer, input_waiting?: boolean}|nil
+function Pty:foreground() end
+--- Requires spawn{emulate=true} and the current resource lease policy. Bounded VT viewport and OSC 133 command-boundary metadata from consumed output.
+--- Text is display-safe; protocol replies are bounded and handled by the transport.
+---@param opts? {max_bytes?: integer, screen?: boolean} screen=false omits viewport text for inexpensive state polling
+---@return {screen?: string, view_truncated?: boolean, tail: string, alternate_screen: boolean, prompt_generation: integer, command_exit_code?: integer}
+function Pty:view(opts) end
+--- Read bounded VT history plus current viewport; offset counts back from newest lines.
+---@param opts? {offset?: integer, count?: integer, max_bytes?: integer}
+---@return {text: string, total_lines: integer, line_begin: integer, line_end: integer, truncated: boolean}
+function Pty:page(opts) end
+--- Signal a verified foreground group; rejects arbitrary signals and SIGKILL of the root/protected group.
+--- Unsupported platforms raise an error rather than report delivery. No arbitrary PID accepted.
+---@param signal "SIGINT"|"SIGTERM"|"SIGKILL"|"SIGTSTP"|"SIGHUP"
+---@param opts? {protected_pgid?: integer} additional group protected against SIGKILL, checked at delivery
+---@return integer pgid signalled
+function Pty:signal(signal, opts) end
+--- Stop the whole owned tree, wait for root and tree disappearance. Idempotent, bounded.
+--- The policy-change fence remains held until the owned tree is confirmed gone.
+---@async
+---@param opts? {grace_ms?: integer}
+---@return {stopped: boolean, stop_unconfirmed: boolean}
+function Pty:stop(opts) end
 ---@param cols integer
 ---@param rows integer
 function Pty:resize(cols, rows) end
@@ -361,6 +401,9 @@ function Pty:kill() end
 function Pty:stop(opts) end
 ---@return integer|nil exit code, nil while running
 function Pty:try_wait() end
+--- Actual process outcome; signal remains separate from an exit code.
+---@return {code?: integer, signal?: integer}|nil
+function Pty:exit_status() end
 ---@return integer|nil
 function Pty:pid() end
 --- What the sandbox actually enforces for this terminal (nil when unconfined).
@@ -369,10 +412,16 @@ function Pty:sandbox() end
 
 ---@class mare.pty
 mare.pty = {}
---- Run a program in a pseudo-terminal (interactive tools). Inside a confined tool call (or with
+--- Discover enforced transport budgets and optional platform foreground capabilities.
+---@return {streaming_text: boolean, policy_fence: boolean, max_write_bytes: integer, queue_chunks: integer, output_chunk_bytes: integer, foreground: boolean, foreground_signals: boolean, terminal_view: boolean, max_view_cells: integer}
+function mare.pty.capabilities() end
+--- Run a program in a pseudo-terminal (interactive tools). Per-call policy elevations are refused
+--- because their authority must not escape into later input calls. While a PTY tree is alive,
+--- sandbox policy changes raise PTY_POLICY_BUSY; close/stop terminals before switching policy.
+--- Inside a confined tool call (or with
 --- `sandbox`) the program is confined like `mare.proc`: Seatbelt / bubblewrap wrap it inside the
 --- PTY; Landlock (and bubblewrap's Unix-socket filter) apply in the terminal child before exec;
 --- on Windows the sandbox runner owns the ConPTY and bridges it.
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], cols?: integer, rows?: integer, sandbox?: mare.SandboxSpec}
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], cols?: integer, rows?: integer, buffer_bytes?: integer, scrollback_lines?: integer, emulate?: boolean, sandbox?: mare.SandboxSpec}
 ---@return mare.Pty
 function mare.pty.spawn(opts) end

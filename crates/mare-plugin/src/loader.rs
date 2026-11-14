@@ -30,6 +30,7 @@ macro_rules! builtins {
             "tools",
             "sandbox",
             "tools-apply-patch",
+            "terminal",
             "jobs",
             "web",
             "mcp",

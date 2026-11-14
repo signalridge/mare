@@ -10,6 +10,7 @@ pub mod crashguard;
 pub mod danger;
 pub mod exec_ctx;
 pub mod exec_gate;
+pub mod exec_lifetime;
 pub mod fileindex;
 pub mod filelock;
 pub mod fs;

@@ -91,7 +91,8 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             .await;
             assert!(init["error"].is_null(), "{init}");
 
-            let sess = rpc_call_handling_callbacks(&mut cr, &mut cw, 100, "session.new", json!({}), &mut callbacks).await;
+            let sess =
+                rpc_call_handling_callbacks(&mut cr, &mut cw, 100, "session.new", json!({}), &mut callbacks).await;
             assert!(sess["error"].is_null(), "{sess}");
 
             let reg_type = rpc_call_handling_callbacks(

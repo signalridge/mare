@@ -23,6 +23,8 @@ mod notify;
 pub mod pipe;
 mod process;
 #[cfg(unix)]
+mod session_tree;
+#[cfg(unix)]
 #[path = "term_unix.rs"]
 mod term;
 #[cfg(windows)]
@@ -126,6 +128,8 @@ pub fn pipe_name(path: &std::path::Path) -> String {
 ///
 /// The child leads its own process group (Unix session / Windows job), so [`signal_tree`] and
 /// [`tree_alive`] act on the whole tree.
+pub type TerminalExitStatus = (Option<u32>, Option<i32>);
+
 pub struct Terminal {
     imp: term::Imp,
 }
@@ -173,6 +177,9 @@ impl Terminal {
         self.imp.pid()
     }
     /// Exit code once the program ended (a signal counts as 1, as portable-pty reported it).
+    pub fn exit_status(&mut self) -> io::Result<Option<TerminalExitStatus>> {
+        self.imp.exit_status()
+    }
     pub fn try_wait(&mut self) -> io::Result<Option<u32>> {
         self.imp.try_wait()
     }
@@ -182,6 +189,28 @@ impl Terminal {
     }
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
         self.imp.resize(cols, rows)
+    }
+    /// Verified foreground group; unknown input readiness stays `None`.
+    pub fn foreground(&self) -> io::Result<Option<(u32, Option<bool>)>> {
+        #[cfg(unix)]
+        {
+            self.imp.foreground()
+        }
+        #[cfg(windows)]
+        {
+            Ok(None)
+        }
+    }
+    pub fn signal_foreground(&self, signal: &str, protected_pgid: Option<u32>) -> io::Result<u32> {
+        #[cfg(unix)]
+        {
+            self.imp.signal_foreground(signal, protected_pgid)
+        }
+        #[cfg(windows)]
+        {
+            let _ = (signal, protected_pgid);
+            Err(not_implemented("verified foreground signalling"))
+        }
     }
 }
 

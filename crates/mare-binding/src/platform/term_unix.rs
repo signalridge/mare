@@ -211,6 +211,10 @@ impl Imp {
     pub fn pid(&self) -> u32 {
         self.child.id()
     }
+    pub fn exit_status(&mut self) -> io::Result<Option<super::TerminalExitStatus>> {
+        use std::os::unix::process::ExitStatusExt;
+        Ok(self.child.try_wait()?.map(|s| (s.code().map(|c| c as u32), s.signal())))
+    }
     pub fn try_wait(&mut self) -> io::Result<Option<u32>> {
         Ok(self.child.try_wait()?.map(|s| s.code().map(|c| c as u32).unwrap_or(1)))
     }
@@ -221,9 +225,67 @@ impl Imp {
             Err(e) => Err(e),
         }
     }
+    /// Kernel terminal ownership, verified against the session we created.
+    pub fn foreground(&self) -> io::Result<Option<(u32, Option<bool>)>> {
+        if self.child.id() > i32::MAX as u32 {
+            return Ok(None);
+        }
+        let pgid = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        if pgid <= 0 {
+            return Ok(None);
+        }
+        let sid = unsafe { libc::getsid(pgid) };
+        if sid != self.child.id() as i32 {
+            return Ok(None);
+        }
+        Ok(Some((pgid as u32, input_waiting(pgid))))
+    }
+    pub fn signal_foreground(&self, signal: &str, protected_pgid: Option<u32>) -> io::Result<u32> {
+        let sig = match signal {
+            "SIGINT" => libc::SIGINT,
+            "SIGTERM" => libc::SIGTERM,
+            "SIGKILL" => libc::SIGKILL,
+            "SIGTSTP" => libc::SIGTSTP,
+            "SIGHUP" => libc::SIGHUP,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported foreground signal")),
+        };
+        let (pgid, _) = self.foreground()?.ok_or_else(|| io::Error::other("PTY_FOREGROUND_UNKNOWN"))?;
+        if sig == libc::SIGKILL && (pgid == self.child.id() || Some(pgid) == protected_pgid) {
+            return Err(io::Error::other("refusing SIGKILL on terminal shell; use stop"));
+        }
+        // Recheck immediately before delivery. No arbitrary process id enters this API.
+        if unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) } != pgid as i32
+            || unsafe { libc::getsid(pgid as i32) } != self.child.id() as i32
+        {
+            return Err(io::Error::other("PTY_FOREGROUND_CHANGED"));
+        }
+        if unsafe { libc::kill(-(pgid as i32), sig) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pgid)
+    }
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
         set_winsize(self.master.as_raw_fd(), cols, rows)
     }
+}
+
+/// Positive evidence only: a verified terminal foreground leader blocked in read(0).
+/// Other syscalls/platforms remain unknown, never "ready" inferred from silence.
+#[cfg(target_os = "linux")]
+fn input_waiting(pgid: i32) -> Option<bool> {
+    let fd = std::fs::read_link(format!("/proc/{pgid}/fd/0")).ok()?;
+    if !fd.to_string_lossy().starts_with("/dev/pts/") {
+        return None;
+    }
+    let call = std::fs::read_to_string(format!("/proc/{pgid}/syscall")).ok()?;
+    let mut fields = call.split_whitespace();
+    let number = fields.next()?.parse::<libc::c_long>().ok()?;
+    let fd = u64::from_str_radix(fields.next()?.trim_start_matches("0x"), 16).ok()?;
+    (number == libc::SYS_read && fd == 0).then_some(true)
+}
+#[cfg(not(target_os = "linux"))]
+fn input_waiting(_pgid: i32) -> Option<bool> {
+    None
 }
 
 #[cfg(test)]

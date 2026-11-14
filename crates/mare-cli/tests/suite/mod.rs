@@ -49,6 +49,7 @@ mod status;
 mod stream_coalescing;
 mod subagents;
 mod task_select;
+mod terminal;
 mod tool_result_schema;
 mod tools;
 mod trust;

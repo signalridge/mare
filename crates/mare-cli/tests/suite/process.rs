@@ -496,7 +496,14 @@ async fn pty_write_does_not_block_the_runtime() {
             r#"local p = mare.pty.spawn({ cmd = "sh", args = { "-c", "stty raw -echo; sleep 2" } })
                mare.task.sleep(300)
                local t0 = mare.task.clock()
-               p:write(string.rep("x", 4 * 1024 * 1024))
+               local chunk = string.rep("x", 16384)
+               for _ = 1, 256 do
+                   local ok, err = pcall(function() p:write(chunk) end)
+                   if not ok then
+                       assert(tostring(err):find("PTY_INPUT_UNAVAILABLE", 1, true), tostring(err))
+                       break
+                   end
+               end
                local ms = mare.task.clock() - t0
                p:kill()
                return ms"#,

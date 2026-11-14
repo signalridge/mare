@@ -175,7 +175,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
                 return Err(rt_err("sandbox: cannot restore the session policy inside a tool call"));
             }
             let Some(mut policy) = Policy::from_lua(lua, &snapshot, Path::new("."))? else {
-                let policy = set_current(lua, None);
+                let policy = set_current(lua, None)?;
                 let spec = policy.as_ref().map(|p| p.to_lua(lua)).transpose()?.map(Value::Table).unwrap_or(Value::Nil);
                 return Ok((spec, lua.create_table()?, Value::Boolean(false)));
             };
@@ -190,7 +190,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             });
             policy.writable = policy.compute_writable();
             policy.revalidate().map_err(rt_err)?;
-            let policy = set_current(lua, Some(policy));
+            let policy = set_current(lua, Some(policy))?;
             let spec = policy.as_ref().map(|p| p.to_lua(lua)).transpose()?.map(Value::Table).unwrap_or(Value::Nil);
             let snapshot = match policy {
                 Some(policy) => Value::UserData(lua.create_userdata(PolicyUd(policy))?),
@@ -220,7 +220,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
                 return Err(mare_shared::lua::rt_err("sandbox: cannot change session policy inside a tool call"));
             }
             let p = Policy::from_lua(lua, &spec, &c3(cwd))?;
-            let p = set_current(lua, p);
+            let p = set_current(lua, p)?;
             let out = p.as_ref().map(|p| p.to_lua(lua)).transpose()?;
             Ok(out)
         })?,

@@ -158,14 +158,18 @@ pub fn enforce_ceiling(lua: &Lua, policy: Option<Policy>) -> Option<Policy> {
     }
 }
 
-pub fn set_current(lua: &Lua, p: Option<Policy>) -> Option<Policy> {
+pub fn set_current(lua: &Lua, p: Option<Policy>) -> mlua::Result<Option<Policy>> {
     let p = enforce_ceiling(lua, p);
+    if format!("{:?}", current(lua)) == format!("{:?}", p) {
+        return Ok(p);
+    }
+    crate::pty::lease::fence(lua)?;
     if let Some(state) = lua.app_data_ref::<PolicyState>() {
         let mut g = state.0.write().unwrap_or_else(|e| e.into_inner());
         g.current = p.clone();
         g.generation = g.generation.wrapping_add(1);
     }
-    p
+    Ok(p)
 }
 
 /// Check against the current policy (always allowed when unconfined).

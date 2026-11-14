@@ -50,12 +50,19 @@ impl ProcessBackend for Host {
         if s != libc::SIGKILL && bwrap_leads(pid) {
             return signal_all_but_leader(pid, s);
         }
-        if unsafe { libc::kill(-(pid as i32), s) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        // A PTY leader owns its session; commands under job control have other groups.
+        // Also inspect after root exit, while its session members still retain that identity.
+        let session_result = super::session_tree::signal(pid, s);
+        if unsafe { libc::kill(-(pid as i32), s) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) { session_result } else { Err(error) }
     }
     fn tree_alive(pid: u32) -> bool {
-        // signal 0 probes the group; EPERM still means a member exists
-        let ok = unsafe { libc::kill(-(pid as i32), 0) } == 0;
-        ok || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+        super::session_tree::alive(pid)
+            || unsafe { libc::kill(-(pid as i32), 0) } == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
     fn at_exit(f: extern "C" fn()) {
         unsafe {
