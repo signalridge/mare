@@ -1,9 +1,11 @@
 -- agent: the agent loop. Builds requests, calls the model, dispatches tool calls, handles the
 -- steer queue (inject while running) and follow-up queue (run after the current prompt), abort.
 --
--- Events (emit): agent/start, agent/message {message}, agent/stream {event}, agent/turn-start,
---   agent/tool-start {call}, agent/tool-update {call, partial}, agent/tool-end {call, result},
---   agent/turn-end {message, results}, agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?}, agent/error {error},
+-- Events (emit): agent/start {text?, images?, image_markers?, source?, continue?, notification?, turn_id},
+--   agent/message {message}, agent/stream {event}, agent/turn-start {turn},
+--   agent/tool-start {call, info}, agent/tool-update {call, partial?}, agent/tool-end {call, result},
+--   agent/turn-end {message, results, usage?},
+--   agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}, agent/error {error},
 --   agent/request-error {error, kind} (dsh), agent/notice {level, text}
 --   agent/steer {text} (the user interjected while the agent was busy)
 --   agent/queue {steer, follow} (queued inputs changed; the session persists them, dsh inbox)

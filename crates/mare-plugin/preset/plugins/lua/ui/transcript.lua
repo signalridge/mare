@@ -116,17 +116,24 @@ return function(D)
 		cur.thinking = nil
 	end
 
+	local function render_assistant(text)
+		local r = U.get_renderer("message:assistant")
+		local ok, node
+		if r and r.compact then
+			ok, node = pcall(r.compact, text)
+		elseif U.AssistantMessage.render then
+			ok, node = pcall(U.AssistantMessage.render, U.AssistantMessage, text)
+		end
+		return ok and node or nil
+	end
+
 	local function finish_text()
 		if not cur.text then
 			return
 		end
-		local r = U.get_renderer("message:assistant")
-		local render = (r and r.compact) or U.AssistantMessage.render
-		if render then
-			local ok, node = pcall(render, U.AssistantMessage, cur.text.text)
-			if ok and node then
-				U.update(cur.text.id, { node = node })
-			end
+		local node = render_assistant(cur.text.text)
+		if node then
+			U.update(cur.text.id, { node = node })
 		end
 		U.finish(cur.text.id)
 		cur.text = nil
@@ -427,8 +434,7 @@ return function(D)
 			elseif m.role == "assistant" then
 				for _, b in ipairs(m.content or {}) do
 					if b.type == "text" and b.text ~= "" then
-						local render = U.AssistantMessage.render
-						local node = render and render(U.AssistantMessage, b.text) or nil
+						local node = render_assistant(b.text)
 						push_done("assistant", node and { node = node } or { markdown = b.text })
 					elseif b.type == "tool_call" then
 						pending[b.id] = b

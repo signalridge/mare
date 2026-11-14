@@ -13,12 +13,13 @@
 -- listeners and frontend taps cannot receive their process values, even with the same name.
 -- Events (ctx:on): app/ready, app/shutdown (every clean exit: /quit, Ctrl+D, double Ctrl+C,
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
--- session/new {id, path}, session/loaded, session/changed {id, path, reason =
---   "resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
--- agent/start {text, continue?, notification?, turn_id}, agent/turn-start {turn} (before
--- context/transform and request/build),
--- agent/turn-end {message, results, usage}, agent/stream (chunked), agent/message,
--- agent/tool-start {call = {id, name, arguments}}, agent/tool-update, agent/tool-end,
+-- session/new {id, path}, session/loaded, session/changed {id, path?, reason =
+--   "start"|"resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
+-- agent/start {text?, images?, image_markers?, source?, continue?, notification?, turn_id},
+-- agent/turn-start {turn} (before context/transform and request/build),
+-- agent/turn-end {message, results, usage?}, agent/stream (chunked), agent/message {message},
+-- agent/tool-start {call = {id, name, arguments, ...}, info}, agent/tool-update {call, partial?},
+-- agent/tool-end {call, result},
 -- agent/tool-result {call = {id, name, ...}, message = {role = "tool_result", tool_call_id,
 --   content = table[], ...}, result_status = "success"|"error"|"denied"|"cancelled"|"persist-failed",
 --   execution_status = "unknown"} (`call.id` is non-empty and equals `message.tool_call_id`),
@@ -37,6 +38,7 @@
 --   rule_token? (a sub-agent's remembered rule: see mare.agent.take_rule)}
 --   (what was decided — the permissions plugin caches allow_session / persists amendments;
 --   source "error" = a sub-agent's dialog answered outside the choices below),
+-- permission/changed {preset?, label?, partial?},
 -- tool/authorized {call, permissions?, scope?}: internal observation after durable execution admission;
 --   grants are committed from a private receipt, never by this event.
 -- agent/approval-dialog (bail {call, info, verdict, rule?}: a sub-agent's approval request for the
@@ -80,7 +82,10 @@
 -- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
 -- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),
--- llm/model-changed, model/changed {model, ref, provider, id}, llm/retry, usage/changed,
+-- llm/model-changed {model, effort?, global_effort?, scope?, scoped_only?} (process-local),
+-- model/changed {ref, provider, id}, llm/retry {attempt, delay_ms, error, kind?, reset},
+-- usage/changed {input, output, cache_read, cache_write, cost, requests, subscription_requests,
+--   side_requests, last_context, last_cache_read},
 -- llm/usage {usage = {input, output, cache_read, cache_write}, model (ref), provider,
 --   subscription?, purpose, request_id?, session_id?, at?} (after every provider request that reported usage, each
 --   fallback attempt on its own; purpose "agent" = the conversation's requests, which also arrive
@@ -103,10 +108,10 @@
 --   by the plugin), compact/stage {stage, phase = "before"|"after", changed, reason, tokens_before,
 --   tokens_after}, compact/pruned / compact/offloaded {count, tokens_before, tokens_after, reason?},
 --   compact/summary-error (waterfall {error, kind, messages} → return {summary = "..."} to
---   substitute), compact/approaching {tokens, threshold}, compact/start, compact/end {summary,
---   tokens_before, tokens_after, error, changed, split?, mid_turn? (mid-turn: the whole turn was
---   summarized and the summary is the last message, Codex)}, compact/after {reason, ok, error, tokens_before,
---   tokens_after}, compact/stalled {tokens, threshold, window, compactions, overhead, summary,
+--   substitute), compact/approaching {tokens, threshold}, compact/start {messages}, compact/end {summary?,
+--   tokens_before, tokens_after, error?, changed, split?, mid_turn? (mid-turn: the whole turn was
+--   summarized and the summary is the last message, Codex), cancelled?}, compact/after {reason, ok,
+--   error?, cancelled?, tokens_before, tokens_after}, compact/stalled {tokens, threshold, window, compactions, overhead, summary,
 --   kept, message} (the thrash guard ended the run: auto compaction can't free room), ui/resize,
 -- trust/resolve (waterfall {cwd, resources = {category = count}, saved = true|false|nil,
 --   default = "ask"|"trust"|"distrust"} → set `decision = true|false` and return the table to
@@ -125,7 +130,7 @@
 -- fs/changes-inexact {tool, paths} (an edit's effect is uncertain — a write errored and the file
 --   changed: drop or recompute change summaries / diffs derived from these files),
 -- changes/rewound {turn, restored, conflicts, missing, refused, failed} (/rewind restored files)
--- pkg/done {action, ok}; pkg/extra {name, enabled} (the /pkg panel)
+-- pkg/done {action, name?, ok}; pkg/extra {name, enabled} (the /pkg panel)
 -- frontend/abort-turn {turn_id} (bail: atomically cancel only the currently active turn whose
 --   ID matches; a replacement agent must implement this alongside frontend/abort and expose
 --   the active turn_id in frontend/state to support disconnect cancellation),
