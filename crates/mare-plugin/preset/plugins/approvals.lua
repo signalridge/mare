@@ -3,6 +3,7 @@ return {
 	name = "approvals",
 	provide = { "approvals" },
 	optional = { "session", "commands", "context" },
+	config_types = { policy = { "string", "table" } },
 	config = { policy = "ask", reviewer = "user", review_timeout_ms = 30000, fallback = false, review_all = false },
 	apply = function(ctx, cfg)
 		local copy = require("mare_lib").copy_deep

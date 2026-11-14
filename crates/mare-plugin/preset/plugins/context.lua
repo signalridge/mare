@@ -70,6 +70,7 @@ return {
 	name = "context",
 	provide = { "context" },
 	optional = { "tools", "commands" },
+	config_types = { prompt_dirs = "table" },
 	config = {
 		-- per directory, the first existing name wins: AGENTS.override.md (local override, Codex),
 		-- then AGENTS.md, then CLAUDE.md

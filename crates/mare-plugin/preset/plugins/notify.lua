@@ -14,6 +14,7 @@
 return {
 	name = "notify",
 	optional = { "status", "session" },
+	config_types = { cmd = { "string", "table" } },
 	config = {
 		on_done = true,
 		on_input = true,

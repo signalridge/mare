@@ -8,6 +8,7 @@ return {
 	inject = { "llm" },
 	-- a provider: the minimal profile keeps it (SPEC §3.5.1)
 	tags = { "provider" },
+	config_types = { script_json = "string", script = "string" },
 	config = { script_json = nil },
 	apply = function(ctx, cfg)
 		if cfg.script ~= nil then

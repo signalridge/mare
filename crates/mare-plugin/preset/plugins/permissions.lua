@@ -30,6 +30,7 @@ return {
 	name = "permissions",
 	provide = { "permissions" },
 	optional = { "session", "commands", "tools" },
+	config_types = { accept_partial = "table", rules_file = "string", network = { "boolean", "table" } },
 	config = {
 		preset = "auto",
 		-- extra writable roots for `auto` (existing absolute directories; missing ones are skipped)

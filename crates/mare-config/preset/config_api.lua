@@ -4,6 +4,7 @@ mare._sources = mare._sources or {}
 mare._warnings = mare._warnings or {}
 mare._layer = mare._layer or "user"
 mare._plugin_defaults = mare._plugin_defaults or {}
+mare._plugin_types = mare._plugin_types or {}
 mare._pending_on = mare._pending_on or {}
 -- Plugins may mark configuration paths as sensitive for user-facing diagnostics. Keep old
 -- marks across reloads: failing to unmark a field is safer than showing a previously hidden key.
@@ -199,12 +200,22 @@ local function check_plugin(name, t)
     local near = mare._closest(name, mare._plugin_defaults)
     warn(("unknown plugin `%s`%s"):format(name, near and (" — did you mean `" .. near .. "`?") or ""))
   elseif defaults then
+    local types = mare._plugin_types[name] or {}
+    local known = {}
+    for k in pairs(defaults) do known[k] = true end
+    for k in pairs(types) do known[k] = true end
     for k, v in pairs(t or {}) do
-      if k ~= "enabled" and defaults[k] == nil and next(defaults) ~= nil then
-        local near = mare._closest(k, defaults)
+      local expected = types[k] or (defaults[k] ~= nil and luatype(defaults[k]))
+      if k ~= "enabled" and not known[k] and next(known) ~= nil then
+        local near = mare._closest(k, known)
         warn(("plugin `%s` has no option `%s`%s"):format(name, k, near and (" — did you mean `" .. near .. "`?") or ""))
-      elseif defaults[k] ~= nil and v ~= nil and luatype(defaults[k]) ~= luatype(v) then
-        warn(("plugin `%s` option `%s` expects a %s, got %s"):format(name, k, luatype(defaults[k]), luatype(v)))
+      elseif expected and v ~= nil then
+        local choices = type(expected) == "table" and expected or { expected }
+        local matches = false
+        for _, choice in ipairs(choices) do matches = matches or choice == luatype(v) end
+        if not matches then
+          warn(("plugin `%s` option `%s` expects a %s, got %s"):format(name, k, table.concat(choices, " or "), luatype(v)))
+        end
       end
     end
   end

@@ -3,6 +3,7 @@
 return {
 	name = "approval-review-model",
 	optional = { "approvals", "llm" },
+	config_types = { model = "string" },
 	config = { name = "model", model = nil },
 	apply = function(ctx, cfg)
 		ctx:with_service("approvals", function(approvals)

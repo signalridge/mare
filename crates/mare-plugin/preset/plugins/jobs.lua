@@ -15,6 +15,7 @@ return {
 	inject = { "tools" },
 	optional = { "agent", "session", "commands" },
 	provide = { "jobs" },
+	config_types = { max_wakeups = "number" },
 	config = {
 		buffer_bytes = 1024 * 1024, -- ring buffer per job
 		max_running = 8, -- concurrent jobs per agent

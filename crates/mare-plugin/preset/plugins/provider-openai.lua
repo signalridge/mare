@@ -16,6 +16,7 @@ return {
 	tags = { "provider" },
 	-- the llm wire it registers (llm:register_wire), known even while this plugin is off
 	wires = { "openai-responses" },
+	config_types = { base_url = "string", verbosity = "string", session_header = "string" },
 	config = {
 		base_url = nil, -- API-key endpoint override (default https://api.openai.com/v1)
 		codex_base_url = "https://chatgpt.com/backend-api",

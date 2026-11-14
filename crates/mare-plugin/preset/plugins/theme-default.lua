@@ -284,6 +284,7 @@ end
 
 return {
 	name = "theme-default",
+	config_types = { flavors = "table", colors = "table", ratios = "table" },
 	config = {
 		-- flavor packages add or override whole style sets by name:
 		--   mare.plugin("theme-default", { flavors = { solarized = { MareAccent = {...}, ... } } })

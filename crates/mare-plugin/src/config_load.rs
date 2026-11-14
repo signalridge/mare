@@ -27,6 +27,9 @@ pub fn install_plugin_config_apis(
             t
         }
     };
+    // Explicit types declare optional/union-valued options whose keys cannot be inferred
+    // from Lua defaults (a nil entry is absent from its table).
+    let types: mlua::Table = mare.get("_plugin_types")?;
     let t_discover = std::time::Instant::now();
     let sources = crate::loader::discover(&Value::Object(Map::new()), cwd, project_trusted, false);
     mare_shared::profile::record("config: discover plugin APIs", t_discover.elapsed());
@@ -47,6 +50,11 @@ pub fn install_plugin_config_apis(
             Ok(mlua::Value::Table(t)) => t,
             _ => lua.create_table()?,
         };
+        let declared = match def.get::<mlua::Value>("config_types") {
+            Ok(mlua::Value::Table(t)) => t,
+            _ => lua.create_table()?,
+        };
+        types.set(name.clone(), declared)?;
         defaults.set(name, opts)?;
         if let Ok(mlua::Value::Table(api)) = def.get::<mlua::Value>("config_api") {
             apis.push(api)?;

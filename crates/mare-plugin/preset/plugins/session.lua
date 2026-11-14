@@ -22,6 +22,7 @@ return {
 	inject = { "agent" },
 	optional = { "commands", "llm" },
 	provide = { "session" },
+	config_types = { picker_looks = "table", picker_segments = "table", picker_split = "table" },
 	config = {
 		branch_summary = true,
 		transcript_poll_ms = 500, -- live refresh of an open sub-session transcript

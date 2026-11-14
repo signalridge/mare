@@ -12,6 +12,12 @@ return {
 	name = "statusline",
 	inject = { "ui", "llm" },
 	optional = { "usage", "session", "status", "permissions", "commands", "mcp", "compact" },
+	config_types = {
+		command = { "string", "table" },
+		layout = { "string", "table" },
+		layout_opts = "table",
+		looks = "table",
+	},
 	config = {
 		command = nil, -- string (run via the shell) or argv table
 		command_timeout_ms = 1000,

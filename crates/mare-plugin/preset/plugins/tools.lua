@@ -31,6 +31,7 @@ return {
 	},
 	provide = { "tools" },
 	optional = { "llm" },
+	config_types = { shell = "string", prelude = { "string", "table" }, powershell = { "string", "boolean" } },
 	config = {
 		edit_mode = "auto", -- "auto" (apply_patch for GPT models, replace otherwise) | "apply_patch" | "replace"
 		-- read before edit (SPEC §5.4, after dsh fs-observation-policy): edit / apply_patch /

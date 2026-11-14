@@ -203,5 +203,6 @@ function Ctx:problems() end
 --- fixes (`override = true`, or `mare.builtins.disable { name }`). `/plugins` and `mare doctor`
 --- show "overrides built-in <name>".
 ---@field override? boolean
+---@field config_types? table<string, string|string[]> optional/union value types for config warnings; default value types are inferred
 ---@field config? table defaults; overridden by [plugins.<name>] in config.toml
 ---@field apply? async fun(ctx: mare.Ctx, cfg: table)

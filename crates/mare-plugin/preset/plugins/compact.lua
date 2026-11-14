@@ -37,6 +37,12 @@ return {
 	inject = { "agent", "llm" },
 	optional = { "session", "usage", "commands", "context", "tools", "todo" },
 	provide = { "compact" },
+	config_types = {
+		threshold_percent = "number",
+		threshold_tokens = "number",
+		summary_model = "string",
+		summary_max_tokens = "number",
+	},
 	config = {
 		auto = true,
 		-- trigger (dsh compaction-basic): min(threshold_ratio × window, window − output reserve −
