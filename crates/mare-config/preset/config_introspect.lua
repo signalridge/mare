@@ -4,10 +4,20 @@
 -- staging views and rollback stay consistent across coroutines.
 local mare = ...
 
-local function hidden_key(key)
+local function hidden_key(key, value)
 	local k = tostring(key):lower():gsub("[^%w]", "")
+	if k:find("token", 1, true) ~= nil then
+		if k:find("tokens", 1, true) ~= nil then
+			-- Keep numeric/boolean token counts (e.g. max_tokens = 4096) while redacting
+			-- credential collections and string values (e.g. auth_tokens = { ... } / "...").
+			if value ~= nil then
+				return type(value) == "string" or type(value) == "table"
+			end
+			return true
+		end
+		return true
+	end
 	return k:find("apikey", 1, true) ~= nil
-		or (k:find("token", 1, true) ~= nil and k:find("tokens", 1, true) == nil)
 		or k:find("secret", 1, true) ~= nil
 		or k:find("password", 1, true) ~= nil
 		or k:find("passwd", 1, true) ~= nil
@@ -36,31 +46,66 @@ local function is_marked(path, sensitive)
 	return false
 end
 
-local function is_sensitive_path(path, sensitive)
+local function is_option_sensitive(path)
+	if type(path) ~= "string" or path == "" or not mare.options then
+		return false
+	end
+	local cur = ""
+	for part in string.gmatch(path, "[^%.]+") do
+		cur = cur == "" and part or (cur .. "." .. part)
+		local def = mare.options[cur]
+		if def and def.sensitive then
+			return true
+		end
+	end
+	return false
+end
+
+local function is_numeric_or_bool_option(path)
+	local def = mare.options and mare.options[path]
+	return def and (def.type == "number" or def.type == "integer" or def.type == "boolean")
+end
+
+local function is_sensitive_path(path, sensitive, value)
 	if type(path) ~= "string" or path == "" then
 		return false
 	end
 	sensitive = sensitive or (mare.config_sensitive_paths and mare.config_sensitive_paths()) or {}
-	if is_marked(path, sensitive) then
+	if is_marked(path, sensitive) or is_option_sensitive(path) then
 		return true
 	end
-	local def = mare.options and mare.options[path]
-	if def and def.sensitive then
-		return true
-	end
+	local parts = {}
 	for part in string.gmatch(path, "[^%.]+") do
-		if hidden_key(part) then
-			return true
+		parts[#parts + 1] = part
+	end
+	for i, part in ipairs(parts) do
+		if i < #parts then
+			if hidden_key(part) then
+				return true
+			end
+		else
+			if value ~= nil then
+				if hidden_key(part, value) then
+					return true
+				end
+			elseif not is_numeric_or_bool_option(path) and hidden_key(part) then
+				return true
+			end
 		end
 	end
-	return hidden_key(path)
+	return #parts == 0 and hidden_key(path, value)
 end
 
 local function redact_walk(path, v, force, sensitive, seen)
 	if v == nil then
 		return nil, false
 	end
-	if force or is_marked(path, sensitive) or hidden_key(path:match("[^%.]+$") or path) then
+	if
+		force
+		or is_marked(path, sensitive)
+		or is_option_sensitive(path)
+		or hidden_key(path:match("[^%.]+$") or path, v)
+	then
 		return "[REDACTED]", true
 	end
 	if type(v) == "string" then
@@ -92,7 +137,7 @@ local function redact_walk(path, v, force, sensitive, seen)
 	local out, any_redacted = {}, false
 	local prefix = (type(path) == "string" and path ~= "") and (path .. ".") or ""
 	for key, value in pairs(v) do
-		local safe, child_redacted = redact_walk(prefix .. tostring(key), value, hidden_key(key), sensitive, seen)
+		local safe, child_redacted = redact_walk(prefix .. tostring(key), value, false, sensitive, seen)
 		out[key] = safe
 		if child_redacted then
 			any_redacted = true
@@ -109,7 +154,7 @@ end
 function mare.config_redact(path, value, opts)
 	local sensitive = (mare.config_sensitive_paths and mare.config_sensitive_paths()) or {}
 	local p = type(path) == "string" and path or tostring(path or "")
-	local force = (type(opts) == "table" and opts.sensitive == true) or is_sensitive_path(p, sensitive)
+	local force = (type(opts) == "table" and opts.sensitive == true) or is_sensitive_path(p, sensitive, value)
 	return redact_walk(p, value, force, sensitive)
 end
 

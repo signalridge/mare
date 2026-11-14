@@ -59,14 +59,17 @@ mare.provider("clean", {
 })
 mare.plugin("probe", {
     private_value = "FAKE_PLUGIN_SENTINEL",
+    hidden = "FAKE_OPTION_SENSITIVE_SENTINEL",
     public_value = "ok_val",
     nested = {
         headers = { Authorization = "Bearer FAKE_NESTED_HDR_SENTINEL" },
         query = { auth = "FAKE_NESTED_QUERY_SENTINEL" },
         credentials = { client_secret = "FAKE_NESTED_CRED_SENTINEL" },
+        auth_tokens = { github = "FAKE_AUTH_TOKENS_SENTINEL" },
         max_tokens = 4096,
     },
 })
+mare.options["plugins.probe.hidden"] = { type = "string", sensitive = true }
 mare.config_sensitive("plugins.probe.private_value")
 "#;
     std::fs::write(cfg_dir.join("init.lua"), init_lua).unwrap();
@@ -94,9 +97,11 @@ mare.config_sensitive("plugins.probe.private_value")
         "FAKE_URL_SENTINEL",
         "FAKE_PROXY_USER_SENTINEL",
         "FAKE_PLUGIN_SENTINEL",
+        "FAKE_OPTION_SENSITIVE_SENTINEL",
         "FAKE_NESTED_HDR_SENTINEL",
         "FAKE_NESTED_QUERY_SENTINEL",
         "FAKE_NESTED_CRED_SENTINEL",
+        "FAKE_AUTH_TOKENS_SENTINEL",
     ];
     let assert_no_leaks = |label: &str, v: &Value| {
         let dumped = v.to_string();
@@ -123,43 +128,57 @@ mare.config_sensitive("plugins.probe.private_value")
         assert_eq!(r["providers"]["example"]["retries"], 2, "{r}");
         assert_eq!(r["providers"]["clean"]["base_url"], "https://clean.example.invalid/v1", "{r}");
         assert_eq!(r["plugins"]["probe"]["private_value"], "[REDACTED]", "{r}");
+        assert_eq!(r["plugins"]["probe"]["hidden"], "[REDACTED]", "{r}");
         assert_eq!(r["plugins"]["probe"]["public_value"], "ok_val", "{r}");
         assert_eq!(r["plugins"]["probe"]["nested"]["headers"], "[REDACTED]", "{r}");
         assert_eq!(r["plugins"]["probe"]["nested"]["query"], "[REDACTED]", "{r}");
         assert_eq!(r["plugins"]["probe"]["nested"]["credentials"], "[REDACTED]", "{r}");
+        assert_eq!(r["plugins"]["probe"]["nested"]["auth_tokens"], "[REDACTED]", "{r}");
         assert_eq!(r["plugins"]["probe"]["nested"]["max_tokens"], 4096, "{r}");
     }
 
-    // 2. keys = ["providers"] must redact keys/headers/query/credentials/URLs.
-    let prov = rpc.call("options.get", json!({ "keys": ["providers"] }), |_| panic!("unexpected callback"));
-    assert_no_leaks("keys=[providers]", &prov);
+    // 2. keys = ["providers", "plugins.probe"] must redact keys/headers/query/credentials/auth_tokens/sensitive subpaths.
+    let prov =
+        rpc.call("options.get", json!({ "keys": ["providers", "plugins.probe"] }), |_| panic!("unexpected callback"));
+    assert_no_leaks("keys=[providers, plugins.probe]", &prov);
     assert_eq!(prov["result"]["providers"]["example"]["api_key"], "[REDACTED]");
     assert_eq!(prov["result"]["providers"]["example"]["headers"], "[REDACTED]");
     assert_eq!(prov["result"]["providers"]["example"]["query"], "[REDACTED]");
     assert_eq!(prov["result"]["providers"]["clean"]["connect_timeout_ms"], 5000);
+    assert_eq!(prov["result"]["plugins.probe"]["hidden"], "[REDACTED]");
+    assert_eq!(prov["result"]["plugins.probe"]["nested"]["auth_tokens"], "[REDACTED]");
+    assert_eq!(prov["result"]["plugins.probe"]["nested"]["max_tokens"], 4096);
 
-    // 3. Direct dotted paths (custom config_sensitive and descendants of headers/query).
+    // 3. Direct dotted paths (custom config_sensitive, options[path].sensitive, auth_tokens, and descendants).
     let dotted = rpc.call(
         "options.get",
         json!({
             "keys": [
                 "plugins.probe.private_value",
+                "plugins.probe.hidden",
                 "plugins.probe.public_value",
                 "providers.example.headers",
                 "providers.example.headers.X-Custom",
                 "providers.example.query.tok",
-                "plugins.probe.nested.credentials"
+                "plugins.probe.nested.credentials",
+                "plugins.probe.nested.auth_tokens",
+                "plugins.probe.nested.auth_tokens.github",
+                "plugins.probe.nested.max_tokens"
             ]
         }),
         |_| panic!("unexpected callback"),
     );
     assert_no_leaks("dotted keys", &dotted);
     assert_eq!(dotted["result"]["plugins.probe.private_value"], "[REDACTED]");
+    assert_eq!(dotted["result"]["plugins.probe.hidden"], "[REDACTED]");
     assert_eq!(dotted["result"]["plugins.probe.public_value"], "ok_val");
     assert_eq!(dotted["result"]["providers.example.headers"], "[REDACTED]");
     assert_eq!(dotted["result"]["providers.example.headers.X-Custom"], "[REDACTED]");
     assert_eq!(dotted["result"]["providers.example.query.tok"], "[REDACTED]");
     assert_eq!(dotted["result"]["plugins.probe.nested.credentials"], "[REDACTED]");
+    assert_eq!(dotted["result"]["plugins.probe.nested.auth_tokens"], "[REDACTED]");
+    assert_eq!(dotted["result"]["plugins.probe.nested.auth_tokens.github"], "[REDACTED]");
+    assert_eq!(dotted["result"]["plugins.probe.nested.max_tokens"], 4096);
 
     // 4. Describe mode on options.get: effective/default/source/description/redacted.
     let desc = rpc.call(
