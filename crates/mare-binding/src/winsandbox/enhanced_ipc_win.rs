@@ -326,8 +326,12 @@ fn client_request(mut input: Pipe, output: Arc<Mutex<Pipe>>) -> Result<i32, Stri
             if size == 0 || worker_stop.load(Ordering::SeqCst) {
                 break;
             }
-            if stdin_write.write_all(&buffer[..size]).is_err() {
-                break;
+            let mut written = 0;
+            while written < size && !worker_stop.load(Ordering::SeqCst) {
+                match stdin_write.write(&buffer[written..size]) {
+                    Ok(0) | Err(_) => return,
+                    Ok(count) => written += count,
+                }
             }
         }
     });
