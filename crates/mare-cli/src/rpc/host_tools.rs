@@ -93,7 +93,7 @@ pub(super) fn handle_tool_update(conn: &Conn, params: proto::ToolUpdateParams) {
 }
 
 /// Register a host tool through the tools service, owned by the connection ctx.
-pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::Result<()> {
+pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::Result<Function> {
     let host = &conn.host;
     let lua = host.lua();
     let tools = host.service_table("tools").ok_or_else(|| mlua::Error::runtime("tools service not available"))?;
@@ -126,10 +126,22 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
                 .and_then(|t| t.get::<Option<String>>("call_id").ok().flatten())
                 .filter(|id| !id.is_empty())
                 .unwrap_or_else(|| format!("call-{n}"));
+            let idempotency_key = tctx
+                .as_ref()
+                .and_then(|t| t.get::<Option<String>>("idempotency_key").ok().flatten())
+                .filter(|id| !id.is_empty())
+                .or_else(|| Some(call_id.clone()));
+            let cwd = tctx
+                .as_ref()
+                .and_then(|t| t.get::<Option<String>>("cwd").ok().flatten())
+                .filter(|s| !s.is_empty())
+                .or_else(|| Some(conn.host.cwd.to_string_lossy().into_owned()));
             let params = serde_json::to_value(proto::ToolCallParams {
                 name: name.clone(),
                 call_id: call_id.clone(),
                 arguments: mare_shared::lua::strict_lua_to_json(&lua, args)?,
+                idempotency_key,
+                cwd,
             })
             .unwrap_or(J::Null);
             // abort (Esc / `abort`) cancels the wait
@@ -196,7 +208,65 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
     def.set("unconfined", true)?;
     def.set("side_effect", if t.readonly { "read" } else { "external" })?;
     let register: Function = tools.get("register")?;
-    register.call_async::<()>((tools, conn.ctx.clone(), t.name, def)).await
+    register.call_async::<Function>((tools, conn.ctx.clone(), t.name, def)).await
+}
+
+fn alloc_reg_id(conn: &Conn, prefix: &str) -> String {
+    let n = conn.next_id.get();
+    conn.next_id.set(n + 1);
+    format!("{prefix}-{}-{n}", conn.ctx_id)
+}
+
+/// Atomically register a batch of host tools, rolling back any prior registrations if any item fails.
+pub(super) async fn register_tools_batch(
+    conn: &Rc<Conn>,
+    tools: Vec<proto::ToolSpec>,
+) -> Result<Vec<String>, (i64, String)> {
+    let mut seen = std::collections::HashSet::with_capacity(tools.len());
+    for t in &tools {
+        if t.name.trim().is_empty() {
+            return Err((codes::INVALID_PARAMS, "tool name cannot be empty".into()));
+        }
+        if !seen.insert(t.name.as_str()) {
+            return Err((codes::INVALID_PARAMS, format!("duplicate tool `{}` in tools.register batch", t.name)));
+        }
+    }
+    if conn.host.service_table("tools").is_none() {
+        return Err((codes::INTERNAL_ERROR, "tools service not available".into()));
+    }
+    let mut registered: Vec<(String, Function)> = Vec::with_capacity(tools.len());
+    for t in tools {
+        match register_tool(conn, t).await {
+            Ok(remove) => registered.push((alloc_reg_id(conn, "tool"), remove)),
+            Err(err) => {
+                for (_, remove) in registered.into_iter().rev() {
+                    let _ = remove.call_async::<()>(()).await;
+                }
+                return Err((codes::INVALID_PARAMS, err.to_string()));
+            }
+        }
+    }
+    let mut ids = Vec::with_capacity(registered.len());
+    let mut map = conn.tool_registrations.borrow_mut();
+    for (id, remove) in registered {
+        ids.push(id.clone());
+        map.insert(id, remove);
+    }
+    Ok(ids)
+}
+
+/// Unregister connection-owned host tools by registration ID.
+pub(super) async fn unregister_tools(conn: &Rc<Conn>, ids: Vec<String>) -> Result<Vec<String>, (i64, String)> {
+    let entries: Vec<(String, Function)> = {
+        let mut map = conn.tool_registrations.borrow_mut();
+        ids.into_iter().filter_map(|id| map.remove(&id).map(|remove| (id, remove))).collect()
+    };
+    let mut removed = Vec::with_capacity(entries.len());
+    for (id, remove) in entries {
+        remove.call_async::<()>(()).await.map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
+        removed.push(id);
+    }
+    Ok(removed)
 }
 
 fn err_result(lua: &mlua::Lua, msg: &str) -> mlua::Result<Table> {
@@ -211,11 +281,60 @@ pub(super) fn is_policy_hook(mode: proto::HookMode) -> bool {
 }
 
 /// Subscribe a host hook as a kernel listener on the connection ctx.
-pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Result<()> {
+pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Result<u64> {
     let observer = hook_callback(conn, &h, is_policy_hook(h.mode))?;
     let policy = hook_callback(conn, &h, true)?;
-    conn.host.kernel.on_dispatch(conn.ctx_id, &h.event, observer, policy, h.priority)?;
-    Ok(())
+    conn.host.kernel.on_dispatch(conn.ctx_id, &h.event, observer, policy, h.priority)
+}
+
+/// Atomically subscribe a batch of host hooks, rolling back prior listeners if any item fails.
+pub(super) fn subscribe_hooks_batch(
+    conn: &Rc<Conn>,
+    hooks: Vec<proto::HookSpec>,
+) -> Result<Vec<String>, (i64, String)> {
+    if !conn.caps.borrow().hooks && hooks.iter().any(|h| is_policy_hook(h.mode)) {
+        return Err((codes::INVALID_PARAMS, "policy hook subscription requires capabilities.hooks".into()));
+    }
+    for h in &hooks {
+        if h.event.trim().is_empty() {
+            return Err((codes::INVALID_PARAMS, "hook event cannot be empty".into()));
+        }
+        if conn.host.kernel.is_local_event(&h.event) {
+            return Err((codes::INVALID_PARAMS, format!("private process-local hook: {}", h.event)));
+        }
+    }
+    let mut subscribed: Vec<(String, u64)> = Vec::with_capacity(hooks.len());
+    for h in hooks {
+        match subscribe_hook(conn, h) {
+            Ok(listener_id) => subscribed.push((alloc_reg_id(conn, "hook"), listener_id)),
+            Err(err) => {
+                for (_, listener_id) in subscribed.into_iter().rev() {
+                    conn.host.kernel.off(listener_id);
+                }
+                return Err((codes::INTERNAL_ERROR, err.to_string()));
+            }
+        }
+    }
+    let mut ids = Vec::with_capacity(subscribed.len());
+    let mut map = conn.hook_registrations.borrow_mut();
+    for (id, listener_id) in subscribed {
+        ids.push(id.clone());
+        map.insert(id, listener_id);
+    }
+    Ok(ids)
+}
+
+/// Unsubscribe connection-owned host hooks by registration ID.
+pub(super) fn unsubscribe_hooks(conn: &Conn, ids: Vec<String>) -> Vec<String> {
+    let mut map = conn.hook_registrations.borrow_mut();
+    let mut removed = Vec::new();
+    for id in ids {
+        if let Some(listener_id) = map.remove(&id) {
+            conn.host.kernel.off(listener_id);
+            removed.push(id);
+        }
+    }
+    removed
 }
 
 fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Result<Function> {

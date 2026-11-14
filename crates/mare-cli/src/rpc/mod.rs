@@ -124,6 +124,8 @@ struct Conn {
     provider_registrations: RefCell<HashMap<String, providers::Registration>>,
     active_provider_streams: RefCell<HashMap<String, providers::ActiveStream>>,
     owned_disposers: RefCell<HashMap<String, Function>>,
+    tool_registrations: RefCell<HashMap<String, Function>>,
+    hook_registrations: RefCell<HashMap<String, u64>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,

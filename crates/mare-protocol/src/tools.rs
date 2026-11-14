@@ -18,7 +18,6 @@ pub struct ToolSpec {
     pub name: String,
     pub description: String,
     /// JSON Schema of the arguments
-    #[serde(default)]
     pub parameters: Value,
     /// no side effects: may run in parallel with other read-only calls
     #[serde(default)]
@@ -26,6 +25,29 @@ pub struct ToolSpec {
     /// one line for the system prompt's tool list
     #[serde(default)]
     pub snippet: Option<String>,
+}
+
+/// `tools.register` result (mare → host)
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsRegisterResult {
+    pub ok: bool,
+    pub ids: Vec<String>,
+}
+
+/// `tools.unregister` (host → mare)
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsUnregisterParams {
+    pub ids: Vec<String>,
+}
+
+/// `tools.unregister` result (mare → host)
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolsUnregisterResult {
+    pub ok: bool,
+    pub removed: Vec<String>,
 }
 
 /// `tool.call` (mare → host)
@@ -36,6 +58,10 @@ pub struct ToolCallParams {
     pub call_id: String,
     #[serde(default)]
     pub arguments: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// `tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
@@ -151,5 +177,25 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<ToolUpdateParams>(invalid).is_err(), "accepted {invalid}");
         }
+    }
+
+    #[test]
+    fn tool_spec_requires_parameters_and_tool_call_carries_identity_fields() {
+        assert!(serde_json::from_str::<ToolSpec>(r#"{"name":"t","description":"d"}"#).is_err());
+        let spec: ToolSpec =
+            serde_json::from_str(r#"{"name":"t","description":"d","parameters":{"type":"object"}}"#).unwrap();
+        assert_eq!(spec.name, "t");
+        assert_eq!(spec.parameters, serde_json::json!({"type": "object"}));
+
+        let call = ToolCallParams {
+            name: "t".into(),
+            call_id: "call-1".into(),
+            arguments: serde_json::json!({"q": "x"}),
+            idempotency_key: Some("idem-1".into()),
+            cwd: Some("/work".into()),
+        };
+        let encoded = serde_json::to_value(&call).unwrap();
+        assert_eq!(encoded["idempotencyKey"], "idem-1");
+        assert_eq!(encoded["cwd"], "/work");
     }
 }

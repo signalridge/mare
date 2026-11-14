@@ -4091,8 +4091,7 @@
                 "type": "string"
               },
               "parameters": {
-                "description": "JSON Schema of the arguments",
-                "default": null
+                "description": "JSON Schema of the arguments"
               },
               "readonly": {
                 "description": "no side effects: may run in parallel with other read-only calls",
@@ -4110,28 +4109,71 @@
             },
             "required": [
               "name",
-              "description"
+              "description",
+              "parameters"
             ]
           }
         }
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
+        "title": "ToolsRegisterResult",
+        "description": "`tools.register` result (mare → host)",
         "type": "object",
         "properties": {
           "ok": {
             "type": "boolean"
           },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "ids"
+        ]
+      }
+    },
+    "tools.unregister": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ToolsUnregisterParams",
+        "description": "`tools.unregister` (host → mare)",
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ids"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ToolsUnregisterResult",
+        "description": "`tools.unregister` result (mare → host)",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "removed"
         ]
       }
     },
@@ -4202,21 +4244,60 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
+        "title": "HooksSubscribeResult",
         "type": "object",
         "properties": {
           "ok": {
             "type": "boolean"
           },
-          "message": {
-            "type": [
-              "string",
-              "null"
-            ]
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "ids"
+        ]
+      }
+    },
+    "hooks.unsubscribe": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HooksUnsubscribeParams",
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ids"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "HooksUnsubscribeResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "removed"
         ]
       }
     },
@@ -11333,6 +11414,18 @@
           },
           "arguments": {
             "default": null
+          },
+          "idempotencyKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

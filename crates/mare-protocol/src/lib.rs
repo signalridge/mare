@@ -54,7 +54,7 @@ pub use registrations::*;
 
 pub use tools::{
     ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams, ToolUpdatePartial,
-    ToolsRegisterParams,
+    ToolsRegisterParams, ToolsRegisterResult, ToolsUnregisterParams, ToolsUnregisterResult,
 };
 /// Typed option and config introspection payloads (`options.get`, `options.set`, `config.describe`).
 pub mod options;
@@ -259,7 +259,9 @@ pub mod methods {
     pub const SHUTDOWN: &str = "shutdown";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
     pub const TOOLS_REGISTER: &str = "tools.register";
+    pub const TOOLS_UNREGISTER: &str = "tools.unregister";
     pub const HOOKS_SUBSCRIBE: &str = "hooks.subscribe";
+    pub const HOOKS_UNSUBSCRIBE: &str = "hooks.unsubscribe";
     /// read the conversation of the current session (pi `get_messages`)
     pub const SESSION_MESSAGES: &str = "session.messages";
     /// raw session entries (tree: id/parent) and the current leaf (pi `get_entries`/`get_tree`)
@@ -936,6 +938,26 @@ pub enum HookMode {
 #[serde(rename_all = "camelCase")]
 pub struct HooksSubscribeParams {
     pub hooks: Vec<HookSpec>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HooksSubscribeResult {
+    pub ok: bool,
+    pub ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HooksUnsubscribeParams {
+    pub ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct HooksUnsubscribeResult {
+    pub ok: bool,
+    pub removed: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

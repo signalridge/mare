@@ -597,6 +597,8 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     let rid = rpc.request("prompt", json!({"text":"go","wait":true}));
     let mut approval_call_id = None;
     let mut tool_call_id = None;
+    let mut tool_idempotency_key = None;
+    let mut tool_cwd = None;
     let mut tool_transport_id = None;
     let mut terminal_call_id = None;
     loop {
@@ -620,6 +622,8 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
                 }
                 "tool.call" => {
                     tool_call_id = m["params"]["callId"].as_str().map(str::to_string);
+                    tool_idempotency_key = m["params"]["idempotencyKey"].as_str().map(str::to_string);
+                    tool_cwd = m["params"]["cwd"].as_str().map(str::to_string);
                     tool_transport_id = m.get("id").cloned();
                     json!({"content": "from-host"})
                 }
@@ -639,6 +643,11 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
     assert!(!call_id.is_empty());
     assert_eq!(approval_id, call_id, "approval.request and tool.call callId must match");
     assert_eq!(event_id, call_id, "agent/tool-result call.id and tool.call callId must match");
+    assert_eq!(tool_idempotency_key.as_deref(), Some(call_id.as_str()), "tool.call idempotencyKey must match callId");
+    let expected_cwd = dunce::canonicalize(home.path()).unwrap_or_else(|_| home.path().to_path_buf());
+    let actual_cwd = std::path::PathBuf::from(tool_cwd.expect("tool.call cwd"));
+    let actual_cwd = dunce::canonicalize(&actual_cwd).unwrap_or(actual_cwd);
+    assert_eq!(actual_cwd, expected_cwd, "tool.call cwd must match session cwd");
     let tid = tool_transport_id.expect("JSON-RPC request id on tool.call");
     assert_ne!(tid, json!(call_id), "JSON-RPC transport id should be distinct from callId");
     assert_ne!(call_id, "call-3");

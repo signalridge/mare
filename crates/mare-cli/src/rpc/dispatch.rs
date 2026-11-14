@@ -4,7 +4,7 @@
 use super::access::ALL_METHODS;
 use super::forward_approvals::subscribe_approvals;
 use super::forward_ui::forward_ui;
-use super::host_tools::{is_policy_hook, register_tool, subscribe_hook};
+use super::host_tools::{register_tools_batch, subscribe_hooks_batch, unregister_tools, unsubscribe_hooks};
 use super::inbound::inbound_message;
 use super::options::{config_describe, options_get, options_set};
 use super::*;
@@ -670,24 +670,23 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::TOOLS_REGISTER => {
             let tp: proto::ToolsRegisterParams = params_req(p).map_err(invalid)?;
-            for t in tp.tools {
-                register_tool(conn, t).await.map_err(|e| internal(e.into()))?;
-            }
-            Ok(ok())
+            let ids = register_tools_batch(conn, tp.tools).await.map_err(|(code, msg)| rpc_err(code, msg))?;
+            Ok(serde_json::to_value(proto::ToolsRegisterResult { ok: true, ids }).unwrap_or_else(|_| ok()))
+        }
+        methods::TOOLS_UNREGISTER => {
+            let up: proto::ToolsUnregisterParams = params_req(p).map_err(invalid)?;
+            let removed = unregister_tools(conn, up.ids).await.map_err(|(code, msg)| rpc_err(code, msg))?;
+            Ok(serde_json::to_value(proto::ToolsUnregisterResult { ok: true, removed }).unwrap_or_else(|_| ok()))
         }
         methods::HOOKS_SUBSCRIBE => {
             let hp: proto::HooksSubscribeParams = params_req(p).map_err(invalid)?;
-            if !conn.caps.borrow().hooks && hp.hooks.iter().any(|h| is_policy_hook(h.mode)) {
-                return Err(invalid("policy hook subscription requires capabilities.hooks".into()));
-            }
-
-            if let Some(hook) = hp.hooks.iter().find(|hook| host.kernel.is_local_event(&hook.event)) {
-                return Err(invalid(format!("private process-local hook: {}", hook.event)));
-            }
-            for h in hp.hooks {
-                subscribe_hook(conn, h).map_err(|e| internal(e.into()))?;
-            }
-            Ok(ok())
+            let ids = subscribe_hooks_batch(conn, hp.hooks).map_err(|(code, msg)| rpc_err(code, msg))?;
+            Ok(serde_json::to_value(proto::HooksSubscribeResult { ok: true, ids }).unwrap_or_else(|_| ok()))
+        }
+        methods::HOOKS_UNSUBSCRIBE => {
+            let up: proto::HooksUnsubscribeParams = params_req(p).map_err(invalid)?;
+            let removed = unsubscribe_hooks(conn, up.ids);
+            Ok(serde_json::to_value(proto::HooksUnsubscribeResult { ok: true, removed }).unwrap_or_else(|_| ok()))
         }
         methods::PEER_CLIENT_LIST
         | methods::PEER_CLIENT_CONNECT
