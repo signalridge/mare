@@ -882,7 +882,7 @@ mod pipe_handle_tests {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::GetHandleInformation;
     use windows_sys::Win32::System::Pipes::CreatePipe;
-    use windows_sys::Win32::System::Threading::CreateProcessW;
+    use windows_sys::Win32::System::Threading::{CreateEventW, CreateProcessW};
 
     fn pipe() -> (OwnedHandle, OwnedHandle) {
         unsafe {
@@ -917,7 +917,12 @@ mod pipe_handle_tests {
         let (stdin, _stdin_writer) = pipe();
         let (_stdout_reader, stdout) = pipe();
         let (_stderr_reader, stderr) = pipe();
-        let (sentinel, _sentinel_writer) = pipe();
+        let event_name = format!("Local\\mare-pipe-inheritance-{}", std::process::id());
+        let sentinel = unsafe {
+            let handle = CreateEventW(std::ptr::null(), 1, 0, wide(&event_name).as_ptr());
+            assert!(!handle.is_null());
+            OwnedHandle::from_raw_handle(handle)
+        };
         let sentinel = sentinel.as_raw_handle();
         unsafe {
             assert_ne!(SetHandleInformation(sentinel, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT), 0);
@@ -931,10 +936,11 @@ mod pipe_handle_tests {
             let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
             si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
             let _attributes = PipeStdio::prepare(&mut si, stdio).unwrap();
-            // Check actual child handle table, not merely the parent's inherit flags.
+            // Compare kernel object identity: PowerShell can reuse the absent sentinel's
+            // numeric handle slot during startup. A different object is not inheritance.
             let script = format!(
-                r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Native {{ [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetHandleInformation(IntPtr h, out uint f); }}'; $expected=@({},{},{}); $kinds=@(-10,-11,-12); for($i=0;$i -lt 3;$i++) {{ $h=[Native]::GetStdHandle($kinds[$i]); $flags=0; if($h.ToInt64() -ne $expected[$i] -or ![Native]::GetHandleInformation($h,[ref]$flags)) {{ exit 41 }} }}; $flags=0; if([Native]::GetHandleInformation([IntPtr]{},[ref]$flags)) {{ exit 42 }}; exit 0"#,
-                stdio[0] as usize, stdio[1] as usize, stdio[2] as usize, sentinel as usize,
+                r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Native {{ [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetHandleInformation(IntPtr h, out uint f); [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr OpenEventW(uint a, bool inherit, string name); [DllImport("kernel32.dll")] public static extern bool CompareObjectHandles(IntPtr a, IntPtr b); }}'; $expected=@({},{},{}); $kinds=@(-10,-11,-12); for($i=0;$i -lt 3;$i++) {{ $h=[Native]::GetStdHandle($kinds[$i]); $flags=0; if($h.ToInt64() -ne $expected[$i] -or ![Native]::GetHandleInformation($h,[ref]$flags)) {{ exit 41 }} }}; $event=[Native]::OpenEventW(0x100000,$false,'{}'); if($event -eq [IntPtr]::Zero) {{ exit 43 }}; if([Native]::CompareObjectHandles([IntPtr]{},$event)) {{ exit 42 }}; exit 0"#,
+                stdio[0] as usize, stdio[1] as usize, stdio[2] as usize, event_name, sentinel as usize,
             );
             let argv =
                 vec!["powershell.exe".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script];
