@@ -21,7 +21,8 @@
 ---@field theme mare.ThemeService
 ---@field ui mare.UiService
 ---@field status mare.StatusService
----@field [string] any other injected services
+--- Custom injected services declare a caller-visible class extension and a service contract;
+--- unresolved service fields must not silently become an untyped API.
 ---@class mare.PolicyVote
 ---@field decision "allow"|"deny"|"ask"
 ---@field categories? string[] with ask: additional required approval categories
@@ -183,6 +184,8 @@ function Ctx:problems() end
 ---@field path? string appended to a gateway route's address ("/responses", "/v1/messages")
 ---@field auth? string[] the key styles it sends, the default first ("bearer", "x-api-key")
 
+---@alias mare.ConfigApiEntry (fun(config: table, ...: any): any)|table<string, mare.ConfigApiEntry>
+
 ---@class mare.PluginDef
 ---@field name string
 ---@field inject? string[] required services
@@ -209,5 +212,7 @@ function Ctx:problems() end
 --- show "overrides built-in <name>".
 ---@field override? boolean
 ---@field config_types? table<string, string|string[]> optional/union value types for config warnings; default value types are inferred
+--- Config callbacks are discovered before evaluating init.lua for the installed definition set.
+---@field config_api? table<string, mare.ConfigApiEntry>
 ---@field config? table defaults; overridden by [plugins.<name>] in config.toml
 ---@field apply? async fun(ctx: mare.Ctx, cfg: table)

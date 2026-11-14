@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -76,6 +77,8 @@ def self_test() -> None:
             "---@param req mare.LlmRequest\n"
             "local function run(req) req._rebuild_tool_declarations() end\n"
             "mare._where(1)\n"
+            "---@type mare.PluginDef\n"
+            'local plugin = {name="probe",apply=function(ctx) ctx.agent:not_in_contract() end}\n'
         )
         reports = diagnose(workspace)
         malformed_docs = [
@@ -95,9 +98,9 @@ def self_test() -> None:
             for diagnostic in diagnostics
             if diagnostic["code"] == "undefined-field"
         }
-        if fields != {3, 5}:
+        if fields != {3, 5, 8}:
             raise RuntimeError(
-                f"boundary checker regression: expected lines 3,5, got {fields}"
+                f"boundary checker regression: expected lines 3,5,8, got {fields}"
             )
     print("public Lua type isolation: positive and negative fixtures passed")
 
@@ -109,7 +112,20 @@ def audit(name: str) -> int:
     with tempfile.TemporaryDirectory(prefix="mare-public-api-") as directory:
         workspace = Path(directory) / "workspace"
         workspace_at(workspace)
-        shutil.copyfile(entry, workspace / entry.name)
+        # Contextual typing is essential: the runtime loader is deliberately absent from
+        # this workspace, so an unannotated returned definition otherwise leaves apply(ctx)
+        # untyped and silently permits every cross-service method.
+        source = entry.read_text()
+        definition = re.search(r"(?m)^return \{", source)
+        if definition is None:
+            raise ValueError(f"cannot establish the public PluginDef type for {entry}")
+        annotation_line = source[: definition.start()].count("\n") + 1
+        source = (
+            source[: definition.start()]
+            + "---@type mare.PluginDef\n"
+            + source[definition.start() :]
+        )
+        (workspace / entry.name).write_text(source)
         modules = PRESET / "plugins/lua" / name
         if modules.is_dir():
             shutil.copytree(modules, workspace / "lua" / name)
@@ -126,9 +142,12 @@ def audit(name: str) -> int:
                 if diagnostic["code"] not in BOUNDARY_DIAGNOSTICS:
                     continue
                 start = diagnostic["range"]["start"]
+                line = start["line"] + 1
+                if relative == Path(entry.name) and line > annotation_line:
+                    line -= 1
                 message = diagnostic["message"].replace("\n", " ")
                 print(
-                    f"{source.relative_to(ROOT)}:{start['line'] + 1}:{start['character'] + 1}: "
+                    f"{source.relative_to(ROOT)}:{line}:{start['character'] + 1}: "
                     f"{diagnostic['code']}: {message}"
                 )
                 count += 1

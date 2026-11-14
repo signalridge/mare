@@ -28,7 +28,8 @@ local Theme = {}
 function Theme:list() end
 ---@return mare.ThemeSnapshot
 function Theme:get() end
----@return {name:string,style:mare.Style}[] Builtin, dynamic, inactive and override-only tokens
+--- Builtin, dynamic, inactive and override-only tokens.
+---@return {name:string,style:mare.Style}[]
 function Theme:inspect() end
 --- Caller-owned registration. Duplicate/invalid definitions throw without changing state.
 --- Disposer removes only this registration; disposing the selected theme restores auto.
