@@ -1,7 +1,7 @@
 //! mare RPC protocol (SPEC §5.8): JSON-RPC 2.0 over JSONL on stdin/stdout (`mare --rpc`).
 //!
-//! All wire types live here (Codex `app-server-protocol` style) and the JSON Schema of the whole
-//! protocol is generated from them ([`schema`]); a snapshot test fails when the protocol changes
+//! All wire types live here (Codex `app-server-protocol` style) and a catalog of JSON Schemas
+//! is generated from them ([`schema`]); a snapshot test fails when the protocol changes
 //! silently. Versioning: [`PROTOCOL_VERSION`] is `major.minor`; only backward-compatible changes
 //! (new optional fields, new methods/events) bump the minor version — removals or renames need a
 //! new major version. Field names are camelCase on the wire.
@@ -18,11 +18,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Typed built-in event payloads.
+pub mod events;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "1.8";
+pub const PROTOCOL_VERSION: &str = "2.0";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -154,6 +156,7 @@ pub mod methods {
 
     /// mare → host notifications
     pub const EVENT: &str = "event";
+    pub const STREAM_FAILED: &str = "stream.failed";
     pub const UI_NOTIFY: &str = "ui.notify";
     /// the unified agent state changed (sent to every connection, unaffected by events.subscribe)
     pub const STATUS_CHANGED: &str = "status/changed";
@@ -492,6 +495,12 @@ pub struct EventsSubscribeParams {
 }
 
 /// `event` notification params — exactly one `mare -p --json` line.
+/// An event stream is incomplete and this connection will close.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct StreamFailedParams {
+    pub error: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct EventParams {
     /// kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end`
@@ -928,12 +937,44 @@ pub struct ModelsListResult {
     pub current: Option<String>,
 }
 
+/// A discriminator-bound schema: extensions stay open but cannot match an invalid built-in.
+fn event_line_schema(headless: bool) -> Value {
+    let mut builtin = s::<events::BuiltinEvent>();
+    let mut variants = builtin.get_mut("oneOf").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+    let mut excluded: Vec<&str> = headless::PUBLIC_EVENTS.to_vec();
+    if headless {
+        excluded.extend(["session", "turn.failed", "settled", "lagged"]);
+        for (name, data) in [
+            ("session", s::<headless::SessionRecord>()),
+            ("turn.failed", s::<headless::TurnFailed>()),
+            ("lagged", s::<headless::Lagged>()),
+            ("settled", s::<headless::Settled>()),
+        ] {
+            variants.push(serde_json::json!({"type":"object", "properties":{"type":{"const":name}, "data":data}, "required":["type","data"]}));
+        }
+    }
+    variants.push(serde_json::json!({"type":"object", "properties":{"type":{"type":"string", "not":{"enum":excluded}}, "data":{}}, "required":["type","data"]}));
+    builtin["oneOf"] = Value::Array(variants);
+    builtin
+}
+
+fn rpc_event_schema() -> Value {
+    let mut line = event_line_schema(false);
+    let variants = line.as_object_mut().and_then(|o| o.remove("oneOf")).unwrap_or(Value::Null);
+    let mut base = s::<EventParams>();
+    base["allOf"] = serde_json::json!([{ "oneOf": variants }]);
+    if let Some(defs) = line.as_object_mut().and_then(|o| o.remove("$defs")) {
+        base["$defs"] = defs;
+    }
+    base
+}
+
 /// The whole protocol as one JSON document: version, host→mare methods (params/result),
 /// mare→host notifications and callbacks. Printed by `mare rpc schema`.
 pub fn schema() -> Value {
     use methods::*;
     let m = |params: Value, result: Value| serde_json::json!({ "params": params, "result": result });
-    serde_json::json!({
+    let mut catalog = serde_json::json!({
         "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
         "protocolVersion": PROTOCOL_VERSION,
         "envelope": s::<Message>(),
@@ -966,7 +1007,8 @@ pub fn schema() -> Value {
         },
         "notifications": {
             CANCEL_REQUEST: s::<CancelRequestParams>(),
-            EVENT: s::<EventParams>(),
+            EVENT: rpc_event_schema(),
+            STREAM_FAILED: s::<StreamFailedParams>(),
             UI_NOTIFY: s::<UiNotifyParams>(),
             STATUS_CHANGED: s::<StatusParams>(),
             PEER_IDLE: s::<PeerIdleParams>(),
@@ -982,9 +1024,11 @@ pub fn schema() -> Value {
         },
         "headless": {
             "$comment": "mare --json: first line session, public events, turn.failed on failure, settled last",
-            "line": s::<headless::Line>(),
+            "line": event_line_schema(true),
+            "builtinEvent": s::<events::BuiltinEvent>(),
             "session": s::<headless::SessionRecord>(),
             "turnFailed": s::<headless::TurnFailed>(),
+            "lagged": s::<headless::Lagged>(),
             "settled": s::<headless::Settled>(),
             "publicEvents": headless::PUBLIC_EVENTS,
         },
@@ -998,7 +1042,38 @@ pub fn schema() -> Value {
             "unsupportedVersion": codes::UNSUPPORTED_VERSION,
             "requestIdConflict": codes::REQUEST_ID_CONFLICT,
         },
-    })
+    });
+    catalog_references(&mut catalog, "", "");
+    catalog
+}
+
+// Schemars emits document-relative references. Each generated document is embedded in our
+// catalog, so retain its original resource root while making those references catalog-relative.
+fn catalog_references(value: &mut Value, path: &str, schema_path: &str) {
+    match value {
+        Value::Object(object) => {
+            let schema_path = if object.get("$schema").is_some_and(Value::is_string) { path } else { schema_path };
+            if let Some(Value::String(reference)) = object.get_mut("$ref")
+                && let Some(suffix) = reference.strip_prefix("#/$defs/")
+            {
+                *reference = format!("#{schema_path}/$defs/{suffix}");
+            }
+            for (key, child) in object {
+                // These keywords contain instance data, not schemas.
+                if matches!(key.as_str(), "default" | "examples" | "const" | "enum") {
+                    continue;
+                }
+                let escaped = key.replace('~', "~0").replace('/', "~1");
+                catalog_references(child, &format!("{path}/{escaped}"), schema_path);
+            }
+        }
+        Value::Array(array) => {
+            for (index, child) in array.iter_mut().enumerate() {
+                catalog_references(child, &format!("{path}/{index}"), schema_path);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Pretty-printed schema text (stable key order via serde_json's BTreeMap-backed maps).
@@ -1012,9 +1087,50 @@ pub fn schema_text() -> String {
 mod tests {
     use super::*;
 
-    /// Snapshot: the protocol must not change silently. After an intentional (backward
-    /// compatible) change run `UPDATE_SCHEMA=1 cargo test -p mare-protocol` and bump the minor
-    /// version.
+    #[test]
+    fn schema_catalog_local_references_resolve() {
+        fn check(node: &Value, catalog: &Value, count: &mut usize) {
+            match node {
+                Value::Object(object) => {
+                    if let Some(Value::String(reference)) = object.get("$ref") {
+                        let pointer = reference.strip_prefix('#').expect("expected a local reference");
+                        assert!(catalog.pointer(pointer).is_some(), "unresolved schema reference {reference}");
+                        *count += 1;
+                    }
+                    for child in object.values() {
+                        check(child, catalog, count);
+                    }
+                }
+                Value::Array(array) => {
+                    for child in array {
+                        check(child, catalog, count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let catalog = schema();
+        let mut count = 0;
+        check(&catalog, &catalog, &mut count);
+        assert!(count > 0);
+    }
+
+    #[test]
+    fn schema_catalog_references_escape_paths_and_preserve_instance_data() {
+        let mut catalog = serde_json::json!({"a/b~c": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {"value": {"$ref": "#/$defs/Foo"}},
+            "$defs": {"Foo": {"type": "string"}},
+            "default": {"$schema": "custom", "$ref": "#/$defs/instance"}
+        }});
+        catalog_references(&mut catalog, "", "");
+        assert_eq!(catalog["a/b~c"]["properties"]["value"]["$ref"], "#/a~1b~0c/$defs/Foo");
+        assert_eq!(catalog["a/b~c"]["default"]["$ref"], "#/$defs/instance");
+        assert!(catalog.pointer("/a~1b~0c/$defs/Foo").is_some());
+    }
+
+    /// Snapshot: the protocol must not change silently. After an intentional change, update the
+    /// protocol version as required and run `UPDATE_SCHEMA=1 cargo test -p mare-protocol`.
     #[test]
     fn schema_snapshot() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schema.json");
@@ -1067,7 +1183,7 @@ mod tests {
         assert_eq!(m.id, Some(RequestId::Number(7)));
         let p: PromptParams = serde_json::from_value(m.params.unwrap()).unwrap();
         assert_eq!(p.text, "hi");
-        assert!(compatible("1.4") && !compatible("2.0"));
+        assert!(compatible("2.0") && !compatible("1.6"));
     }
     #[test]
     fn partial_permission_answers_are_typed_and_explicit_null_is_not_full_approval() {
