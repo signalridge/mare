@@ -11,6 +11,7 @@ mod damaged_fork;
 mod edit_results;
 mod fork_durability;
 mod lifecycle;
+mod p3_restart;
 mod persistence;
 mod picker;
 mod resume;
