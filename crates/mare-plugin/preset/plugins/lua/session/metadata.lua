@@ -176,6 +176,10 @@ return function(D)
 		end
 		local ok, err = annotate(prev_path, { type = "archive", archived = true, timestamp = mare.task.now() })
 		if not ok then
+			local rok, rerr = pcall(session.load, session, ctx, prev_path)
+			if not rok then
+				return nil, ("session write failed: %s (rollback failed: %s)"):format(tostring(err), tostring(rerr))
+			end
 			return nil, "session write failed: " .. tostring(err)
 		end
 		return {
@@ -234,6 +238,10 @@ return function(D)
 		end
 		local ok, err = delete_files(prev_path, prev_id)
 		if not ok then
+			local rok, rerr = pcall(session.load, session, ctx, prev_path)
+			if not rok then
+				return nil, ("%s (rollback failed: %s)"):format(tostring(err), tostring(rerr))
+			end
 			return nil, tostring(err)
 		end
 		return {

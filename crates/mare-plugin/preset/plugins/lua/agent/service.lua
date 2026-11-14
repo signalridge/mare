@@ -235,15 +235,29 @@ return function(D)
 		finish = finish_prompt,
 	})
 
-	--- interrupted(): true when the context ends mid-turn (last message is a user message or a
-	--- tool result, e.g. after a crash) — the loop can continue without a new prompt
+	local function has_tool_call(msg)
+		if type(msg) ~= "table" or msg.role ~= "assistant" or type(msg.content) ~= "table" then
+			return false
+		end
+		for _, b in ipairs(msg.content) do
+			if type(b) == "table" and b.type == "tool_call" then
+				return true
+			end
+		end
+		return false
+	end
+
+	--- interrupted(): true when the context ends mid-turn (last message is a user message,
+	--- a tool result, or an assistant message with unanswered tool calls, e.g. after a crash)
+	--- — the loop can continue without a new prompt
 	function agent.interrupted(_, _)
 		local last = A.messages[#A.messages]
 		-- the user stopped that turn on purpose: nothing to continue
 		if last and last.turn_aborted then
 			return false
 		end
-		return last ~= nil and (last.role == "user" or last.role == "tool_result" or last.role == "custom")
+		return last ~= nil
+			and (last.role == "user" or last.role == "tool_result" or last.role == "custom" or has_tool_call(last))
 	end
 
 	--- continue(): resume an interrupted turn from the existing context (pi agentLoopContinue);

@@ -100,6 +100,32 @@ return function(T)
 		return false
 	end
 
+	local function has_tool_call(msg)
+		if type(msg) ~= "table" or msg.role ~= "assistant" or type(msg.content) ~= "table" then
+			return false
+		end
+		for _, b in ipairs(msg.content) do
+			if type(b) == "table" and b.type == "tool_call" then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function last_branch_message()
+		local msgs = ctx.agent and ctx.agent.messages and ctx.agent:messages()
+		if type(msgs) == "table" and #msgs > 0 then
+			return msgs[#msgs]
+		end
+		local last
+		for _, entry in ipairs(S.list or {}) do
+			if entry.type == "message" and type(entry.message) == "table" then
+				last = entry.message
+			end
+		end
+		return last
+	end
+
 	local function run_action(initial, id, target, turn_id)
 		if has_completed_run(turn_id, target.session_id) then
 			return { already_completed = true, turn_id = turn_id }
@@ -107,6 +133,14 @@ return function(T)
 		if initial.kind == "input" and has_initial_user_message(id) then
 			if ctx.agent.interrupted and ctx.agent:interrupted() then
 				return ctx.agent:continue({ turn_id = turn_id })
+			end
+			local last = last_branch_message()
+			if not last or last.role ~= "assistant" or last.interrupted or last.turn_aborted or has_tool_call(last) then
+				return {
+					error = "initial handoff interrupted before completion",
+					termination_reason = "interrupted",
+					turn_id = turn_id,
+				}
 			end
 			return { already_completed = true, turn_id = turn_id }
 		end

@@ -47,7 +47,7 @@ return {
 				body = mare.text.sanitize(res.text)
 			end
 			if #body > cfg.notify_inline_bytes then
-				body = string.sub(body, 1, cfg.notify_inline_bytes) .. "\n[truncated]"
+				body = mare.text.cut(body, cfg.notify_inline_bytes) .. "\n[truncated]"
 			end
 			local msg = header
 			if body ~= "" then
