@@ -82,6 +82,58 @@ return function(D)
 		return ok, res
 	end
 
+	local function publish_end(res, turn_id)
+		local ended_token = A.token
+		res.turn_id = turn_id
+		ctx:emit("agent/end", res)
+		-- Cancelled end listeners cannot immediately restart an automatic chain. Once
+		-- that boundary settles, a later explicit resume may use idle admission again.
+		if A.token == ended_token and ended_token and ended_token:is_cancelled() and not A.busy then
+			A.token = nil
+		end
+	end
+
+	local function claim_prompt(opts)
+		A.busy = true
+		A.run_id = A.run_id + 1
+		A.token = mare.task.token()
+		-- turn id (RPC `prompt` → turnId; every event of the run is tagged with it)
+		A.turn_id = opts.turn_id or mare.crypto.random_hex(8)
+		return A.turn_id
+	end
+
+	local function finish_prompt(text, opts, turn_id)
+		-- a new prompt abandons an interrupted request: it won't be retried, its crash mark ends
+		if A.resume_request then
+			pcall(mare.crash.finish, "req:" .. A.resume_request.id)
+			A.resume_request = nil
+		end
+		local ok, res = pcall(function()
+			-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
+			-- message) — listeners that count user turns (jobs' wake-up limit) skip those
+			ctx:emit("agent/start", {
+				text = text,
+				images = opts.images,
+				image_markers = opts.image_markers,
+				turn_id = turn_id,
+				source = opts.source,
+			})
+			if opts.queued then
+				return run(nil, opts)
+			end
+			return run(build_user(text, opts.images), opts)
+		end)
+		ok, res = complete_run(ok, res)
+		A.busy = false
+		wake_if_noted()
+		if not ok then
+			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
+			ctx:emit("agent/error", { error = res.error })
+		end
+		publish_end(res, turn_id)
+		return res
+	end
+
 	--- prompt(text, opts) -> {text, messages, usage, error}
 	--- opts: {images=, system=, tools={names}, messages={history to start from}, history_model=, source=}
 	function agent.prompt(_, _, text, opts)
@@ -118,41 +170,19 @@ return function(D)
 				end
 			end
 		end
-		-- a new prompt abandons an interrupted request: it won't be retried, its crash mark ends
-		if A.resume_request then
-			pcall(mare.crash.finish, "req:" .. A.resume_request.id)
-			A.resume_request = nil
-		end
-		A.busy = true
-		A.run_id = A.run_id + 1
-		A.token = mare.task.token()
-		-- turn id (RPC `prompt` → turnId; every event of the run is tagged with it)
-		A.turn_id = opts.turn_id or mare.crypto.random_hex(8)
-		-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
-		-- message) — listeners that count user turns (jobs' wake-up limit) skip those
-		ctx:emit("agent/start", {
-			text = text,
-			images = opts.images,
-			image_markers = opts.image_markers,
-			turn_id = A.turn_id,
-			source = opts.source,
-		})
-		local ok, res = pcall(function()
-			if opts.queued then
-				return run(nil, opts)
-			end
-			return run(build_user(text, opts.images), opts)
-		end)
-		ok, res = complete_run(ok, res)
-		A.busy = false
-		wake_if_noted()
-		if not ok then
-			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
-			ctx:emit("agent/error", { error = res.error })
-		end
-		ctx:emit("agent/end", res)
-		return res
+		local turn_id = claim_prompt(opts)
+		return finish_prompt(text, opts, turn_id)
 	end
+
+	-- Public idle admission shares the normal prompt reservation and run lifecycle.
+	agent.try_prompt = require("agent.admission")({
+		ctx = ctx,
+		A = A,
+		switching = switching,
+		poison_reason = poison_reason,
+		claim = claim_prompt,
+		finish = finish_prompt,
+	})
 
 	--- interrupted(): true when the context ends mid-turn (last message is a user message or a
 	--- tool result, e.g. after a crash) — the loop can continue without a new prompt
@@ -185,7 +215,8 @@ return function(D)
 		A.run_id = A.run_id + 1
 		A.token = mare.task.token()
 		A.turn_id = (opts and opts.turn_id) or mare.crypto.random_hex(8)
-		ctx:emit("agent/start", { text = nil, continue = true, turn_id = A.turn_id })
+		local turn_id = A.turn_id
+		ctx:emit("agent/start", { text = nil, continue = true, turn_id = turn_id })
 		local ok, res = pcall(run, nil, opts or {})
 		ok, res = complete_run(ok, res)
 		A.busy = false
@@ -194,7 +225,7 @@ return function(D)
 			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
 			ctx:emit("agent/error", { error = res.error })
 		end
-		ctx:emit("agent/end", res)
+		publish_end(res, turn_id)
 		return res
 	end
 
@@ -256,7 +287,8 @@ return function(D)
 		A.run_id = A.run_id + 1
 		A.token = mare.task.token()
 		A.turn_id = mare.crypto.random_hex(8)
-		ctx:emit("agent/start", { text = nil, notification = true, turn_id = A.turn_id })
+		local turn_id = A.turn_id
+		ctx:emit("agent/start", { text = nil, notification = true, turn_id = turn_id })
 		local ok, res = pcall(function()
 			return run(note_message(drain(A.notes)), {})
 		end)
@@ -266,7 +298,7 @@ return function(D)
 			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
 			ctx:emit("agent/error", { error = res.error })
 		end
-		ctx:emit("agent/end", res)
+		publish_end(res, turn_id)
 		wake_if_noted()
 	end
 	wake_if_noted = function()

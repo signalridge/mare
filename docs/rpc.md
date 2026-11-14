@@ -1,4 +1,4 @@
-# mare RPC (protocol 2.0)
+# mare RPC (protocol 2.1)
 
 `mare --rpc` is mare's only programming interface: any language that can spawn a process and
 read/write lines gets what an SDK would offer — custom tools, hooks, UI callbacks (SPEC §5.8).
@@ -13,7 +13,7 @@ read/write lines gets what an SDK would offer — custom tools, hooks, UI callba
 - **Versioning**: `major.minor` (two non-negative integers separated by `.`). New optional fields,
   methods and events bump the minor; removals or renames bump the major. `initialize` rejects a
   malformed version or a different explicit major with `-32002`; omitting `protocolVersion` selects
-  the server's current 2.0 contract and is not 1.x negotiation. Requests other than `initialize`
+  the server's current 2.1 contract and is not 1.x negotiation. Requests other than `initialize`
   and `shutdown` are rejected (`-32600`) until an `initialize` handshake succeeds on that
   connection (including after a rejected `initialize`).
 - **Example client**: [`crates/mare-cli/tests/rpc_client.py`](../crates/mare-cli/tests/rpc_client.py)
@@ -114,9 +114,9 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-     "protocolVersion":"2.0","client":{"name":"my-host"},
+     "protocolVersion":"2.1","client":{"name":"my-host"},
      "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true},"callbackTimeoutMs":30000}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2.0",
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2.1",
      "server":{"name":"mare","version":"…"},
      "capabilities":{"methods":[…],"callbacks":{…},"video":false,"realtime":false,"media":{"video":false,"realtimeAudio":false,"voices":[]}}}}
 ```
@@ -131,8 +131,9 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 
 | method | params | notes |
 |---|---|---|
-| `session.new` / `session.resume` / `session.fork` / `session.list` | `{}` / `{session}` / `{beforeEntry?}` / `{all?}` | session management |
+| `session.new` / `session.resume` / `session.fork` / `session.list` | `{}` / `{session}` / `{beforeEntry?}` / `{all?}` | session management; new/resume/fork return `{id?, path?, name?, generation?}` |
 | `prompt` | `{text, attachments?: [{kind?: "file"\|"image"\|"video", path?, data?, mime?, url?, name?}], content?: [ContentPart], wait?, requestId?}` | returns `{started, queued, turnId?, result?}`; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`). Video/audio attachments or content parts are explicitly rejected with `-32004` (`unsupported`) when no capable backend/model is available. `requestId` makes it idempotent per session: a repeat with the same id and content returns the first answer (`turnId`, `duplicate: true`, no `result`) without starting another turn; the same id with different content fails with `-32003` |
+| `prompt.try` | `{text, sessionId, generation, attachments?: [{path? \| data?, mime?}], options?: {system?, tools?, source?}}` | atomic idle admission; starts a turn immediately when idle and `{sessionId, generation}` match (`{status: "started", turn_id}`), or rejects without enqueueing (`status: "busy" \| "stale" \| "rejected"`, `error?`) |
 | `session.messages` | `{}` | `{messages}`: the model-visible conversation |
 | `session.entries` | `{}` | `{entries, leaf?}`: every session entry (tree: `id` / `parent`) |
 | `models.list` | `{}` | `{models: [{ref, …}], current?}` |

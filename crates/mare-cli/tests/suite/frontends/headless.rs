@@ -41,7 +41,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert!(idx.windows(2).all(|w| w[0] < w[1]), "event order {order:?} at {idx:?}");
     // the contract: session record first, settled last, only public events in between
     assert_eq!(names.first(), Some(&"session"));
-    assert_eq!(events[0]["data"]["protocol_version"], "2.0");
+    assert_eq!(events[0]["data"]["protocol_version"], mare_protocol::PROTOCOL_VERSION);
     assert_eq!(names.last(), Some(&"settled"));
     assert!(events[0]["data"]["id"].is_string() && events[0]["data"]["cwd"].is_string(), "{}", events[0]);
     let internal = ["app/shutdown", "context/transform", "request/build", "input/transform", "agent/persist"];
@@ -61,7 +61,7 @@ fn headless_usage_error_starts_with_protocol_version() {
     let lines: Vec<Value> =
         String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(lines[0]["type"], "session");
-    assert_eq!(lines[0]["data"]["protocol_version"], "2.0");
+    assert_eq!(lines[0]["data"]["protocol_version"], mare_protocol::PROTOCOL_VERSION);
     assert_eq!(lines.last().unwrap()["type"], "settled");
 }
 

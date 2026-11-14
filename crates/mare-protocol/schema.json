@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocolVersion": "2.0",
+  "protocolVersion": "2.1",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -535,6 +535,14 @@
               "null"
             ],
             "default": null
+          },
+          "generation": {
+            "description": "Monotonic session generation bumped on session create/resume/fork/new.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
           }
         }
       }
@@ -575,6 +583,14 @@
             "default": null
           },
           "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "generation": {
+            "description": "Monotonic session generation bumped on session create/resume/fork/new.",
             "type": [
               "string",
               "null"
@@ -621,6 +637,14 @@
             "default": null
           },
           "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "generation": {
+            "description": "Monotonic session generation bumped on session create/resume/fork/new.",
             "type": [
               "string",
               "null"
@@ -2121,6 +2145,196 @@
             ]
           }
         }
+      }
+    },
+    "prompt.try": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "TryPromptParams",
+        "description": "Conditional whole-run idle admission. Never queues when the agent is busy.",
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/prompt.try/params/$defs/Attachment"
+            },
+            "default": []
+          },
+          "options": {
+            "$ref": "#/methods/prompt.try/params/$defs/TryPromptOptions",
+            "default": {}
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "sessionId",
+          "generation"
+        ],
+        "$defs": {
+          "Attachment": {
+            "description": "A file (text is inlined into the prompt), an image (path, URL, or base64 data), or a video\nattachment (path, URL, or base64 data; requires a video-capable backend/model).",
+            "type": "object",
+            "properties": {
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/prompt.try/params/$defs/AttachmentKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "data": {
+                "description": "base64 media data (with `mime`)",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "mime": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "url": {
+                "description": "media URL or `data:` URI",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "optional display name",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          },
+          "AttachmentKind": {
+            "description": "Explicit attachment kind (`file`, `image`, or `video`).",
+            "type": "string",
+            "enum": [
+              "file",
+              "image",
+              "video"
+            ]
+          },
+          "TryPromptOptions": {
+            "description": "Supported prompt controls; execution identity and history are never caller-controlled.",
+            "type": "object",
+            "properties": {
+              "system": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "tools": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "source": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "TryPromptResult",
+        "description": "Admission status mirrors the public Lua service; busy/stale never enqueue work.",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "started"
+              },
+              "turn_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "turn_id"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "busy"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "stale"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "rejected"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "error"
+            ]
+          }
+        ]
       }
     },
     "steer": {
@@ -4659,6 +4873,12 @@
             "not_sent": {
               "type": [
                 "boolean",
+                "null"
+              ]
+            },
+            "turn_id": {
+              "type": [
+                "string",
                 "null"
               ]
             }
@@ -7378,6 +7598,12 @@
                 "boolean",
                 "null"
               ]
+            },
+            "turn_id": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -9027,6 +9253,12 @@
             "not_sent": {
               "type": [
                 "boolean",
+                "null"
+              ]
+            },
+            "turn_id": {
+              "type": [
+                "string",
                 "null"
               ]
             }

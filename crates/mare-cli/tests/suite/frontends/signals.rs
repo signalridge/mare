@@ -462,8 +462,8 @@ fn rpc_forced_shutdown_deadline_cannot_report_success() {
         .spawn()
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let ready = rpc.call("initialize", json!({"protocolVersion":"2.0"}), |_| json!(null));
-    assert_eq!(ready["result"]["protocolVersion"], "2.0", "{ready}");
+    let ready = rpc.call("initialize", json!({"protocolVersion": mare_protocol::PROTOCOL_VERSION}), |_| json!(null));
+    assert_eq!(ready["result"]["protocolVersion"], mare_protocol::PROTOCOL_VERSION, "{ready}");
     let signaled = Instant::now();
     assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
     let status = loop {

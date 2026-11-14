@@ -14,7 +14,7 @@ use crate::{
     SessionEntriesResult, SessionForkParams,
     SessionInfo, SessionListParams, SessionMessagesResult, SessionNewParams, SessionResumeParams, StatusParams,
     StreamFailedParams, TextParams, ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams,
-    UiConfirmParams,
+    TryPromptParams, TryPromptResult, UiConfirmParams,
     UiConfirmResult, UiInputParams, UiInputResult, UiNotifyParams, UiSelectParams, UiSelectResult, codes, events,
     headless, methods,
 };
@@ -84,6 +84,7 @@ pub fn schema() -> Value {
             SESSION_TRACE_SESSION: m(s::<HistoryTraceSessionParams>(), s::<HistorySessionTrace>()),
             SESSION_TRACE_EVENT: m(s::<HistoryTraceEventParams>(), s::<HistoryEventTrace>()),
             PROMPT: m(s::<PromptParams>(), s::<PromptResult>()),
+            PROMPT_TRY: m(s::<TryPromptParams>(), s::<TryPromptResult>()),
             STEER: m(s::<TextParams>(), s::<OkResult>()),
             FOLLOW_UP: m(s::<TextParams>(), s::<OkResult>()),
             ABORT: m(s::<AbortParams>(), s::<AbortResult>()),

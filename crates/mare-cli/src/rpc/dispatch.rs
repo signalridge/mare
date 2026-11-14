@@ -280,6 +280,34 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         | methods::SESSION_READ_EVENT
         | methods::SESSION_TRACE_SESSION
         | methods::SESSION_TRACE_EVENT => super::history::query(host, method, p).await,
+        methods::PROMPT_TRY => {
+            let pp: proto::TryPromptParams = params_req(p).map_err(invalid)?;
+            if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
+                return Err(rpc_err(codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation"));
+            }
+            if conn.output_lost.get() {
+                return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
+            }
+            let video_supported = supports_video(host).await;
+            let (extra, images) = attachments(&pp.attachments, &[], &host.cwd, video_supported)?;
+            let mut options = serde_json::to_value(pp.options).map_err(|e| internal(e.into()))?;
+            options["images"] = json!(images);
+            if options.get("source").is_none() {
+                options["source"] = json!("rpc");
+            }
+            call_service(
+                host,
+                "agent",
+                "try_prompt",
+                vec![
+                    J::String(format!("{}{extra}", pp.text)),
+                    json!({"session_id": pp.session_id, "generation": pp.generation}),
+                    options,
+                ],
+            )
+            .await
+            .map_err(internal)
+        }
         methods::PROMPT => {
             let cancel = super::request_cancel();
             let pp: proto::PromptParams = params_req(p).map_err(invalid)?;

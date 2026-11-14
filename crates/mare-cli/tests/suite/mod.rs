@@ -2,6 +2,7 @@
 //! suite with `#![cfg(windows)]`.
 
 mod agent;
+mod agent_admission;
 mod cli;
 mod commands;
 mod compaction;

@@ -57,8 +57,11 @@ pub mod history;
 
 pub use history::*;
 
+mod admission;
+pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
+
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "2.0";
+pub const PROTOCOL_VERSION: &str = "2.1";
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -185,6 +188,7 @@ pub mod methods {
     pub const SESSION_TRACE_SESSION: &str = "session.trace_session";
     pub const SESSION_TRACE_EVENT: &str = "session.trace_event";
     pub const PROMPT: &str = "prompt";
+    pub const PROMPT_TRY: &str = "prompt.try";
     pub const STEER: &str = "steer";
     pub const FOLLOW_UP: &str = "follow_up";
     pub const ABORT: &str = "abort";
@@ -378,6 +382,9 @@ pub struct SessionInfo {
     pub path: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
+    /// Monotonic session generation bumped on session create/resume/fork/new.
+    #[serde(default)]
+    pub generation: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

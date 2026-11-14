@@ -119,9 +119,20 @@ function ToolsService:process_env() end
 local AgentService = {}
 ---@async
 ---@param text string
----@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string}
----@return {text: string, messages: mare.Message[], usage: table, error?: string}
+---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string, source?: string}
+---@return {text: string, messages: mare.Message[], usage: table, error?: string, error_kind?: string, turn_id?: string}
 function AgentService:prompt(text, opts) end
+--- Atomically reserve a distinct whole run only for this exact session incarnation.
+--- Synchronous admission; never queues or injects text when busy/stale/rejected.
+--- started owns a fresh turn_id; agent/start and agent/end carry that ID.
+--- Use session:info() for identity. Ephemeral sessions are supported; read-only,
+--- unstable, switching, poisoned or persistence-faulted sessions reject admission.
+--- Automatic admission is rejected while a cancelled run is settling; a later explicit resume may try again.
+---@param text string
+---@param expected {session_id: string, generation: string}
+---@param opts? {images?: table[], system?: string, tools?: string[], source?: string}
+---@return {status: "started"|"busy"|"stale"|"rejected", turn_id?: string, error?: string}
+function AgentService:try_prompt(text, expected, opts) end
 ---@param text string
 ---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], image_markers?: {text:string,offset:integer}[]}
 function AgentService:steer(text, opts) end

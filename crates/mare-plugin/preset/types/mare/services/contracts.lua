@@ -24,6 +24,7 @@ return {
 	["agent"] = {
 		required = {
 			"prompt",
+			"try_prompt",
 			"steer",
 			"follow_up",
 			"abort",

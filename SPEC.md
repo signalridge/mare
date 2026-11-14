@@ -2465,3 +2465,9 @@ RPC services.list/call/register/unregister 只发现/调用显式 exports；反�
 
 
 队列持久提交边界：所有入队、编辑、删除、菜单移动、消费和中断清除由 agent 的同一个 inbox 操作串行化；`queued()` 返回分离快照，修改快照不改变队列。`session:commit` 将被消费的完整用户消息与剩余 inbox 放在同一同步批次，最终取消/内容校验后，不让出地落盘并发布内存状态；成功后广播 `agent/queue`，观察者不能代替持久确认。`session/commit-ready` 是 fail-closed 策略事件，拒绝或异常均不得确认输入。调用在等待队列锁前绑定会话身份/代次；steer 还绑定原回合，最终同步提交再次核对，旧调用不得进入替换后的会话或回合。
+
+### 原子空闲回合准入（C4）
+
+- `agent:try_prompt(text, expected, opts)`（以及对等 RPC `prompt.try`）只在会话就绪、可写且 `A.busy` 为 false、无取消中回合、且 `{session_id, generation}` 与当前 `session:info()` 完全一致时原子占坑并启动新回合，返回 `{status = "started", turn_id}`。
+- 忙碌时返回 `{status = "busy"}`，陈旧会话/代次时返回 `{status = "stale"}`，参数非法、未就绪、只读/已毒化或选项冻结失败时返回 `{status = "rejected", error}`；以上拒绝均不入队、不写入历史、不污染 `A.busy`/`A.run_id`/`A.token`/`A.turn_id`。
+- `turn_id` 同步广播于 `agent/start`、`agent/end` 与 `try_prompt` 返回值；`frontend/abort-turn` 按 `turn_id` 精确取消当前回合；取消完成后清理已取消的 `A.token` 使后续空闲 `try_prompt` 可重新准入，且异步执行前深拷贝冻结 `opts`。

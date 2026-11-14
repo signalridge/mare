@@ -39,6 +39,7 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::SESSION_TRACE_SESSION,
     methods::SESSION_TRACE_EVENT,
     methods::PROMPT,
+    methods::PROMPT_TRY,
     methods::STEER,
     methods::FOLLOW_UP,
     methods::ABORT,

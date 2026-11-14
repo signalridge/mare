@@ -169,7 +169,7 @@ pub enum ExecutionStatus {
     Unknown,
 }
 payload!(TurnEnd { message: Object, results: Vec<Value>, usage: Option<Value> });
-payload!(AgentEnd { text: String, messages: Vec<Value>, usage: Object, error: Option<String>, error_kind: Option<String>, not_sent: Option<bool> });
+payload!(AgentEnd { text: String, messages: Vec<Value>, usage: Object, error: Option<String>, error_kind: Option<String>, not_sent: Option<bool>, turn_id: Option<String> });
 payload!(AgentError { error: String });
 payload!(RequestError { error: Option<String>, kind: Option<String> });
 payload!(Notice { level: String, text: String });

@@ -22,7 +22,7 @@
 -- agent/tool-result {call = {id, name, ...}, message = {role = "tool_result", tool_call_id,
 --   content = table[], ...}, result_status = "success"|"error"|"denied"|"cancelled"|"persist-failed",
 --   execution_status = "unknown"} (`call.id` is non-empty and equals `message.tool_call_id`),
--- agent/end {messages, error}, agent/error {error},
+-- agent/end {messages, error, error_kind?, not_sent?, turn_id?}, agent/error {error},
 -- agent/persist (bail {message, durable}: the session stores the message),
 -- agent/request / agent/request-end / agent/request-aborted (bail {request_id, attempt, durable}:
 --   the request markers the session stores, SPEC §3.6 part four), agent/request-resumed
