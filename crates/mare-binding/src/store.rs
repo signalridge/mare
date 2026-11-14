@@ -432,6 +432,10 @@ impl UserData for LuaSessionFile {
         // sync); a failed write or fsync truncates the file back to before the batch
         m.add_method("append_batch", |lua, this, (list, opts): (Table, Option<Table>)| {
             host_only(lua, "append_batch")?;
+            #[cfg(debug_assertions)]
+            if crate::exec_gate::take_append_failure(lua) {
+                return Err(rt_err("injected journal append failure"));
+            }
             let entries = list
                 .sequence_values::<Value>()
                 .map(|v| v.and_then(|v| lua_to_json(lua, v)))
