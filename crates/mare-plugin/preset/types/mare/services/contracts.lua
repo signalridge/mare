@@ -146,6 +146,10 @@ return {
 		optional = { "cancel_side_requests", "side_requests_pending" },
 	},
 	["mcp"] = { required = { "status" }, optional = {} },
+	["output"] = {
+		required = { "register", "list", "save", "read", "remove", "save_bytes", "read_bytes" },
+		optional = {},
+	},
 	["permissions"] = {
 		required = {
 			"preset",

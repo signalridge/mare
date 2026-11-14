@@ -54,6 +54,7 @@ macro_rules! builtins {
             "profile",
             "update-check",
             "onboarding",
+            "output",
             "user-config",
         ]
     };

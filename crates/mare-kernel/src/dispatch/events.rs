@@ -388,7 +388,22 @@ impl Kernel {
             let mut args = MultiValue::new();
             args.push_back(value.clone());
             args.extend(extra.iter().cloned());
-            let (r, busy) = timed(f.call_async::<Value>(args)).await;
+            // Result policies execute on behalf of the tool call. A fresh async callback
+            // must inherit its frozen sandbox instead of silently becoming host code.
+            let inherited = mare_shared::exec_ctx::inherit_thread(self.lua(), f);
+            let (r, busy) = match inherited {
+                Ok(thread) => {
+                    let guard = mare_shared::exec_ctx::ThreadGuard::new(self.lua(), thread.clone());
+                    match guard {
+                        Ok(_guard) => match thread.into_async::<Value>(args) {
+                            Ok(future) => timed(future).await,
+                            Err(error) => (Err(error), std::time::Duration::ZERO),
+                        },
+                        Err(error) => (Err(error), std::time::Duration::ZERO),
+                    }
+                }
+                Err(error) => (Err(error), std::time::Duration::ZERO),
+            };
             slow_callback(event, &plugin, busy);
             match r {
                 Ok(Value::Nil) => {}

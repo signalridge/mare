@@ -44,6 +44,7 @@ mod forward_ui;
 mod host_tools;
 mod inbound;
 mod options;
+mod output;
 mod serve;
 
 pub use serve::{run, serve_peer};

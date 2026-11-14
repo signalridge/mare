@@ -204,3 +204,22 @@ Standard JSON-RPC codes (`-32700` parse, `-32600` invalid request, `-32601` unkn
 `-32602` invalid params, `-32603` internal; also a method not allowed on the peer socket) plus
 `-32001` busy, `-32002` unsupported protocol version and `-32003` a `prompt` `requestId` reused
 with different content.
+
+### Recoverable output
+
+`output.backends {}` lists registered output backends as `{name, selected}`.
+`output.spill {content, backend?}` returns `{handle,size}` for private UTF-8 recovery text owned by the active session. `output.read {handle,offset?,limit?,cursor?}` returns `{content,more,nextByte}` with at most 2000 lines / 50 KiB. `offset` is one-based; `cursor` is a byte position returned as `nextByte`, allowing exact recovery of a very long UTF-8 line. `output.release {handle}` invalidates the saved result. Resume and disconnect retain output until release; there is no automatic expiry.
+
+Handles from another session, released handles and arbitrary paths are refused. These methods honor the current session's explicit denied reads and read restrictions; save fails when its recovery directory cannot be read. The server supplies the owner, and RPC never accepts or returns a host filesystem path. These methods are not part of the default peer method set. The local Lua equivalents are `mare.spill.save/read/remove` and `ctx.output:save/read/remove`; Lua's save result also includes a path for local filesystem interoperability.
+
+`output.spillBytes {data, backend?}` stores raw output using strict padded standard base64, at most
+8 MiB decoded (11,184,812 encoded characters); malformed/noncanonical base64 is refused.
+It returns the same `{handle,size}` as text storage, with the same active-session ownership,
+private files, deny-read enforcement and explicit `output.release` lifecycle.
+`output.readBytes {handle,cursor?,limit?}` returns `{data,more,nextByte,size}`; data is base64,
+`cursor` is a zero-based byte position, and `limit` defaults to 1 MiB (maximum 8 MiB).
+At EOF data is empty and more is false; beyond EOF is an error. These methods never expose
+host paths, do not infer MIME/image validity, and are absent from the default peer allowlist.
+The Lua equivalents `mare.spill.save_bytes/read_bytes` and `ctx.output:save_bytes/read_bytes` use binary Lua strings directly.
+Text APIs remain compatible: byte reads accept text handles; UTF-8 text reads reject invalid
+binary text. Disconnect/resume retain output; a fork's different owner cannot read it.

@@ -275,6 +275,34 @@ pub fn estimate_bytes(v: &serde_json::Value) -> usize {
     raw.saturating_sub(payload) + images * IMAGE_ESTIMATE_BYTES
 }
 
+/// Bounded UTF-8 head/tail preview. The suffix is included in the total budget.
+pub fn retain(s: &str, bytes: usize, lines: usize, suffix: &str) -> Result<(String, bool), String> {
+    let reserved = suffix.len() + usize::from(!suffix.is_empty());
+    let suffix_lines = if suffix.is_empty() { 0 } else { suffix.lines().count() };
+    if reserved > bytes || suffix_lines > lines {
+        return Err("output budget cannot fit recovery notice".into());
+    }
+    let cap = bytes - reserved;
+    let line_cap = lines - suffix_lines;
+    let mut text = s.to_owned();
+    let mut changed = false;
+    if s.len() > cap || s.lines().count() > line_cap {
+        let preview = truncate(s, line_cap.saturating_sub(1), cap.saturating_sub(64), Keep::Middle, 0);
+        text = preview.text;
+        // Existing line markers are descriptive; enforce the complete wire budget as well.
+        text = String::from_utf8_lossy(cut(text.as_bytes(), cap, false, false)).into_owned();
+        text = text.lines().take(line_cap).collect::<Vec<_>>().join("\n");
+        changed = true;
+    }
+    if !suffix.is_empty() {
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(suffix);
+    }
+    Ok((text, changed))
+}
+
 pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set(
@@ -304,6 +332,16 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             info.set("head_lines", r.head_lines)?;
             info.set("tail_lines", r.tail_lines)?;
             Ok((r.text, info))
+        })?,
+    )?;
+    // A generic bounded preview with a reserved, intact recovery notice.
+    t.set(
+        "retain",
+        lua.create_function(|_, (s, o): (String, Table)| {
+            let bytes = o.get::<Option<usize>>("max_bytes")?.unwrap_or(51200);
+            let lines = o.get::<Option<usize>>("max_lines")?.unwrap_or(2000);
+            let suffix = o.get::<Option<String>>("suffix")?.unwrap_or_default();
+            retain(&s, bytes, lines, &suffix).map_err(rt_err)
         })?,
     )?;
     // cut(s, n, {keep = "head"|"tail", unit = "bytes"|"chars"}) -> string: the first / last `n`

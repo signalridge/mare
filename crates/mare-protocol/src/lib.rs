@@ -22,6 +22,8 @@ use serde_json::Value;
 pub mod events;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
+mod output;
+pub use output::*;
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.0";
@@ -148,6 +150,12 @@ pub mod methods {
     /// peer socket (SPEC §5.11): who this session is
     pub const PEER_INFO: &str = "peer.info";
     /// peer socket: the unified status (SPEC §5.10), read-only
+    pub const OUTPUT_BACKENDS: &str = "output.backends";
+    pub const OUTPUT_SPILL: &str = "output.spill";
+    pub const OUTPUT_SPILL_BYTES: &str = "output.spillBytes";
+    pub const OUTPUT_READ_BYTES: &str = "output.readBytes";
+    pub const OUTPUT_READ: &str = "output.read";
+    pub const OUTPUT_RELEASE: &str = "output.release";
     pub const STATUS_GET: &str = "status.get";
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
@@ -1018,6 +1026,12 @@ pub fn schema() -> Value {
             SESSION_ENTRIES: m(s::<EmptyParams>(), s::<SessionEntriesResult>()),
             MODELS_LIST: m(s::<EmptyParams>(), s::<ModelsListResult>()),
             PEER_INFO: m(s::<EmptyParams>(), s::<PeerInfo>()),
+            OUTPUT_BACKENDS: m(s::<EmptyParams>(), s::<Vec<OutputBackendInfo>>()),
+            OUTPUT_SPILL: m(s::<OutputSpillParams>(), s::<OutputSpillResult>()),
+            OUTPUT_SPILL_BYTES: m(s::<OutputSpillBytesParams>(), s::<OutputSpillResult>()),
+            OUTPUT_READ_BYTES: m(s::<OutputReadBytesParams>(), s::<OutputReadBytesResult>()),
+            OUTPUT_READ: m(s::<OutputReadParams>(), s::<OutputReadResult>()),
+            OUTPUT_RELEASE: m(s::<OutputReleaseParams>(), s::<OkResult>()),
             STATUS_GET: m(s::<EmptyParams>(), s::<StatusParams>()),
             PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>()),
             PEER_NOTIFY_WHEN_IDLE: m(s::<EmptyParams>(), s::<OkResult>()),

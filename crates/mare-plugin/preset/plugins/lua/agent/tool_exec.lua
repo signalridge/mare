@@ -41,6 +41,15 @@ return function(D)
 			return res
 		end
 		local max_bytes = pol.mode == "tokens" and pol.limit * 4 or pol.limit
+		if type(res.output_notice) == "string" and type(res.content) == "string" then
+			local text = res.content
+			local suffix = res.output_notice
+			if text:sub(-#suffix) == suffix then
+				text = text:sub(1, -#suffix - 1):gsub("\n$", "")
+			end
+			res.content = mare.text.retain(text, { max_bytes = max_bytes, max_lines = 1000000000, suffix = suffix })
+			return res
+		end
 		local function cut(text)
 			if #text <= max_bytes then
 				return text

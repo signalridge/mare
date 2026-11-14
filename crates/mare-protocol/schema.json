@@ -1113,6 +1113,291 @@
         ]
       }
     },
+    "output.backends": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Array_of_OutputBackendInfo",
+        "type": "array",
+        "items": {
+          "$ref": "#/methods/output.backends/result/$defs/OutputBackendInfo"
+        },
+        "$defs": {
+          "OutputBackendInfo": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "selected": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "selected"
+            ]
+          }
+        }
+      }
+    },
+    "output.spill": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OutputSpillParams",
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "content"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OutputSpillResult",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "handle",
+          "size"
+        ]
+      }
+    },
+    "output.spillBytes": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OutputSpillBytesParams",
+        "type": "object",
+        "properties": {
+          "backend": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "data": {
+            "description": "Strict padded standard base64, without whitespace.",
+            "type": "string",
+            "maxLength": 11184812
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "data"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OutputSpillResult",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "handle",
+          "size"
+        ]
+      }
+    },
+    "output.readBytes": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OutputReadBytesParams",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "default": null
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 1,
+            "maximum": 8388608,
+            "default": null
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OutputReadBytesResult",
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "string"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "nextByte": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "size": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "data",
+          "more",
+          "nextByte",
+          "size"
+        ]
+      }
+    },
+    "output.read": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OutputReadParams",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "offset": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 1,
+            "default": null
+          },
+          "limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 1,
+            "maximum": 2000,
+            "default": null
+          },
+          "cursor": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0,
+            "default": null
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OutputReadResult",
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "more": {
+            "type": "boolean"
+          },
+          "nextByte": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "content",
+          "more",
+          "nextByte"
+        ]
+      }
+    },
+    "output.release": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OutputReleaseParams",
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "handle"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OkResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
+    },
     "status.get": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

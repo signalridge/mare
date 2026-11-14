@@ -32,6 +32,7 @@ mod render;
 mod sandbox;
 mod session;
 mod shutdown_trees;
+mod spill;
 mod status;
 mod stream_coalescing;
 mod subagents;

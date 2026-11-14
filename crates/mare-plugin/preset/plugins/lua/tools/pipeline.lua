@@ -31,6 +31,13 @@ return function(D)
 	--- Every result goes through the same budget (SPEC §5.5–5.6): plain strings and
 	--- structured content blocks alike; text blocks share one line/byte budget.
 	local function truncate_result(res)
+		if type(res.output_notice) == "string" and type(res.content) == "string" then
+			res.content = mare.text.retain(
+				res.content,
+				{ max_bytes = MAX_BYTES, max_lines = MAX_LINES, suffix = res.output_notice }
+			)
+			return res
+		end
 		if res.no_truncate then
 			return res
 		end
@@ -675,7 +682,28 @@ return function(D)
 				local effective = mare.exec.current()
 				local policy = effective and effective.sandbox
 				deny_read_partial = type(policy) == "table" and #(policy.deny_read or {}) > 0
-				return protected_call(execute, args, tctx)
+				local success, result = protected_call(execute, args, tctx)
+				if not success then
+					result = coded_failure(result) or { content = tostring(result), is_error = true }
+				elseif type(result) == "string" then
+					result = { content = result }
+				end
+				result = result or { content = "" }
+				local max_bytes = MAX_BYTES
+				local llm = ctx:inject("llm")
+				local model = llm and llm:current()
+				local trunc = model and model.truncation
+				if trunc and trunc.limit then
+					max_bytes = math.min(max_bytes, trunc.mode == "tokens" and trunc.limit * 4 or trunc.limit)
+				end
+				local session = ctx:inject("session")
+				local sinfo = session and session:info()
+				result = ctx:waterfall("tool/result", result, frozen, {
+					max_bytes = max_bytes,
+					max_lines = MAX_LINES,
+					session_id = sinfo and sinfo.id,
+				}) or result
+				return true, result
 			end)
 			if entered then
 				return a, b

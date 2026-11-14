@@ -16,6 +16,12 @@ const PEER_DEFAULT: &[&str] = &[
 
 /// Every method this server implements (advertised to the primary frontend).
 pub(super) const ALL_METHODS: &[&str] = &[
+    methods::OUTPUT_BACKENDS,
+    methods::OUTPUT_SPILL,
+    methods::OUTPUT_SPILL_BYTES,
+    methods::OUTPUT_READ_BYTES,
+    methods::OUTPUT_READ,
+    methods::OUTPUT_RELEASE,
     methods::INITIALIZE,
     methods::SESSION_NEW,
     methods::SESSION_RESUME,

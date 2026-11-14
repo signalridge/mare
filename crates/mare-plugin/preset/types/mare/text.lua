@@ -187,3 +187,9 @@ function mare.text.shell_parse(cmd, opts) end
 ---@param opts? {shell?: "bash"|"powershell"}
 ---@return string|nil rule, string[][] commands
 function mare.text.dangerous(cmd, opts) end
+
+--- UTF-8 safe head/tail preview; suffix is kept intact inside both budgets. Errors if it cannot fit.
+---@param s string
+---@param opts {max_bytes?: integer, max_lines?: integer, suffix?: string}
+---@return string, boolean truncated
+function mare.text.retain(s, opts) end

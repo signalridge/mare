@@ -36,6 +36,7 @@ pub mod sandbox;
 pub mod shell;
 pub mod shellparse;
 pub mod snapshot;
+pub mod spill;
 pub mod sse;
 pub mod statefile;
 pub mod stopping;

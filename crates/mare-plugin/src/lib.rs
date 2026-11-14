@@ -55,11 +55,13 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/services/contracts.lua", mare_macro::preset_text!("types/mare/services/contracts.lua")),
         ("mare/services/extras.lua", mare_macro::preset_text!("types/mare/services/extras.lua")),
         ("mare/services/llm.lua", mare_macro::preset_text!("types/mare/services/llm.lua")),
+        ("mare/services/output.lua", mare_macro::preset_text!("types/mare/services/output.lua")),
         ("mare/services/session.lua", mare_macro::preset_text!("types/mare/services/session.lua")),
         ("mare/services/theme.lua", mare_macro::preset_text!("types/mare/services/theme.lua")),
         ("mare/stream.lua", mare_macro::preset_text!("types/mare/stream.lua")),
         ("mare/std.lua", mare_macro::preset_text!("types/mare/std.lua")),
         ("mare/store.lua", mare_macro::preset_text!("types/mare/store.lua")),
+        ("mare/spill.lua", mare_macro::preset_text!("types/mare/spill.lua")),
         ("mare/task.lua", mare_macro::preset_text!("types/mare/task.lua")),
         ("mare/text.lua", mare_macro::preset_text!("types/mare/text.lua")),
         ("mare/ui.lua", mare_macro::preset_text!("types/mare/ui.lua")),
@@ -120,6 +122,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     mare_binding::mcp::install(lua, &mare)?;
     mare_binding::filelock::install(lua, &mare)?;
     mare_binding::statefile::install(lua, &mare)?;
+    mare_binding::spill::install(lua, &mare, env.cwd.clone())?;
     net_unix::install(lua, &mare)?;
     peers::install(lua, &mare)?;
     codec::install(lua, &mare)?;

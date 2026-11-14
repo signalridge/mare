@@ -70,6 +70,10 @@
 --   packages, blocking plugin failures, reloads), then llm (300: model, provider, credentials,
 --   token refresh), mcp (200: required servers), context (100: the system prompt), then listeners
 --   without a priority (0) — the first deny is the reason shown as "not sent: <reason>",
+-- tool/result (waterfall: result, frozen_call, {max_bytes, max_lines, session_id?}); runs
+--   after execution settles, before default truncation, also for direct tools:execute callers.
+--   Refused/unstarted calls skip it. Budgets include the current model's smaller byte budget.
+--   output_notice is reserved by later built-in truncation; keep it concise and within budget.
 -- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
 -- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),

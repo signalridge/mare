@@ -8,6 +8,7 @@
 ---@field display? mare.Node
 ---@field max_line_chars? integer
 ---@field no_truncate? boolean
+---@field output_notice? string Recovery notice reserved intact within the final output budget (text results).
 ---@field error_code? "tool_timeout"|string set by the tools service (e.g. the call hit its timeout)
 ---@field cancelled? boolean the call was cancelled (Esc, or its plugin was reloaded)
 

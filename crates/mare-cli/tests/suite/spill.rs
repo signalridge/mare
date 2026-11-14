@@ -1,0 +1,378 @@
+//! Public result retention contract, independent of the external spill policy plugin.
+use crate::common::*;
+
+#[tokio::test]
+async fn public_output_registry_routes_owned_backends_and_withdraws_disposed_ones() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let valid: bool = eval(
+            &h,
+            r#"
+            local output = C:inject("output")
+            local changes = {}
+            C:on("output/backends-changed", function(event) changes[#changes+1] = event.name .. ":" .. event.kind end)
+            local backend = mare.spill.new_local({root="registered-recovery",cleanup_period_days=0})
+            local unregister = output:register("archive", backend)
+            assert(not pcall(output.register, output, "archive", backend))
+            local saved = output:save("producer", "registered text", {backend="archive"})
+            assert(saved.backend == "archive")
+            local old_custom = backend.save("producer", "legacy configured root")
+            assert(output:read("producer", old_custom.handle, {backend="archive"}).content == "legacy configured root")
+            output:remove("producer", old_custom.handle, {backend="archive"})
+            local listing = output:list()
+            listing[1].name = "changed copy"
+            assert(output:list()[1].name == "archive")
+            assert(output:read("producer", saved.handle).content == "registered text")
+            assert(not pcall(output.read, output, "other-session", saved.handle))
+            local image = output:save_bytes("producer", string.char(0,255), {backend="archive"})
+            assert(output:read_bytes("producer", image.handle).bytes == string.char(0,255))
+            output:remove("producer", saved.handle)
+            output:remove("producer", image.handle)
+            unregister()
+            unregister()
+            assert(not pcall(output.read, output, "producer", saved.handle))
+            local replacement = mare.spill.new_local({root="different-archive",cleanup_period_days=0})
+            local invoked = false
+            local underlying_read = replacement.read
+            replacement.read = function(...) invoked=true; return underlying_read(...) end
+            local unmount = output:register("archive", replacement)
+            local ok, mismatch = pcall(output.read, output, "producer", saved.handle)
+            assert(not ok and tostring(mismatch):find("namespace changed",1,true) and not invoked)
+            unmount()
+            assert(not pcall(output.save, output, "producer", "x", {backend="missing"}))
+            local broken = mare.spill.new_local({root="broken-recovery",cleanup_period_days=0})
+            local invalid_ref
+            local implementation = {}
+            for key, value in pairs(broken) do implementation[key] = value end
+            implementation.save = function(owner, content)
+                invalid_ref = broken.save(owner, content)
+                invalid_ref.size = -1
+                return invalid_ref
+            end
+            local withdraw = output:register("broken", implementation)
+            assert(not pcall(output.save, output, "producer", "unadvertised", {backend="broken"}))
+            assert(not pcall(broken.read, "producer", invalid_ref.handle))
+            withdraw()
+            assert(table.concat(changes, "|") == "archive:registered|archive:removed|archive:registered|archive:removed|broken:registered|broken:removed")
+            local legacy = mare.spill.save("producer", "legacy text")
+            assert(output:read("producer", legacy.handle).content == "legacy text")
+            output:remove("producer", legacy.handle)
+            return true
+        "#,
+        )
+        .await;
+        assert!(valid);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn local_backend_startup_sweep_and_dispose_are_public_and_preserve_new_saves() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let path: String = eval(
+            &h,
+            r#"
+            local store = mare.spill.new_local({root="startup-recovery", cleanup_period_days=0})
+            local item = store.save("producer", "old output")
+            stale_handle = item.handle
+            store.dispose()
+            return item.path
+        "#,
+        )
+        .await;
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86400);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+        let valid: bool = eval(
+            &h,
+            r#"
+            local store = mare.spill.new_local({root="startup-recovery"})
+            local fresh = store.save("producer", "fresh output")
+            local report = store.dispose()
+            assert(report.removed == 1 and #report.warnings == 0)
+            local reopened = mare.spill.new_local({root="startup-recovery", cleanup_period_days=0})
+            assert(not pcall(reopened.read, "producer", stale_handle))
+            assert(reopened.read("producer", fresh.handle).content == "fresh output")
+            reopened.remove("producer", fresh.handle)
+            reopened.dispose()
+            return true
+        "#,
+        )
+        .await;
+        assert!(valid);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn configurable_local_backend_shares_text_and_bytes_and_has_owned_lifecycle() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let valid: bool = eval(
+            &h,
+            r#"
+            assert(not pcall(mare.spill.new_local, {unknown=true}))
+            assert(not pcall(mare.spill.new_local, {cleanup_period_days=-1}))
+            assert(not pcall(mare.spill.new_local, {cleanup_period_days=1.5}))
+            assert(not pcall(mare.spill.new_local, {cancel="invalid"}))
+            local canceled = mare.task.token()
+            canceled:cancel()
+            assert(not pcall(mare.spill.new_local, {cancel=canceled}))
+            local options = {root="local-recovery", cleanup_period_days=0}
+            local store = mare.spill.new_local(options)
+            local item = store.save("producer", "α\nbeta\n")
+            assert(item.path:sub(1, #mare.cwd) == mare.cwd and item.path:find("local-recovery", 1, true))
+            assert(store.read("producer", item.handle).content == "α\nbeta\n")
+            assert(not pcall(store.read, "stranger", item.handle))
+            local binary = store.save_bytes("producer", string.char(0,255,1))
+            assert(store.read_bytes("producer", binary.handle).bytes == string.char(0,255,1))
+            local cached_save = store.save
+            assert(store.dispose().removed == 0)
+            assert(not pcall(cached_save, "producer", "after disposal"))
+            assert(not pcall(store.read, "producer", item.handle))
+            local reopened = mare.spill.new_local(options)
+            assert(reopened.read("producer", item.handle).content == "α\nbeta\n")
+            reopened.remove("producer", item.handle)
+            reopened.remove("producer", binary.handle)
+            reopened.dispose()
+            return true
+        "#,
+        )
+        .await;
+        assert!(valid);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn result_waterfall_observes_full_text_before_truncation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (full, intact, bounded): (bool, bool, bool) = eval(
+            &h,
+            r#"
+            local body = string.rep("line\n", 20000)
+            local saw, recovery, budget_owner = false
+            C:on("tool/result", function(result, call, budget)
+                if call.name ~= "spill-contract" then return result end
+                saw = result.content == body and budget.max_bytes > 0
+                budget_owner = budget.session_id or "test"
+                recovery = mare.spill.save(budget_owner, result.content)
+                result.content = "preview"
+                result.output_notice = "[recovery: " .. recovery.path .. "]"
+                return result
+            end)
+            C.tools:register("spill-contract", { description = "test", parameters = {type="object",properties={}},
+                side_effect="read", idempotent=true, execute=function() return {content=body} end })
+            local r = C.tools:execute({id="spill-test", name="spill-contract", arguments={}}, {})
+            local original = mare.fs.read(recovery.path)
+            mare.spill.remove(budget_owner, recovery.handle)
+            return saw, original == body, r.content:find("[recovery:", 1, true) ~= nil and #r.content < 51200
+        "#,
+        )
+        .await;
+        assert!(full && intact && bounded);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn spill_storage_honors_deny_read_and_restrict_read() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (read_denied, save_denied, remove_denied, restrict_denied): (bool, bool, bool, bool) = eval(
+            &h,
+            r#"
+            local item = mare.spill.save("owner", "secret\n")
+            local function denied(fn)
+                local ran, result = pcall(mare.exec.run, {sandbox={level="read-only",network=true,
+                    deny_read={mare.paths.state .. "/spill-results"}, accept_partial={"fs_deny_read"}}}, function()
+                    return pcall(fn)
+                end)
+                return not ran or not result
+            end
+            C:on("spill/context-check", function(value)
+                return pcall(mare.spill.read, "owner", item.handle)
+            end)
+            local inherited = true
+            local a = denied(function()
+                inherited = C:waterfall("spill/context-check", true)
+                return mare.spill.read("owner", item.handle)
+            end)
+            assert(inherited == false, "waterfall must inherit per-call deny_read")
+            local b = denied(function() return mare.spill.save("owner", "new") end)
+            local c = denied(function() return mare.spill.remove("owner", item.handle) end)
+            local d_ran, d_res = pcall(mare.exec.run, {sandbox={level="read-only", restrict_read=true, readable={}}}, function()
+                local save_ok, save_err = pcall(mare.spill.save, "owner", "unreadable-under-policy")
+                local bytes_ok = pcall(mare.spill.save_bytes, "owner", "unreadable-bytes")
+                local read_ok = pcall(mare.spill.read, "owner", item.handle)
+                return not save_ok and tostring(save_err):find("not readable", 1, true) ~= nil and not bytes_ok and not read_ok
+            end)
+            assert(mare.spill.read("owner", item.handle).content == "secret\n")
+            mare.spill.remove("owner", item.handle)
+            return a, b, c, d_ran and d_res
+        "#,
+        )
+        .await;
+        assert!(read_denied && save_denied && remove_denied && restrict_denied);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn spill_write_failure_and_cancellation_never_claim_recoverable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let root_file = env.cwd.join("blocked-spill-root");
+        std::fs::write(&root_file, "not-a-directory").unwrap();
+        let valid: bool = eval(
+            &h,
+            r#"
+            -- Unwritable storage root (file blocking directory creation -> real I/O error):
+            -- save / save_bytes must reject explicitly and never return a recoverable handle.
+            local broken_root = mare.spill.new_local({root="blocked-spill-root", cleanup_period_days=0})
+            local ok_text, err_text = pcall(broken_root.save, "owner", "cannot persist")
+            local ok_bytes, err_bytes = pcall(broken_root.save_bytes, "owner", string.char(1, 2, 3))
+            assert(not ok_text and err_text ~= nil)
+            assert(not ok_bytes and err_bytes ~= nil)
+            broken_root.dispose()
+
+            -- Cancelled execution context rejects save and leaves no artifacts behind.
+            local tok = mare.task.token()
+            tok:cancel()
+            local cancel_dir = "canceled-spill-root"
+            local store = mare.spill.new_local({root=cancel_dir, cleanup_period_days=0})
+            local ran_ok, save_ok = pcall(mare.exec.run, {cancel=tok}, function()
+                return pcall(store.save, "owner", "canceled payload")
+            end)
+            assert(ran_ok and not save_ok)
+            local ran_bytes_ok, save_bytes_ok = pcall(mare.exec.run, {cancel=tok}, function()
+                return pcall(store.save_bytes, "owner", "canceled bytes")
+            end)
+            assert(not ran_bytes_ok or not save_bytes_ok)
+            store.dispose()
+            return true
+        "#,
+        )
+        .await;
+        assert!(valid);
+        let cancel_root = env.cwd.join("canceled-spill-root");
+        if cancel_root.exists() {
+            assert!(std::fs::read_dir(&cancel_root).unwrap().next().is_none());
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn binary_output_uses_the_same_owner_permissions_and_release_lifecycle() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let passed: bool = eval(
+            &h,
+            r#"
+            local bytes = string.char(0,255,137,80,78,71,13,10,26,10)
+            local item = mare.spill.save_bytes("binary-owner", bytes)
+            local first = mare.spill.read_bytes("binary-owner", item.handle, {limit=4})
+            local tail = mare.spill.read_bytes("binary-owner", item.handle, {cursor=first.next_byte})
+            assert(first.more and not tail.more and first.bytes .. tail.bytes == bytes)
+            assert(tail.size == #bytes and tail.next_byte == #bytes)
+            assert(not pcall(mare.spill.read, "binary-owner", item.handle))
+            assert(not pcall(mare.spill.read_bytes, "fork-owner", item.handle))
+            local function denied(fn)
+                local ran, result = pcall(mare.exec.run, {sandbox={level="read-only",network=true,
+                    deny_read={mare.paths.state .. "/spill-results"}, accept_partial={"fs_deny_read"}}}, function()
+                    return pcall(fn)
+                end)
+                return not ran or not result
+            end
+            assert(denied(function() return mare.spill.read_bytes("binary-owner", item.handle) end))
+            assert(denied(function() return mare.spill.save_bytes("binary-owner", bytes) end))
+            assert(denied(function() return mare.spill.remove("binary-owner", item.handle) end))
+            assert(not pcall(mare.spill.read_bytes, "binary-owner", item.handle, {limit=0}))
+            assert(not pcall(mare.spill.read_bytes, "binary-owner", item.handle, {cursor=11}))
+            assert(not pcall(mare.spill.read_bytes, "binary-owner", item.handle, {path=item.path}))
+            assert(not pcall(mare.spill.save_bytes, "binary-owner", string.rep("x", 8388609)))
+            mare.spill.remove("binary-owner", item.handle)
+            assert(not pcall(mare.spill.read_bytes, "binary-owner", item.handle))
+            return true
+        "#,
+        )
+        .await;
+        assert!(passed);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[test]
+fn binary_output_real_rpc_roundtrip_resume_and_fork_owner_boundary() {
+    python_helper("output_bytes_client.py");
+}
+
+#[tokio::test]
+async fn rich_spill_metadata_and_retrieval_hint_preserve_owner_isolation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let passed: bool = eval(
+            &h,
+            r#"
+            local output = C:inject("output")
+            local a = output:save("sess-a", "line1\nneedle line\n", {
+                suggested_name = "../tool/grep_me.txt",
+                source = { kind = "tool", tool_name = "probe", call_id = "call-1", label = "result" },
+            })
+            local b = output:save("sess-a", "second", {
+                suggested_name = "../tool/grep_me.txt",
+                source = { kind = "session-reference", session_id = "sess-0", label = "transcript" },
+            })
+            assert(a.handle ~= b.handle and a.path ~= b.path)
+            assert(a.path:find("grep_me.txt", 1, true) and not a.path:find("/../", 1, true))
+            assert(type(a.retrieval_hint) == "string" and a.retrieval_hint:find(a.path, 1, true))
+            assert(a.source.kind == "tool" and a.source.tool_name == "probe" and a.source.call_id == "call-1" and a.source.label == "result")
+            assert(b.source.kind == "session-reference" and b.source.session_id == "sess-0" and b.source.label == "transcript")
+            assert(output:read("sess-a", a.handle).content:find("needle", 1, true))
+            -- Descriptive source metadata never grants cross-session access.
+            assert(not pcall(output.read, output, "sess-0", b.handle))
+            assert(not pcall(output.save, output, "sess-a", "x", { unknown_opt = true }))
+            assert(not pcall(output.save, output, "sess-a", "x", { source = { kind = "invalid" } }))
+            assert(not pcall(output.save, output, "sess-a", "x", { source = { kind = "tool", tool_name = "p" } }))
+            output:remove("sess-a", a.handle)
+            output:remove("sess-a", b.handle)
+            return true
+        "#,
+        )
+        .await;
+        assert!(passed);
+        h.shutdown().await;
+    })
+    .await
+}
