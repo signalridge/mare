@@ -65,7 +65,7 @@ async fn root_agent_limits_are_registered_public_options() {
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(env.config_dir().join("init.lua"), "mare.setup({ agents = { max_active = 2, max_depth = 1 } })")
             .unwrap();
-        let h = env.host().faux(json!([])).build().await;
+        let h = env.host().user_config(true).faux(json!([])).build().await;
         let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
         assert!(!warnings.iter().any(|warning| warning.contains("agents")), "{warnings:?}");
         assert_eq!(h.kernel.config()["agents"], json!({"max_active":2,"max_depth":1}));
