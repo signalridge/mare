@@ -638,7 +638,7 @@ return function(D)
 					return nil
 				end
 				local bytes = mare.crypto.base64_decode(b.data)
-				local name = mare.crypto.sha256(bytes):sub(1, 16) .. "." .. (IMG_EXT[b.mime or ""] or "bin")
+				local name = mare.crypto.sha256(bytes) .. "." .. (IMG_EXT[b.mime or ""] or "bin")
 				local path = dir .. "/" .. name
 				local wrote
 				if stage then

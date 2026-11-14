@@ -1295,7 +1295,7 @@ async fn queued_image_reference_repairs_existing_bytes_and_rejects_real_write_fa
         h.prompt("first", json!({"images":[image.clone()]})).await.unwrap();
         let path: String = eval(&h, "return S:info(nil).path").await;
         let attachment_dir = std::path::PathBuf::from(path.trim_end_matches(".jsonl").to_owned() + ".attachments");
-        let name: String = eval(&h, "return mare.crypto.sha256(string.char(1,2,3,4)):sub(1,16)..'.png'").await;
+        let name: String = eval(&h, "return mare.crypto.sha256(string.char(1,2,3,4))..'.png'").await;
         let object = attachment_dir.join(&name);
         std::fs::write(&object, b"partial previous crash").unwrap();
         let second = h.prompt("repair", json!({"images":[image.clone()]})).await.unwrap();

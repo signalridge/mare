@@ -1279,7 +1279,7 @@ async fn image_reference_repairs_partial_objects_and_refuses_real_attachment_wri
         assert!(first["error"].is_null(),"{first}");
         let path: String=eval(&h,"return S:info(nil).path").await;
         let directory=std::path::PathBuf::from(path.trim_end_matches(".jsonl").to_owned()+".attachments");
-        let name: String=eval(&h,"return mare.crypto.sha256(string.char(1,2,3,4)):sub(1,16)..'.png'").await;
+        let name: String=eval(&h,"return mare.crypto.sha256(string.char(1,2,3,4))..'.png'").await;
         let object=directory.join(name);
         std::fs::write(&object,b"partial previous crash").unwrap();
         let repaired=h.prompt("repair",json!({"images":[image.clone()]})).await.unwrap();
@@ -1295,5 +1295,46 @@ async fn image_reference_repairs_partial_objects_and_refuses_real_attachment_wri
         h.shutdown().await;
         std::fs::remove_file(&directory).unwrap();
         std::fs::rename(&backup,&directory).unwrap();
+    }).await
+}
+
+#[tokio::test]
+async fn full_attachment_digest_keeps_colliding_short_prefixes_as_distinct_objects() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().faux(json!([{"text":"first"},{"text":"second"}])).build().await;
+        expose(&h);
+        exec(&h,r#"
+            local digest=mare.crypto.sha256
+            mare.crypto.sha256=function(bytes)
+                if bytes=='FIRST-OBJECT' then return string.rep('0',16)..string.rep('a',48) end
+                if bytes=='SECOND-OBJECT' then return string.rep('0',16)..string.rep('b',48) end
+                return digest(bytes)
+            end
+        "#).await;
+        for bytes in ["FIRST-OBJECT","SECOND-OBJECT"] {
+            global(&h,"OBJECT_BYTES",bytes.to_owned());
+            let image:String=eval(&h,"return mare.crypto.base64_encode(OBJECT_BYTES)").await;
+            let result=h.prompt(bytes,json!({"images":[{"type":"image","mime":"image/png","data":image}]})).await.unwrap();
+            assert!(result["error"].is_null(),"{result}");
+        }
+        let path:String=eval(&h,"return S:info(nil).path").await;
+        let objects=std::path::PathBuf::from(path.trim_end_matches(".jsonl").to_owned()+".attachments");
+        let first=format!("{}{}.png","0".repeat(16),"a".repeat(48));
+        let second=format!("{}{}.png","0".repeat(16),"b".repeat(48));
+        assert_eq!(std::fs::read(objects.join(&first)).unwrap(),b"FIRST-OBJECT");
+        assert_eq!(std::fs::read(objects.join(&second)).unwrap(),b"SECOND-OBJECT");
+        let raw=std::fs::read_to_string(&path).unwrap();
+        let names:Vec<String>=raw.lines().map(|line|serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|entry|entry["type"]=="message" && entry["message"]["role"]=="user")
+            .flat_map(|entry|entry["message"]["content"].as_array().unwrap().clone())
+            .filter_map(|block|block["attachment"].as_str().map(str::to_owned)).collect();
+        assert_eq!(names,vec![first,second],"the journal must retain distinct complete SHA256 identities");
+        h.shutdown().await;
+        let h=env.host().resume().build().await;
+        expose(&h);
+        let count:i64=eval(&h,"local n=0;for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then assert(b.data and #b.data>0);n=n+1 end end end;return n").await;
+        assert_eq!(count,2,"both older image references survive the deliberate short-prefix collision and restart");
+        h.shutdown().await;
     }).await
 }
