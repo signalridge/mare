@@ -140,7 +140,6 @@ fn host_tool_update_streams_live_and_rejects_late_unknown_or_invalid_updates() {
 fn host_tool_update_rejects_updates_after_cancellation_and_capability_withdrawal() {
     let mut p = spawn_rpc(json!([
         { "tool_calls": [{ "name": "slow_tool", "arguments": {} }] },
-        { "text": "never reached" },
         { "tool_calls": [{ "name": "slow_tool", "arguments": {} }] },
         { "text": "after revoke" }
     ]));

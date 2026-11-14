@@ -2181,3 +2181,99 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
         let _ = child.wait();
     }
 }
+
+#[test]
+fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("host-tool-callid.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"tool_calls":[{"id":"model-call-xyz","name":"host_echo","arguments":{"msg":"hi"}}]},
+            {"text":"done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--approval-policy", "ask", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call(
+        "initialize",
+        json!({"capabilities": {"tools": true, "approvals": true, "hooks": true}}),
+        |_| panic!("unexpected callback"),
+    );
+    assert!(init.get("error").is_none(), "{init}");
+    let reg = rpc.call(
+        "tools.register",
+        json!({"tools": [{"name": "host_echo", "description": "echo", "parameters": {"type": "object"}}]}),
+        |_| panic!("unexpected callback"),
+    );
+    assert!(reg.get("error").is_none(), "{reg}");
+    let sub = rpc.call(
+        "hooks.subscribe",
+        json!({"hooks": [{"event": "tool/before", "mode": "policy"}]}),
+        |_| panic!("unexpected callback"),
+    );
+    assert!(sub.get("error").is_none(), "{sub}");
+    let rid = rpc.request("prompt", json!({"text":"go","wait":true}));
+    let mut approval_call_id = None;
+    let mut tool_call_id = None;
+    let mut tool_transport_id = None;
+    let mut terminal_call_id = None;
+    loop {
+        let m = rpc.read();
+        if m.get("method").and_then(|v| v.as_str()) == Some("event") {
+            let p = &m["params"];
+            if p.get("type").and_then(|v| v.as_str()) == Some("agent/tool-result") {
+                terminal_call_id = p["data"]["call"]["id"].as_str().map(str::to_string);
+            }
+            continue;
+        }
+        if let Some(method) = m.get("method").and_then(|v| v.as_str()) {
+            let Some(cid) = m.get("id").cloned() else {
+                continue;
+            };
+            let result = match method {
+                "hook.call" => json!({"value": {"decision": "ask", "reason": "needs approval"}}),
+                "approval.request" => {
+                    approval_call_id = m["params"]["callId"].as_str().map(str::to_string);
+                    json!({"decision": "allow"})
+                }
+                "tool.call" => {
+                    tool_call_id = m["params"]["callId"].as_str().map(str::to_string);
+                    tool_transport_id = m.get("id").cloned();
+                    json!({"content": "from-host"})
+                }
+                other => panic!("unexpected callback {other}: {m}"),
+            };
+            rpc.send(json!({"jsonrpc": "2.0", "id": cid, "result": result}));
+            continue;
+        }
+        if m["id"] == rid {
+            assert!(m.get("error").is_none(), "{m}");
+            break;
+        }
+    }
+    let approval_id = approval_call_id.expect("approval.request callId");
+    let call_id = tool_call_id.expect("tool.call callId");
+    let event_id = terminal_call_id.expect("agent/tool-result call.id");
+    assert!(!call_id.is_empty());
+    assert_eq!(approval_id, call_id, "approval.request and tool.call callId must match");
+    assert_eq!(event_id, call_id, "agent/tool-result call.id and tool.call callId must match");
+    let tid = tool_transport_id.expect("JSON-RPC request id on tool.call");
+    assert_ne!(tid, json!(call_id), "JSON-RPC transport id should be distinct from callId");
+    assert_ne!(call_id, "call-3");
+    let shutdown = rpc.call("shutdown", json!({}), |_| panic!("unexpected callback"));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}

@@ -121,7 +121,11 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
                 return err_result(&lua, "the RPC host does not handle tool callbacks (capabilities.tools)");
             }
             let n = conn.next_id.get();
-            let call_id = format!("call-{n}");
+            let call_id = tctx
+                .as_ref()
+                .and_then(|t| t.get::<Option<String>>("call_id").ok().flatten())
+                .filter(|id| !id.is_empty())
+                .unwrap_or_else(|| format!("call-{n}"));
             let params = serde_json::to_value(proto::ToolCallParams {
                 name: name.clone(),
                 call_id: call_id.clone(),
