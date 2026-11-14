@@ -671,6 +671,7 @@ return function(D)
 			context_window = m.context_window,
 			max_output = m.max_output,
 			reasoning = m.reasoning == true,
+			defer_loading = m.defer_loading == true,
 			images = m.images ~= false,
 			video = m.video == true,
 			realtime = m.realtime == true,

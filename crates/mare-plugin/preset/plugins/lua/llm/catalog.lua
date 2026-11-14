@@ -7,6 +7,10 @@ return function(D)
 	--- `max_output_default`: the model's max_output is the provider's fallback, not a known limit
 	--- (the Responses wire then sends no output cap); a configured max_output clears it
 	local function apply_overrides(m)
+		local p = m.provider and providers[m.provider]
+		if p and p.defer_loading == true and m.defer_loading == nil then
+			m.defer_loading = true
+		end
 		local o = overrides[m.ref]
 		if o then
 			for k, v in pairs(o) do

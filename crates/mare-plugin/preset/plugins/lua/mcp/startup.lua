@@ -65,14 +65,18 @@ return function(D)
 			e.cached = #e.tools > 0
 		end
 	end
-	-- direct tools of a non-direct server, from its cached list: declared from the first
-	-- request on (calling one connects the server)
+	-- direct and cached deferred tools of a non-direct server: declared from the first
+	-- request on (calling one connects the server; deferred ones stay hidden on non-Anthropic
+	-- models until tool_search loads them)
 	for _, name in ipairs(order) do
 		local e = servers[name]
-		if e.cached and not blocked(e) and has_direct_tools(e) then
+		if e.cached and not blocked(e) then
 			for _, t in ipairs(e.tools) do
-				if tool_tier(e, t.name) == "direct" then
+				local tt = tool_tier(e, t.name)
+				if tt == "direct" then
 					register(e, t)
+				elseif tt == "deferred" then
+					register(e, t, { exposure = "deferred" })
 				end
 			end
 		end

@@ -25,6 +25,7 @@
 ---@field realtime? boolean true: the model supports realtime audio sessions (nil/false = unsupported)
 --- a provider with several routes: the catalogue's route for this model (llm/routes layer 3)
 ---@field route? "responses"|"anthropic"|"chat"|"google"|string
+---@field defer_loading? boolean
 --- models.dev's wire protocol for a listed model (llm/routes layer 4, when the provider uses it)
 ---@field protocol? "responses"|"messages"|"chat-completions"|"generate-content"
 --- Anthropic route: replay thinking without a signature within the current tool loop (overrides
@@ -114,6 +115,7 @@
 --- the wire route its requests take (model parameters map to fields per route); with `routes`,
 --- the default route
 ---@field route? "responses"|"anthropic"|"chat"|"google"|string
+---@field defer_loading? boolean
 --- per-model routes (llm/routes, SPEC §5.1): the configured route names; a model's route comes
 --- from mare.model{route=}, `model_routes`, the catalogue, models.dev (`models_dev_routes`), `route`
 ---@field routes? table<string, boolean>

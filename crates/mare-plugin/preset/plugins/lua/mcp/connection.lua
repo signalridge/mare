@@ -3,7 +3,8 @@
 -- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
-	local servers, owned, codemode, startup_cap = D.servers, D.owned, D.codemode, D.startup_cap
+	local servers, owned, loaded_deferred, codemode, startup_cap =
+		D.servers, D.owned, D.loaded_deferred, D.codemode, D.startup_cap
 	local agent_notify, pending_cache = D.agent_notify, D.pending_cache
 	local blocked = D.config.blocked
 	local name_tools, tool_tier, filter_tools = D.exposure.name_tools, D.exposure.tool_tier, D.exposure.filter_tools
@@ -131,7 +132,7 @@ return function(D)
 	end
 
 	--- register one tool of a server (declared from the next request on)
-	local function register(e, t)
+	local function register(e, t, opts)
 		local tname = e.names[t.name]
 		if not tname or e.registered[tname] then
 			return tname
@@ -154,12 +155,16 @@ return function(D)
 				or source ~= nil and e.client == source and source:tools_generation() == generation
 		end
 		local tt = tool_tier(e, t.name)
+		local exposure = (opts and opts.exposure) or (tt == "codemode" and "nested" or nil)
 		local ok
 		ok, remove = pcall(ctx.tools.register, ctx.tools, tname, {
 			description = ("[MCP %s] %s"):format(e.name, type(t.description) == "string" and t.description or t.name),
 			parameters = t.inputSchema,
-			exposure = tt == "codemode" and "nested" or nil,
 			unconfined = true,
+			exposure = exposure,
+			is_loaded = exposure == "deferred" and function()
+				return loaded_deferred[tname] == true
+			end or nil,
 			timeout_policy = "managed", -- native call owns cancellable idle/total active-time budgets
 			is_current = current,
 			side_effect = (type(t.annotations) == "table" and t.annotations.readOnlyHint) and "read" or "external",
@@ -247,7 +252,9 @@ return function(D)
 		end
 		for _, tname in ipairs(replace) do
 			unregister(e, tname)
-			register(e, keep[tname])
+			local t = keep[tname]
+			local tt = tool_tier(e, t.name)
+			register(e, t, tt == "deferred" and { exposure = "deferred" } or nil)
 		end
 		if e.tier ~= "direct" then
 			pending_cache[e.name] = tools
@@ -257,6 +264,8 @@ return function(D)
 			local tt = tool_tier(e, t.name)
 			if tt == "direct" then
 				direct[#direct + 1] = register(e, t)
+			elseif tt == "deferred" then
+				register(e, t, { exposure = "deferred" })
 			elseif tt == "codemode" and codemode() then
 				cm[#cm + 1] = t
 			end

@@ -17,15 +17,24 @@ return function(D)
 	local function stream(endpoint, req, sink)
 		local model = req.model
 		local max_tokens = req.max_tokens or model.max_output or cfg.default_max_output
+		local tools = M.convert_tools(req.tools)
+		local deferred_tools = {}
+		local has_deferred = false
+		for _, t in ipairs(tools) do
+			if t.defer_loading then
+				deferred_tools[t.name] = true
+				has_deferred = true
+			end
+		end
 		local body = {
 			model = model.id,
 			max_tokens = max_tokens,
 			stream = true,
-			messages = M.convert_messages(
-				req.messages,
-				req.cache == false or req.cache == "read",
-				{ provider = endpoint.provider, replay_unsigned = endpoint.replay_unsigned_thinking }
-			),
+			messages = M.convert_messages(req.messages, req.cache == false or req.cache == "read", {
+				provider = endpoint.provider,
+				replay_unsigned = endpoint.replay_unsigned_thinking,
+				deferred_tools = has_deferred and deferred_tools or nil,
+			}),
 		}
 		if req.system and req.system ~= "" then
 			-- req.cache == false (compaction summaries): don't write the prompt cache
@@ -37,7 +46,6 @@ return function(D)
 				},
 			}
 		end
-		local tools = M.convert_tools(req.tools)
 		if #tools > 0 then
 			body.tools = tools
 			if req.tool_choice == "none" then
@@ -78,6 +86,25 @@ return function(D)
 		-- let a transport plugin take it (bail → a response with :next_event()), else HTTP SSE
 		for k, v in pairs(endpoint.headers or {}) do
 			headers[k] = v
+		end
+		if has_deferred then
+			local tag = "advanced-tool-use-2025-11-20"
+			local beta_key
+			for k in pairs(headers) do
+				if type(k) == "string" and string.lower(k) == "anthropic-beta" then
+					beta_key = k
+					break
+				end
+			end
+			beta_key = beta_key or "anthropic-beta"
+			local cur = headers[beta_key]
+			if type(cur) == "string" and cur ~= "" then
+				if not cur:find(tag, 1, true) then
+					headers[beta_key] = cur .. "," .. tag
+				end
+			else
+				headers[beta_key] = tag
+			end
 		end
 		local wire = {
 			provider = endpoint.provider,

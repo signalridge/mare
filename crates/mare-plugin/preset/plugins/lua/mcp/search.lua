@@ -2,7 +2,7 @@
 -- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
-	local servers = D.servers
+	local servers, loaded_deferred = D.servers, D.loaded_deferred
 	local enabled = D.approvals.enabled
 	local order, blocked = D.config.order, D.config.blocked
 	local tool_tier, resolve_tier = D.exposure.tool_tier, D.exposure.resolve_tier
@@ -27,6 +27,8 @@ return function(D)
 	end
 
 	local resource_defs = {} -- name → tool definition (registered directly or via tool_search)
+	local resources_registered = {}
+	local resource_tools_created = {}
 	local function catalog()
 		-- deferred servers without a cached tool list connect now (first use)
 		for _, n in ipairs(order) do
@@ -49,7 +51,7 @@ return function(D)
 			end
 		end
 		for rname, def in pairs(resource_defs) do
-			if not ctx.tools:get(rname) then
+			if not resources_registered[rname] then
 				out[#out + 1] =
 					{ resource = true, tool = { name = rname, description = def.description }, name = rname }
 			end
@@ -59,11 +61,26 @@ return function(D)
 		end)
 		return out
 	end
-	local resources_registered = {}
-	local function register_resource_tool(rname)
+	local function register_resource_tool(rname, opts)
+		if opts and opts.exposure == "deferred" then
+			if not resource_tools_created[rname] then
+				resource_tools_created[rname] = true
+				local def = table.copy(resource_defs[rname])
+				def.exposure = "deferred"
+				def.is_loaded = function()
+					return loaded_deferred[rname] == true
+				end
+				ctx.tools:register(rname, def)
+			end
+			return
+		end
 		if not resources_registered[rname] then
 			resources_registered[rname] = true
-			ctx.tools:register(rname, resource_defs[rname])
+			loaded_deferred[rname] = true
+			if not resource_tools_created[rname] then
+				resource_tools_created[rname] = true
+				ctx.tools:register(rname, resource_defs[rname])
+			end
 		end
 	end
 
@@ -134,12 +151,21 @@ return function(D)
 				if #hits == 0 then
 					return { content = ("No MCP tools match %q (%d deferred tools known)."):format(q, #all) }
 				end
-				local lines, loaded = {}, {}
+				local llm_svc = ctx:inject("llm")
+				local current_model = llm_svc and llm_svc:current() or nil
+				local native_defer = current_model and current_model.defer_loading == true
+				local lines, loaded, bumped = {}, {}, false
 				for _, c in ipairs(hits) do
+					local was_loaded = loaded_deferred[c.name] == true
+					loaded_deferred[c.name] = true
 					if c.resource then
 						register_resource_tool(c.name)
 					else
-						register(servers[c.server], c.tool)
+						register(servers[c.server], c.tool, { exposure = "deferred" })
+					end
+					if not native_defer and not was_loaded and not bumped then
+						ctx.tools:touch()
+						bumped = true
 					end
 					loaded[#loaded + 1] = c.name
 					lines[#lines + 1] = ("- %s: %s"):format(c.name, c.tool.description or c.tool.name)
@@ -147,6 +173,7 @@ return function(D)
 				ctx:emit("mcp/loaded", { tools = loaded })
 				return {
 					content = "Loaded these tools; call them from your next step:\n" .. table.concat(lines, "\n"),
+					details = { loaded_tools = loaded },
 				}
 			end,
 		})

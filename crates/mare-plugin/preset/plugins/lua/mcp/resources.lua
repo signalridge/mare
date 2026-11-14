@@ -147,6 +147,10 @@ return function(D)
 			for rname in pairs(resource_defs) do
 				register_resource_tool(rname)
 			end
+		elseif has_tier("deferred") then
+			for rname in pairs(resource_defs) do
+				register_resource_tool(rname, { exposure = "deferred" })
+			end
 		end
 	end
 end

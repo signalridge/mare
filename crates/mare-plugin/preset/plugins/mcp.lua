@@ -86,6 +86,7 @@ return {
 	apply = function(ctx, cfg)
 		local servers = {} -- name → entry (see new_entry)
 		local owned = {} -- tool name → server, for every tool this plugin registered
+		local loaded_deferred = {} -- tool name → true once found by tool_search
 		local config_errors = {}
 		local codemode = function()
 			return ctx.tools:executor("codemode") ~= nil
@@ -144,6 +145,7 @@ return {
 			cfg = cfg,
 			servers = servers,
 			owned = owned,
+			loaded_deferred = loaded_deferred,
 			config_errors = config_errors,
 			codemode = codemode,
 			approvals_path = approvals_path,

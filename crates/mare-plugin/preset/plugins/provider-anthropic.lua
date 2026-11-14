@@ -156,6 +156,7 @@ return {
 				return llm:has_api_key("anthropic", { "ANTHROPIC_API_KEY" })
 			end,
 			route = "anthropic",
+			defer_loading = true,
 			stream = stream,
 			models = {
 				{

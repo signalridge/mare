@@ -48,6 +48,15 @@ function M.convert_messages(messages, no_cache, opts)
 			end
 		end
 	end
+	local unreferenced
+	if type(opts.deferred_tools) == "table" then
+		unreferenced = {}
+		for k, v in pairs(opts.deferred_tools) do
+			if v then
+				unreferenced[k] = true
+			end
+		end
+	end
 	local out = {}
 	local function push(role, blocks)
 		if #blocks == 0 then
@@ -63,8 +72,16 @@ function M.convert_messages(messages, no_cache, opts)
 			out[#out + 1] = { role = role, content = blocks }
 		end
 	end
+	local pending_displaced = {}
+	local function flush_displaced()
+		if #pending_displaced > 0 then
+			push("user", pending_displaced)
+			pending_displaced = {}
+		end
+	end
 	for i, m in ipairs(messages) do
 		if m.role == "user" then
+			flush_displaced()
 			local blocks = {}
 			for _, b in ipairs(m.content) do
 				if b.type == "text" and b.text ~= "" then
@@ -81,6 +98,7 @@ function M.convert_messages(messages, no_cache, opts)
 			end
 			push("user", blocks)
 		elseif m.role == "assistant" then
+			flush_displaced()
 			local same = m.provider == nil or m.provider == provider
 			local unsigned_ok = same and opts.replay_unsigned and i > turn_start
 			local blocks = {}
@@ -115,16 +133,46 @@ function M.convert_messages(messages, no_cache, opts)
 					parts[#parts + 1] = b.text
 				end
 			end
-			push("user", {
-				{
-					type = "tool_result",
-					tool_use_id = clean_id(m.tool_call_id),
-					content = table.concat(parts, "\n"),
-					is_error = m.is_error or false,
-				},
-			})
+			local text = table.concat(parts, "\n")
+			local refs = {}
+			local loaded = not m.is_error
+				and unreferenced
+				and type(m.details) == "table"
+				and type(m.details.loaded_tools) == "table"
+				and m.details.loaded_tools
+			if loaded then
+				for _, name in ipairs(loaded) do
+					if unreferenced[name] then
+						unreferenced[name] = nil
+						refs[#refs + 1] = { type = "tool_reference", tool_name = name }
+					end
+				end
+			end
+			if #refs > 0 then
+				push("user", {
+					{
+						type = "tool_result",
+						tool_use_id = clean_id(m.tool_call_id),
+						content = mare.json.array(refs),
+						is_error = false,
+					},
+				})
+				if text ~= "" then
+					pending_displaced[#pending_displaced + 1] = { type = "text", text = text }
+				end
+			else
+				push("user", {
+					{
+						type = "tool_result",
+						tool_use_id = clean_id(m.tool_call_id),
+						content = text,
+						is_error = m.is_error or false,
+					},
+				})
+			end
 		end
 	end
+	flush_displaced()
 	-- prompt caching: breakpoint on the last block of the last user message
 	for i = #out, 1, -1 do
 		if no_cache then
@@ -142,7 +190,11 @@ end
 function M.convert_tools(tools)
 	local out = {}
 	for _, t in ipairs(tools or {}) do
-		out[#out + 1] = { name = t.name, description = t.description, input_schema = t.parameters }
+		local entry = { name = t.name, description = t.description, input_schema = t.parameters }
+		if t.defer_loading then
+			entry.defer_loading = true
+		end
+		out[#out + 1] = entry
 	end
 	return out
 end

@@ -183,7 +183,15 @@ return function(D)
 		return copy
 	end
 	function tools.get(_, _, name)
-		return public_definition(registry[name])
+		local d = registry[name]
+		if d and d.exposure == "deferred" and not (d.is_loaded and d.is_loaded()) then
+			local llm_svc = ctx:inject("llm")
+			local current = llm_svc and llm_svc:current() or nil
+			if not (current and current.defer_loading == true) then
+				return nil
+			end
+		end
+		return public_definition(d)
 	end
 	--- readonly(name) -> true when the tool declares it has no side effects (may run in parallel)
 	function tools.readonly(_, _, name)
@@ -313,6 +321,11 @@ return function(D)
 			local ok = not (tools.is_disabled and tools.is_disabled(tools, ctx, n))
 			if d.exposure == "nested" and not names then
 				ok = false
+			elseif d.exposure == "deferred" and not names then
+				local native_defer = model and model.defer_loading == true
+				if not native_defer and not (d.is_loaded and d.is_loaded()) then
+					ok = false
+				end
 			end
 			if names and not table.find(names, n) then
 				ok = false
@@ -340,7 +353,13 @@ return function(D)
 					end
 					schema = compile_schema(n, params, d.param_order)
 				end
-				local declaration = { name = n, description = desc, parameters = schema:value() }
+				local defer_loading = d.exposure == "deferred" and model and model.defer_loading == true
+				local declaration = {
+					name = n,
+					description = desc,
+					parameters = schema:value(),
+					defer_loading = defer_loading and true or nil,
+				}
 				declarations[declaration] = {
 					schema = schema,
 					definition = d,
@@ -399,10 +418,21 @@ return function(D)
 				session_generation = admit_ctx.session and admit_ctx.session.generation or record.session_generation,
 			}
 			bound[declaration.name] = token
-			wire[#wire + 1] =
-				{ name = declaration.name, description = declaration.description, parameters = record.schema:value() }
+			local defer_loading = record.definition.exposure == "deferred"
+				and bound_model
+				and bound_model.defer_loading == true
+			wire[#wire + 1] = {
+				name = declaration.name,
+				description = declaration.description,
+				parameters = record.schema:value(),
+				defer_loading = defer_loading and true or nil,
+			}
 		end
 		return bound, wire
+	end
+
+	function tools.touch(_, _)
+		generation = generation + 1
 	end
 
 	return {

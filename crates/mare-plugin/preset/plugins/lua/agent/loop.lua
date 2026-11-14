@@ -199,7 +199,9 @@ return function(D)
 						tool_defs_gen = gen
 						local names = {}
 						for _, d in ipairs(tool_defs or {}) do
-							names[#names + 1] = d.name or ""
+							if not d.defer_loading then
+								names[#names + 1] = d.name or ""
+							end
 						end
 						local sig = table.concat(names, ",")
 						if A.tools_sig and A.tools_sig ~= sig then
