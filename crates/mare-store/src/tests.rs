@@ -1038,3 +1038,13 @@ fn replacement_during_sync_refuses_ack_and_never_writes_replacement_sidecars() {
     assert!(!crate::lock::rollback_path(&path).exists(), "must not publish rollback intent for replacement");
     assert!(writer.flush().is_err(), "a replaced file must never be acknowledged by a later flush");
 }
+
+#[cfg(unix)]
+#[test]
+fn directory_sync_reports_missing_or_invalid_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(crate::sync_dir(&temp.path().join("missing").join("journal.jsonl")).is_err());
+    std::fs::write(temp.path().join("file"), b"not a directory").unwrap();
+    assert!(crate::sync_dir(&temp.path().join("file").join("journal.jsonl")).is_err());
+    crate::sync_dir(&temp.path().join("journal.jsonl")).unwrap();
+}

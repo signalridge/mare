@@ -256,7 +256,67 @@ fn write_beneath(
 /// file; an existing file keeps its permissions). `create_new`: fail with `AlreadyExists` if the
 /// path exists — with `atomic`, the temp file is hard-linked into place so a file someone else
 /// created meanwhile is never clobbered.
+fn sync_parent_dirs(path: &Path, boundary: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    for directory in path.ancestors().skip(1) {
+        if !directory.as_os_str().is_empty() {
+            let handle = std::fs::File::open(directory)?;
+            if !handle.metadata()?.is_dir() {
+                return Err(std::io::Error::other("sync parent is not a directory"));
+            }
+            handle.sync_all()?;
+        }
+        if directory == boundary {
+            break;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (path, boundary);
+    Ok(())
+}
+
 fn write_file(
+    path: &Path,
+    data: &[u8],
+    append: bool,
+    atomic: bool,
+    create_new: bool,
+    mode: Option<u32>,
+    beneath: &Beneath,
+    sync_boundary: Option<&Path>,
+) -> std::io::Result<()> {
+    let physical = crate::ossandbox::resolve(path);
+    let boundary = match sync_boundary {
+        Some(boundary) => {
+            let boundary = crate::ossandbox::resolve(boundary);
+            if !physical.parent().is_some_and(|parent| parent.starts_with(&boundary)) {
+                return Err(std::io::Error::other("sync boundary must be a parent directory"));
+            }
+            if let Some(roots) = beneath {
+                if !roots.iter().any(|root| physical.starts_with(root) && boundary.starts_with(root)) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "sync boundary is outside the write target's controlled root",
+                    ));
+                }
+            }
+            boundary
+        }
+        None => physical
+            .ancestors()
+            .skip(1)
+            .find(|directory| directory.is_dir())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf(),
+    };
+    write_file_inner(path, data, append, atomic, create_new, mode, beneath)?;
+    if atomic && !append {
+        sync_parent_dirs(&physical, &boundary)?;
+    }
+    Ok(())
+}
+
+fn write_file_inner(
     path: &Path,
     data: &[u8],
     append: bool,
@@ -567,17 +627,31 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             let flag = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(false);
             let (append, atomic, create_new) = (flag("append"), flag("atomic"), flag("create_new"));
             let mode = opts.as_ref().and_then(|o| o.get::<Option<u32>>("mode").ok().flatten());
+            let sync_boundary = opts
+                .as_ref()
+                .map(|o| o.get::<Option<String>>("sync_boundary"))
+                .transpose()
+                .map(|boundary| boundary.flatten().map(|p| resolve(&c, &p)));
+            let boundary_denied = sync_boundary
+                .as_ref()
+                .ok()
+                .and_then(|boundary| boundary.as_ref())
+                .map(|boundary| crate::exec_ctx::check(&lua, "write", &boundary.to_string_lossy()))
+                .transpose();
             // the roots the check was made against: the write is re-anchored to them
             let beneath: Beneath = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy.writable.clone());
             // inside a tool call: back up the original first (SPEC §5.4.1 snapshot journal)
             let snap = crate::snapshot::in_tool(&lua);
             async move {
                 denied?;
+                let sync_boundary = sync_boundary?;
+                boundary_denied?;
                 let r = tokio::task::spawn_blocking(move || {
                     if let Some(call) = &snap {
                         crate::snapshot::capture(&path, call.as_deref());
                     }
-                    let r = write_file(&path, &data, append, atomic, create_new, mode, &beneath);
+                    let r =
+                        write_file(&path, &data, append, atomic, create_new, mode, &beneath, sync_boundary.as_deref());
                     if r.is_ok() && snap.is_some() {
                         crate::snapshot::after(&path);
                     }
@@ -844,6 +918,34 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_write_validates_boundary_and_propagates_directory_sync_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let boundary = root.path().join("boundary");
+        let objects = boundary.join("objects");
+        std::fs::create_dir_all(&objects).unwrap();
+        let path = objects.join("image.bin");
+        let other = root.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        assert!(write_file(&path, b"bytes", false, true, false, None, &None, Some(&other)).is_err());
+        assert!(!path.exists(), "invalid boundary is rejected before writing");
+        assert!(
+            write_file(&path, b"bytes", false, true, false, None, &Some(vec![objects.clone()]), Some(&boundary))
+                .is_err()
+        );
+        // The object directory already exists, possibly created by a concurrent first saver.
+        // A write can succeed with execute/write permission while directory fsync cannot open
+        // the vouched boundary. Publication must report that real OS error.
+        std::fs::set_permissions(&boundary, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let result = write_file(&path, b"complete", false, true, false, None, &None, Some(&boundary));
+        std::fs::set_permissions(&boundary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err(), "directory sync failure must prevent acknowledgement");
+        assert_eq!(std::fs::read(&path).unwrap(), b"complete");
+        write_file(&path, b"retry", false, true, false, None, &None, Some(&boundary)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"retry");
+    }
 
     /// the cap holds at the size check and again while reading: exactly at the cap is fine, a
     /// file that is bigger than its stat said (here a FIFO: size 0, then 100 bytes) is refused

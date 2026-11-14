@@ -146,7 +146,7 @@ impl SessionFile {
         if !existed {
             // the new file's directory entry is durable before anything relies on it (dsh
             // generation.ts: fsync the parent after creating)
-            sync_dir(path);
+            sync_dir(path)?;
         }
         let file_id = crate::lock::file_id(&file)?;
         let lock_stamp = crate::stamp(&crate::lock_path(path))?;

@@ -5,16 +5,19 @@ use super::*;
 
 /// fsync the directory holding `path` (Unix; a no-op elsewhere): makes a newly created or
 /// renamed entry in it durable.
-pub fn sync_dir(path: &Path) {
+pub fn sync_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
-        if let Ok(d) = File::open(dir) {
-            let _ = d.sync_all();
+        let directory = File::open(dir)?;
+        if !directory.metadata()?.is_dir() {
+            return Err(std::io::Error::other("session parent is not a directory"));
         }
+        directory.sync_all()?;
     }
     #[cfg(not(unix))]
     let _ = path;
+    Ok(())
 }
 
 /// The lock file of a session: `<session>.jsonl.lock`. Separate from the session file so that
@@ -120,7 +123,7 @@ pub(crate) fn write_committed_prefix(path: &Path, file: &File, len: u64) -> std:
 
 fn clear_rollback_marker(path: &Path) -> std::io::Result<()> {
     match std::fs::remove_file(rollback_path(path)) {
-        Ok(()) => sync_dir(path),
+        Ok(()) => sync_dir(path)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }

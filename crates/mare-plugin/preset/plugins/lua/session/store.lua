@@ -611,16 +611,16 @@ return function(D)
 					local ok, result = pcall(stage._write, stage, name, bytes)
 					wrote = ok and result
 				else
-					wrote = mare.fs.exists(path)
-					if valid and not valid() then
-						return nil
-					end
-					if not wrote then
-						wrote = mare.fs.write(path, bytes, { mode = 384 })
-					end
+					-- A pathname is not proof of a complete object. Always atomically replace
+					-- from the verified bytes, syncing the object and its parent directories
+					-- before a message may durably refer to it (dsh attachment-local).
+					wrote = mare.fs.write(path, bytes, { mode = 384, atomic = true, sync_boundary = dir .. "/.." })
 				end
 				if valid and not valid() then
 					return nil
+				end
+				if not wrote then
+					error("image attachment could not be durably written", 0)
 				end
 				if wrote then
 					local c = {}

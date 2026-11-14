@@ -1262,3 +1262,33 @@ async fn failed_tool_and_wrapped_coroutines_close_scopes_under_their_policy() {
     })
     .await
 }
+
+#[tokio::test]
+async fn image_reference_repairs_partial_objects_and_refuses_real_attachment_write_failure() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().faux(json!([{"text":"one"},{"text":"two"},{"text":"three"}])).build().await;
+        expose(&h);
+        let image=json!({"type":"image","mime":"image/png","data":"AQIDBA=="});
+        let first=h.prompt("first",json!({"images":[image.clone()]})).await.unwrap();
+        assert!(first["error"].is_null(),"{first}");
+        let path: String=eval(&h,"return S:info(nil).path").await;
+        let directory=std::path::PathBuf::from(path.trim_end_matches(".jsonl").to_owned()+".attachments");
+        let name: String=eval(&h,"return mare.crypto.sha256(string.char(1,2,3,4)):sub(1,16)..'.png'").await;
+        let object=directory.join(name);
+        std::fs::write(&object,b"partial previous crash").unwrap();
+        let repaired=h.prompt("repair",json!({"images":[image.clone()]})).await.unwrap();
+        assert!(repaired["error"].is_null(),"{repaired}");
+        assert_eq!(std::fs::read(&object).unwrap(),[1,2,3,4],"an existing path cannot stand in for a complete object");
+        let backup=directory.with_extension("backup");
+        std::fs::rename(&directory,&backup).unwrap();
+        std::fs::write(&directory,b"not a directory").unwrap();
+        let failed=h.prompt("refused image",json!({"images":[image]})).await.unwrap();
+        assert!(failed["error"].is_string(),"real attachment write failure must refuse the turn: {failed}");
+        let persisted:i64=eval(&h,"local n=0;for _,e in ipairs(S:entries(nil)) do if e.type=='message' and e.message.role=='user' then n=n+1 end end;return n").await;
+        assert_eq!(persisted,2,"a failed attachment reference must not enter the durable journal");
+        h.shutdown().await;
+        std::fs::remove_file(&directory).unwrap();
+        std::fs::rename(&backup,&directory).unwrap();
+    }).await
+}

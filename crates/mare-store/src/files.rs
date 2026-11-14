@@ -180,7 +180,7 @@ pub fn delete_session(path: &Path) -> Result<()> {
         }
         let _ = std::fs::remove_dir(agents); // only when it became empty
     }
-    sync_dir(path);
+    sync_dir(path)?;
     if !failed.is_empty() {
         anyhow::bail!("could not delete: {}", failed.join(", "));
     }

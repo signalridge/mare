@@ -21,9 +21,10 @@ function mare.fs.relative(p) end
 function mare.fs.read(p, opts) end
 ---@param p string
 ---@param data string
+--- `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory.
 --- `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`:
 --- fail if the path exists (with atomic: hard-linked into place, never clobbers).
----@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean}
+---@param opts? {mode?: integer, append?: boolean, atomic?: boolean, create_new?: boolean, sync_boundary?: string}
 ---@return boolean|nil ok, string|nil err
 function mare.fs.write(p, data, opts) end
 --- Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet.
