@@ -254,14 +254,14 @@ def main():
         init = c.call(
             "initialize",
             {
-                "protocolVersion": "1.3",
+                "protocolVersion": "2.0",
                 "client": {"name": "rpc_client.py"},
                 "capabilities": {"tools": True, "hooks": True, "ui": True},
                 "callbackTimeoutMs": 10000,
             },
         )
         assert (
-            init["protocolVersion"].split(".")[0] == "1"
+            init["protocolVersion"].split(".")[0] == "2"
             and "prompt" in init["capabilities"]["methods"]
         ), init
 
@@ -404,7 +404,7 @@ def main():
         c = Client([mare, "--rpc", "--yolo", "--model", "faux/echo", "--no-session"], env, work)
         c.call(
             "initialize",
-            {"protocolVersion": "1.2", "capabilities": {"hooks": True}, "callbackTimeoutMs": 60000},
+            {"protocolVersion": "2.0", "capabilities": {"hooks": True}, "callbackTimeoutMs": 60000},
         )
         c.call("hooks.subscribe", {"hooks": [{"event": "tool/before", "mode": "policy"}]})
         c.request("prompt", {"text": "go"})
@@ -435,7 +435,7 @@ def main():
         c = Client([mare, "--rpc", "--yolo", "--model", "faux/echo", "--no-session"], env, work)
         init = c.call(
             "initialize",
-            {"protocolVersion": "1.3", "capabilities": {"hooks": True, "approvals": True}},
+            {"protocolVersion": "2.0", "capabilities": {"hooks": True, "approvals": True}},
         )
         assert init["capabilities"]["callbacks"]["approvals"], init
         c.call("hooks.subscribe", {"hooks": [{"event": "tool/before", "mode": "policy"}]})

@@ -135,6 +135,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     assert!(idx.windows(2).all(|w| w[0] < w[1]), "event order {order:?} at {idx:?}");
     // the contract: session record first, settled last, only public events in between
     assert_eq!(names.first(), Some(&"session"));
+    assert_eq!(events[0]["data"]["protocol_version"], "2.0");
     assert_eq!(names.last(), Some(&"settled"));
     assert!(events[0]["data"]["id"].is_string() && events[0]["data"]["cwd"].is_string(), "{}", events[0]);
     let internal = ["app/shutdown", "context/transform", "request/build", "input/transform", "agent/persist"];
@@ -144,6 +145,18 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
     let settled = &events[names.len() - 1]["data"];
     assert_eq!(settled["text"], "done", "{settled}");
     assert!(!names.contains(&"turn.failed"));
+}
+
+#[test]
+fn headless_usage_error_starts_with_protocol_version() {
+    let out =
+        Command::new(mare_bin()).args(["--json", "--timeout", "invalid", "go"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let lines: Vec<Value> =
+        String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(lines[0]["type"], "session");
+    assert_eq!(lines[0]["data"]["protocol_version"], "2.0");
+    assert_eq!(lines.last().unwrap()["type"], "settled");
 }
 
 /// `--json` is item level (Codex `exec --json`): no per-chunk `agent/stream` events — the
@@ -780,7 +793,7 @@ fn rpc_lost_output_aborts_an_active_primary_turn() {
     let output = child.stdout.take().unwrap();
     let mut c = LineRpc::new(BufReader::new(output), &mut input);
     c.call("initialize", json!({}), |_| json!(null));
-    c.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
     c.request("prompt", json!({"text":"go"}));
     loop {
         let m = c.read();
@@ -807,11 +820,13 @@ fn rpc_lost_output_aborts_an_active_primary_turn() {
 }
 
 #[test]
-fn rpc_stdin_half_close_preserves_an_active_turn() {
-    use std::io::BufRead;
+fn rpc_stdin_eof_closes_primary_and_cancels_an_active_turn() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
-    std::fs::write(&script, json!([{"text":"completed after input EOF", "delay_ms":20}]).to_string()).unwrap();
+    std::fs::write(&script, json!([{"text":"must not finish after input EOF", "delay_ms":60_000}]).to_string())
+        .unwrap();
     let mut child = Command::new(mare_bin())
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
@@ -824,20 +839,41 @@ fn rpc_stdin_half_close_preserves_an_active_turn() {
         .unwrap();
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({}), |_| json!(null));
-    let id = c.request("prompt", json!({"text":"go", "wait": true}));
-    let LineRpc { r, w, .. } = c;
-    drop(w);
-    let mut result = None;
-    for line in r.lines() {
-        let m: Value = serde_json::from_str(&line.unwrap()).unwrap();
-        if m["id"] == id {
-            result = Some(m);
+    c.request("prompt", json!({"text":"go", "wait": true}));
+    loop {
+        let message = c.read();
+        if message["method"] == "event" && message["params"]["type"] == "agent/start" {
+            break;
         }
     }
-    let status = child.wait().unwrap();
-    let result = result.expect("prompt response missing after half-close");
+    let LineRpc { r, w, .. } = c;
+    drop(w);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = String::new();
+        let _ = BufReader::new(r).read_to_string(&mut output);
+        let _ = tx.send(output);
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("RPC process kept the active turn after stdin EOF");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let output = rx.recv_timeout(Duration::from_secs(1)).expect("RPC stdout did not close");
+    let messages: Vec<Value> = output.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert!(status.success(), "{status}");
-    assert_eq!(result["result"]["result"]["text"], "completed after input EOF", "{result}");
+    assert!(
+        !messages.iter().any(|message| message["method"] == "stream.failed"),
+        "EOF is connection closure, not a stream failure: {messages:?}"
+    );
+    assert!(!messages.iter().any(|message| message.to_string().contains("must not finish after input EOF")));
 }
 
 #[test]
@@ -910,7 +946,7 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
 }
 
 #[test]
-fn rpc_lost_output_after_stdin_half_close_aborts_the_active_turn() {
+fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
     use std::time::{Duration, Instant};
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
@@ -927,7 +963,7 @@ fn rpc_lost_output_after_stdin_half_close_aborts_the_active_turn() {
         .unwrap();
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({}), |_| json!(null));
-    c.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
     c.request("prompt", json!({"text":"go", "wait":true}));
     loop {
         let m = c.read();
@@ -938,6 +974,7 @@ fn rpc_lost_output_after_stdin_half_close_aborts_the_active_turn() {
     let LineRpc { r, w, .. } = c;
     drop(w);
     std::thread::sleep(Duration::from_millis(100));
+    assert!(child.try_wait().unwrap().is_some(), "stdin EOF must close the primary connection");
     drop(r);
     let end = Instant::now() + Duration::from_secs(5);
     let completed = loop {
@@ -993,7 +1030,7 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
     let input = child.stdin.take().unwrap();
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), input);
     c.call("initialize", json!({}), |_| json!(null));
-    c.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
     c.request("command.run", json!({"text":"/start-turn"}));
     loop {
         let m = c.read();
@@ -1175,6 +1212,7 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
 }
 
 #[test]
+
 fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("approval-policy.json");
@@ -1243,4 +1281,190 @@ fn headless_never_is_a_deterministic_refusal_with_normal_completion() {
     );
     assert_eq!(code, Some(0), "{settled}");
     assert_eq!(settled["reason"], "completed", "{settled}");
+}
+
+#[test]
+
+fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{ "text": "not a successful stream" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
+    loop {
+        let line = c.read();
+        assert_ne!(
+            line.get("id").and_then(Value::as_u64),
+            Some(prompt),
+            "prompt succeeded despite incomplete stream: {line}"
+        );
+        if line["method"] == "stream.failed" {
+            assert!(line["params"]["error"].as_str().unwrap().contains("incomplete"));
+            break;
+        }
+    }
+    drop(c);
+    let _ = child.wait();
+}
+
+#[test]
+fn rpc_prompt_response_follows_its_selected_terminal_event() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["agent/end"]}), |_| json!(null));
+    let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
+    let mut ended = false;
+    loop {
+        let line = c.read();
+        if line["method"] == "event" && line["params"]["type"] == "agent/end" {
+            ended = true;
+        }
+        if line.get("id").and_then(Value::as_u64) == Some(prompt) {
+            assert!(ended, "response preceded the selected agent/end event: {line}");
+            assert!(line.get("result").is_some(), "{line}");
+            break;
+        }
+    }
+    drop(c);
+    let _ = child.wait();
+}
+
+#[test]
+fn rpc_invalid_builtin_event_fails_the_stream() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("bad_event.lua"),
+        r#"return {name="bad_event", apply=function(ctx)
+        ctx:on("request/prepare", function() ctx:emit("agent/start", {text="missing turn id"}) end)
+    end}"#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["agent/start"]}), |_| json!(null));
+    let prompt = c.request("prompt", json!({"text":"go", "wait":true}));
+    loop {
+        let line = c.read();
+        assert_ne!(line.get("id").and_then(Value::as_u64), Some(prompt), "invalid event did not fail: {line}");
+        if line["method"] == "stream.failed" {
+            break;
+        }
+    }
+    drop(c);
+    let _ = child.wait();
+}
+
+#[test]
+fn headless_invalid_builtin_event_reports_failure() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("bad_event.lua"),
+        r#"return {name="bad_event", apply=function(ctx)
+        ctx:on("request/prepare", function() ctx:emit("agent/start", {text="missing turn id"}) end)
+    end}"#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
+    let out = Command::new(mare_bin())
+        .args(["--json", "--model", "faux/echo", "--no-session", "go"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let lines: Vec<Value> =
+        String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(lines[0]["type"], "session");
+    assert!(lines.iter().any(|line| line["type"] == "turn.failed"));
+    assert_eq!(lines.last().unwrap()["type"], "settled");
+    assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
+}
+
+#[test]
+fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
+    for (name, selection) in
+        [("session", "session"), ("turn.failed", "turn.failed"), ("settled", "sett*"), ("lagged", "lagged")]
+    {
+        let home = tempfile::tempdir().unwrap();
+        let plugins = home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("collision.lua"),
+            format!(
+                r#"return {{name="collision", apply=function(ctx)
+                  ctx:on("request/prepare", function()
+                    ctx:emit("example/event", {{ value = "kept" }})
+                    ctx:emit("{name}", {{ value = "impostor" }})
+                  end)
+                end}}"#
+            ),
+        )
+        .unwrap();
+        let script = home.path().join("script.json");
+        std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
+        let set = format!("public_events={}", json!(["example/event", selection]));
+        let out = Command::new(mare_bin())
+            .args(["--json", "--model", "faux/echo", "--no-session", "--set", &set, "go"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{name}");
+        let lines: Vec<Value> =
+            String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(lines[0]["type"], "session", "{name}: {lines:?}");
+        assert!(lines.iter().any(|line| line["type"] == "example/event" && line["data"]["value"] == "kept"));
+        assert!(!lines.iter().any(|line| line["data"]["value"] == "impostor"));
+        assert_eq!(lines.iter().filter(|line| line["type"] == "session").count(), 1);
+        assert_eq!(lines.iter().filter(|line| line["type"] == "turn.failed").count(), 1);
+        assert_eq!(lines.iter().filter(|line| line["type"] == "settled").count(), 1);
+        assert_eq!(lines.last().unwrap()["type"], "settled");
+        assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
+    }
 }

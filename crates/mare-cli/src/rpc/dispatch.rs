@@ -291,8 +291,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::EVENTS_SUBSCRIBE => {
             let ep: proto::EventsSubscribeParams = params(p).map_err(invalid)?;
-            *conn.include.borrow_mut() = ep.include;
-            *conn.exclude.borrow_mut() = ep.exclude.unwrap_or_default();
+            *conn.event_filter.write().expect("event filter poisoned") =
+                EventFilter { include: ep.include, exclude: ep.exclude.unwrap_or_default() };
             Ok(ok())
         }
         methods::TOOLS_REGISTER => {
@@ -307,9 +307,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if !conn.caps.borrow().hooks && hp.hooks.iter().any(|h| is_policy_hook(h.mode)) {
                 return Err(invalid("policy hook subscription requires capabilities.hooks".into()));
             }
-            if let Some(h) = hp.hooks.iter().find(|h| mare_kernel::Kernel::is_private_event(&h.event)) {
-                return Err(invalid(format!("private provider hook cannot be subscribed over RPC: {}", h.event)));
-            }
+
             for h in hp.hooks {
                 subscribe_hook(conn, h).map_err(|e| internal(e.into()))?;
             }

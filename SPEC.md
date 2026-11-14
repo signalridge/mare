@@ -761,7 +761,10 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 包管理和项目信任 | 第 3.3 节 |
 | TUI | 渲染器、组件、输入框、弹窗、组件区、主题机制、快捷键分发和配置（`/hotkeys`） |
 | 会话存储格式 | JSONL 会话树（id 和 parent），支持追加、读取、分叉 |
-| 运行模式 | 交互式 TUI、headless（`mare -p`）、JSON 事件流输出；RPC 模式和 ACP 服务（第二阶段）。JSON 事件流（`mare --json`）是稳定的公开契约：第一行是 `session` 记录（`id`、`path`、`cwd`、`model`，调用方据此 `mare -r` 续接）；中间只输出公开事件白名单里的事件（agent 的开始/轮次/流式/消息/工具开始更新结束/结束/错误、审批结果、重试、压缩、后台任务、统一状态、会话切换、模型和用量变化，清单和类型定义在 `mare-protocol` 的 `headless` 模块，`mare rpc schema` 一并导出），插件内部事件不外泄；失败时先输出结构化的 `turn.failed {error}`；最后一行固定是 `settled {text, usage, error}`（照 pi 的 `agent_settled` 和 Codex `exec --json` 的 turn/item 事件）。扩展点：`public_events` 选项（事件名或 `前缀*`）把插件自己的事件加进公开事件流（headless 和 RPC 一致）；记录里新增字段不破坏旧的读取方 |
+| 运行模式 | 交互式 TUI、headless（`mare -p`）、JSON 事件流输出；RPC 模式和 ACP 服务（第二阶段）。JSON 事件流（`mare --json`）是稳定的公开契约：第一行是 `session` 记录（`protocol_version`、`id`、`path`、`cwd`、`model`，调用方据此 `mare -r` 续接）；中间只输出公开事件白名单里的事件（agent 的开始/轮次/流式/消息/工具开始更新结束/工具结果/结束/错误、审批结果、重试、压缩（含 `compact/stalled`）、后台任务、统一状态、会话切换、模型和用量变化，清单和类型定义在 `mare-protocol` 的 `headless` 模块，`mare rpc schema` 一并导出），插件内部事件不外泄；公开载荷必须是可无损编码的 JSON，编码失败时订阅明确失败；进程内对象走仅本进程可见的事件；失败时先输出结构化的 `turn.failed {error}`；最后一行固定是 `settled {text, usage, error, exit_code, reason}`（照 pi 的 `agent_settled` 和 Codex `exec --json` 的 turn/item 事件）。扩展点：`public_events` 选项（事件名或 `前缀*`）把插件自己的事件加进公开事件流（headless 和 RPC 一致）；记录里新增字段不破坏旧的读取方 |
+| 后台任务事件 | `jobs/changed` 是公开 JSON 事件；带进程句柄的完整 job 对象通过仅进程内的 `jobs/internal-changed` 事件提供。进程内事件不进入 headless 或 RPC，任意选中的公开扩展字段若不能无损编码则订阅明确失败。 |
+| 模型事件 | `model/changed` 是只含 `ref`、`provider`、`id` 的公开 JSON 事件；完整模型对象及可执行参数映射通过仅进程内的 `llm/model-changed` 事件提供。进程内事件不进入 headless 或 RPC，任意选中的公开扩展字段若不能无损编码则订阅明确失败。 |
+| 工具结果事件 | `agent/tool-result` 在工具结果追加到当前运行的内存消息后发出，按模型调用顺序，包含 `call`、模型可见的 `message`（`tool_call_id` 与 call.id 对应）、`result_status`（`success`、`error`、`denied`、`cancelled`、`persist-failed`）和 `execution_status = "unknown"`。`denied` 表示调用未获准或未通过执行前检查；`cancelled` 表示调用被取消；`persist-failed` 表示结果消息或完成标记未能持久化；这些状态不证明工具副作用是否发生。普通工具错误为 `error`。会话所有权改变导致结果无法追加时运行失败且不发该结果；异常中断时缺失的结果未确认。原有 `agent/tool-end` 是截断策略处理后的执行结果，仍在提交前发出，拒绝等路径可缺失。 |
 | agent 运行器原语 | 在新的 Lua VM 和 task 里跑一个独立的 agent loop，支持等待、取消、事件流。子代理、workflow、团队都建在它上面 |
 | 子会话存储 | 子代理的对话存成会话目录下 `agents/` 里的子会话，格式和普通会话相同，共用读写、flock 和索引；正在写入的子会话也能被 transcript 浮层实时打开（第 5.12 节） |
 | 白名单 Lua VM | 一个独立的 Lua VM，只开放指定的函数，给 codemode 用 |
@@ -1106,7 +1109,7 @@ mare.tool.command {
 |---|---|
 | `initialize` | 握手：交换协议版本和能力列表；宿主声明自己支持哪些回调（工具、hook、界面） |
 | `session.new` / `session.resume` / `session.fork` / `session.list` | 会话管理 |
-| `prompt` | 发送一条消息，支持附件（文件、图片）；返回这一轮的 `turnId`。可选的 `requestId`：同一会话内重复提交返回第一次的答复（`duplicate: true`，不带 `result`），同一 id 内容不同报 `-32003`；记录上限 4096 条；TUI 不需要；协议版本 1.5 |
+| `prompt` | 发送一条消息，支持附件（文件、图片）；返回这一轮的 `turnId`。可选的 `requestId`：同一会话内重复提交返回第一次的答复（`duplicate: true`，不带 `result`），同一 id 内容不同报 `-32003`；记录上限 4096 条；TUI 不需要 |
 | `session.messages` / `session.entries` / `models.list` | 读取当前对话、会话的全部条目（树）和当前叶子、可用模型 |
 | `steer` / `follow_up` / `abort` | 插话、排队、中断；排队只有持久化成功才确认，失败返回 RPC 错误；`abort` 返回 `{ok=true,cancelled=[完整队列项…]}`，包含稳定 ID、文字和图片 |
 | `options.get` / `options.set` | 读写选项（相当于 `mare.o.xxx`），包括模型 |
@@ -1115,7 +1118,7 @@ mare.tool.command {
 | `compact` | 触发上下文压缩 |
 | `shutdown` | 正常退出 |
 
-**二、mare 推送给宿主的通知**：事件流，格式和 headless 模式的 JSON 事件完全一致，包括会话和轮次的开始与结束、流式文本、reasoning 摘要、工具调用的开始、更新和结束、后台任务、用量、错误。宿主可以用 `events.subscribe` 只订阅自己关心的事件类型。每条事件都带 `sessionId`、`turnId`（和 `prompt` 返回的一致）和按连接严格递增的 `seq`。
+**二、mare 推送给宿主的通知**：事件流，格式和 headless 模式的 JSON 事件完全一致，包括会话和轮次的开始与结束、流式文本、reasoning 摘要、工具调用的开始、更新、结束和结果、后台任务、用量、错误。宿主可以用 `events.subscribe` 只订阅自己关心的事件类型。每条事件都带 `sessionId`、`turnId`（和 `prompt` 返回的一致）和按连接严格递增的 `seq`。
 
 **三、mare 回调宿主（这是 SDK 能力的关键）**
 
@@ -1129,16 +1132,24 @@ mare.tool.command {
 - 宿主工具、hook、界面回调有超时（默认 30 秒，`callbackTimeoutMs`）；人工审批另按上表处理。宿主没响应、或者没有声明支持某种回调时，**按第 3.6 节第三部分的分类处理**：宿主工具返回错误；观察类 hook（`emit`）记日志并忽略；**所有策略类 hook（`mode = "policy"`，含所有经 `ctx:policy` / `Kernel::policy` 派发的事件，以实际派发类别为准，不按事件名或订阅 mode 判断）和 `approval.request` 按拒绝处理**；其他 `bail` / `waterfall` hook 视为不干预；界面类调用取消。mare 不再等待某个回调时发送 `$/cancelRequest {id}`，迟到的回答丢弃；
 - 宿主注册的工具和 hook 归属于这次 RPC 连接，断开时自动撤销（复用插件内核的 ctx 和 dispose）。
 - **主连接输出失败**（stdout 写入或 flush 出错）：取消本宿主当前回合（按 `turn_id` 条件取消），清理全部待回复的反向请求；不跟踪回合属于哪条连接。peer 断开只撤销它自己的注册和待回复请求，不取消回合（Codex `app-server/src/request_processors/thread_processor.rs:3021-3034`：连接关闭只移除订阅）。
-- **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流默认只发公开事件，`public_events` 选项或 `events.subscribe { include }` 可以加入更多事件；含鉴权信息或原始请求的 `provider/request`、`provider/transport`、`provider/event` 仅供进程内插件使用，不进入外部事件流，RPC 的 `hooks.subscribe` 也拒绝这些内部钩子。
+- **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流默认只发公开事件，`public_events` 选项或 `events.subscribe { include }` 可以加入更多事件；含鉴权信息或原始请求的 `provider/request`、`provider/transport`、`provider/event`，以及带进程句柄或可执行模型映射的 `jobs/internal-changed`、`llm/model-changed`，仅供进程内插件使用，不进入外部事件流，RPC 的 `hooks.subscribe` 也拒绝这些内部钩子。
 
 **四、协议定义和兼容**
 
 - 照 Codex 的 `app-server-protocol`：协议的所有类型集中在一个 crate 里（`mare-protocol`），从 Rust 类型自动导出 JSON Schema；
-- 协议带版本号，`initialize` 时协商；只做向后兼容的改动：新增字段和方法可以，删除或者改名必须升主版本；
+- 协议版本为 2.0；`initialize` 显式声明版本，服务端拒绝不同主版本；未声明版本按当前 2.0 契约处理。新增字段和方法不升主版本，删除或者改名必须升主版本；
 - schema 做快照测试，协议被悄悄改动时测试失败；
 - `mare rpc schema` 打印当前协议的 JSON Schema，其他语言可以照着写客户端，或者自动生成。
 
-**五、测试**：一个最小的 Python 示例客户端放进测试目录，覆盖启动、发消息、收事件、注册工具并被调用、hook 拦截、中断这几步，同时当作集成测试。
+**五、事件投递**
+
+- Headless JSON 每次运行使用最多 4096 条记录的有界队列，不按字节数拒绝单条记录。该条数上限不构成内存上限：单条记录和并发等待中的必达记录都可能很大。`agent/stream`、`agent/message`、`agent/tool-result`、`agent/turn-end`、`agent/end` 和 headless 自己的生命周期记录必达；队列满时等待空间，不因最佳努力事件溢出而中止运行。审批结果和用量变化作为 headless 内部跟踪数据也必达。
+- 其他已选事件是最佳努力记录。队列满时丢弃并饱和累计条数；下一条能接纳的记录前发送 `lagged { skipped }`，终态前还要排空尾部计数。标记本身不计入丢弃条数；缺口不承诺逐事件或逐字节定位。进程内值不能编码成 JSON 时，受影响的 headless/RPC 订阅明确失败，不把值替换成 null 或静默省略。
+- RPC 每个连接仍独立使用有界队列；慢 peer 队列溢出时只断开该连接。连接内 `seq` 只排序本连接实际发送的通知，不是跨连接恢复游标。
+- `--rpc` 主 stdio 的 stdin EOF 或读取错误等同连接关闭：取消活动回合、结束待回复回调并关闭 RPC 服务。peer EOF 只断开该 peer，不取消共享回合；一次性提示使用 headless `-p`。
+- Headless JSON 的 `session`、`turn.failed`、`settled` 和 `lagged` 是前端保留记录名；插件事件不能用这些名字伪造控制记录。
+
+**六、测试**：一个最小的 Python 示例客户端放进测试目录，覆盖启动、发消息、收事件、注册工具并被调用、hook 拦截、中断这几步，同时当作集成测试。
 
 ### 5.9 权限插件 `permissions`（内置插件，默认启用；两层：沙箱加审批；沙箱实现照 dsh，功能照 dsh 和 Cursor CLI）
 

@@ -606,14 +606,66 @@ fn disconnecting_peers_does_not_abort_primary_turn() {
 fn primary_output_loss_aborts_a_peer_started_turn() {
     let mut s = session(json!([{ "text": "x".repeat(4000), "delay_ms": 40 }]), "allow = { 'prompt' }");
     let _wd = watchdog(s.child.id(), 45);
-    s.primary.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    s.primary.call("events.subscribe", json!({"include":["agent/start"]}), |_| json!(null));
     let mut peer = s.peer();
     let id = peer.request("prompt", json!({"text":"peer owns this turn", "wait":true}));
     wait_event(&mut s.primary, "agent/start", "peer owns this turn");
     let Session { mut child, primary, .. } = s;
-    drop(primary); // closes stdout's reader and half-closes stdin
+    let LineRpc { r, w, .. } = primary;
+    drop(r); // close stdout while stdin stays open to isolate output-loss handling
     let result = peer.wait(id, |_| json!(null));
     assert_eq!(result["result"]["result"]["error"], "aborted", "{result}");
+    drop(w);
     drop(peer);
     let _ = child.wait();
+}
+
+#[test]
+fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
+    let mut s = session(json!([{ "text": "primary completed" }]), "allow = { 'events.subscribe' }");
+    let _wd = watchdog(s.child.id(), 45);
+    let mut peer = s.peer();
+    peer.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
+    let id = s.primary.request("prompt", json!({"text":"go", "wait":true}));
+    loop {
+        let line = peer.read();
+        if line["method"] == "stream.failed" {
+            break;
+        }
+    }
+    let result = s.primary.wait(id, |_| json!(null));
+    assert_eq!(result["result"]["result"]["text"], "primary completed", "{result}");
+    drop(peer);
+    s.shutdown();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_peer_that_stops_reading_is_disconnected_without_stopping_primary() {
+    use std::io::{Read, Write};
+    let mut s = session(json!([{ "text": "primary still works" }]), "");
+    let _wd = watchdog(s.child.id(), 45);
+    let mut slow = std::os::unix::net::UnixStream::connect(&s.sock).unwrap();
+    slow.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+    slow.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let request = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"status.get\",\"params\":{}}\n";
+    // Do not consume responses: enough requests to saturate the socket and bounded output.
+    for _ in 0..100_000 {
+        if slow.write_all(request).is_err() {
+            break;
+        }
+    }
+    let primary = s.primary.call("prompt", json!({"text":"go", "wait":true}), |_| json!(null));
+    assert_eq!(primary["result"]["result"]["text"], "primary still works", "{primary}");
+    // Once the peer is shut down, its already-written prefix may be drained, followed by EOF.
+    let mut data = [0u8; 8192];
+    loop {
+        match slow.read(&mut data) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe) => break,
+            Err(e) => panic!("stalled peer was not disconnected: {e}"),
+        }
+    }
+    s.shutdown();
 }
