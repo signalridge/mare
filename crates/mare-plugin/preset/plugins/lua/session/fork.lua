@@ -10,9 +10,9 @@ return function(D)
 	--- root, before the first message); the leaf moves only once the move is written (pi
 	--- branch() throws on an unknown id).
 	function session.set_leaf(_, _, id)
-		if id ~= nil and not S.entries[id] then
-			ensure_full()
-		end
+		local lease <close> = D.store.begin_switch()
+		D.store.require_idle()
+		ensure_full()
 		if id ~= nil and not S.entries[id] then
 			return nil, "no such session entry: " .. tostring(id)
 		end
@@ -20,15 +20,28 @@ return function(D)
 		if not before or before.decision ~= "allow" then
 			return nil, (before and before.reason) or "tree navigation cancelled"
 		end
-		local ok, err = add({ type = "leaf", target = id })
+		local msgs = context_for(id)
+		local settings = D.prepare_settings(id)
+		local ok, err = add({ type = "leaf", target = id }, nil, true)
 		if not ok then
 			return nil, "session write failed: " .. tostring(err)
 		end
 		S.leaf = id
-		local msgs = context_for(id)
-		ctx.agent:set_messages(msgs)
-		ctx:emit("session/loaded", { messages = msgs, path = S.path, name = S.name, navigated = true })
-		return msgs
+		return D.store.finish_switch(lease, function(attempt)
+			attempt(function()
+				ctx.agent:set_messages(msgs)
+			end, true)
+			attempt(function()
+				D.restore_settings(id, settings)
+			end, true)
+			attempt(function()
+				ctx:emit(
+					"session/loaded",
+					{ messages = msgs, path = S.path, name = S.name, navigated = true, shell_cwd = S.shell_cwd }
+				)
+			end)
+			return msgs
+		end)
 	end
 	-- A marker must refer to an already observed node of this session. A broken
 	-- ancestry is not a complete prefix even if an earlier node has a marker.
@@ -93,6 +106,7 @@ return function(D)
 			snapshot.planned = ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(opts.id, -8))
 		end
 		snapshot.parent_session = source.id
+		snapshot.restore_cwd = source.restore_cwd
 		snapshot.resume_cwd = source.resume_cwd
 		snapshot.shell_cwd = source.shell_cwd
 		local entries, count, preview = {}, 0, nil
@@ -143,16 +157,10 @@ return function(D)
 		if next(prunes) then
 			entries[#entries + 1] = { type = "prune", targets = prunes, timestamp = now }
 		end
-		for i = #source.model_recs, 1, -1 do
-			local m = source.model_recs[i]
-			if m.at == nil or on_path[m.at] then
-				entries[#entries + 1] = table.copy(m)
-				break
-			end
-		end
-		if source.sandbox_mode then
-			entries[#entries + 1] =
-				{ type = "custom", kind = "sandbox/mode", data = source.sandbox_mode, timestamp = now }
+		-- Copy the entire settings history, including explicit root anchors: forks
+		-- can navigate back through their own inherited turns after a restart.
+		for _, event in ipairs(source_history.settings_events(path[#path] and path[#path].id)) do
+			entries[#entries + 1] = event
 		end
 		local name = opts.name or (source.name and (source.name .. " (fork)"))
 		if name then
@@ -245,6 +253,7 @@ return function(D)
 			local st = mare.fs.stat(cwd)
 			trimmed.shell_cwd = st and st.kind == "dir" and cwd or (source.resume_cwd or mare.cwd)
 		end
+		trimmed.restore_cwd = source.restore_cwd
 		trimmed.id, trimmed.leaf = source.id, boundary
 		return trimmed
 	end
@@ -336,7 +345,7 @@ return function(D)
 			if not S.readonly then
 				source.leaf = revision.leaf
 			end
-			source.resume_cwd, source.shell_cwd = S.resume_cwd, S.shell_cwd
+			source.resume_cwd, source.shell_cwd, source.restore_cwd = S.resume_cwd, S.shell_cwd, S.restore_cwd
 		end
 		source = completed_source(source, before_id, keep_all)
 		reuse_memory_images(source)
@@ -346,6 +355,9 @@ return function(D)
 		D.store.prepare_file(snapshot, lease)
 		D.store.publish(lease, snapshot, revision, msgs)
 		return D.store.finish_switch(lease, function(attempt)
+			attempt(function()
+				D.restore_settings(S.leaf)
+			end, true)
 			attempt(index_update)
 			attempt(function()
 				ctx:emit("agent/messages-replaced", { messages = msgs })

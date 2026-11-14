@@ -51,8 +51,13 @@ return function(D)
 		}
 		local batch = { record }
 		if S.sandbox_mode then
-			batch[#batch + 1] =
-				{ type = "custom", kind = "sandbox/mode", data = S.sandbox_mode, timestamp = mare.task.now() }
+			batch[#batch + 1] = {
+				type = "custom",
+				kind = "sandbox/mode",
+				data = S.sandbox_mode,
+				at = id,
+				timestamp = mare.task.now(),
+			}
 		end
 		local live = {}
 		for _, e in ipairs(path_to(S.leaf)) do

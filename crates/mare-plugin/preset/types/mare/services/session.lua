@@ -13,7 +13,7 @@ local SessionService = {}
 ---@return boolean|nil, string? err
 function SessionService:record(kind, data, opts) end
 ---@param kind string
----@param opts? {session_id?: string, generation?: string}
+---@param opts? {current?: boolean, session_id?: string, generation?: string} Filter to events anchored on the current branch (including root events).
 ---@return table[]|nil, string? err
 function SessionService:records(kind, opts) end
 --- Switch this session's sandbox policy: logged in the session, effective from the next call,

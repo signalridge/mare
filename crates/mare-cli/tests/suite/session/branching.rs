@@ -497,3 +497,240 @@ async fn fork_rejects_a_completion_marker_owned_by_another_session() {
     })
     .await;
 }
+
+// Codex session/handlers.rs:522 and session/tests.rs:3793: reconstruction must
+// affect the next request, including after multiple compactions and a restart.
+#[tokio::test]
+async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and_reload() {
+    local(async {
+        let env = TestEnv::new().await;
+        let branch_dir = env.cwd.join("branch-directory");
+        std::fs::create_dir(&branch_dir).unwrap();
+        let path = env.write_session("undo-settings.jsonl", &[
+            json!({"type":"model", "model":"faux/echo", "effort":"low", "at":false}),
+            json!({"type":"custom", "kind":"sandbox/mode", "at":false, "data":{"level":"workspace-write"}}),
+            msg("u1", None, "user", "first"),
+            msg("a1", Some("u1"), "assistant", "first answer"),
+            json!({"type":"custom", "kind":"agent/run-end", "data":{"session_id":"s1", "run_id":"r1", "leaf":"a1"}}),
+            json!({"type":"model", "model":"faux/echo", "effort":"high", "at":"a1"}),
+            // Legacy unanchored events must inherit a1, including after copying into a fork.
+            json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"read-only"}}),
+            json!({"type":"custom", "kind":"working-directory/change", "data":{"to":branch_dir}}),
+            msg("u2", Some("a1"), "user", "second"),
+            msg("a2", Some("u2"), "assistant", "second answer"),
+            json!({"type":"model", "model":"faux/echo2", "at":"a2"}),
+            json!({"type":"custom", "kind":"sandbox/mode", "at":"a2", "data":{"level":"workspace-write"}}),
+            json!({"type":"custom", "kind":"working-directory/change", "at":"a2", "data":{"to":env.cwd}}),
+            json!({"type":"compaction", "id":"c1", "parent":"a2", "summary":"first summary"}),
+            msg("u3", Some("c1"), "user", "third"),
+            msg("a3", Some("u3"), "assistant", "third answer"),
+            json!({"type":"compaction", "id":"c2", "parent":"a3", "summary":"second summary"}),
+        ]);
+        let cfg = json!({"plugins":{"provider-faux":{"script_json":"[]"},"permissions":{"enabled":false}}});
+        let mut host = env.host().config(cfg.clone());
+        host.opts.config.as_object_mut().unwrap().remove("model");
+        let h = host.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "T", h.service_table("tools").unwrap());
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "P", path.to_string_lossy().to_string());
+        exec(&h, "S:load(nil, P)").await;
+        assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+        exec(&h, "CM:run(nil, '/undo 2')").await;
+        wait_until(WAIT_SECS, "undo across both compactions", || {
+            let h = h.clone();
+            async move { eval::<Option<String>>(&h, "return ED").await.as_deref() == Some("second") }
+        }).await;
+        let state: (String, String, String, String, i64) = eval(&h,
+            "return L:current(nil).ref, L:raw_effort(nil), mare.proc.sandbox.current().level, T:cwd(), #A:messages(nil)").await;
+        assert_eq!(state, ("faux/echo".into(), "high".into(), "read-only".into(), branch_dir.to_string_lossy().into_owned(), 2));
+        // Fork the completed selected point, then prove its older root settings survived.
+        let fork: String = eval(&h, "S:fork(nil, nil, true); return S:info(nil).path").await;
+        let root: (String, String, String, i64) = eval(&h,
+            "S:set_leaf(nil, nil); return L:current(nil).ref, L:raw_effort(nil), mare.proc.sandbox.current().level, #A:messages(nil)").await;
+        assert_eq!(root, ("faux/echo".into(), "low".into(), "workspace-write".into(), 0));
+        exec(&h, "S:set_leaf(nil, 'a1')").await;
+        h.shutdown().await;
+        let mut host = env.host().config(cfg);
+        host.opts.config.as_object_mut().unwrap().remove("model");
+        let h = host.build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "T", h.service_table("tools").unwrap());
+        global(&h, "P", fork);
+        exec(&h, r#"S:load(nil, P)
+            local p = L:provider(nil, 'faux')
+            p.stream = function(req)
+                OBSERVED = { req.model.ref, req.effort, mare.proc.sandbox.current().level, T:cwd(), #req.messages }
+                return {role='assistant', content={{type='text', text='verified'}}, stop_reason='stop', usage={input=1, output=1}}
+            end"#).await;
+        let response = h.prompt("after restart", json!({})).await.unwrap();
+        assert_eq!(response["text"], "verified", "{response}");
+        let actual: (String, String, String, String, i64) = eval(&h, "return table.unpack(OBSERVED)").await;
+        assert_eq!(actual, ("faux/echo".into(), "high".into(), "read-only".into(), branch_dir.to_string_lossy().into_owned(), 3));
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn navigating_to_an_invalid_or_unpreparable_leaf_keeps_live_state_and_journal() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text":"one"}, {"text":"two"}])).build().await;
+        expose(&h);
+        h.prompt("first", json!({})).await.unwrap();
+        h.prompt("second", json!({})).await.unwrap();
+        let unchanged: (bool, bool, bool) = eval(
+            &h,
+            r#"
+            local before = S:info(nil).leaf
+            local messages = A:messages(nil)
+            local count = #S:entries(nil)
+            local ok = S:set_leaf(nil, 'missing')
+            return ok == nil, S:info(nil).leaf == before and A:messages(nil) == messages, #S:entries(nil) == count
+        "#,
+        )
+        .await;
+        assert_eq!(unchanged, (true, true, true));
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        let journal = std::fs::read(&path).unwrap();
+        let preparation: (bool, String, bool) = eval(
+            &h,
+            r#"
+            local before, messages = S:info(nil).leaf, A:messages(nil)
+            local copy = table.copy
+            table.copy = function(value)
+                if value.type == 'model' then error('injected settings projection failure') end
+                return copy(value)
+            end
+            local ok, err = pcall(S.set_leaf, S, nil, S:path_to(nil, nil)[2].id)
+            table.copy = copy
+            return ok, tostring(err), S:info(nil).leaf == before and A:messages(nil) == messages
+        "#,
+        )
+        .await;
+        assert!(!preparation.0 && preparation.1.contains("projection failure") && preparation.2, "{preparation:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), journal, "failed preparation must not append a leaf marker");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_leaf_navigation_finishes_settings_before_admitting_another_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut host = env.host().faux(json!([{"text":"one"}, {"text":"two"}, {"text":"after"}]));
+        host.opts.config.as_object_mut().unwrap().remove("model");
+        let h = host.build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        h.prompt("first", json!({})).await.unwrap();
+        exec(&h, "L:set_effort(nil, 'high', {save=false}); TARGET = S:info(nil).leaf").await;
+        h.prompt("second", json!({})).await.unwrap();
+        exec(&h, "L:set_effort(nil, 'low', {save=false})").await;
+        let finished: bool = eval(
+            &h,
+            r#"
+            C:on_local('llm/model-changed', function()
+                if not PAUSED then PAUSED = true; mare.task.sleep(200) end
+            end)
+            return mare.task.timeout(30, function() S:set_leaf(nil, TARGET) end)
+        "#,
+        )
+        .await;
+        assert!(!finished, "caller must time out while the service owns committed restoration");
+        let blocked = h.prompt("during restoration", json!({})).await.unwrap();
+        assert!(blocked["error"].as_str().is_some_and(|e| e.contains("switch")), "{blocked}");
+        wait_until(WAIT_SECS, "owned navigation restoration", || {
+            let h = h.clone();
+            async move { !eval::<bool>(&h, "return S:switching(nil)").await }
+        })
+        .await;
+        assert_eq!(eval::<String>(&h, "return L:raw_effort(nil)").await, "high");
+        let after = h.prompt("after restoration", json!({})).await.unwrap();
+        assert_eq!(after["text"], "after", "{after}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn leaf_navigation_failure_after_model_mutation_blocks_future_requests() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut host = env.host().faux(json!([{"text":"one"}, {"text":"two"}]));
+        host.opts.config.as_object_mut().unwrap().remove("model");
+        let h = host.build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        h.prompt("first", json!({})).await.unwrap();
+        exec(&h, "L:set_effort(nil, 'high', {save=false}); TARGET = S:info(nil).leaf").await;
+        h.prompt("second", json!({})).await.unwrap();
+        exec(&h, "L:set_effort(nil, 'low', {save=false})").await;
+        let (ok, error, blocked): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local setter = L.set_effort
+            L.set_effort = function(...)
+                local result = table.pack(setter(...))
+                error('injected error after effort changed')
+                return table.unpack(result, 1, result.n)
+            end
+            local ok, err = pcall(S.set_leaf, S, nil, TARGET)
+            L.set_effort = setter
+            return ok, tostring(err), S:switching(nil)
+        "#,
+        )
+        .await;
+        assert!(!ok && blocked && error.contains("after effort changed"), "{error}");
+        assert!(h.prompt("must not run", json!({})).await.is_err());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn navigation_retains_cli_model_precedence_and_filters_metadata_to_the_selected_path() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "metadata-cli.jsonl",
+            &[
+                json!({"type":"custom", "kind":"permission/preset", "at":false, "data":{"preset":"read-only"}}),
+                msg("u1", None, "user", "first"),
+                msg("a1", Some("u1"), "assistant", "first answer"),
+                json!({"type":"model", "model":"faux/echo2", "at":"a1"}),
+                msg("u2", Some("a1"), "user", "second"),
+                msg("a2", Some("u2"), "assistant", "second answer"),
+                json!({"type":"custom", "kind":"permission/preset", "at":"a2", "data":{"preset":"full-access"}}),
+            ],
+        );
+        let h = env
+            .host()
+            .user_config(false)
+            .config(json!({"plugins":{"permissions":{"enabled":false}}}))
+            .faux(json!([{"text":"explicit CLI model"}]))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "P", path.to_string_lossy().to_string());
+        let state: (String, String, i64) = eval(
+            &h,
+            r#"
+            S:load(nil, P)
+            S:set_leaf(nil, 'a1')
+            local selected = S:records(nil, 'permission/preset', {current=true})
+            return L:current(nil).ref, selected[#selected].preset, #S:records(nil, 'permission/preset')
+        "#,
+        )
+        .await;
+        assert_eq!(state, ("faux/echo".into(), "read-only".into(), 2));
+        assert_eq!(h.prompt("next", json!({})).await.unwrap()["text"], "explicit CLI model");
+        h.shutdown().await;
+    })
+    .await
+}

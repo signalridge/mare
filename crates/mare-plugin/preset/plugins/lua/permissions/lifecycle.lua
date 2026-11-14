@@ -76,7 +76,7 @@ return function(D)
 		if not ctx.session then
 			return false
 		end
-		local recs = ctx.session:records("permission/preset") or {}
+		local recs = ctx.session:records("permission/preset", { current = true }) or {}
 		local last = recs[#recs]
 		if last and RANK[last.preset] then
 			local ok, err = set_preset(last.preset, { source = "resume" })
@@ -177,7 +177,7 @@ return function(D)
 			permission_failure(err)
 		elseif not restored then
 			local modes_ok, modes = pcall(function()
-				return ctx.session and ctx.session:records("sandbox/mode") or {}
+				return ctx.session and ctx.session:records("sandbox/mode", { current = true }) or {}
 			end)
 			if not modes_ok then
 				permission_failure("permission sandbox could not be restored from the session: " .. tostring(modes))

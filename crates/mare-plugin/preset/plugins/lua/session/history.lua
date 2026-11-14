@@ -150,6 +150,65 @@ return function(D)
 		end)
 	end
 
+	-- Replay branch settings independently of the compacted message window. New
+	-- events use false for the root; legacy custom events inherit their observed leaf.
+	local function events_for(leaf)
+		local on_path, out = {}, {}
+		for _, e in ipairs(path_to(leaf)) do
+			on_path[e.id] = true
+		end
+		local observed = false
+		for _, e in ipairs(S.list) do
+			local setting = e.type == "model" or e.type == "custom"
+			local at = e.at
+			if at == nil then
+				if e.type == "model" then
+					at = false
+				else
+					at = observed
+				end
+			end
+			if setting and (at == false or on_path[at]) then
+				local copy = table.copy(e)
+				copy.at = at
+				out[#out + 1] = copy
+			end
+			if e.type == "leaf" then
+				observed = e.target or false
+			elseif e.id and e.type ~= "session" then
+				observed = e.id
+			end
+		end
+		return out
+	end
+	local function settings_events(leaf)
+		local out = {}
+		for _, e in ipairs(events_for(leaf)) do
+			if
+				e.type == "model"
+				or e.kind == "sandbox/mode"
+				or e.kind == "working-directory/change"
+				or e.kind == "permission/preset"
+			then
+				out[#out + 1] = e
+			end
+		end
+		return out
+	end
+	local function settings_for(leaf)
+		local model, sandbox, cwd
+		for _, e in ipairs(settings_events(leaf)) do
+			if e.type == "model" then
+				model = e
+			elseif e.kind == "sandbox/mode" then
+				sandbox = e.data
+			elseif e.kind == "working-directory/change" and type(e.data) == "table" then
+				cwd = e.data.to
+			end
+		end
+		return { model = model, sandbox = sandbox, cwd = cwd }
+	end
+
 	local function apply_entries(entries, defer_hydration)
 		local consumed = {}
 		for _, e in ipairs(S.list) do
@@ -283,6 +342,9 @@ return function(D)
 
 	return {
 		path_to = path_to,
+		settings_for = settings_for,
+		settings_events = settings_events,
+		events_for = events_for,
 		context_for = context_for,
 		abandoned_messages = abandoned_messages,
 		index_update = index_update,

@@ -537,6 +537,7 @@ return function(D)
 		S.preview = nil
 		S.sandbox_mode = nil
 		S.model_recs = {}
+		S.initial_model_recorded = nil
 		S.prunes = {} -- entry id -> replacement content (pruned tool outputs)
 		S.queue = nil
 		S.operations = {}

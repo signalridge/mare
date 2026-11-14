@@ -164,8 +164,7 @@ return function(D)
 	-- /undo [count]: rewind the conversation — go back to before one of your recent prompts
 	-- (a /tree branch: the original messages stay in the tree) and put its text back in the
 	-- editor unless a draft is there (Kimi /undo, Codex Esc-Esc backtrack). Files are not
-	-- touched: /rewind (the `changes` plugin) restores files. Prompts before the last
-	-- compaction can't be undone.
+	-- touched: /rewind (the `changes` plugin) restores files.
 	local function rewind_to(e)
 		local ok, err = session.set_leaf(session, ctx, e.parent)
 		if not ok then
@@ -175,14 +174,13 @@ return function(D)
 		ui.set_editor(user_text(e.message), { keep_draft = true })
 		return true
 	end
-	--- your prompts on the current path since the last compaction (oldest first)
+	--- your prompts on the complete current path (oldest first)
 	local function undoable()
+		ensure_full()
 		local list = {}
 		for _, e in ipairs(path_to(S.leaf)) do
 			if e.type == "message" and own_prompt(e.message) then
 				list[#list + 1] = e
-			elseif e.type == "compaction" then
-				list = {}
 			end
 		end
 		return list

@@ -49,7 +49,7 @@ return function(D)
 			data = mare.text.redact(data)
 		end
 		data = D.store.copy_from_tool(data)
-		local e = { type = "custom", kind = kind, data = data, timestamp = mare.task.now() }
+		local e = { type = "custom", kind = kind, data = data, at = S.leaf or false, timestamp = mare.task.now() }
 		local owner = { id = S.id, generation = S.generation }
 		local sync = type(opts) == "table" and opts.sync == true
 		if sync and (D.disabled or S.readonly or S.unstable) then
@@ -69,21 +69,32 @@ return function(D)
 	end
 	--- records(kind, opts?) -> data list of this kind among the loaded entries (file order)
 	function session.records(_, _, kind, opts)
+		local current = false
 		if opts ~= nil then
 			if type(opts) ~= "table" then
 				return nil, "record read options must be a table"
 			end
+			local has_owner = opts.session_id ~= nil or opts.generation ~= nil
 			for key, value in pairs(opts) do
-				if (key ~= "session_id" and key ~= "generation") or type(value) ~= "string" then
+				if key == "current" then
+					if type(value) ~= "boolean" then
+						return nil, "invalid record read current option"
+					end
+					current = value
+				elseif (key ~= "session_id" and key ~= "generation") or type(value) ~= "string" then
 					return nil, "invalid record read owner"
 				end
 			end
-			if opts.session_id ~= S.id or opts.generation ~= S.generation then
+			if has_owner and (opts.session_id ~= S.id or opts.generation ~= S.generation) then
 				return nil, "stale session record owner"
 			end
 		end
+		if current then
+			D.history.ensure_full()
+		end
 		local out = mare.json.array({})
-		for _, e in ipairs(S.list) do
+		local entries = current and D.history.events_for(S.leaf) or S.list
+		for _, e in ipairs(entries) do
 			if e.type == "custom" and e.kind == kind then
 				out[#out + 1] = e.data
 			end
@@ -131,6 +142,29 @@ return function(D)
 		local failure = wrong_owner(ev)
 		if failure then
 			return failure
+		end
+		-- Save the effective initial settings before the first prompt, including the
+		-- root used by /undo all. Later defaults may change outside this branch.
+		if not S.initial_model_recorded then
+			local has_model = false
+			for _, entry in ipairs(S.list) do
+				if entry.type == "model" then
+					has_model = true
+					break
+				end
+			end
+			local model = ctx.llm and ctx.llm:current()
+			if not has_model and model then
+				local ok, err = add(
+					{ type = "model", model = model.ref, effort = ctx.llm:raw_effort(), at = S.leaf or false },
+					false
+				)
+				has_model = ok == true
+				if not ok then
+					return { error = "session write failed: " .. tostring(err) }
+				end
+			end
+			S.initial_model_recorded = has_model
 		end
 		local id = new_id()
 		local e = {

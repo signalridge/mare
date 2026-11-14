@@ -201,6 +201,102 @@ return function(D)
 	end
 
 	local load_opened -- the rest of load_file, once the open was tried
+	function D.prepare_settings(leaf)
+		D.history.ensure_full()
+		local settings = D.history.settings_for(leaf)
+		if S.restore_cwd ~= false then
+			local cwd = settings.cwd or S.resume_cwd or mare.cwd
+			local st = mare.fs.stat(cwd)
+			if not (st and st.kind == "dir") then
+				settings.cwd_warning = "the selected shell directory no longer exists: " .. tostring(cwd)
+				cwd = S.resume_cwd or mare.cwd
+			end
+			settings.shell_cwd = cwd
+		end
+		return settings
+	end
+	function D.restore_settings(leaf, settings)
+		settings = settings or D.prepare_settings(leaf)
+		if settings.cwd_warning then
+			warn(settings.cwd_warning)
+		end
+		S.shell_cwd = settings.shell_cwd
+		S.sandbox_mode = settings.sandbox
+		if settings.sandbox or sandbox_base ~= nil then
+			sandbox_apply(settings.sandbox)
+		end
+		if ctx.llm then
+			local rec = settings.model
+			local src = mare.config_sources and (mare.config_sources() or {}).model
+			local requested = src and src.layer == "cli" and mare.config.model or nil
+			local source_model = rec and rec.model or nil
+			if not source_model and requested then
+				-- An explicit model record on this path is authoritative. With none,
+				-- the last assistant's current-format metadata identifies the source.
+				local path = D.history.path_to(leaf)
+				for i = #path, 1, -1 do
+					local message = path[i].type == "message" and path[i].message
+					if message and message.role == "assistant" and message.model and message.provider then
+						source_model = message.provider .. "/" .. message.model
+						break
+					end
+				end
+			end
+			local msgs = ctx.agent:messages()
+			if requested and not source_model and #msgs > 0 then
+				ctx:emit_checked_local("llm/model-changing", { model = ctx.llm:current(), source_unknown = true })
+			end
+			if not requested or rec or source_model then
+				restoring_model = true
+				local restoring <close> = setmetatable({}, {
+					__close = function()
+						restoring_model = false
+					end,
+				})
+				if not rec then
+					if not requested then
+						restore_default_model()
+					end
+					restore_default_effort("branch has no effort record")
+				end
+				if source_model then
+					local restored, err = recoverable_llm_call(
+						ctx.llm.set_model,
+						ctx.llm,
+						source_model,
+						{ save = false, checked = true, restoring = true }
+					)
+					if not restored then
+						warn("session model not restored: " .. tostring(err))
+						if requested then
+							ctx:emit_checked_local(
+								"llm/model-changing",
+								{ model = ctx.llm:current(), source_unknown = true }
+							)
+						end
+						restore_default_model()
+					end
+				end
+				if rec and not rec.effort and not requested then
+					restore_default_effort("branch has no effort record")
+				end
+				if rec and rec.effort then
+					local restored, err =
+						recoverable_llm_call(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false, checked = true })
+					if not restored then
+						restore_default_effort("session effort not restored: " .. tostring(err))
+					end
+				end
+			end
+			if requested then
+				-- CLI/child overrides must pass the same budget gate as Lua and RPC.
+				-- Failure leaves the restored model in place and blocks startup requests.
+				restoring_model = false
+				critical_call(ctx.llm.set_model, ctx.llm, requested, { save = false, checked = true })
+			end
+		end
+	end
+
 	local function load_file(path, known)
 		local before = ctx:policy("session/before-switch", { reason = "resume", target_path = path })
 		if not before or before.decision ~= "allow" then
@@ -422,6 +518,7 @@ return function(D)
 		-- where the shell starts: the last recorded directory when resuming in the session's
 		-- own directory (or when it was chosen), otherwise the launch directory — and only
 		-- while that directory still exists
+		S.restore_cwd = rec == mare.cwd or S.resume_cwd ~= nil
 		S.shell_cwd = nil
 		if rec == mare.cwd or S.resume_cwd then
 			S.shell_cwd = last_to or S.resume_cwd
@@ -533,95 +630,7 @@ return function(D)
 				end
 			end)
 			attempt(function()
-				if S.sandbox_mode or sandbox_base ~= nil then
-					sandbox_apply(S.sandbox_mode)
-				end
-			end, true)
-			attempt(function()
-				-- the model / effort this branch last used (pi getSessionContextSettings): the latest model
-				-- record made on the leaf's path. This session only — the saved default is untouched,
-				-- and an explicit --model on the command line wins.
-				if ctx.llm then
-					local on_path = {}
-					for _, e in ipairs(path_to(S.leaf)) do
-						on_path[e.id] = true
-					end
-					local rec, source_model
-					for i = #S.model_recs, 1, -1 do
-						local m = S.model_recs[i]
-						if m.at == nil or on_path[m.at] then
-							rec = rec or m
-							source_model = source_model or m.model
-							if rec and source_model then
-								break
-							end
-						end
-					end
-					local src = mare.config_sources and (mare.config_sources() or {}).model
-					local requested = src and src.layer == "cli" and mare.config.model or nil
-					if not source_model and requested then
-						-- An explicit model record on this path is authoritative. With none,
-						-- the last assistant's current-format metadata identifies the source.
-						local path = path_to(S.leaf)
-						for i = #path, 1, -1 do
-							local message = path[i].type == "message" and path[i].message
-							if message and message.role == "assistant" and message.model and message.provider then
-								source_model = message.provider .. "/" .. message.model
-								break
-							end
-						end
-					end
-					if requested and not source_model and #msgs > 0 then
-						ctx:emit_checked_local(
-							"llm/model-changing",
-							{ model = ctx.llm:current(), source_unknown = true }
-						)
-					end
-					if rec or source_model then
-						rec = rec or {}
-						restoring_model = true
-						local restoring <close> = setmetatable({}, {
-							__close = function()
-								restoring_model = false
-							end,
-						})
-						if source_model then
-							local restored, err = recoverable_llm_call(
-								ctx.llm.set_model,
-								ctx.llm,
-								source_model,
-								{ save = false, checked = true, restoring = true }
-							)
-							if not restored then
-								warn("session model not restored: " .. tostring(err))
-								if requested then
-									ctx:emit_checked_local(
-										"llm/model-changing",
-										{ model = ctx.llm:current(), source_unknown = true }
-									)
-								end
-								restore_default_model()
-							end
-						end
-						if rec.effort then
-							local restored, err = recoverable_llm_call(
-								ctx.llm.set_effort,
-								ctx.llm,
-								rec.effort,
-								{ save = false, checked = true }
-							)
-							if not restored then
-								restore_default_effort("session effort not restored: " .. tostring(err))
-							end
-						end
-						if requested then
-							-- CLI/child overrides must pass the same budget gate as Lua and RPC.
-							-- Failure leaves the restored model in place and blocks startup requests.
-							restoring_model = false
-							critical_call(ctx.llm.set_model, ctx.llm, requested, { save = false, checked = true })
-						end
-					end
-				end
+				D.restore_settings(S.leaf)
 			end, true)
 			attempt(function()
 				-- inputs queued when the process stopped (dsh inbox) run as follow-ups
@@ -738,10 +747,13 @@ return function(D)
 		capture_sandbox_base()
 		local pol = mare.proc.sandbox.set_current(spec)
 		S.sandbox_mode = pol or { level = "danger-full-access" }
-		add(
-			{ type = "custom", kind = "sandbox/mode", data = S.sandbox_mode, timestamp = mare.task.now() },
-			S.file ~= nil
-		)
+		add({
+			type = "custom",
+			kind = "sandbox/mode",
+			data = S.sandbox_mode,
+			at = S.leaf or false,
+			timestamp = mare.task.now(),
+		}, S.file ~= nil)
 		ctx:emit("sandbox/changed", { policy = pol })
 		return pol
 	end
@@ -757,12 +769,13 @@ return function(D)
 		return true
 	end
 	ctx:on_local("llm/model-changed", function(ev)
-		if S.file and ev.model and not restoring_model and not ev.scoped_only then
+		if ev.model and not restoring_model and not ev.scoped_only then
 			local effort = ev.global_effort
 			if effort == nil and ev.scope == nil then
 				effort = ev.effort
 			end
-			local ok, err = add({ type = "model", model = ev.model.ref, effort = effort, at = S.leaf })
+			local ok, err =
+				add({ type = "model", model = ev.model.ref, effort = effort, at = S.leaf or false }, S.file ~= nil)
 			if not ok then
 				-- not fatal (the next resume picks the default model), but never silent
 				ctx:log("warn", "model switch not recorded in the session: " .. tostring(err))
