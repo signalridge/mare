@@ -21,6 +21,8 @@ return function(ctx, args)
 				out[#out + 1] = "## User\n\n" .. body
 			elseif m.role == "assistant" then
 				out[#out + 1] = "## Assistant\n\n" .. body
+			elseif m.role == "custom" then
+				out[#out + 1] = ("## Custom (%s)\n\n%s"):format(tostring(m.custom_type or "custom"), body)
 			else
 				out[#out + 1] = "<details><summary>"
 					.. (m.tool_name or "tool")

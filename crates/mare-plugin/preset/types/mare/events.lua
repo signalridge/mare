@@ -18,6 +18,7 @@
 -- listeners and frontend taps cannot receive their process values, even with the same name.
 -- Events (ctx:on): app/ready, app/shutdown (every clean exit: /quit, Ctrl+D, double Ctrl+C,
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
+-- session/entry {entry = {type = "custom", kind, data, timestamp}},
 -- session/new {id, path}, session/loaded, session/changed {id, path?, reason =
 --   "start"|"resume"|"new"|"fork"} (path = the session JSONL file, fixed before its first write),
 -- agent/start {text?, images?, image_markers?, source?, continue?, notification?, turn_id},

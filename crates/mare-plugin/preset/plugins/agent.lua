@@ -45,6 +45,8 @@ return {
 			steer = {},
 			follow = {},
 			notes = {}, -- notifications (e.g. finished background jobs) for the next step
+			next_turn = {}, -- custom messages queued for the next turn
+			pending_custom = {}, -- custom messages deferred until the active turn ends
 			busy = false,
 			token = nil,
 			run_id = 0,

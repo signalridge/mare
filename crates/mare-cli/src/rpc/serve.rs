@@ -542,6 +542,10 @@ async fn serve_inner<R, W>(
 mod fs_proc_tests;
 
 #[cfg(test)]
+#[path = "custom_messages_tests.rs"]
+mod custom_messages_tests;
+
+#[cfg(test)]
 #[path = "policy_hooks_tests.rs"]
 mod policy_hooks_tests;
 

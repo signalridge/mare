@@ -1,0 +1,196 @@
+use super::tests::{HOST_LOCK, rpc_read, rpc_send};
+use super::*;
+
+#[tokio::test]
+async fn rpc_render_callbacks_and_disconnect_cleanup() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let ui = mare_binding::ui::UiShared::new();
+            let (ui_tx, _ui_rx) = tokio::sync::mpsc::unbounded_channel();
+            *ui.tx.write().unwrap() = Some(ui_tx);
+            let host = Host::with_ui(
+                mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Tui,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } },
+                        "peer": { "allow": ["*"] }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                },
+                ui,
+            )
+            .await
+            .unwrap();
+            assert!(host.kernel.problems().is_empty(), "plugin problems: {:?}", host.kernel.problems());
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, false, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            async fn rpc_call_handling_callbacks(
+                cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+                cw: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+                id: u64,
+                method: &str,
+                params: J,
+                seen_callbacks: &mut Vec<String>,
+            ) -> J {
+                rpc_send(cw, json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await;
+                loop {
+                    let msg = rpc_read(cr).await;
+                    if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                        return msg;
+                    }
+                    if let Some(cb_method) = msg.get("method").and_then(|v| v.as_str())
+                        && let Some(cb_id) = msg.get("id")
+                    {
+                        seen_callbacks.push(cb_method.to_string());
+                        let result = match cb_method {
+                            "message.validate" => json!({ "valid": true }),
+                            "message.render" => {
+                                let expanded = msg["params"]["expanded"].as_bool().unwrap_or(false);
+                                json!({ "node": if expanded { "MSG_EXPANDED" } else { "MSG_COMPACT" } })
+                            }
+                            "entry.render" => {
+                                let expanded = msg["params"]["expanded"].as_bool().unwrap_or(false);
+                                json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
+                            }
+                            "markdown.transform_call" => {
+                                let text = msg["params"]["text"].as_str().unwrap_or("");
+                                json!({ "text": text.replace("RAW", "CLEAN") })
+                            }
+                            _ => json!(null),
+                        };
+                        rpc_send(cw, json!({ "jsonrpc": "2.0", "id": cb_id, "result": result })).await;
+                    }
+                }
+            }
+
+            let mut callbacks = vec![];
+            let init = rpc_call_handling_callbacks(
+                &mut cr,
+                &mut cw,
+                1,
+                "initialize",
+                json!({
+                    "protocolVersion": "2.1",
+                    "capabilities": { "messages": true, "renderers": true }
+                }),
+                &mut callbacks,
+            )
+            .await;
+            assert!(init["error"].is_null(), "{init}");
+
+            let sess = rpc_call_handling_callbacks(&mut cr, &mut cw, 100, "session.new", json!({}), &mut callbacks).await;
+            assert!(sess["error"].is_null(), "{sess}");
+
+            let reg_type = rpc_call_handling_callbacks(
+                &mut cr,
+                &mut cw,
+                2,
+                "message.register_type",
+                json!({ "type": "disconnect/card", "hasValidate": true, "hasRender": true }),
+                &mut callbacks,
+            )
+            .await;
+            assert_eq!(reg_type["result"]["ok"], true, "{reg_type}");
+
+            let reg_entry = rpc_call_handling_callbacks(
+                &mut cr,
+                &mut cw,
+                3,
+                "entry.renderer",
+                json!({ "kind": "disconnect/entry" }),
+                &mut callbacks,
+            )
+            .await;
+            assert_eq!(reg_entry["result"]["ok"], true, "{reg_entry}");
+
+            let reg_xform = rpc_call_handling_callbacks(
+                &mut cr,
+                &mut cw,
+                4,
+                "markdown.register_transform",
+                json!({ "messageTypes": ["custom"] }),
+                &mut callbacks,
+            )
+            .await;
+            assert_eq!(reg_xform["result"]["ok"], true, "{reg_xform}");
+
+            let app = rpc_call_handling_callbacks(
+                &mut cr,
+                &mut cw,
+                5,
+                "message.append",
+                json!({ "type": "disconnect/card", "content": "hi" }),
+                &mut callbacks,
+            )
+            .await;
+            assert_eq!(app["result"]["ok"], true, "{app}");
+
+            let rec = rpc_call_handling_callbacks(
+                &mut cr,
+                &mut cw,
+                6,
+                "session.record",
+                json!({
+                    "kind": "disconnect/entry",
+                    "data": { "x": 1 },
+                    "sessionId": sess["result"]["id"],
+                    "generation": sess["result"]["generation"],
+                    "persist": true,
+                }),
+                &mut callbacks,
+            )
+            .await;
+            assert_eq!(rec["result"]["written"], true, "{rec}");
+
+            let xform = rpc_call_handling_callbacks(
+                &mut cr,
+                &mut cw,
+                7,
+                "markdown.transform",
+                json!({ "text": "RAW", "messageType": "custom" }),
+                &mut callbacks,
+            )
+            .await;
+            assert_eq!(xform["result"]["text"], "CLEAN", "{xform}");
+
+            assert!(callbacks.iter().any(|c| c == "message.validate"), "{callbacks:?}");
+            assert!(callbacks.iter().any(|c| c == "message.render"), "{callbacks:?}");
+            assert!(callbacks.iter().any(|c| c == "entry.render"), "{callbacks:?}");
+            assert!(callbacks.iter().any(|c| c == "markdown.transform_call"), "{callbacks:?}");
+
+            // Disconnect the RPC client and wait for the server loop to dispose conn.ctx.
+            drop(cw);
+            drop(cr);
+            tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
+
+            let msg_svc = host.service_table("message").unwrap();
+            let types_fn: Function = msg_svc.get("types").unwrap();
+            let types: Value = types_fn.call_async((msg_svc, Value::Nil)).await.unwrap();
+            let types_json = mare_shared::lua::lua_to_json(host.lua(), types).unwrap();
+            assert_eq!(types_json, json!([]), "custom message type must be cleaned up on disconnect: {types_json}");
+
+            let entry_renderer: Value =
+                host.lua().load("return mare.ui.get_entry_renderer('disconnect/entry')").eval().unwrap();
+            assert!(entry_renderer.is_nil(), "entry renderer must be cleaned up on disconnect");
+
+            let ui_svc = host.service_table("ui").unwrap();
+            let xform_fn: Function = ui_svc.get("transform_markdown").unwrap();
+            let ctx_lua = json_to_lua(host.lua(), &json!({ "message_type": "custom" })).unwrap();
+            let out: String = xform_fn.call_async((ui_svc, Value::Nil, "RAW", ctx_lua)).await.unwrap();
+            assert_eq!(out, "RAW", "markdown transform must be cleaned up on disconnect");
+        })
+        .await;
+}

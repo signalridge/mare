@@ -235,6 +235,7 @@ payload!(ApprovalChanged { policy: Value, revision: u64 });
 payload!(ApprovalReviewResult { category: String, snapshot: Option<Value>, result: Object });
 payload!(PermissionChanged { preset: Option<String>, label: Option<String>, partial: Option<bool> });
 payload!(SessionChanged { id: String, path: Option<String>, reason: String });
+payload!(SessionEntry { entry: Object });
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ModelChanged {
     pub provider: String,
@@ -365,6 +366,8 @@ pub enum BuiltinEvent {
     PermissionChanged(PermissionChanged),
     #[serde(rename = "session/changed")]
     SessionChanged(SessionChanged),
+    #[serde(rename = "session/entry")]
+    SessionEntry(SessionEntry),
     #[serde(rename = "model/changed")]
     ModelChanged(ModelChanged),
     #[serde(rename = "usage/changed")]

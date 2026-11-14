@@ -12,6 +12,7 @@ mod compaction;
 mod config;
 mod context;
 mod copy;
+mod custom_messages;
 mod deny_read;
 mod firstrun;
 mod frontends;

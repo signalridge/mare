@@ -160,6 +160,12 @@ return function(D)
 
 	-- All queued inputs carry their stable durable identity.
 	local function build_queued(e)
+		if type(e.custom_message) == "table" then
+			local msg = copy(e.custom_message)
+			msg.timestamp = mare.task.now()
+			msg._queue_id = e.id
+			return msg
+		end
 		local msg = build_user(e.text, e.images)
 		msg._queue_id = e.id
 		return msg
@@ -179,6 +185,7 @@ return function(D)
 			text = text,
 			images = array_copy(opts and opts.images),
 			image_markers = array_copy(opts and opts.image_markers),
+			custom_message = opts and opts.custom_message and copy(opts.custom_message) or nil,
 		}
 	end
 

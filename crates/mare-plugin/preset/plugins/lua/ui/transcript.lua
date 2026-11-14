@@ -65,6 +65,9 @@ return function(D)
 	end
 
 	local function user_text(m)
+		if type(m.content) == "string" then
+			return m.content
+		end
 		local parts = {}
 		for _, b in ipairs(m.content or {}) do
 			if b.type == "text" then
@@ -92,9 +95,15 @@ return function(D)
 	-- "⎿ Interrupted" already shown for the turn the next `<turn_aborted>` marker ends
 	local interrupted_shown = false
 
-	local function push_user(text)
+	local function push_user(text, m)
 		interrupted_shown = false
-		push_done("user", { node = U.UserMessage:render(text) })
+		local rendered = U.transform_markdown(text, {
+			message_type = "user",
+			is_streaming = false,
+			available_width = U.width(),
+			timestamp = m and m.timestamp,
+		})
+		push_done("user", { node = U.UserMessage:render(rendered) })
 	end
 
 	--- "⎿ Interrupted" under what the interrupted turn left (live and replayed alike)
@@ -161,9 +170,15 @@ return function(D)
 			return
 		end
 		local secs = (mare.task.clock() - cur.thinking_start) / 1000
+		local text = U.transform_markdown(cur.thinking.text, {
+			message_type = "assistant-thinking",
+			is_streaming = false,
+			available_width = U.width(),
+			message_id = tostring(cur.thinking.id),
+		})
 		U.update(cur.thinking.id, {
-			node = U.Thinking:render(cur.thinking.text, secs),
-			expanded = U.Thinking:expanded(cur.thinking.text, secs),
+			node = U.Thinking:render(text, secs),
+			expanded = U.Thinking:expanded(text, secs),
 		})
 		U.finish(cur.thinking.id)
 		cur.thinking = nil
@@ -184,9 +199,17 @@ return function(D)
 		if not cur.text then
 			return
 		end
-		local node = render_assistant(cur.text.text)
+		local text = U.transform_markdown(cur.text.text, {
+			message_type = "assistant",
+			is_streaming = false,
+			available_width = U.width(),
+			message_id = tostring(cur.text.id),
+		})
+		local node = render_assistant(text)
 		if node then
 			U.update(cur.text.id, { node = node })
+		elseif text ~= cur.text.text then
+			U.update(cur.text.id, { markdown = text })
 		end
 		present_text(cur.text.id, cur.text.text, node, false)
 		U.finish(cur.text.id)
@@ -215,6 +238,74 @@ return function(D)
 		return (string.gsub(e, "%s+$", ""))
 	end
 
+	local function invoke_custom_renderer(label, compact_fn, expanded_fn, payload, block_kind)
+		local ok, node = pcall(compact_fn, payload, { expanded = false })
+		if not ok then
+			push_done("error", { node = U.Notice:render(label .. ": " .. clean_error(node), "error") })
+			return true
+		end
+		if node == nil then
+			return false
+		end
+		local exp_node
+		if expanded_fn then
+			local eok, en = pcall(expanded_fn, payload, { expanded = true })
+			if eok then
+				exp_node = en
+			end
+		end
+		push_done(block_kind, { node = node, expanded = exp_node })
+		return true
+	end
+
+	local function render_custom_message(m)
+		if m.display == false then
+			return
+		end
+		local msg_svc = ctx.message
+		local spec = msg_svc and msg_svc:get_type(m.custom_type)
+		local compact_fn = spec and (spec.compact or spec.render)
+		local expanded_fn = spec and (spec.expanded or spec.render or compact_fn)
+		if compact_fn then
+			local rendered = invoke_custom_renderer(
+				"message renderer error (" .. tostring(m.custom_type) .. ")",
+				compact_fn,
+				expanded_fn,
+				m,
+				"custom"
+			)
+			if rendered then
+				return
+			end
+		end
+		local md = U.transform_markdown(user_text(m), {
+			message_type = "custom",
+			is_streaming = false,
+			available_width = U.width(),
+			timestamp = m.timestamp,
+		})
+		local head = ui.Line({ ui.Span("[" .. tostring(m.custom_type or "custom") .. "]"):hl("MareAccent") })
+		local body = ui.Indent("  ", ui.Markdown(md))
+		push_done("custom", { node = ui.Lines({ head, body }) })
+	end
+
+	local function render_custom_entry(e)
+		if type(e) ~= "table" or type(e.kind) ~= "string" then
+			return
+		end
+		local r = U.get_entry_renderer(e.kind)
+		if not r or not (r.compact or r.expanded) then
+			return
+		end
+		invoke_custom_renderer(
+			"entry renderer error (" .. tostring(e.kind) .. ")",
+			r.compact or r.expanded,
+			r.expanded or r.compact,
+			e,
+			"entry"
+		)
+	end
+
 	ctx:on("agent/start", function(ev)
 		turn_documents = {}
 		interrupted_shown = false
@@ -234,7 +325,9 @@ return function(D)
 		elseif m.role == "user" and (m.notification or m.turn_aborted) then
 			push_notification(m)
 		elseif m.role == "user" then
-			push_user(user_text(m))
+			push_user(user_text(m), m)
+		elseif m.role == "custom" then
+			render_custom_message(m)
 		elseif m.role == "assistant" then
 			finish_thinking()
 			finish_text()
@@ -243,6 +336,12 @@ return function(D)
 			elseif m.stop_reason == "aborted" then
 				push_interrupted()
 			end
+		end
+	end)
+
+	ctx:on("session/entry", function(ev)
+		if type(ev) == "table" and ev.entry then
+			render_custom_entry(ev.entry)
 		end
 	end)
 
@@ -255,8 +354,21 @@ return function(D)
 				cur.text = { id = U.push("assistant", { markdown = "" }), text = "" }
 			end
 			cur.text.text = cur.text.text .. ev.delta
-			U.append(cur.text.id, ev.delta)
-			present_text(cur.text.id, cur.text.text, nil, false)
+			if U.has_markdown_transforms("assistant") then
+				local md = U.transform_markdown(cur.text.text, {
+					message_type = "assistant",
+					is_streaming = true,
+					available_width = U.width(),
+					message_id = tostring(cur.text.id),
+				})
+				U.update(cur.text.id, {
+					markdown = md,
+				})
+				present_text(cur.text.id, md, nil, false)
+			else
+				U.append(cur.text.id, ev.delta)
+				present_text(cur.text.id, cur.text.text, nil, false)
+			end
 			cur.out_chars = cur.out_chars + #ev.delta
 		elseif ev.type == "thinking_delta" then
 			if not cur.thinking then
@@ -265,7 +377,18 @@ return function(D)
 				cur.thinking = { id = U.push("thinking", { markdown = "" }), text = "" }
 			end
 			cur.thinking.text = cur.thinking.text .. ev.delta
-			U.append(cur.thinking.id, ev.delta)
+			if U.has_markdown_transforms("assistant-thinking") then
+				U.update(cur.thinking.id, {
+					markdown = U.transform_markdown(cur.thinking.text, {
+						message_type = "assistant-thinking",
+						is_streaming = true,
+						available_width = U.width(),
+						message_id = tostring(cur.thinking.id),
+					}),
+				})
+			else
+				U.append(cur.thinking.id, ev.delta)
+			end
 			cur.out_chars = cur.out_chars + #ev.delta
 		elseif ev.type == "tool_call_start" then
 			finish_thinking()
@@ -522,18 +645,46 @@ return function(D)
 				})
 			end
 		end
+		local custom_entries, ce_idx = {}, 1
+		if ctx.session and ctx.session.entries then
+			local min_ts = first > 1 and all_msgs[first] and all_msgs[first].timestamp or nil
+			for _, e in ipairs(ctx.session:entries() or {}) do
+				if e.type == "custom" and U.get_entry_renderer(e.kind) then
+					if not min_ts or not e.timestamp or e.timestamp >= min_ts then
+						custom_entries[#custom_entries + 1] = e
+					end
+				end
+			end
+		end
+		local function flush_custom_until(ts)
+			while ce_idx <= #custom_entries do
+				local ce = custom_entries[ce_idx]
+				if ts and ce.timestamp and ce.timestamp > ts then
+					break
+				end
+				render_custom_entry(ce)
+				ce_idx = ce_idx + 1
+			end
+		end
 		for idx, m in ipairs(all_msgs) do
 			if idx < first then
 				goto continue
 			end
+			flush_custom_until(m.timestamp)
 			if m.role == "user" then
 				if m.compaction then
+					local summary_md = U.transform_markdown(m.summary or user_text(m), {
+						message_type = "summary",
+						is_streaming = false,
+						available_width = U.width(),
+						timestamp = m.timestamp,
+					})
 					push_done("info", {
 						node = ui.Line({
 							ui.Span("◆ "):hl("MareMark"),
 							ui.Span("Conversation compacted"):hl("MareDim"),
 						}),
-						expanded = ui.Markdown(m.summary or user_text(m)),
+						expanded = ui.Markdown(summary_md),
 					})
 				elseif m.notification or m.turn_aborted then
 					push_notification(m)
@@ -542,16 +693,24 @@ return function(D)
 					if cmd then
 						push_shell(cmd, code, body)
 					else
-						push_user(user_text(m))
+						push_user(user_text(m), m)
 					end
 				end
+			elseif m.role == "custom" then
+				render_custom_message(m)
 			elseif m.role == "assistant" then
 				for _, b in ipairs(m.content or {}) do
 					if b.type == "text" and b.text ~= "" then
-						local node = render_assistant(b.text)
+						local md = U.transform_markdown(b.text, {
+							message_type = "assistant",
+							is_streaming = false,
+							available_width = U.width(),
+							timestamp = m.timestamp,
+						})
+						local node = render_assistant(md)
 						close_group()
-						local id = U.push("assistant", node and { node = node } or { markdown = b.text })
-						present_text(id, b.text, node, true)
+						local id = U.push("assistant", node and { node = node } or { markdown = md })
+						present_text(id, md, node, true)
 						U.finish(id)
 					elseif b.type == "tool_call" then
 						pending[b.id] = b
@@ -582,6 +741,7 @@ return function(D)
 			end
 			::continue::
 		end
+		flush_custom_until(nil)
 		close_group()
 		emit_cards(tail_cards)
 	end)

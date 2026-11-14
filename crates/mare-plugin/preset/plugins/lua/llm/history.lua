@@ -171,6 +171,19 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 				end
 				out[#out + 1] = c
 			end
+		elseif m.role == "custom" then
+			local content = {}
+			if type(m.content) == "string" then
+				content[1] = { type = "text", text = m.content }
+			else
+				for _, b in ipairs(m.content or {}) do
+					content[#content + 1] = (no_images and b.type == "image") and image_text(b) or b
+				end
+			end
+			if #content == 0 then
+				content[1] = { type = "text", text = "" }
+			end
+			out[#out + 1] = { role = "user", content = content, timestamp = m.timestamp }
 		elseif m.role == "user" and no_images then
 			local content = mare.json.array()
 			for _, b in ipairs(m.content or {}) do

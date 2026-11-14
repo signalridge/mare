@@ -63,6 +63,17 @@ ui._renderers = setmetatable({}, {
 function ui.get_renderer(kind)
 	return ui._renderers[kind]
 end
+local function stage_registration(commit, remove)
+	if in_config() and rawget(mare, "_config_components") then
+		table.insert(mare._config_components, remove)
+	end
+	if in_config() and rawget(mare, "_config_stage") then
+		table.insert(mare._config_stage, { commit = commit })
+	else
+		commit()
+	end
+	return remove
+end
 --- renderer(kind, { compact = fn, expanded = fn }) -> remove()
 function ui.renderer(kind, r)
 	local st, cancelled
@@ -84,15 +95,108 @@ function ui.renderer(kind, r)
 			table.remove(st, i)
 		end
 	end
-	if in_config() and rawget(mare, "_config_components") then
-		table.insert(mare._config_components, remove)
-	end
-	if in_config() and rawget(mare, "_config_stage") then
-		table.insert(mare._config_stage, { commit = commit })
+	return stage_registration(commit, remove)
+end
+--- get_entry_renderer(kind) -> { compact = fn?, expanded = fn? } | nil
+function ui.get_entry_renderer(kind)
+	return type(kind) == "string" and ui.get_renderer("entry:" .. kind) or nil
+end
+--- entry_renderer(kind, fn | { compact?, expanded?, render? }) -> remove()
+function ui.entry_renderer(kind, r)
+	assert(type(kind) == "string" and kind ~= "", "entry kind must be a non-empty string")
+	local norm
+	if type(r) == "function" then
+		norm = { compact = r, expanded = r }
+	elseif type(r) == "table" then
+		local compact = r.compact or r.render
+		local expanded = r.expanded or r.render or compact
+		assert(type(compact) == "function" or type(expanded) == "function", "entry renderer requires a render function")
+		norm = { compact = compact, expanded = expanded }
 	else
-		commit()
+		error("entry renderer must be a function or table", 2)
 	end
-	return remove
+	return ui.renderer("entry:" .. kind, norm)
+end
+
+local MD_SURFACES = {
+	user = true,
+	assistant = true,
+	["assistant-thinking"] = true,
+	custom = true,
+	summary = true,
+	changelog = true,
+}
+ui._markdown_transforms = {}
+--- markdown_transform(fn, opts?) -> remove()
+function ui.markdown_transform(fn, opts)
+	assert(type(fn) == "function", "markdown transformer must be a function")
+	local types
+	local list = opts and (opts.message_types or opts.messageTypes)
+	if list ~= nil then
+		assert(type(list) == "table", "markdown_transform message_types must be an array")
+		types = {}
+		for _, k in ipairs(list) do
+			assert(MD_SURFACES[k], "unknown markdown message_type: " .. tostring(k))
+			types[k] = true
+		end
+	else
+		types = { user = true, assistant = true, ["assistant-thinking"] = true }
+	end
+	local rec = { fn = fn, types = types }
+	local cancelled, committed = false, false
+	local function commit()
+		if not cancelled then
+			committed = true
+			table.insert(ui._markdown_transforms, rec)
+		end
+	end
+	local function remove()
+		cancelled = true
+		if not committed then
+			return
+		end
+		local i = table.find(ui._markdown_transforms, rec)
+		if i then
+			table.remove(ui._markdown_transforms, i)
+		end
+	end
+	return stage_registration(commit, remove)
+end
+function ui.has_markdown_transforms(message_type)
+	local mt = message_type or "assistant"
+	for _, rec in ipairs(ui._markdown_transforms) do
+		if rec.types[mt] then
+			return true
+		end
+	end
+	return false
+end
+function ui.transform_markdown(text, context)
+	local cur = text == nil and "" or tostring(text)
+	if #ui._markdown_transforms == 0 then
+		return cur
+	end
+	local c = type(context) == "table" and context or {}
+	local mt = c.message_type or c.messageType or "assistant"
+	assert(MD_SURFACES[mt], "unknown markdown message_type: " .. tostring(mt))
+	local arg = {
+		message_type = mt,
+		is_streaming = (c.is_streaming or c.isStreaming) == true,
+		available_width = c.available_width or c.availableWidth or (ui.width and ui.width()) or 80,
+		message_id = c.message_id or c.messageId,
+		timestamp = c.timestamp,
+	}
+	for _, rec in ipairs(ui._markdown_transforms) do
+		if rec.types[mt] then
+			local ok, out = pcall(rec.fn, cur, arg)
+			if ok and type(out) == "string" then
+				cur = out
+			elseif not ok then
+				mare.log("warn", "markdown transformer failed: " .. tostring(out))
+			end
+		end
+	end
+	return cur
 end
 
 ---------------------------------------------------------------------------

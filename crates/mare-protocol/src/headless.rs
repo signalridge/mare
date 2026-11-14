@@ -45,6 +45,7 @@ pub const PUBLIC_EVENTS: &[&str] = &[
     "approval/changed",
     "approval/review-result",
     "session/changed",
+    "session/entry",
     "model/changed",
     "usage/changed",
     "realtime/started",

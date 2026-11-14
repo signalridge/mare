@@ -96,6 +96,25 @@ return function(D)
 		caller:on_dispose(remove)
 	end
 
+	--- entry_renderer(kind, r) — plugin-scoped mare.ui.entry_renderer
+	function service.entry_renderer(_, caller, kind, r)
+		local remove = U.entry_renderer(kind, r)
+		caller:on_dispose(remove)
+		return remove
+	end
+
+	--- markdown_transform(fn, opts?) — plugin-scoped mare.ui.markdown_transform
+	function service.markdown_transform(_, caller, fn, opts)
+		local remove = U.markdown_transform(fn, opts)
+		caller:on_dispose(remove)
+		return remove
+	end
+
+	--- transform_markdown(text, context?) — run registered markdown transformers
+	function service.transform_markdown(_, _, text, context)
+		return U.transform_markdown(text, context)
+	end
+
 	--- style(name, spec) — plugin-scoped mare.ui.style; the previous value returns on dispose
 	function service.style(_, caller, name, spec)
 		local prev = U.style(name)

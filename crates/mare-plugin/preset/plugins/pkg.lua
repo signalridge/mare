@@ -342,6 +342,13 @@ return {
 			return s ~= "" and s or nil
 		end
 		local function news_lines(title, body)
+			if mare.ui and mare.ui.transform_markdown then
+				body = mare.ui.transform_markdown(body, {
+					message_type = "changelog",
+					is_streaming = false,
+					available_width = mare.ui.width and mare.ui.width() or 80,
+				})
+			end
 			local lines = { ui.Line({ ui.Span("◆ " .. title):hl("MareAccent") }) }
 			for l in (body .. "\n"):gmatch("(.-)\n") do
 				lines[#lines + 1] = ui.Line({ ui.Span("  " .. l) })

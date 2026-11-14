@@ -56,12 +56,16 @@ return function(D)
 			return nil, "durable session writes are unavailable (disabled, read-only or unstable session)"
 		end
 		local persist = sync or S.file ~= nil or (type(opts) == "table" and opts.persist == true)
-		return D.store.run_host(function(valid)
+		local ok, err = D.store.run_host(function(valid)
 			if sync and (D.disabled or S.readonly or S.unstable) then
 				return nil, "durable session writes are unavailable (disabled, read-only or unstable session)"
 			end
 			return add(e, persist, sync, valid)
 		end, owner)
+		if ok and not S.preview then
+			ctx:emit("session/entry", { entry = e })
+		end
+		return ok, err
 	end
 	--- records(kind, opts?) -> data list of this kind among the loaded entries (file order)
 	function session.records(_, _, kind, opts)

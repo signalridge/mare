@@ -8,6 +8,7 @@
 ---@field llm mare.LlmService
 ---@field tools mare.ToolsService
 ---@field agent mare.AgentService
+---@field message mare.MessageService
 ---@field session mare.SessionService
 ---@field jobs mare.JobsService
 ---@field context mare.ContextService

@@ -243,7 +243,7 @@ return function(D)
 		if last and last.turn_aborted then
 			return false
 		end
-		return last ~= nil and (last.role == "user" or last.role == "tool_result")
+		return last ~= nil and (last.role == "user" or last.role == "tool_result" or last.role == "custom")
 	end
 
 	--- continue(): resume an interrupted turn from the existing context (pi agentLoopContinue);
@@ -399,6 +399,21 @@ return function(D)
 		end
 		msg.timestamp = msg.timestamp or mare.task.now()
 		return append(msg)
+	end
+	--- queue_custom(msg, mode): queue a custom message for `"next_turn"` or `"pending"` (end of run)
+	function agent.queue_custom(_, _, msg, mode)
+		local failure = poison_reason()
+		if failure then
+			error(failure, 0)
+		end
+		if mode == "next_turn" then
+			table.insert(A.next_turn, msg)
+		elseif mode == "pending" then
+			table.insert(A.pending_custom, msg)
+		else
+			error("invalid custom queue mode: " .. tostring(mode), 0)
+		end
+		return true
 	end
 	--- Abort returns the complete queued inputs; the editor receives the same attachments.
 	function agent.abort(_, _, opts)
@@ -580,10 +595,12 @@ return function(D)
 		A.tool_states = snapshot.tool_states
 		A.resume_request = nil
 		A.steer, A.follow = {}, follow
+		A.next_turn, A.pending_custom = {}, {}
 	end
 
 	function agent.set_messages(_, _, msgs, opts)
 		A.messages = msgs or {}
+		A.next_turn, A.pending_custom = {}, {}
 		if not (opts and opts.notify == false) then
 			ctx:emit("agent/messages-replaced", { messages = A.messages })
 		end

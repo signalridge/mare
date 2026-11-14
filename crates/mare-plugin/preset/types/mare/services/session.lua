@@ -324,6 +324,18 @@ function UiService:editor_config(t) end
 ---@param t {title?: string, questions: mare.UiQuestionItem[]}
 ---@return mare.UiQuestionsResult|nil, string? error
 function UiService:questions(t) end
+---@param kind string
+---@param r mare.EntryRenderer|fun(entry: table, opts: {expanded: boolean}): mare.Node
+---@return fun() remove
+function UiService:entry_renderer(kind, r) end
+---@param fn mare.MarkdownTransformer
+---@param opts? {message_types?: mare.MarkdownMessageType[]}
+---@return fun() remove
+function UiService:markdown_transform(fn, opts) end
+---@param text string
+---@param context? mare.MarkdownTransformContext
+---@return string
+function UiService:transform_markdown(text, context) end
 -- context service: the system-prompt section registry (dsh-style, SPEC §5.5). Each plugin
 -- registers its own sections; they are withdrawn when it is disposed. Layers, farthest first:
 -- global (plugins), user (`scope = "user"`: mare.prompt.section), agent (a sub-agent's own,

@@ -1,0 +1,721 @@
+//! C10 tests: custom message types (`validate` + `render`), delivery modes, display-only
+//! (`session:record` / `entry_renderer`) vs entering model context (`message:append`),
+//! Markdown transforms across surfaces, and RPC schema/events parity.
+
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use mare_host::{Host, HostOptions};
+use mare_shared::ui::{Mode, Node, UiCmd, UiShared};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::common::*;
+
+fn ui_host_opts(env: &TestEnv, script: Value) -> HostOptions {
+    let mut b = env.host().faux(script);
+    b.opts.mode = Mode::Tui;
+    b.opts
+}
+
+async fn eval_json(h: &Host, expr: &str) -> Value {
+    let raw: String = eval(h, &format!("return mare.json.encode((function()\n{expr}\nend)())")).await;
+    serde_json::from_str(&raw).unwrap()
+}
+
+async fn tui_host(env: &TestEnv, script: Value) -> (Arc<Host>, mpsc::UnboundedReceiver<UiCmd>, Arc<UiShared>) {
+    let ui = UiShared::new();
+    let (tx, rx) = mpsc::unbounded_channel();
+    *ui.tx.write().unwrap() = Some(tx);
+    let h = Host::with_ui(ui_host_opts(env, script), ui.clone()).await.unwrap();
+    assert!(h.kernel.problems().is_empty(), "plugin problems: {:?}", h.kernel.problems());
+    (h, rx, ui)
+}
+
+fn drain_cmds(rx: &mut mpsc::UnboundedReceiver<UiCmd>) -> Vec<UiCmd> {
+    let mut out = vec![];
+    while let Ok(cmd) = rx.try_recv() {
+        out.push(cmd);
+    }
+    out
+}
+
+fn render_node_plain(node: &Node, width: usize) -> String {
+    let theme = mare_shared::style::Theme::default();
+    mare_tui::render::render_node(node, width, &theme, 0)
+        .into_iter()
+        .map(|l| l.plain().trim_end().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn collect_pushed_text(cmds: &[UiCmd]) -> Vec<(u64, String, String)> {
+    let mut blocks: Vec<(u64, String, String)> = vec![];
+    for cmd in cmds {
+        match cmd {
+            UiCmd::BlockPush { id, kind, patch } => {
+                let txt = patch
+                    .node
+                    .as_ref()
+                    .map(|n| render_node_plain(n, 80))
+                    .or_else(|| patch.markdown.clone())
+                    .unwrap_or_default();
+                blocks.push((*id, kind.clone(), txt));
+            }
+            UiCmd::BlockUpdate { id, patch } => {
+                if let Some(entry) = blocks.iter_mut().find(|(bid, _, _)| bid == id) {
+                    if let Some(n) = &patch.node {
+                        entry.2 = render_node_plain(n, 80);
+                    } else if let Some(m) = &patch.markdown {
+                        entry.2 = m.clone();
+                    }
+                }
+            }
+            UiCmd::Clear => blocks.clear(),
+            _ => {}
+        }
+    }
+    blocks
+}
+
+#[tokio::test]
+async fn custom_message_validate_render_display_and_model_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Second turn has no text, so faux echoes the last user/custom message in model context.
+        let script = json!([{ "text": "seen" }, {}]);
+        let (h, mut rx, _ui) = tui_host(&env, script).await;
+        expose(&h);
+        global(&h, "M", h.service_table("message").unwrap());
+
+        exec(
+            &h,
+            r#"
+            M:register_type(C, "audit/note", {
+                validate = function(msg)
+                    if type(msg.details) ~= "table" or not msg.details.tag then
+                        return false, "details.tag is required"
+                    end
+                    return true
+                end,
+                render = function(msg, opts)
+                    local body = msg.content[1] and msg.content[1].text or ""
+                    local prefix = opts.expanded and "[AUDIT FULL] " or "[AUDIT] "
+                    return ui.Line({ ui.Span(prefix .. body .. " (" .. msg.details.tag .. ")"):hl("MareAccent") })
+                end,
+            })
+            "#,
+        )
+        .await;
+
+        let err: String = eval(
+            &h,
+            r#"
+            local ok, e = pcall(function()
+                M:append(C, { type = "audit/note", content = "bad" })
+            end)
+            assert(not ok, "validation must reject missing details.tag")
+            return tostring(e)
+            "#,
+        )
+        .await;
+        assert!(err.contains("details.tag is required"), "{err}");
+
+        let _ = drain_cmds(&mut rx);
+
+        // display = true -> renders via registered renderer AND enters model context
+        let res1 = eval_json(
+            &h,
+            r#"
+            return M:append(C, {
+                type = "audit/note",
+                content = "visible-custom",
+                display = true,
+                details = { tag = "v1" },
+            })
+            "#,
+        )
+        .await;
+        assert_eq!(res1["ok"], true);
+        assert_eq!(res1["status"], "appended");
+        let cmds1 = drain_cmds(&mut rx);
+        let rendered1 = collect_pushed_text(&cmds1);
+        assert!(
+            rendered1.iter().any(|(_, k, t)| k == "custom" && t.contains("[AUDIT] visible-custom (v1)")),
+            "expected custom renderer output in UI commands: {rendered1:?}"
+        );
+
+        // display = false -> hidden from transcript display, STILL enters model context
+        let res2 = eval_json(
+            &h,
+            r#"
+            return M:append(C, {
+                type = "audit/note",
+                content = "hidden-context-only",
+                display = false,
+                details = { tag = "secret" },
+            })
+            "#,
+        )
+        .await;
+        assert_eq!(res2["ok"], true);
+        let cmds2 = drain_cmds(&mut rx);
+        let rendered2 = collect_pushed_text(&cmds2);
+        assert!(rendered2.is_empty(), "display=false custom message must not push UI block: {rendered2:?}");
+
+        // Verify both custom messages are in agent:messages() and entered the model request!
+        let echo: String = eval(
+            &h,
+            r#"
+            local msgs = A:messages()
+            assert(#msgs == 2, "expected 2 custom messages in agent context, got " .. #msgs)
+            assert(msgs[1].role == "custom" and msgs[1].custom_type == "audit/note")
+            assert(msgs[2].role == "custom" and msgs[2].display == false)
+            local r = A:continue()
+            assert(not r.error, tostring(r.error))
+            return r.text
+            "#,
+        )
+        .await;
+        assert_eq!(echo, "seen");
+
+        let echo2: String = eval(
+            &h,
+            r#"
+            -- Append another hidden custom message and continue to verify faux sees its converted text
+            M:append(C, {
+                type = "audit/note",
+                content = "model-sees-hidden",
+                display = false,
+                details = { tag = "ctx" },
+            })
+            local r = A:continue()
+            assert(not r.error, tostring(r.error))
+            return r.text
+            "#,
+        )
+        .await;
+        assert_eq!(echo2, "echo: model-sees-hidden");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn custom_entry_stays_out_of_model_context_and_replays_via_entry_renderer() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([]);
+        let (h, mut rx, _ui) = tui_host(&env, script).await;
+        expose(&h);
+        global(&h, "U", h.service_table("ui").unwrap());
+
+        exec(
+            &h,
+            r#"
+            ENTRY_EVENTS = {}
+            C:on("session/entry", function(ev)
+                table.insert(ENTRY_EVENTS, ev.entry)
+            end)
+            U:entry_renderer(C, "milestone/v1", {
+                compact = function(entry)
+                    return ui.Line({ ui.Span("★ " .. tostring(entry.data.label)):hl("MareAccent") })
+                end,
+                expanded = function(entry)
+                    return ui.Line({ ui.Span("★ FULL " .. tostring(entry.data.label)):hl("MareAccent") })
+                end,
+            })
+            U:entry_renderer(C, "state/hidden", function()
+                return nil
+            end)
+            U:entry_renderer(C, "broken/entry", function()
+                error("boom-entry-render")
+            end)
+            assert(S:record(C, "milestone/v1", { label = "phase-1" }, { persist = true }))
+            assert(S:record(C, "state/hidden", { secret = 42 }, { persist = true }))
+            assert(S:record(C, "broken/entry", { x = 1 }, { persist = true }))
+            "#,
+        )
+        .await;
+
+        let cmds = drain_cmds(&mut rx);
+        let blocks = collect_pushed_text(&cmds);
+        assert!(blocks.iter().any(|(_, k, t)| k == "entry" && t.contains("★ phase-1")), "{blocks:?}");
+        assert!(
+            blocks.iter().any(|(_, k, t)| k == "error" && t.contains("boom-entry-render")),
+            "expected isolated renderer error notice: {blocks:?}"
+        );
+        assert!(!blocks.iter().any(|(_, _, t)| t.contains("42")), "nil renderer must not display: {blocks:?}");
+
+        // Custom entries MUST NOT enter agent:messages() or LLM context!
+        let (session_path, model_echo): (String, String) = eval(
+            &h,
+            r#"
+            assert(#A:messages() == 0, "custom entries must never enter model context")
+            assert(#ENTRY_EVENTS == 3, "expected 3 session/entry events")
+            local r = A:prompt(C, "only-user-prompt")
+            assert(not r.error, tostring(r.error))
+            return S:info().path, r.text
+            "#,
+        )
+        .await;
+        assert_eq!(model_echo, "echo: only-user-prompt");
+
+        // Reload the session in the same TUI host and verify entry_renderer replays milestone/v1!
+        let _ = drain_cmds(&mut rx);
+        exec(&h, &format!(r#"assert(S:load(C, {session_path:?}))"#)).await;
+        let replay_cmds = drain_cmds(&mut rx);
+        let replay_blocks = collect_pushed_text(&replay_cmds);
+        assert!(
+            replay_blocks.iter().any(|(_, k, t)| k == "entry" && t.contains("★ phase-1")),
+            "expected replayed custom entry on session/loaded: {replay_blocks:?}"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn custom_message_delivery_modes_and_tool_pairing_safety() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Turn 1: model emits tool call; Turn 2 (after tool result): model says after-tool;
+        // Turn 3 (follow_up / triggered): faux echoes last user/custom message.
+        let script = json!([
+            { "tool_calls": [{ "id": "c1", "name": "slow_gate", "arguments": {} }] },
+            { "text": "after-tool" },
+            {}
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        global(&h, "M", h.service_table("message").unwrap());
+
+        exec(
+            &h,
+            r#"
+            TOOL_STARTED = false
+            local tx, rx = mare.task.channel()
+            local rtx, rrx = mare.task.channel()
+            GATE_START_RX = rx
+            GATE_RELEASE_TX = rtx
+            T:register(C, "slow_gate", {
+                description = "blocks until released",
+                parameters = { type = "object", properties = {} },
+                readonly = true,
+                execute = function()
+                    TOOL_STARTED = true
+                    tx:send(true)
+                    rrx:recv()
+                    return { content = { { type = "text", text = "gate-ok" } } }
+                end,
+            })
+
+            -- 1. next_turn waits until the next prompt starts
+            local q = M:append(C, { type = "ctx/pre", content = "queued-next-turn", display = false }, { deliver_as = "next_turn" })
+            assert(q.status == "queued", q.status)
+            assert(#A:messages() == 0, "next_turn must wait until prompt starts")
+            "#,
+        )
+        .await;
+
+        // Run prompt inside Lua task so we can deterministically inject mid-turn messages on channel signal.
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Value>();
+        let lua_fut = async {
+            let res = eval_json(
+                &h,
+                r#"
+                local driver = C:spawn(function()
+                    GATE_START_RX:recv()
+                    -- While busy inside tool execution:
+                    -- a) trigger_turn=false defers until after tool_result & run finish
+                    local def = M:append(C, { type = "ctx/def", content = "deferred-after-run", display = true }, { trigger_turn = false })
+                    assert(def.status == "deferred", def.status)
+                    -- b) follow_up queues a follow-up turn
+                    local fu = M:append(C, { type = "ctx/fu", content = "followup-custom" }, { deliver_as = "follow_up" })
+                    assert(fu.status == "queued", fu.status)
+                    GATE_RELEASE_TX:send(true)
+                end)
+                local res = A:prompt(C, "start")
+                assert(not res.error, tostring(res.error))
+                return res
+                "#,
+            )
+            .await;
+            let _ = done_tx.send(res);
+        };
+        lua_fut.await;
+        let prompt_res = done_rx.await.unwrap();
+        assert_eq!(prompt_res["text"], "echo: followup-custom", "expected follow_up custom message to drive turn 3: {prompt_res}");
+
+        let msgs = eval_json(&h, "return A:messages()").await;
+        let arr = msgs.as_array().unwrap();
+        // Order: user("start"), custom(next_turn), assistant(tool_call), tool_result(gate-ok),
+        // assistant("after-tool"), custom(follow_up), assistant("followup-custom"), custom(deferred)
+        assert_eq!(arr[0]["role"], "user");
+        assert_eq!(arr[1]["role"], "custom");
+        assert_eq!(arr[1]["custom_type"], "ctx/pre");
+        assert_eq!(arr[2]["role"], "assistant");
+        assert_eq!(arr[3]["role"], "tool_result");
+        assert_eq!(arr.last().unwrap()["custom_type"], "ctx/def");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn markdown_transforms_filter_surfaces_and_clean_up_on_dispose() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "thinking": "THINK_TAG body", "text": "ANS_TAG reply" }]);
+        let (h, mut rx, _ui) = tui_host(&env, script).await;
+        expose(&h);
+        global(&h, "M", h.service_table("message").unwrap());
+        global(&h, "U", h.service_table("ui").unwrap());
+
+        let bad_surface: String = eval(
+            &h,
+            r#"
+            local ok, e = pcall(function()
+                U:markdown_transform(C, function(s) return s end, { message_types = { "bogus" } })
+            end)
+            assert(not ok, "unknown message_type must fail")
+            return tostring(e)
+            "#,
+        )
+        .await;
+        assert!(bad_surface.contains("unknown markdown message_type"), "{bad_surface}");
+
+        exec(
+            &h,
+            r#"
+            SEEN_CTX = {}
+            REM1 = U:markdown_transform(C, function(md, ctx)
+                SEEN_CTX[#SEEN_CTX + 1] = ctx
+                return (md:gsub("ANS_TAG", "ANS_OK"):gsub("THINK_TAG", "THINK_OK"):gsub("USER_TAG", "USER_OK"))
+            end) -- default: user, assistant, assistant-thinking
+            REM2 = U:markdown_transform(C, function(md)
+                return (md:gsub("CUSTOM_TAG", "CUSTOM_OK"))
+            end, { message_types = { "custom", "summary", "changelog" } })
+            "#,
+        )
+        .await;
+
+        let _ = drain_cmds(&mut rx);
+        exec(
+            &h,
+            r#"
+            local r = A:prompt(C, "USER_TAG hello")
+            assert(not r.error, tostring(r.error))
+            M:append(C, { type = "fallback/card", content = "CUSTOM_TAG body", display = true })
+            "#,
+        )
+        .await;
+        let cmds = drain_cmds(&mut rx);
+        let blocks = collect_pushed_text(&cmds);
+        assert!(blocks.iter().any(|(_, k, t)| k == "user" && t.contains("USER_OK")), "{blocks:?}");
+        assert!(blocks.iter().any(|(_, k, t)| k == "assistant" && t.contains("ANS_OK")), "{blocks:?}");
+        assert!(blocks.iter().any(|(_, k, t)| k == "custom" && t.contains("CUSTOM_OK")), "{blocks:?}");
+
+        exec(
+            &h,
+            r#"
+            assert(U:transform_markdown(nil, "CUSTOM_TAG", { message_type = "summary" }) == "CUSTOM_OK")
+            assert(U:transform_markdown(nil, "CUSTOM_TAG", { message_type = "changelog" }) == "CUSTOM_OK")
+            assert(U:transform_markdown(nil, "CUSTOM_TAG", { message_type = "assistant" }) == "CUSTOM_TAG")
+            -- Thinking text was transformed at finish_thinking: check recorded contexts
+            local saw_thinking, saw_streaming = false, false
+            for _, c in ipairs(SEEN_CTX) do
+                if c.message_type == "assistant-thinking" then saw_thinking = true end
+                if c.is_streaming == true then saw_streaming = true end
+            end
+            assert(saw_thinking, "assistant-thinking must trigger default transformer")
+            assert(saw_streaming, "streaming assistant text must trigger transformer with is_streaming=true")
+            REM1()
+            REM2()
+            assert(U:transform_markdown(nil, "ANS_TAG", { message_type = "assistant" }) == "ANS_TAG")
+            "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await;
+}
+
+fn rpc_call_collecting(
+    rpc: &mut LineRpc<std::io::BufReader<std::process::ChildStdout>, std::process::ChildStdin>,
+    method: &str,
+    params: Value,
+    events: &mut Vec<Value>,
+) -> Value {
+    let id = rpc.request(method, params);
+    loop {
+        let m = rpc.read();
+        if m.get("method").is_some() {
+            if m["method"] == "event" {
+                events.push(m["params"].clone());
+            }
+            continue;
+        }
+        if m["id"] == id {
+            return m;
+        }
+    }
+}
+
+#[tokio::test]
+async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg_dir = env.config_dir();
+        std::fs::create_dir_all(cfg_dir.join("plugins")).unwrap();
+        std::fs::write(
+            cfg_dir.join("plugins/c10_test.lua"),
+            r#"
+            return {
+                name = "c10_test",
+                inject = { "message", "ui" },
+                apply = function(ctx)
+                    ctx.message:register_type("rpc/card", {
+                        validate = function(msg)
+                            if type(msg.details) ~= "table" or msg.details.valid ~= true then
+                                return false, "rpc validation rejected"
+                            end
+                            return true
+                        end,
+                    })
+                    ctx.ui:markdown_transform(function(md)
+                        return (md:gsub("RAW", "TRANSFORMED"))
+                    end, { message_types = { "custom" } })
+                end,
+            }
+            "#,
+        )
+        .unwrap();
+
+        let script_path = env.home.path().join("faux_script.json");
+        std::fs::write(&script_path, json!([]).to_string()).unwrap();
+        let mut child = Command::new(mare_bin())
+            .env("MARE_HOME", env.home.path())
+            .env("MARE_FAUX_SCRIPT", &script_path)
+            .current_dir(&env.cwd)
+            .args(["--rpc", "--model", "faux/echo"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+
+        let init =
+            rpc.call("initialize", json!({ "protocolVersion": "2.1", "client": { "name": "c10-rpc-test" } }), |_| {
+                json!(null)
+            });
+        assert!(init["error"].is_null(), "{init}");
+        let advertised = init["result"]["capabilities"]["methods"].as_array().unwrap();
+        for name in ["message.append", "message.types", "session.record", "markdown.transform"] {
+            assert!(advertised.iter().any(|m| m == name), "missing capability {name}: {advertised:?}");
+        }
+
+        let mut events = vec![];
+        let sub = rpc_call_collecting(&mut rpc, "events.subscribe", json!({}), &mut events);
+        assert!(sub["error"].is_null(), "{sub}");
+
+        let sess = rpc_call_collecting(&mut rpc, "session.new", json!({}), &mut events);
+        assert!(sess["error"].is_null(), "{sess}");
+
+        let types = rpc_call_collecting(&mut rpc, "message.types", json!({}), &mut events);
+        assert!(types["error"].is_null(), "{types}");
+        assert_eq!(types["result"]["types"][0]["type"], "rpc/card");
+        assert_eq!(types["result"]["types"][0]["hasValidate"], true);
+
+        let bad = rpc_call_collecting(
+            &mut rpc,
+            "message.append",
+            json!({ "type": "rpc/card", "content": "nope", "details": { "valid": false } }),
+            &mut events,
+        );
+        assert!(bad["error"]["message"].as_str().unwrap_or("").contains("rpc validation rejected"), "{bad}");
+
+        let rec = rpc_call_collecting(
+            &mut rpc,
+            "session.record",
+            json!({
+                "kind": "rpc/entry",
+                "data": { "k": "display-only" },
+                "sessionId": sess["result"]["id"],
+                "generation": sess["result"]["generation"],
+                "persist": true,
+            }),
+            &mut events,
+        );
+        assert_eq!(rec["result"]["written"], true, "{rec}");
+
+        let app = rpc_call_collecting(
+            &mut rpc,
+            "message.append",
+            json!({
+                "type": "rpc/card",
+                "content": "from-rpc-custom",
+                "display": false,
+                "details": { "valid": true }
+            }),
+            &mut events,
+        );
+        assert_eq!(app["result"]["ok"], true, "{app}");
+        assert_eq!(app["result"]["status"], "appended", "{app}");
+
+        let xform = rpc_call_collecting(
+            &mut rpc,
+            "markdown.transform",
+            json!({ "text": "hello RAW", "messageType": "custom" }),
+            &mut events,
+        );
+        assert_eq!(xform["result"]["text"], "hello TRANSFORMED", "{xform}");
+
+        let msgs = rpc_call_collecting(&mut rpc, "session.messages", json!({}), &mut events);
+        let msg_arr = msgs["result"]["messages"].as_array().unwrap();
+        assert_eq!(msg_arr.len(), 1, "only custom message enters session.messages: {msgs}");
+        assert_eq!(msg_arr[0]["role"], "custom");
+        assert_eq!(msg_arr[0]["custom_type"], "rpc/card");
+
+        let entries = rpc_call_collecting(&mut rpc, "session.entries", json!({}), &mut events);
+        let entry_arr = entries["result"]["entries"].as_array().unwrap();
+        assert!(entry_arr.iter().any(|e| e["type"] == "custom" && e["kind"] == "rpc/entry"), "{entries}");
+        assert!(entry_arr.iter().any(|e| e["type"] == "message" && e["message"]["role"] == "custom"), "{entries}");
+
+        let prompt =
+            rpc_call_collecting(&mut rpc, "prompt", json!({ "text": "after-rpc-custom", "wait": true }), &mut events);
+        assert!(prompt["error"].is_null(), "{prompt}");
+        assert_eq!(prompt["result"]["result"]["text"], "echo: after-rpc-custom", "{prompt}");
+
+        assert!(
+            events.iter().any(|e| e["type"] == "session/entry" && e["data"]["entry"]["kind"] == "rpc/entry"),
+            "expected session/entry notification in RPC stream: {events:?}"
+        );
+        assert!(
+            events.iter().any(|e| e["type"] == "agent/message"
+                && e["data"]["message"]["role"] == "custom"
+                && e["data"]["message"]["custom_type"] == "rpc/card"),
+            "expected agent/message custom notification in RPC stream: {events:?}"
+        );
+
+        let shut = rpc_call_collecting(&mut rpc, "shutdown", json!({}), &mut events);
+        assert!(shut["error"].is_null(), "{shut}");
+        let _ = child.wait();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform_with_callbacks() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script_path = env.home.path().join("faux_script.json");
+        std::fs::write(&script_path, json!([]).to_string()).unwrap();
+        let mut child = Command::new(mare_bin())
+            .env("MARE_HOME", env.home.path())
+            .env("MARE_FAUX_SCRIPT", &script_path)
+            .current_dir(&env.cwd)
+            .args(["--rpc", "--model", "faux/echo"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut rpc = LineRpc::new(std::io::BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+
+        let init = rpc.call(
+            "initialize",
+            json!({
+                "protocolVersion": "2.1",
+                "client": { "name": "c10-client-parity" },
+                "capabilities": { "messages": true, "renderers": true }
+            }),
+            |_| json!(null),
+        );
+        assert!(init["error"].is_null(), "{init}");
+        let advertised = init["result"]["capabilities"]["methods"].as_array().unwrap();
+        for name in ["message.register_type", "entry.renderer", "markdown.register_transform"] {
+            assert!(advertised.iter().any(|m| m == name), "missing capability {name}: {advertised:?}");
+        }
+        assert_eq!(init["result"]["capabilities"]["callbacks"]["messages"], true, "{init}");
+        assert_eq!(init["result"]["capabilities"]["callbacks"]["renderers"], true, "{init}");
+
+        let reg_type = rpc.call(
+            "message.register_type",
+            json!({ "type": "client/card", "hasValidate": true, "hasRender": true }),
+            |_| json!(null),
+        );
+        assert_eq!(reg_type["result"]["ok"], true, "{reg_type}");
+
+        let types = rpc.call("message.types", json!({}), |_| json!(null));
+        assert_eq!(types["result"]["types"][0]["type"], "client/card", "{types}");
+        assert_eq!(types["result"]["types"][0]["hasValidate"], true, "{types}");
+        assert_eq!(types["result"]["types"][0]["hasRender"], true, "{types}");
+
+        let mut validate_calls = vec![];
+        let bad = rpc.call(
+            "message.append",
+            json!({ "type": "client/card", "content": "nope", "details": { "ok": false } }),
+            |cb| {
+                if cb["method"] == "message.validate" {
+                    validate_calls.push(cb.clone());
+                    let ok = cb["params"]["message"]["details"]["ok"].as_bool().unwrap_or(false);
+                    return json!({ "valid": ok, "reason": "client rejected" });
+                }
+                json!(null)
+            },
+        );
+        assert!(bad["error"]["message"].as_str().unwrap_or("").contains("client rejected"), "{bad}");
+        assert_eq!(validate_calls.len(), 1, "{validate_calls:?}");
+
+        let good = rpc.call(
+            "message.append",
+            json!({ "type": "client/card", "content": "accepted", "details": { "ok": true } }),
+            |cb| {
+                if cb["method"] == "message.validate" {
+                    validate_calls.push(cb.clone());
+                    let ok = cb["params"]["message"]["details"]["ok"].as_bool().unwrap_or(false);
+                    return json!({ "valid": ok });
+                }
+                json!(null)
+            },
+        );
+        assert_eq!(good["result"]["ok"], true, "{good}");
+        assert_eq!(validate_calls.len(), 2, "{validate_calls:?}");
+
+        let reg_entry = rpc.call("entry.renderer", json!({ "kind": "client/entry" }), |_| json!(null));
+        assert_eq!(reg_entry["result"]["ok"], true, "{reg_entry}");
+
+        let reg_xform = rpc.call("markdown.register_transform", json!({ "messageTypes": ["custom"] }), |_| json!(null));
+        assert_eq!(reg_xform["result"]["ok"], true, "{reg_xform}");
+        let xform_id = reg_xform["result"]["id"].as_str().unwrap().to_string();
+
+        let mut xform_calls = vec![];
+        let xformed = rpc.call("markdown.transform", json!({ "text": "hello RAW", "messageType": "custom" }), |cb| {
+            if cb["method"] == "markdown.transform_call" {
+                xform_calls.push(cb.clone());
+                let text = cb["params"]["text"].as_str().unwrap_or("");
+                return json!({ "text": text.replace("RAW", "CLIENT_TRANSFORMED") });
+            }
+            json!(null)
+        });
+        assert_eq!(xformed["result"]["text"], "hello CLIENT_TRANSFORMED", "{xformed}");
+        assert_eq!(xform_calls.len(), 1, "{xform_calls:?}");
+        assert_eq!(xform_calls[0]["params"]["id"], xform_id);
+
+        let untouched = rpc.call("markdown.transform", json!({ "text": "hello RAW", "messageType": "user" }), |cb| {
+            if cb["method"] == "markdown.transform_call" {
+                xform_calls.push(cb.clone());
+            }
+            json!(null)
+        });
+        assert_eq!(untouched["result"]["text"], "hello RAW", "{untouched}");
+        assert_eq!(xform_calls.len(), 1, "user surface should not invoke custom-only transform");
+
+        let shut = rpc.call("shutdown", json!({}), |_| json!(null));
+        assert!(shut["error"].is_null(), "{shut}");
+        let _ = child.wait();
+    })
+    .await;
+}

@@ -41,6 +41,8 @@ return function(D)
 				return false
 			elseif m.role == "assistant" then
 				return not (filter == "no-tools" and user_text(m) == "")
+			elseif m.role == "custom" then
+				return filter ~= "user" and m.display ~= false
 			end
 			return false
 		end
@@ -71,6 +73,8 @@ return function(D)
 			return t ~= "" and t or "(empty answer)"
 		elseif m.role == "tool_result" then
 			return "  ↳ " .. (m.is_error and "error: " or "") .. one(user_text(m))
+		elseif m.role == "custom" then
+			return ("[%s] %s"):format(tostring(m.custom_type or "custom"), one(user_text(m)))
 		end
 		return one(user_text(m))
 	end

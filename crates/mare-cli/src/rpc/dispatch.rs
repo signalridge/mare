@@ -2,6 +2,7 @@
 //! dedup and session lookup).
 
 use super::access::ALL_METHODS;
+use super::custom_messages::{register_entry_renderer, register_markdown_transform, register_message_type};
 use super::forward_approvals::subscribe_approvals;
 use super::forward_ui::forward_ui;
 use super::host_tools::{register_tools_batch, subscribe_hooks_batch, unregister_tools, unsubscribe_hooks};
@@ -652,6 +653,92 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::WEB_PROVIDERS => {
             let p: proto::WebProvidersParams = params_req(p).map_err(invalid)?;
             super::web::inspect(conn, "providers", p.kind).await.map_err(internal)
+        }
+        methods::MESSAGE_REGISTER_TYPE => {
+            let rp: proto::MessageRegisterTypeParams = params_req(p).map_err(invalid)?;
+            register_message_type(conn, rp).await.map_err(|(c, m)| rpc_err(c, m))?;
+            Ok(json!({ "ok": true }))
+        }
+        methods::MESSAGE_APPEND => {
+            let mp: proto::MessageAppendParams = params_req(p).map_err(invalid)?;
+            let mut msg = json!({
+                "type": mp.r#type,
+                "content": mp.content,
+            });
+            if let Some(display) = mp.display {
+                msg["display"] = J::Bool(display);
+            }
+            if let Some(details) = mp.details {
+                msg["details"] = details;
+            }
+            let delivery = mp
+                .delivery
+                .map(|d| {
+                    let mut obj = serde_json::Map::new();
+                    if let Some(trigger) = d.trigger_turn {
+                        obj.insert("trigger_turn".into(), J::Bool(trigger));
+                    }
+                    if let Some(as_kind) = d.deliver_as {
+                        obj.insert("deliver_as".into(), serde_json::to_value(as_kind).unwrap_or(J::Null));
+                    }
+                    J::Object(obj)
+                })
+                .unwrap_or(J::Null);
+            let res = call_service(host, "message", "append", vec![msg, delivery]).await.map_err(internal)?;
+            Ok(res)
+        }
+        methods::MESSAGE_TYPES => {
+            let res = call_service(host, "message", "types", vec![]).await.map_err(internal)?;
+            let types = res
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            Some(proto::MessageTypeInfo {
+                                r#type: item.get("type")?.as_str()?.to_string(),
+                                has_validate: item.get("has_validate").and_then(|v| v.as_bool()).unwrap_or(false),
+                                has_render: item.get("has_render").and_then(|v| v.as_bool()).unwrap_or(false),
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(serde_json::to_value(proto::MessageTypesResult { types }).unwrap_or(J::Null))
+        }
+        methods::ENTRY_RENDERER => {
+            let ep: proto::EntryRendererParams = params_req(p).map_err(invalid)?;
+            register_entry_renderer(conn, ep).await.map_err(|(c, m)| rpc_err(c, m))?;
+            Ok(json!({ "ok": true }))
+        }
+        methods::MARKDOWN_REGISTER_TRANSFORM => {
+            let tp: proto::MarkdownRegisterTransformParams = params(p).map_err(invalid)?;
+            let id = register_markdown_transform(conn, tp).await.map_err(|(c, m)| rpc_err(c, m))?;
+            Ok(serde_json::to_value(proto::MarkdownRegisterTransformResult { ok: true, id }).unwrap_or(J::Null))
+        }
+        methods::MARKDOWN_TRANSFORM => {
+            let tp: proto::MarkdownTransformParams = params_req(p).map_err(invalid)?;
+            let mut ctx_obj = serde_json::Map::new();
+            if let Some(mt) = tp.message_type {
+                ctx_obj.insert("message_type".into(), serde_json::to_value(mt).unwrap_or(J::Null));
+            }
+            if let Some(streaming) = tp.is_streaming {
+                ctx_obj.insert("is_streaming".into(), J::Bool(streaming));
+            }
+            if let Some(width) = tp.available_width {
+                ctx_obj.insert("available_width".into(), json!(width));
+            }
+            if let Some(id) = tp.message_id {
+                ctx_obj.insert("message_id".into(), J::String(id));
+            }
+            if let Some(ts) = tp.timestamp {
+                ctx_obj.insert("timestamp".into(), json!(ts));
+            }
+            let transformed =
+                call_service(host, "ui", "transform_markdown", vec![J::String(tp.text), J::Object(ctx_obj)])
+                    .await
+                    .map_err(internal)?;
+            let text = transformed.as_str().unwrap_or_default().to_string();
+            Ok(serde_json::to_value(proto::MarkdownTransformResult { text }).unwrap_or(J::Null))
         }
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;

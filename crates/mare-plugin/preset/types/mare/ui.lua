@@ -527,6 +527,45 @@ function ui.get_renderer(kind) end
 ---@field compact? function (call, result) or (text) → mare.Node
 ---@field expanded? function same arguments, for Ctrl+T
 
+---@class mare.EntryRenderer
+---@field render? fun(entry: table, opts: {expanded: boolean}): mare.Node
+---@field compact? fun(entry: table, opts: {expanded: boolean}): mare.Node
+---@field expanded? fun(entry: table, opts: {expanded: boolean}): mare.Node
+
+---@param kind string
+---@param r mare.EntryRenderer|fun(entry: table, opts: {expanded: boolean}): mare.Node
+---@return fun() remove
+function ui.entry_renderer(kind, r) end
+
+---@param kind string
+---@return {compact?: function, expanded?: function}?
+function ui.get_entry_renderer(kind) end
+
+---@alias mare.MarkdownMessageType "user"|"assistant"|"assistant-thinking"|"custom"|"summary"|"changelog"
+
+---@class mare.MarkdownTransformContext
+---@field message_type? mare.MarkdownMessageType
+---@field is_streaming? boolean
+---@field available_width? integer
+---@field message_id? string
+---@field timestamp? integer
+
+---@alias mare.MarkdownTransformer fun(markdown: string, context: mare.MarkdownTransformContext): string
+
+---@param fn mare.MarkdownTransformer
+---@param opts? {message_types?: mare.MarkdownMessageType[]}
+---@return fun() remove
+function ui.markdown_transform(fn, opts) end
+
+---@param message_type? mare.MarkdownMessageType
+---@return boolean
+function ui.has_markdown_transforms(message_type) end
+
+---@param text string
+---@param context? mare.MarkdownTransformContext
+---@return string
+function ui.transform_markdown(text, context) end
+
 ---@class mare.ui.UserMessage
 ui.UserMessage = {}
 ---@param text string

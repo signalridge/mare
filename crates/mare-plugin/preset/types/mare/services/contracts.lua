@@ -49,7 +49,7 @@ return {
 			"persist_error",
 			"notify",
 		},
-		optional = {},
+		optional = { "queue_custom" },
 	},
 	["approvals"] = {
 		required = {
@@ -176,6 +176,10 @@ return {
 		required = { "register", "list", "save", "read", "remove", "save_bytes", "read_bytes" },
 		optional = {},
 	},
+	["message"] = {
+		required = { "register_type", "unregister_type", "append", "get_type", "types" },
+		optional = {},
+	},
 	["permissions"] = {
 		required = {
 			"preset",
@@ -270,9 +274,20 @@ return {
 		optional = {},
 	},
 	["ui"] = {
-		required = { "widget", "status", "invalidate", "key", "action" },
+		required = {
+			"widget",
+			"status",
+			"invalidate",
+			"key",
+			"action",
+			"entry_renderer",
+			"markdown_transform",
+			"transform_markdown",
+		},
 		optional = {
 			"card",
+			"renderer",
+			"style",
 			"artifact_image",
 			"markdown_presenter",
 			"markdown_document",

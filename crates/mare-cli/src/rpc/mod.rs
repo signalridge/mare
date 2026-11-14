@@ -40,6 +40,7 @@ use mare_shared::lua::{json_to_lua, lua_to_json};
 mod access;
 mod agent_jobs;
 mod commands;
+mod custom_messages;
 mod dispatch;
 mod forward_approvals;
 mod forward_ui;

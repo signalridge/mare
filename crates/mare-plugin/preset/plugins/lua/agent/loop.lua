@@ -127,6 +127,11 @@ return function(D)
 		if not refused and #A.notes > 0 then
 			append(note_message(drain(A.notes)))
 		end
+		if not refused and #A.next_turn > 0 then
+			for _, m in ipairs(drain(A.next_turn)) do
+				append(m)
+			end
+		end
 		-- the tool list is stable (SPEC §5.5): it's re-read between requests only when tools
 		-- were added or removed (e.g. MCP tools loaded by tool_search) or the model changed —
 		-- one provider cache invalidation, recorded in /profile; never inside a request
@@ -618,6 +623,11 @@ return function(D)
 			m.notification = true
 			m.turn_aborted = true
 			append(m)
+		end
+		if #A.pending_custom > 0 then
+			for _, m in ipairs(drain(A.pending_custom)) do
+				append(m)
+			end
 		end
 		if not run_error and compiled_output_schema then
 			local ok_out, parsed = pcall(compiled_output_schema.validate_text, compiled_output_schema, final_text)

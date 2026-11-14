@@ -34,6 +34,7 @@ macro_rules! builtins {
             "web",
             "mcp",
             "agent",
+            "message",
             "repeat-guard",
             "permissions",
             "approvals",
