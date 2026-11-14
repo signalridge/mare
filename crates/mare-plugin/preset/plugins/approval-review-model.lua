@@ -21,6 +21,10 @@ return {
 				if not model then
 					error("approval review requires a configured model")
 				end
+				local ready, reason = llm:ready(model)
+				if not ready then
+					error(reason or "approval review model unavailable")
+				end
 				return llm, model
 			end
 			approvals:register_reviewer(cfg.name, function(action, cancel)

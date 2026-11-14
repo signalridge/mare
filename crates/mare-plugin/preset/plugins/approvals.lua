@@ -120,7 +120,7 @@ return {
 			end
 			return true
 		end
-		local function admit()
+		local function check_admission()
 			if selected_reviewer == "user" then
 				return true
 			end
@@ -138,6 +138,24 @@ return {
 				end
 			end
 			return true
+		end
+		local function deadline(cancel)
+			if not mare.task.sleep(cfg.review_timeout_ms, cancel) then
+				return "cancelled"
+			end
+			return "timeout"
+		end
+		local function admit(cancel)
+			if cancel and cancel:is_cancelled() then
+				return nil, "automatic approval admission cancelled"
+			end
+			local _, ok, reason = mare.task.select(check_admission, function()
+				return nil, "automatic approval admission " .. deadline(cancel)
+			end)
+			if cancel and cancel:is_cancelled() then
+				return nil, "automatic approval admission cancelled"
+			end
+			return ok, reason
 		end
 		local function decide(category, action, answer, cancel)
 			assert(type(category) == "string" and category ~= "", "approval category required")
@@ -157,33 +175,31 @@ return {
 			if selected_reviewer == "user" then
 				return answer()
 			end
-			local admitted, admission_error = admit()
-			local entry = admitted and reviewers[selected_reviewer] or nil
+			local entry = reviewers[selected_reviewer]
 			local reviewed_at = revision
 			local result
 			if not entry then
 				result = {
 					decision = "unavailable",
-					reason = admission_error or "automatic approval reviewer unavailable",
+					reason = "automatic approval reviewer unavailable",
 					source = "reviewer",
 				}
 			else
 				-- Each reviewer gets a detached snapshot, never the pipeline's execution arguments.
 				local which, ok, value = mare.task.select(function()
+					local admitted, reason = check_admission()
+					if not admitted then
+						return false, reason
+					end
+					if cancel and cancel:is_cancelled() then
+						return false, "approval cancelled"
+					end
+					if reviewers[selected_reviewer] ~= entry or revision ~= reviewed_at then
+						return false, "approval policy or reviewer changed during admission"
+					end
 					return pcall(entry.review, copy(action), cancel)
 				end, function()
-					if cancel then
-						local elapsed = 0
-						while elapsed < cfg.review_timeout_ms do
-							if not mare.task.sleep(math.min(25, cfg.review_timeout_ms - elapsed), cancel) then
-								return "cancelled"
-							end
-							elapsed = elapsed + math.min(25, cfg.review_timeout_ms - elapsed)
-						end
-					else
-						mare.task.sleep(cfg.review_timeout_ms)
-					end
-					return "timeout"
+					return deadline(cancel)
 				end)
 				if which == 2 then
 					result = {
@@ -296,8 +312,8 @@ return {
 			request = function(_, _, category, action, answer, cancel)
 				return request(category, action, answer, cancel)
 			end,
-			admit = function()
-				return admit()
+			admit = function(_, _, cancel)
+				return admit(cancel)
 			end,
 			register_reviewer = function(_, caller, name, review, opts)
 				assert(type(name) == "string" and name ~= "user" and type(review) == "function", "invalid reviewer")

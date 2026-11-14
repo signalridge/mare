@@ -88,6 +88,7 @@ return {
 			"models",
 			"resolve",
 			"current",
+			"ready",
 			"set_model",
 			"_restore_snapshot",
 			"reset_session_model",

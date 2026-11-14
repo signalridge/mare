@@ -22,10 +22,13 @@ function ApprovalsService:version() end
 function ApprovalsService:delegation_services() end
 ---@return boolean
 function ApprovalsService:review_required() end
---- Validate the selected reviewer before admitting a run that requires automatic review.
+--- Validate the selected reviewer within the configured review timeout. Admission and review
+--- share one timeout/cancellation budget when request() is used.
+---@async
+---@param cancel? mare.CancelToken
 ---@return boolean? admitted
 ---@return string? reason
-function ApprovalsService:admit() end
+function ApprovalsService:admit(cancel) end
 --- All ancestor constraints plus this session's live policy, copied for delegation.
 ---@return mare.ApprovalPolicy[]
 function ApprovalsService:inheritance() end
@@ -47,6 +50,6 @@ function ApprovalsService:request(category, action, answer, cancel) end
 --- Register a reviewer owned by the calling ctx; automatically withdrawn on dispose.
 ---@param name string unique name other than reserved user
 ---@param review async fun(action: table,cancel: mare.CancelToken?): {decision: "allow"|"deny",reason?: string}
----@param opts? {admit?: fun(): boolean,string?} synchronous admission check
+---@param opts? {admit?: async fun(): boolean,string?} admission check, included in the review timeout/cancellation budget
 ---@return fun() remove
 function ApprovalsService:register_reviewer(name, review, opts) end

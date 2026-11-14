@@ -610,3 +610,106 @@ async fn selected_reviewer_never_uses_global_model_fallback_to_allow() {
     })
     .await
 }
+
+#[tokio::test]
+async fn reviewer_readiness_rejects_disabled_provider_before_primary_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({"plugins":{
+                "approvals":{"reviewer":"model","review_all":true},
+                "approval-review-model":{"model":"faux/echo"},"provider-faux":{"enabled":false}
+            }}))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"
+            sent=0
+            L:register_provider(C,{name="ready-main",is_configured=function() return true end,
+                models={{id="m",context_window=100000,max_output=1024}},stream=function()
+                    sent=sent+1; return {role="assistant",stop_reason="stop",content={{type="text",text="primary"}}}
+                end})
+            L:set_model(nil,"ready-main/m",{save=false})
+            local selected=L:resolve(nil,"faux/echo")
+            assert(selected and selected.unavailable)
+            local ok,reason=C:inject("approvals"):admit()
+            assert(not ok and type(reason) == "string",tostring(reason))
+        "#,
+        )
+        .await;
+        let response = h.prompt("run", json!({})).await.unwrap();
+        assert_eq!(eval::<i64>(&h, "return sent").await, 0, "{response}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn reviewer_readiness_rejects_missing_credentials_without_sending() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().no_session().config(json!({"plugins":{
+            "approvals":{"reviewer":"model","review_all":true},
+            "approval-review-model":{"model":"review-creds/m"}
+        }})).build().await;
+        expose(&h);
+        global(&h,"L",h.service_table("llm").unwrap());
+        exec(&h,r#"
+            sent=0
+            L:register_provider(C,{name="review-creds",login={},is_configured=function() return false end,
+                models={{id="m",context_window=100000,max_output=1024}},stream=function() sent=sent+1; error("must not send") end})
+            local ok,reason=C:inject("approvals"):admit()
+            assert(not ok and reason:find("not configured",1,true),tostring(reason))
+            assert(C:policy("request/ready",{}).decision == "deny" and sent == 0)
+        "#).await;
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn reviewer_admission_timeout_and_cancellation_close_the_pending_callback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(json!({"plugins":{"approvals":{"reviewer":"fixture","review_timeout_ms":20}}}))
+            .build()
+            .await;
+        expose(&h);
+        exec(&h, SETUP).await;
+        exec(
+            &h,
+            r#"
+            resumed,closed=false,0
+            local entered_tx,entered_rx=mare.task.channel()
+            local hold_tx,hold_rx=mare.task.channel()
+            Q:register_reviewer("fixture",function() reviewed=reviewed+1; return {decision="allow"} end,{
+                admit=function()
+                    local lease <close> = setmetatable({}, {__close=function() closed=closed+1 end})
+                    entered_tx:send(true); hold_rx:recv(); resumed=true; return true
+                end,
+            })
+            local admitted,reason=Q:admit()
+            assert(not admitted and reason:find("timeout",1,true))
+            entered_rx:recv(); assert(closed == 1 and not resumed)
+            assert(RUN().refused and reviewed == 0 and answered == 0 and not resumed)
+            entered_rx:recv(); assert(closed == 2)
+            local token=mare.task.token()
+            local which,result=mare.task.select(function()
+                return EXECUTE({id="admit-cancel",name="effect",arguments={}},{cancel=token})
+            end,function()
+                entered_rx:recv(); token:cancel(); hold_rx:recv()
+            end)
+            assert(which == 1 and result.refused and closed == 3 and not resumed and reviewed == 0)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}

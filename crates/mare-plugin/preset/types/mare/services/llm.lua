@@ -151,6 +151,12 @@ function LlmService:models() end
 function LlmService:resolve(ref) end
 ---@return mare.Model|nil
 function LlmService:current() end
+--- Synchronous readiness of this model (default current): provider availability, route and
+--- credentials, and any refusal from request/prepare. Does not send a request or refresh auth.
+---@param model? mare.Model
+---@return boolean ready
+---@return string? reason
+function LlmService:ready(model) end
 --- Admit the target budget before changing model/defaults; a compaction error preserves the old selection.
 ---@async
 ---@param ref string

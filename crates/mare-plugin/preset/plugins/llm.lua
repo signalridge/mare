@@ -218,6 +218,10 @@ return {
 				})
 			return ready_state
 		end
+		function llm.ready(_, _, model)
+			local refusal = readiness().ready({ model = model })
+			return refusal == nil, refusal and refusal.reason
+		end
 		local band = lib.READY_PRIORITY.llm
 		-- a token refresh waits up to 30 s for the shared auth lock, then 15 s for the server
 		ctx:on("request/prepare", function(event)
