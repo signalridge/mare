@@ -1560,14 +1560,13 @@ mare.ui.renderer("workflow/panel", function(run, width, max_height) --[[ 整块�
 
 ### 5.13 Web 接口（只提供接口，不做 Web 外壳；照 dsh `packages/host/webserver` 和 `packages/client/modules`）
 
-2026-11-15 用户决定：mare 不做 Web 外壳，但提供让插件做 Web 服务和前端的接口。分四部分，核心只管需要系统接口和安全的部分，其余是内置插件或第三方插件：
+2026-11-15 用户决定并更正：
+- **只做本机接入，不内置远程**（照 pi、Claude Code、Maki 只做本机，dsh 默认只监听回环、远程靠 SSH 端口转发）：stdio 的 RPC/ACP/headless、本机 peer 套接字、本机浏览器；需要远程时用 SSH 转发到回环地址。不做远程认证、不做 TLS。
+- **Web 接入一个主机进程，而不是每个会话各开一个服务**（方向 B，照 Codex app-server 一个服务多个线程、dsh 一个宿主多个工作区/会话）：多会话主机的分层设计见台账 MS0/MS1 的边界审计，定型前 `webserver` 服务、插件前端资源、RPC over WebSocket 暂停。
 
-1. **HTTP/WebSocket 原语（核心，`mare-binding`）**：`mare.http.serve { host, port, tls?, handler }` 返回服务句柄（`close()`、`addr()`）；`handler(req)` 是异步 Lua 函数，`req` 带 method、path、query、headers、body 读取器、取消令牌，返回 `{ status, headers, body }`，`body` 可以是字符串或生成器（流式，含 SSE）；`req:upgrade()` 得到 WebSocket 连接（`send`/`recv`/`close`，背压按有界队列）。默认只监听 127.0.0.1；监听非回环地址必须配置 `tls`（证书和私钥文件，启动时读一次）并要求访问令牌，否则拒绝启动（照 dsh webserver 的回环规则）。HTTP 实现用依赖树里已有的 hyper；不引入 Web 框架。
-2. **`webserver` 服务（内置插件，默认不启用）**：照 dsh 的命名路由：`register(name, {method, path, handler})`、`upgrade(name, {path, handler})`、`static(name, {path, dir})`、`fallback(handler)`，路由互不重叠，冲突时报错；注册返回撤销函数，插件卸载或重载时自动撤销其路由（C8 的撤销句柄）。配置 `host`、`port`、`tls`、`token`；令牌放在 `state` 目录的 0600 文件里，首次启用时生成，`/webserver` 显示地址。所有请求先校验令牌和 Origin（防跨站请求），再分发。
-3. **插件前端资源**：插件定义可声明 `web = { dir = "web" }`，指向插件包里**预先构建好**的静态文件（mare 运行时不构建、不需要 Node）；`webserver` 启用时在 `/plugins/<插件名>/` 下发，响应头带严格的 CSP。前端如何组合（外壳、iframe 隔离等）由插件自己决定。
-4. **RPC over WebSocket**：`webserver` 内置一个 `/rpc` 升级路由，复用现有 JSON-RPC 的方法集、事件和回调（第 3.7 节、`docs/rpc.md`），只是多一种传输；浏览器连接按 peer 的最小权限对待（第 5.11 节），默认不开放 `prompt`、审批、服务注册等高权限方法，需在配置里逐项允许。
+当前只保留核心原语：`mare.http.serve { port, handler }` 返回服务句柄（`close()`、`addr()`）；`handler(req)` 是异步 Lua 函数，`req` 带 method、path、query、headers、body 读取器、取消令牌，返回 `{ status, headers, body }`，`body` 可以是字符串或生成器（流式，含 SSE）；`req:upgrade()` 得到 WebSocket 连接（文本和二进制帧都原样收发；有界队列背压）。**只监听回环地址**；校验 `Host` 头只接受回环名，防止 DNS 重绑定；`close()` 同时结束活动连接和处理函数。HTTP 实现用依赖树里已有的 hyper，不引入 Web 框架。
 
-不做：Web 外壳、Web 面板、webhook 规则运行时（都可以作为插件做）；模板引擎、会话 cookie、用户账号。
+待多会话设计定型后再定：`webserver` 服务（命名路由、令牌与 Origin 校验）、插件前端资源（`web = { dir }`）、RPC over WebSocket（按调用方最小权限）。不做：Web 外壳、Web 面板、webhook 运行时（都可以作为插件）；模板引擎、cookie 会话、用户账号、远程认证。
 
 ## 6. UI
 
