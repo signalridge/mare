@@ -37,7 +37,9 @@ rmcp = { workspace = true, features = [
 ] }
 async-trait.workspace = true
 # reqwest's own proxy matcher (HTTP(S)_PROXY / NO_PROXY) for the sandbox proxy's upstream; already built via reqwest
-hyper-util = { workspace = true, features = ["client-proxy"] }
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["client-proxy", "tokio"] }
+http-body-util.workspace = true
 http.workspace = true
 httparse.workspace = true
 memchr.workspace = true # SSE line scanning (crate::sse); already built via regex

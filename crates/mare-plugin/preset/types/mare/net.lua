@@ -218,3 +218,71 @@ function WebSocket:is_closed() end
 ---@param opts {url: string, headers?: table<string,string>, timeout_ms?: number}
 ---@return mare.WebSocket
 function mare.http.websocket(opts) end
+
+---@class mare.ServerWs
+local ServerWs = {}
+---@async
+---@param data string
+---@param opts? {binary?: boolean}
+function ServerWs:send(data, opts) end
+---@async
+---@param opts? {idle_ms?: integer, cancel?: mare.Token}
+---@return string|nil msg, string|nil reason, boolean|nil is_binary
+function ServerWs:recv(opts) end
+---@async
+---@param opts? {code?: integer, reason?: string}
+function ServerWs:close(opts) end
+---@return boolean
+function ServerWs:is_closed() end
+
+---@class mare.HttpRequest
+---@field method string
+---@field path string
+---@field raw_query string|nil
+---@field query table<string, string>
+---@field headers table<string, string>
+---@field cancel mare.Token
+local HttpRequest = {}
+---@async
+---@return string|nil chunk, string|nil err
+function HttpRequest:read() end
+---@async
+---@return string|nil body, string|nil err
+function HttpRequest:body() end
+---@async
+---@return string|nil text, string|nil err
+function HttpRequest:text() end
+---@async
+---@return any, string|nil err
+function HttpRequest:json() end
+---@async
+---@return mare.ServerWs|nil ws, string|nil err
+function HttpRequest:upgrade() end
+
+---@class mare.SseEvent
+---@field data? string
+---@field event? string
+---@field id? string
+---@field retry? integer
+
+---@class mare.HttpResponse
+---@field status? integer
+---@field headers? table<string, string>
+---@field body? string | (async fun(): string|mare.SseEvent|nil)
+
+---@class mare.HttpServer
+local HttpServer = {}
+---@return string
+function HttpServer:addr() end
+---@return integer
+function HttpServer:port() end
+--- Stop listening and cancel active connections and handlers.
+---@async
+function HttpServer:close() end
+
+--- Start a loopback-only HTTP/1.1 + SSE + WebSocket server. Defaults to `127.0.0.1` and ephemeral port `0`.
+--- Rejects non-loopback `host` binds and validates incoming `Host` headers against loopback names/IPs (DNS rebinding protection).
+---@async
+---@param opts {host?: string, port?: integer, token?: string, max_body_bytes?: integer, handler: async fun(req: mare.HttpRequest): mare.HttpResponse|nil}
+---@return mare.HttpServer|nil server, string|nil err
+function mare.http.serve(opts) end

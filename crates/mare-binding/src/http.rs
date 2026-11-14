@@ -772,6 +772,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     crate::ws::install(lua, &t)?;
+    crate::http_serve::install(lua, &t)?;
     mare.set("http", t)?;
     let _ = lua.null();
     let _ = LuaSerdeExt::null(lua);
