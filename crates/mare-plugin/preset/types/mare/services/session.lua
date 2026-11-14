@@ -297,6 +297,6 @@ function SessionService:switching() end
 
 --- Atomically append accepted user messages and the complete remaining identified inbox.
 ---@param batch {version:1,messages:table[],inbox:{steer:table[],follow:table[]}}
----@param opts? {cancel?:mare.TaskToken}
+---@param opts? {cancel?:mare.Token,session_id?:string,generation?:string,turn_id?:string}
 ---@return {messages:table[],inbox:table}|nil, string? error
 function SessionService:commit(batch, opts) end

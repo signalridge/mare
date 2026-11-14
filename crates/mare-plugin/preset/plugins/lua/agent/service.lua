@@ -14,7 +14,7 @@ return function(D)
 		local kind = queue == A.steer and "steer" or "follow"
 		local ok, err = pcall(D.inputs.mutate, function(q)
 			q[kind][#q[kind] + 1] = entry(text, opts)
-		end)
+		end, kind == "steer" and A.turn_id or nil)
 		if not ok then
 			return nil, tostring(err)
 		end
@@ -484,8 +484,8 @@ return function(D)
 	function agent.queued(_, _)
 		return D.inputs.snapshot()
 	end
-	function agent.prepare_commit(_, _, q, messages)
-		return D.inputs.prepare(q, messages)
+	function agent.prepare_commit(_, _, q, messages, turn_id)
+		return D.inputs.prepare(q, messages, turn_id)
 	end
 	function agent.edit_queued(_, _, id, text, images, image_markers)
 		return D.inputs.mutate(function(q)

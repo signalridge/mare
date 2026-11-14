@@ -35,13 +35,16 @@ return function(D)
 	local function snapshot()
 		return { steer = copy(A.steer), follow = copy(A.follow) }
 	end
-	local function prepare(q, messages)
+	local function prepare(q, messages, turn_id)
 		require("mare_lib").validate_inbox(q)
 		q, messages = copy(q), copy(messages)
 		local expected = revision
 		local used = false
+		local function valid()
+			return revision == expected and (not turn_id or (A.busy and A.turn_id == turn_id))
+		end
 		return function()
-			assert(not used and revision == expected, "input publication became stale")
+			assert(not used and valid(), "input publication became stale")
 			used = true
 			A.steer, A.follow = q.steer, q.follow
 			revision = revision + 1
@@ -52,27 +55,35 @@ return function(D)
 				end
 			end
 		end,
-			function()
-				return revision == expected
-			end,
+			valid,
 			messages
 	end
-	local function commit(q, messages, cancel)
-		local result, err = ctx.session:commit({ version = 1, inbox = q, messages = messages }, { cancel = cancel })
+	local function owner(turn_id)
+		local info = ctx.session:info()
+		return { session_id = info.id, generation = info.generation, turn_id = turn_id }
+	end
+	local function commit(q, messages, cancel, expected)
+		expected.cancel = cancel
+		local result, err = ctx.session:commit({ version = 1, inbox = q, messages = messages }, expected)
 		if not result then
 			error(err, 0)
 		end
 		return result
 	end
-	local function mutate(change)
+	local function mutate(change, turn_id)
+		local expected = owner(turn_id)
 		local result
 		do
 			local held <close> = lock()
+			local current = owner()
+			if current.session_id ~= expected.session_id or current.generation ~= expected.generation then
+				error("input owner changed before queue admission", 0)
+			end
 			local q = snapshot()
 			local changed
 			result, changed = change(q)
 			if changed ~= false then
-				commit(q, {})
+				commit(q, {}, nil, expected)
 			end
 		end
 		ctx:emit("agent/queue", snapshot())
@@ -120,6 +131,7 @@ return function(D)
 	end
 
 	local function consume(which, cancel)
+		local expected = owner(A.turn_id)
 		local result
 		do
 			local held <close> = lock()
@@ -142,7 +154,7 @@ return function(D)
 			if cancel:is_cancelled() then
 				return nil, "aborted"
 			end
-			result = commit(q, messages, cancel)
+			result = commit(q, messages, cancel, expected)
 		end
 		ctx:emit("agent/queue", snapshot())
 		for _, message in ipairs(result.messages) do

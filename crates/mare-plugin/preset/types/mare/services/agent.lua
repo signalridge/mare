@@ -147,7 +147,8 @@ function AgentService:move_queued(target) end
 ---@param inbox table
 ---@param messages table[]
 ---@return function publish, function valid, table[] messages
-function AgentService:prepare_commit(inbox, messages) end
+---@param turn_id? string
+function AgentService:prepare_commit(inbox, messages, turn_id) end
 --- End the running run before its next request with `reason` as its error (not an interrupt);
 --- e.g. the compact plugin's thrash guard. Idle: no effect.
 ---@param reason string

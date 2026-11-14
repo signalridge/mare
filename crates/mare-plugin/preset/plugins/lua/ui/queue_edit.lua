@@ -84,8 +84,9 @@ return function(deps)
 	--- has taken meanwhile (an edit in the input then turns into a plain draft)
 	function M.refresh()
 		local list = items()
-		if selected and not index_of(list, selected) then
-			selected = nil
+		if selected then
+			local at = index_of(list, selected)
+			selected = at and list[at].entry or nil
 		end
 		if editing and not index_of(list, editing) then
 			editing = nil

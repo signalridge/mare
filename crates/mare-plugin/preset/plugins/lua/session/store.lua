@@ -795,6 +795,9 @@ return function(D)
 		if S.readonly then
 			return nil, "cannot commit to a read-only session"
 		end
+		if validate and not validate() then
+			return nil, "session transaction became stale"
+		end
 		local ok, err = pcall(ensure_file, validate)
 		if not ok then
 			return nil, err

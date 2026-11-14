@@ -1079,3 +1079,51 @@ async fn inbox_commit_from_a_tool_reuses_the_session_owned_writer() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn steering_waiting_at_commit_cannot_cross_into_a_new_turn() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().build().await;
+        expose(&h);
+        let (accepted,error,pending):(bool,String,i64)=eval(&h,r#"
+            local first_tx,first_rx=mare.task.channel()
+            local second_tx,second_rx=mare.task.channel()
+            local release1,wait1=mare.task.channel()
+            local release2,wait2=mare.task.channel()
+            local requests=0
+            C:on('request/ready',function()
+                requests=requests+1
+                if requests==1 then first_tx:send(true);wait1:recv()
+                elseif requests==2 then second_tx:send(true);wait2:recv() end
+            end)
+            local queue_tx,queue_rx=mare.task.channel()
+            local release_queue,wait_queue=mare.task.channel()
+            C:on('session/commit-ready',function(batch)
+                if #batch.inbox.steer>0 then queue_tx:send(true);wait_queue:recv() end
+            end)
+            local old=mare.task.spawn(function() A:prompt(nil,'old turn') end)
+            first_rx:recv()
+            local reply_tx,reply_rx=mare.task.channel()
+            local steering=mare.task.spawn(function() reply_tx:send(table.pack(pcall(A.steer,A,nil,'old-turn-only input'))) end)
+            queue_rx:recv()
+            A:abort(nil,{keep_queued=true})
+            release1:send(true)
+            old:wait()
+            local fresh=mare.task.spawn(function() A:prompt(nil,'new turn') end)
+            second_rx:recv()
+            release_queue:send(true)
+            local result=reply_rx:recv()
+            steering:wait()
+            local pending=#A:queued(nil).steer+#A:queued(nil).follow
+            A:abort(nil,{keep_queued=true})
+            release2:send(true)
+            fresh:wait()
+            return result[1],tostring(result[2]),pending
+        "#).await;
+        assert!(!accepted,"stale steering must not be acknowledged for a replacement turn");
+        assert!(error.contains("stale") || error.contains("changed"),"{error}");
+        assert_eq!(pending,0,"old-turn steering cannot leak into the new turn inbox");
+        h.shutdown().await;
+    }).await
+}

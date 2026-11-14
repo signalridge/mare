@@ -166,12 +166,15 @@ return function(D)
 			return nil, "cannot durably queue input in a read-only session"
 		end
 		local owner, generation, leaf = S.id, S.generation, S.leaf
+		if (opts.session_id and opts.session_id ~= owner) or (opts.generation and opts.generation ~= generation) then
+			return nil, "input owner changed before commit"
+		end
 		return D.store.run_host(function(active)
 			local vote = ctx:policy("session/commit-ready", { inbox = batch.inbox, messages = batch.messages })
 			if not vote or vote.decision ~= "allow" then
 				return nil, (vote and vote.reason) or "input commit refused"
 			end
-			local publication, current, messages = ctx.agent:prepare_commit(batch.inbox, batch.messages)
+			local publication, current, messages = ctx.agent:prepare_commit(batch.inbox, batch.messages, opts.turn_id)
 			local entries, ids, next_leaf = {}, {}, leaf
 			for i, message in ipairs(messages) do
 				local id = new_id()
