@@ -6,6 +6,8 @@ use serde_json::json;
 
 use crate::common::*;
 
+mod selected_prepare;
+
 /// The `request/ready` deny reason, or None when requests may run.
 async fn blocked_reason(h: &mare_host::Host) -> Option<String> {
     global(h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());

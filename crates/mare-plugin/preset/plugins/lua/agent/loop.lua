@@ -51,8 +51,16 @@ return function(D)
 			run_error = tostring(prepare_error)
 			ctx:emit("agent/error", { error = run_error })
 		else
-			local readiness = ctx:policy("request/ready", { model = ctx.llm:current() })
-			if not readiness or readiness.decision ~= "allow" then
+			-- Own the entire admission callback scope without placing an opaque token in
+			-- the public policy payload. Cancellation closes nested provider preparation too.
+			local _, readiness = mare.task.select(function()
+				return ctx:policy("request/ready", { model = ctx.llm:current() })
+			end, function()
+				token:wait()
+			end)
+			if token:is_cancelled() then
+				run_error = "aborted"
+			elseif not readiness or readiness.decision ~= "allow" then
 				run_error = (readiness and readiness.reason) or "request readiness was not approved"
 				ctx:emit("agent/error", { error = run_error })
 			end
