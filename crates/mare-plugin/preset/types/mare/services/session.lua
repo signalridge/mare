@@ -220,13 +220,17 @@ function CompactService:offload_images(opts) end
 ---@class mare.UsageService
 local UsageService = {}
 --- The session's totals: reset by a new session, recounted from the session file on resume.
----@return {input: integer, output: integer, cache_read: integer, cache_write: integer, cost: number, requests: integer, subscription_requests: integer, side_requests: integer}
+---@return {input: integer, output: integer, cache_read: integer, cache_write: integer, cost: number, requests: integer, subscription_requests: integer, side_requests: integer, last_context: integer, last_cache_read: integer}
 function UsageService:totals() end
 ---@return integer
 function UsageService:context_tokens() end
+--- Update the current conversation context token estimate and emit usage/changed.
+---@param tokens integer
+function UsageService:set_context(tokens) end
 --- "$0.1234", "subscription, not billed", or both when the session mixes them.
+---@param fmt? string numeric formatting pattern (default "$%.4f")
 ---@return string
-function UsageService:cost_text() end
+function UsageService:cost_text(fmt) end
 --- Latest subscription quota per provider (the `llm/rate-limits` event).
 ---@return table<string, {primary?: {used_percent: number, window_minutes?: number, reset_at?: number}, secondary?: table, credits?: string, reached?: string, at: number}>
 function UsageService:rate_limits() end

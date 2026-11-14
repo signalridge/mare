@@ -188,5 +188,5 @@ return {
 	},
 	["ui"] = { required = { "widget", "status", "invalidate", "key", "action" }, optional = {} },
 	["update-check"] = { required = { "check" }, optional = {} },
-	["usage"] = { required = { "totals", "context_tokens", "cost_text", "rate_limits" }, optional = {} },
+	["usage"] = { required = { "totals", "context_tokens", "set_context", "cost_text", "rate_limits" }, optional = {} },
 }
