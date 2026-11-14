@@ -1150,6 +1150,8 @@ mare.tool.command {
 
 权限是一个 Lua 插件（决定用什么策略），**随二进制内置、默认启用**；已选策略由核心强制执行（第 3.6 节第一、二部分），默认预设 `auto`（第 1 节的例外）。可以在 `init.lua` 里禁用或替换；禁用后 mare 的行为等于 `full-access`，**危险命令清单也随之消失**：胶囊显示 `PERMISSIONS OFF`，每次启动在界面上给出报错级提示，headless 写到 stderr。插件只用公开接口实现：进程沙箱选项（核心原语）、`tool/before`（policy）、`ui.confirm`、RPC 回调、会话记录。原来单独的 `sandbox` 插件并进这里。
 
+结构化权限的公开服务契约为 `permissions:describe_request(call, expected?)`、`resolve_request(call, constraints?, scope?, expected?)`、`commit_request(call)` 和 `grants()`；旧 `_request/_resolve/_commit/_grants` 名称移除。描述/解析只读取绑定到冻结参数、schema、policy revision、generation 与 turn 的缓存；提交立即重验，过期必须拒绝，不可将缓存作为新的授权来源。native `mare.agent.permission_lift(call)` 与 `permission_commit(call, permissions, scope?)` 是公开、host 所有的操作：仅消费已记录批准，客户端输入不能制造 grant。Lua 工具与 RPC 工具共用这条执行链及类型契约。
+
 #### 一、两层
 
 1. **沙箱**，实现照 dsh（`DSH/sandbox/sandbox`、`sandbox-local`、`sandbox-policy`、`fs-sandbox`、`bash-sandbox`）：

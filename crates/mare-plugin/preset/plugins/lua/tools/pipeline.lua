@@ -216,9 +216,9 @@ return function(D)
 				local permission_constraints, permission_scope, effective_permissions, approval_constraints, approval_sandbox
 				if verdict.decision == "ask" then
 					local service = ctx:inject("permissions")
-					if service and service._request then
+					if service and service.describe_request then
 						verdict.requested_permissions, verdict.permission_scope =
-							service:_request(frozen, expected_binding)
+							service:describe_request(frozen, expected_binding)
 					end
 					local a =
 						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, schema:value())
@@ -288,13 +288,13 @@ return function(D)
 					)
 					if constrained_permissions or info.permission_request then
 						assert(
-							permission_service and permission_service._resolve,
+							permission_service and permission_service.resolve_request,
 							"permission resolver unavailable; refusing structured grant"
 						)
 					end
-					if granted(a.decision) and permission_service and permission_service._resolve then
+					if granted(a.decision) and permission_service and permission_service.resolve_request then
 						local _sandbox, resolved_scope
-						effective_permissions, _sandbox, resolved_scope = permission_service:_resolve(
+						effective_permissions, _sandbox, resolved_scope = permission_service:resolve_request(
 							frozen,
 							permission_constraints,
 							permission_scope,
@@ -374,14 +374,14 @@ return function(D)
 				local permissions = ctx:inject("permissions")
 				if info.permission_request then
 					assert(
-						permissions and permissions._resolve,
+						permissions and permissions.resolve_request,
 						"permission resolver unavailable; refusing structured grant"
 					)
 				end
-				if permissions and permissions._resolve then
+				if permissions and permissions.resolve_request then
 					local narrowed
 					effective_permissions, narrowed, permission_scope =
-						permissions:_resolve(frozen, permission_constraints, permission_scope, expected_binding)
+						permissions:resolve_request(frozen, permission_constraints, permission_scope, expected_binding)
 					if info.permission_request then
 						assert(effective_permissions, "permission grant requires a frozen permission request")
 					end
@@ -609,7 +609,7 @@ return function(D)
 		end
 		local timeout = def.timeout_ms or cfg.timeout_ms
 		local permissions = ctx:inject("permissions")
-		local scope_grants = permissions and permissions._grants and permissions:_grants() or {}
+		local scope_grants = permissions and permissions.grants and permissions:grants() or {}
 		local ectx = {
 			tool = call.name,
 			call_id = call.id,
@@ -661,7 +661,7 @@ return function(D)
 					return true, { content = "Tool call cancelled", is_error = true, cancelled = true }
 				end
 				if effective_permissions then
-					if permissions and permissions._commit and permissions:_commit(frozen) == false then
+					if permissions and permissions.commit_request and permissions:commit_request(frozen) == false then
 						return true, changed_refusal()
 					end
 					if mare.agent and mare.agent.permission_commit then

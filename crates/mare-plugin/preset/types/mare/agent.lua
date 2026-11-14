@@ -49,6 +49,16 @@ function mare.agent.take_rule(token) end
 ---@param info table
 ---@return boolean lifted
 function mare.agent.rule_lift(call, info) end
+--- Apply host-owned scoped grants to a frozen call's ceiling. No caller-supplied grant is trusted.
+---@param call table
+---@return boolean lifted
+function mare.agent.permission_lift(call) end
+--- Commit the intersection of a pending host approval and the effective permissions.
+--- No matching pending approval means no grant; turn/session lifetime remains host-owned.
+---@param call table
+---@param permissions mare.PermissionProfile
+---@param scope? "turn"|"session"
+function mare.agent.permission_commit(call, permissions, scope) end
 
 ---@class mare.Sandbox
 local Sandbox = {}

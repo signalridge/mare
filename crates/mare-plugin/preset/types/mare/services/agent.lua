@@ -217,6 +217,25 @@ function PermissionsService:request(profile, opts) end
 --- Detached snapshot of this turn's and session's grants.
 ---@return mare.PermissionProfile
 function PermissionsService:grants() end
+--- Describe the frozen call's structured permission request without granting it.
+---@param call table
+---@param expected? string immutable approval binding
+---@return mare.PermissionProfile|nil, "turn"|"session"|nil
+function PermissionsService:describe_request(call, expected) end
+--- Intersect approval constraints with the frozen request and current policy.
+--- A changed binding raises an error. Returns nil without a pending request.
+--- The resulting receipt records policy revision/generation for commit_request to recheck.
+---@param call table
+---@param constraints? mare.PermissionProfile[]
+---@param scope? "turn"|"session"
+---@param expected? string immutable approval binding
+---@return mare.PermissionProfile|nil, table|nil sandbox, "turn"|"session"|nil
+function PermissionsService:resolve_request(call, constraints, scope, expected) end
+--- Recheck and commit the previously resolved request immediately before execution.
+---@param call table
+---@return boolean|nil current false when stale; nil when no structured grant is pending
+function PermissionsService:commit_request(call) end
+
 ---@return "off"|"read-only"|"auto"|"full-access"|"custom" sandbox preset ("off" when the host policy is unavailable)
 function PermissionsService:preset() end
 --- Switch preset (`confirm` asks before the first switch to full access).

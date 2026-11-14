@@ -157,16 +157,13 @@ return function(D)
 				},
 			}, { cancel = opts.cancel, approve = opts.approve, on_state = opts.on_state })
 		end,
-		_grants = function()
-			return D.request.stores()
-		end,
-		_commit = function(_, _, call)
+		commit_request = function(_, _, call)
 			return D.commit_permissions(call)
 		end,
-		_request = function(_, _, call, expected)
+		describe_request = function(_, _, call, expected)
 			return D.describe_permissions(call, expected)
 		end,
-		_resolve = function(_, _, call, constraints, scope, expected)
+		resolve_request = function(_, _, call, constraints, scope, expected)
 			return D.resolve_permissions(call, constraints, scope, expected)
 		end,
 		_policy_revision = function()

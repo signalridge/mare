@@ -30,6 +30,10 @@ async fn provider_request_partial_grant_is_used_and_does_not_open_other_paths_or
         exec(
             &h,
             r#"
+            local P = C:inject("permissions")
+            assert(type(P.describe_request) == "function" and type(P.resolve_request) == "function")
+            assert(type(P.commit_request) == "function" and type(P.grants) == "function")
+            assert(P._request == nil and P._resolve == nil and P._commit == nil and P._grants == nil)
             asks = 0
             C:on("tool/approval", function(call)
                 asks = asks + 1
@@ -94,7 +98,7 @@ async fn request_headless_denial_cannot_seed_a_grant() {
             local r = C.tools:execute({ id = "request", name = "request_permissions", arguments = {
                 additional_permissions = { write = { mare.cwd } }, justification = "save files", scope = "session"
             } })
-            local g = P:_grants()
+            local g = P:grants()
             return r.refused == true and r.content:find("nobody can answer", 1, true) ~= nil,
                 not g.write or #g.write == 0
         "#,
@@ -155,7 +159,7 @@ async fn structured_grants_obey_every_policy_vote_and_cancelled_requests_grant_n
             local cancelled = C.tools:execute({ id = "cancelled", name = "request_permissions", arguments = {
                 additional_permissions = { network = true }, justification = "fetch", scope = "session"
             } }, { cancel = t, approve = function() t:cancel(); return { decision = "allow_session" } end })
-            local g = P:_grants()
+            local g = P:grants()
             return (not content.permissions.write or #content.permissions.write == 0) and content.scope == "turn",
                 g.network ~= true and (not g.write or #g.write == 0) and cancelled.refused == true
         "#).await;
@@ -195,7 +199,7 @@ async fn child_structured_grants_cross_parent_approval_and_remain_bounded() {
         "#).await;
         assert!(out.join("child.txt").exists(), "{result}");
         assert!(!env.cwd.join("outside.txt").exists(), "{result}");
-        let empty: bool = eval(&h, "local g = P:_grants(); return not g.write or #g.write == 0").await;
+        let empty: bool = eval(&h, "local g = P:grants(); return not g.write or #g.write == 0").await;
         assert!(empty, "child grants leaked to parent");
         h.shutdown().await;
     }).await
@@ -258,7 +262,7 @@ async fn invalid_and_policy_denied_requests_cannot_reach_approval_or_seed_permis
             local no_reason = run({ additional_permissions = { write = { mare.cwd } }, justification = "  " })
             C:on("permission/verdict", function() return { decision = "deny", reason = "organization policy" } end)
             local denied = run({ additional_permissions = { write = { mare.cwd } }, justification = "save" })
-            local grants = P:_grants()
+            local grants = P:grants()
             return empty.refused and empty_network.refused and single_file.refused and missing_dir.refused and typo.refused and no_reason.refused and denied.refused
                 and denied.content:find("organization policy", 1, true) ~= nil
                 and (not grants.write or #grants.write == 0)
@@ -331,7 +335,7 @@ async fn permission_verdict_observers_cannot_rewrite_the_requested_grant() {
                 additional_permissions = { write = { mare.cwd .. "/allowed" } }, justification = "save", scope = "turn"
             } })
             local grant = mare.json.decode(r.content)
-            local g = P:_grants()
+            local g = P:grants()
             return grant.scope == "turn" and #grant.permissions.write > 0
                 and mare.proc.sandbox.within(mare.cwd .. "/allowed", g.write)
                 and not mare.proc.sandbox.within(mare.cwd .. "/outside", g.write)
