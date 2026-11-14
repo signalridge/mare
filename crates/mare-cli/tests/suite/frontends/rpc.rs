@@ -910,3 +910,146 @@ fn rpc_providers_register_stream_cancel_and_unregister() {
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+#[test]
+fn rpc_agent_spawn_list_wait_and_child_events() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "child-ok" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
+    for m in ["agent.spawn", "agent.list", "agent.get", "agent.wait", "agent.steer", "agent.cancel", "jobs.list", "jobs.read", "jobs.background", "jobs.kill"] {
+        assert!(methods.iter().any(|v| v.as_str() == Some(m)), "missing {m} in {methods:?}");
+    }
+    let sub = rpc.call("events.subscribe", json!({ "include": ["agent/child-*"] }), |_| json!(null));
+    assert!(sub.get("error").is_none(), "{sub}");
+
+    let spawned = rpc.call(
+        "agent.spawn",
+        json!({ "prompt": "do work", "name": "worker-1", "runId": "run-c12", "seq": 1 }),
+        |_| json!(null),
+    );
+    assert!(spawned.get("error").is_none(), "{spawned}");
+    let id = spawned["result"]["id"].as_str().unwrap().to_string();
+    assert_eq!(spawned["result"]["name"], "worker-1");
+    assert_eq!(spawned["result"]["runId"], "run-c12");
+    assert!(spawned["result"]["parentSession"].is_string(), "{spawned}");
+    assert!(spawned["result"]["childSessionId"].is_string(), "{spawned}");
+
+    let dup = rpc.call("agent.spawn", json!({ "prompt": "dup", "name": "worker-1" }), |_| json!(null));
+    assert!(dup.get("error").is_some(), "duplicate name should fail: {dup}");
+
+    let listed = rpc.call("agent.list", json!({}), |_| json!(null));
+    let agents = listed["result"]["agents"].as_array().unwrap();
+    assert!(agents.iter().any(|a| a["id"] == id && a["name"] == "worker-1"), "{listed}");
+
+    let got = rpc.call("agent.get", json!({ "id": "worker-1" }), |_| json!(null));
+    assert_eq!(got["result"]["id"], id, "{got}");
+
+    let mut events = Vec::new();
+    let wait_req = rpc.request("agent.wait", json!({ "id": id }));
+    let mut wait_res = json!(null);
+    loop {
+        let m = rpc.read();
+        if m.get("method").and_then(|v| v.as_str()) == Some("event") {
+            events.push(m["params"].clone());
+            continue;
+        }
+        if m["id"] == wait_req {
+            wait_res = m;
+            break;
+        }
+    }
+    assert!(wait_res.get("error").is_none(), "{wait_res}");
+    assert_eq!(wait_res["result"]["status"], "completed", "{wait_res}");
+    assert_eq!(wait_res["result"]["timedOut"], false, "{wait_res}");
+    assert_eq!(wait_res["result"]["text"], "child-ok", "{wait_res}");
+
+    let mut started_seen = false;
+    let mut ended_seen = false;
+    for ev in &events {
+        if ev["type"] == "agent/child-start" {
+            started_seen = true;
+            assert_eq!(ev["data"]["agent_id"], id, "{ev}");
+            assert_eq!(ev["data"]["run_id"], "run-c12", "{ev}");
+            assert!(ev["data"]["parent_session"].is_string(), "{ev}");
+            assert!(ev["data"]["child_session_id"].is_string(), "{ev}");
+        } else if ev["type"] == "agent/child-end" {
+            ended_seen = true;
+            assert_eq!(ev["data"]["agent_id"], id, "{ev}");
+            assert_eq!(ev["data"]["status"], "completed", "{ev}");
+            assert_eq!(ev["data"]["run_id"], "run-c12", "{ev}");
+            assert_eq!(ev["data"]["ok"], true, "{ev}");
+        }
+    }
+    assert!(started_seen, "missing agent/child-start in {events:?}");
+    assert!(ended_seen, "missing agent/child-end in {events:?}");
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_jobs_list_read_background_and_kill() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(
+        &faux,
+        json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo job-hello; sleep 30", "run_in_background": true } }] },
+            { "text": "started" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session", "--permission", "full-access"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let prompt_res = rpc.call("prompt", json!({ "text": "start job", "wait": true }), |_| json!(null));
+    assert!(prompt_res.get("error").is_none(), "{prompt_res}");
+
+    let listed = rpc.call("jobs.list", json!({}), |_| json!(null));
+    assert!(listed.get("error").is_none(), "{listed}");
+    let jobs = listed["result"]["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{listed}");
+    let job_id = jobs[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(jobs[0]["status"], "running", "{listed}");
+
+    let bg = rpc.call("jobs.background", json!({ "id": job_id }), |_| json!(null));
+    assert_eq!(bg["result"]["ok"], true, "{bg}");
+
+    let read = rpc.call("jobs.read", json!({ "id": job_id }), |_| json!(null));
+    assert!(read.get("error").is_none(), "{read}");
+    assert!(read["result"]["text"].as_str().unwrap_or_default().contains("[status:"), "{read}");
+
+    let killed = rpc.call("jobs.kill", json!({ "id": job_id, "reason": "rpc test" }), |_| json!(null));
+    assert_eq!(killed["result"]["killed"], true, "{killed}");
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}

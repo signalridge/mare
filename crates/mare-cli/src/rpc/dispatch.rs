@@ -682,6 +682,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::PACKAGES_DIRS => super::packages::packages_dirs(host, p).await.map_err(|(c, m)| rpc_err(c, m)),
         methods::FLAGS_LIST => Ok(super::packages::flags_list(host)),
         methods::FLAGS_GET => super::packages::flags_get(host, p).map_err(|(c, m)| rpc_err(c, m)),
+        methods::AGENT_SPAWN
+        | methods::AGENT_LIST
+        | methods::AGENT_GET
+        | methods::AGENT_WAIT
+        | methods::AGENT_STEER
+        | methods::AGENT_CANCEL
+        | methods::JOBS_LIST
+        | methods::JOBS_READ
+        | methods::JOBS_BACKGROUND
+        | methods::JOBS_KILL => super::agent_jobs::handle(conn, method, p).await,
         other => Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
     }
 }

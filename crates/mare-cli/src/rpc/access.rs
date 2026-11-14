@@ -95,6 +95,16 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::PROCESS_WRITE,
     methods::PROCESS_KILL,
     methods::PROCESS_RESIZE,
+    methods::AGENT_SPAWN,
+    methods::AGENT_LIST,
+    methods::AGENT_GET,
+    methods::AGENT_WAIT,
+    methods::AGENT_STEER,
+    methods::AGENT_CANCEL,
+    methods::JOBS_LIST,
+    methods::JOBS_READ,
+    methods::JOBS_BACKGROUND,
+    methods::JOBS_KILL,
 ];
 
 /// The session's `peer.allow` list, read live from the effective config (a change applies to the

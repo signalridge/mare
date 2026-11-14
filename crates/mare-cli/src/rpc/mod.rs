@@ -38,6 +38,7 @@ use mare_protocol::{self as proto, Message, RequestId, codes, methods};
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
 mod access;
+mod agent_jobs;
 mod commands;
 mod dispatch;
 mod forward_approvals;

@@ -158,11 +158,21 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `hooks.subscribe` | `{hooks: [{event, mode: "emit"\|"bail"\|"waterfall"\|"policy", priority?}]}` | kernel events; policy subscriptions require `capabilities.hooks=true`; every event dispatched through `ctx:policy` / `Kernel::policy` invokes the callback as `policy` (fail-closed), regardless of subscription mode or event name |
 | `realtime.start` | `{model?, outputModality?: "audio"\|"text", voice?, transport?, instructions?}` | start a realtime audio session; returns `-32004` (`{"kind":"unsupported","capability":"realtime"}`) when no realtime audio backend is available |
 | `realtime.append` | `{sessionId?, audio?: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}, text?}` | append audio/text to a realtime session; returns `-32004` when no realtime audio backend is available |
-| `realtime.stop` | `{sessionId?, reason?}` | stop a realtime audio session; returns `-32004` when no realtime audio backend is available |
+| `realtime.stop` | `{sessionId?, reason?}` | stop a realtime audio session; returns `-32004` (`{"kind":"unsupported","capability":"realtime"}`) when no realtime audio backend is available |
 | `fs.read` / `fs.write` | `{path, maxBytes?}` / `{path, dataBase64, atomic?, createNew?}` | policy-constrained file read/write (enforces active sandbox + `deny_read`, `RESOLVE_BENEATH`, and active snapshot capture) |
 | `fs.list` / `fs.stat` | `{path}` | policy-constrained directory listing (filtered by `can_read`) and file metadata (`isFile`, `isDirectory`, `size`, `createdAtMs`, `modifiedAtMs`, `mode?`, `nlink?`) |
 | `fs.watch` / `fs.unwatch` | `{path}` / `{watchId}` | connection-scoped policy-filtered file/tree watching (`{watchId, path, truncated?}`; `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`; `fs/changed` notifications; cleaned up on disconnect) |
 | `process.spawn` / `process.write` / `process.kill` / `process.resize` | `{processHandle, command, cwd?, env?, tty?, size?}` / `{processHandle, dataBase64?, closeStdin?}` / `{processHandle}` / `{processHandle, size}` | policy-constrained sandboxed child processes / PTYs (`process/outputDelta` and `process/exited` notifications; killed on disconnect) |
+| `agent.spawn` | `{prompt, name?, label?, runId?, seq?, task?, model?, effort?, system?, persona?, cwd?, tools?, messages?, config?, params?}` | spawn an isolated child agent in the host's `AgentRegistry`; returns `AgentInfo` (`{id, numericId, name?, label?, runId?, seq?, childSessionId?, parentSession?, parentGeneration?, status, startedAtMs}`) |
+| `agent.list` | `{}` | `{agents: AgentInfo[]}` |
+| `agent.get` | `{id}` | `AgentInfo` (by `id`, numeric id, `name`, or `childSessionId`) |
+| `agent.wait` | `{id, timeoutMs?}` | `{id, status, timedOut, text?, messages?, usage?, error?}` (cancellable via `$/cancelRequest` without cancelling the child) |
+| `agent.steer` | `{id, text}` | `{delivered: boolean}` |
+| `agent.cancel` | `{id}` | `{cancelled: boolean}` |
+| `jobs.list` | `{owner?}` | `{jobs: [...]}` (sanitized job snapshots without host handle) |
+| `jobs.read` | `{id, maxBytes?}` | `{text, dropped?, done?}` |
+| `jobs.background` | `{id}` | `{ok: true}` |
+| `jobs.kill` | `{id, reason?, silent?}` | `{killed: boolean}` |
 | `shutdown` | `{}` | clean exit |
 
 Host → mare notifications (no `id`, no response; also accepted from an allowed peer socket for its own in-flight `tool.call`):
