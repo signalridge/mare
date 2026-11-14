@@ -175,7 +175,7 @@ function LlmService:effort_options(model) end
 --- Model parameters (SPEC §3.3.2 模型参数; engine in plugins/lua/llm/params.lua).
 --- A plugin's parameters and wire mappings (provider layer, or "user" for its own config);
 --- dropped when the plugin is disposed.
----@param rule mare.ParamRule|{when?: fun(model: mare.Model): boolean, where?: string}
+---@param rule mare.ParamRule|{when?: (fun(model: mare.Model): boolean), where?: string}
 ---@param layer? "provider"|"user"
 function LlmService:define_params(rule, layer) end
 --- The model's parameter definitions in order ({id, name, type, list = offered values, options,
@@ -280,7 +280,7 @@ function LlmService:classify(err, cancelled) end
 --- date, retry-after-ms), x-should-retry, context overflow, 413 body too large, 401/403 auth.
 ---@param label string e.g. "Anthropic"
 ---@param resp mare.Response
----@param opts? {overflow?: fun(msg: string, code?: string): boolean, image_limit?: fun(msg: string, code?: string): boolean, map?: fun(err: table, api_err: table, body: any)}
+---@param opts? {overflow?: (fun(msg: string, code?: string): boolean), image_limit?: (fun(msg: string, code?: string): boolean), map?: fun(err: table, api_err: table, body: any)}
 ---@return table
 function LlmService:http_error(label, resp, opts) end
 --- Close a provider response now (its connection is released at once, not at GC); a response
@@ -297,7 +297,7 @@ function LlmService:with_response(resp, fn) end
 --- `type`, `status` go through the same mapping (overflow, quota, rate limit, overloaded, auth).
 ---@param label string
 ---@param e {message?: string, code?: any, type?: string, status?: any}
----@param opts? {overflow?: fun(msg: string, code?: string): boolean, map?: fun(err: table, api_err: table)}
+---@param opts? {overflow?: (fun(msg: string, code?: string): boolean), map?: fun(err: table, api_err: table)}
 ---@return table
 function LlmService:stream_error(label, e, opts) end
 --- The history as the target model will see it (never written back): other models' thinking → text
@@ -343,7 +343,7 @@ function LlmService:auth_set(key, value) end
 --- its model list. SPEC §3.3.2.
 ---@async
 ---@param provider string
----@param io? {say?: fun(text: string), ask?: fun(title: string, opts?: table): string|nil, choose?: fun(title: string, items: table[]): integer|nil, key?: string, method?: "chatgpt"|"device"|"api_key"|"auto"}
+---@param io? {say?: fun(text: string), ask?: (fun(title: string, opts?: table): string|nil), choose?: (fun(title: string, items: table[]): integer|nil), key?: string, method?: "chatgpt"|"device"|"api_key"|"auto"}
 function LlmService:login(provider, io) end
 --- Remove every stored credential of a provider (its `auth_keys`), revoking tokens first.
 ---@async

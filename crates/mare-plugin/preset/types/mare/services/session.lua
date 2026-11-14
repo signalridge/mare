@@ -153,7 +153,7 @@ function ContextService:invalidate() end
 ---@class mare.CommandsService
 local CommandsService = {}
 ---@param name string
----@param def {description?: string, run: fun(args: string), complete?: fun(prefix: string): table[], local_only?: boolean, availability?: mare.CommandAvailability|mare.CommandAvailability[], args?: string, auto_execute?: boolean}
+---@param def {description?: string, run: fun(args: string), complete?: (fun(prefix: string): table[]), local_only?: boolean, availability?: mare.CommandAvailability|mare.CommandAvailability[], args?: string, auto_execute?: boolean}
 ---`availability` (Codex `available_during_task`, Kimi idle-only): one condition or a list, all of which must hold (default "always"):
 ---"idle" refuses the command while a turn runs; "session" needs the session store (refused under `--no-session`, in a child agent
 ---and while session writes are failing — the built-in /resume /retry /undo /fork /clone /label /continue /tree); "main" refuses it

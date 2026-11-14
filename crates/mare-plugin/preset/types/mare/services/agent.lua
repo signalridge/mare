@@ -46,7 +46,7 @@ function ToolsService:bind_declarations(declarations) end
 --- for persistent sessions; `--no-session` and child mode may omit it. The caller must persist the
 --- result and completed marker; replacing this Lua service or bypassing it does not enforce this
 --- pipeline. `opts.sandbox` can only narrow the voted policy. Returns the result and frozen call.
----@param opts? {cancel?: mare.Token, on_update?: fun(partial: table), sandbox?: any, on_state?: fun(call: table, state: "prepared"|"started", info: table): boolean?, string?, approve?: fun(call: table, info: table, verdict: table): table}
+---@param opts? {cancel?: mare.Token, on_update?: fun(partial: table), sandbox?: any, on_state?: (fun(call: table, state: "prepared"|"started", info: table): boolean?, string?), approve?: fun(call: table, info: table, verdict: table): table}
 ---@return mare.ToolResult result
 ---@return table frozen
 function ToolsService:execute(call, opts) end
