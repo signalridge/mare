@@ -14,11 +14,12 @@ use crate::{
     ProcessKillParams, ProcessKillResult, ProcessOutputDeltaNotification, ProcessResizeParams, ProcessResizeResult,
     ProcessSpawnParams, ProcessSpawnResult, ProcessWriteParams, ProcessWriteResult, PromptParams, PromptResult,
     QueryCallParams, RealtimeAppendParams, RealtimeAppendResult, RealtimeAudioDelta, RealtimeStartParams,
-    RealtimeStartResult, RealtimeStopParams, RealtimeStopResult, SessionEntriesResult, SessionForkParams, SessionInfo,
-    SessionListParams, SessionMessagesResult, SessionNewParams, SessionResumeParams, StatusParams, StreamFailedParams,
-    TextParams, ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams, TryPromptParams,
-    TryPromptResult, UiConfirmParams, UiConfirmResult, UiInputParams, UiInputResult, UiNotifyParams, UiSelectParams,
-    UiSelectResult, codes, events, headless, methods, services,
+    RealtimeStartResult, RealtimeStopParams, RealtimeStopResult, RecordData, SessionEntriesResult, SessionForkParams,
+    SessionInfo, SessionListParams, SessionMessagesResult, SessionNewParams, SessionRecordParams, SessionRecordResult,
+    SessionRecordsParams, SessionResumeParams, StatusParams, StreamFailedParams, TextParams, ToolCallParams,
+    ToolCallResult, ToolUpdateParams, ToolsRegisterParams, TryPromptParams, TryPromptResult, UiConfirmParams,
+    UiConfirmResult, UiInputParams, UiInputResult, UiNotifyParams, UiSelectParams, UiSelectResult, codes, events,
+    headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -102,6 +103,8 @@ pub fn schema() -> Value {
             HOOKS_SUBSCRIBE: m(s::<HooksSubscribeParams>(), s::<OkResult>()),
             SESSION_MESSAGES: m(s::<EmptyParams>(), s::<SessionMessagesResult>()),
             SESSION_ENTRIES: m(s::<EmptyParams>(), s::<SessionEntriesResult>()),
+            SESSION_RECORD: m(s::<SessionRecordParams>(), s::<SessionRecordResult>()),
+            SESSION_RECORDS: m(s::<SessionRecordsParams>(), s::<Vec<RecordData>>()),
             MODELS_LIST: m(s::<EmptyParams>(), s::<ModelsListResult>()),
             PEER_INFO: m(s::<EmptyParams>(), s::<PeerInfo>()),
             OUTPUT_BACKENDS: m(s::<EmptyParams>(), s::<Vec<OutputBackendInfo>>()),

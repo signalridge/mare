@@ -19,10 +19,30 @@ return function(D)
 		return true
 	end
 	--- record(kind, data, opts?) -> true | nil, err: a plugin's own entry outside the message
-	--- tree. By default recording alone never creates a session; opts.persist creates it.
+	--- tree. By default recording alone never creates a session; opts.persist or opts.sync creates it.
 	function session.record(_, _, kind, data, opts)
 		if type(kind) ~= "string" then
 			return nil, "session record kind must be a string"
+		end
+		if opts ~= nil then
+			if type(opts) ~= "table" then
+				return nil, "session record options must be a table"
+			end
+			for key, value in pairs(opts) do
+				if key == "session_id" or key == "generation" then
+					if type(value) ~= "string" then
+						return nil, "session identity must be strings"
+					end
+				elseif (key ~= "persist" and key ~= "sync") or type(value) ~= "boolean" then
+					return nil, "session record options accept boolean persist/sync and string session_id/generation"
+				end
+			end
+			if
+				(opts.session_id ~= nil or opts.generation ~= nil)
+				and (opts.session_id ~= S.id or opts.generation ~= S.generation)
+			then
+				return nil, "stale session record owner"
+			end
 		end
 		-- approval records pass the unified redactor before they're written (SPEC §3.3.1)
 		if type(kind) == "string" and (kind:find("^permission/") or kind:find("^approval/")) then
@@ -31,14 +51,34 @@ return function(D)
 		data = D.store.copy_from_tool(data)
 		local e = { type = "custom", kind = kind, data = data, timestamp = mare.task.now() }
 		local owner = { id = S.id, generation = S.generation }
-		local persist = S.file ~= nil or (type(opts) == "table" and opts.persist == true)
+		local sync = type(opts) == "table" and opts.sync == true
+		if sync and (D.disabled or S.readonly or S.unstable) then
+			return nil, "durable session writes are unavailable (disabled, read-only or unstable session)"
+		end
+		local persist = sync or S.file ~= nil or (type(opts) == "table" and opts.persist == true)
 		return D.store.run_host(function(valid)
-			return add(e, persist, nil, valid)
+			if sync and (D.disabled or S.readonly or S.unstable) then
+				return nil, "durable session writes are unavailable (disabled, read-only or unstable session)"
+			end
+			return add(e, persist, sync, valid)
 		end, owner)
 	end
-	--- records(kind) -> data list of this kind among the loaded entries (file order)
-	function session.records(_, _, kind)
-		local out = {}
+	--- records(kind, opts?) -> data list of this kind among the loaded entries (file order)
+	function session.records(_, _, kind, opts)
+		if opts ~= nil then
+			if type(opts) ~= "table" then
+				return nil, "record read options must be a table"
+			end
+			for key, value in pairs(opts) do
+				if (key ~= "session_id" and key ~= "generation") or type(value) ~= "string" then
+					return nil, "invalid record read owner"
+				end
+			end
+			if opts.session_id ~= S.id or opts.generation ~= S.generation then
+				return nil, "stale session record owner"
+			end
+		end
+		local out = mare.json.array({})
 		for _, e in ipairs(S.list) do
 			if e.type == "custom" and e.kind == kind then
 				out[#out + 1] = e.data

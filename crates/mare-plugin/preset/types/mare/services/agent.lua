@@ -115,12 +115,14 @@ function ToolsService:process_env() end
 ---@field images? table[] Ordered attachment blocks, preserved without rewriting their data.
 ---@field image_markers? {text:string,offset:integer}[] Exact editor marker identities and UTF-8 byte offsets.
 
+---@alias mare.AgentTerminationReason "completed"|"usage_limit"|"interrupted"|"turn_limit"|"error"
+
 ---@class mare.AgentService
 local AgentService = {}
 ---@async
 ---@param text string
 ---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string, source?: string}
----@return {text: string, messages: mare.Message[], usage: table, error?: string, error_kind?: string, turn_id?: string}
+---@return {text?: string, messages?: mare.Message[], usage?: table, error?: string, error_kind?: string, termination_reason?: mare.AgentTerminationReason, not_sent?: boolean, queued?: boolean, turn_id?: string}
 function AgentService:prompt(text, opts) end
 --- Atomically reserve a distinct whole run only for this exact session incarnation.
 --- Synchronous admission; never queues or injects text when busy/stale/rejected.

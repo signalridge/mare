@@ -296,7 +296,9 @@ return function(D)
 			U.finish(t.id)
 		end
 		cur.tools = {}
-		if res and res.error and res.error ~= "aborted" then
+		local interrupted = res and res.termination_reason == "interrupted"
+		local failed = res and res.error and not interrupted
+		if failed then
 			local shown = false
 			for _, m in ipairs(res.messages or {}) do
 				if m.stop_reason == "error" then
@@ -329,8 +331,8 @@ return function(D)
 			cur.started = nil
 			local node = U.TurnEnd:render({
 				secs = secs,
-				interrupted = res and res.error == "aborted",
-				failed = res and res.error and res.error ~= "aborted",
+				interrupted = interrupted,
+				failed = failed,
 				output_tokens = res and res.usage and res.usage.output or 0,
 				clock = os.date("%H:%M"),
 			})

@@ -98,7 +98,7 @@ return {
 				turn_id = type(ev) == "table" and ev.turn_id or nil
 			end)
 			ctx:on("agent/end", function(res)
-				if res and res.error == "aborted" then
+				if res and res.termination_reason == "interrupted" then
 					return
 				end
 				run_cmd({

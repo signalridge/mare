@@ -55,6 +55,8 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::HOOKS_SUBSCRIBE,
     methods::SESSION_MESSAGES,
     methods::SESSION_ENTRIES,
+    methods::SESSION_RECORD,
+    methods::SESSION_RECORDS,
     methods::MODELS_LIST,
     methods::PEER_INFO,
     methods::STATUS_GET,

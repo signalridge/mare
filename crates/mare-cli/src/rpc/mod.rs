@@ -49,6 +49,7 @@ mod options;
 mod output;
 mod proc_rpc;
 mod query;
+mod records;
 mod serve;
 mod services;
 

@@ -2135,13 +2135,74 @@
             "default": false
           },
           "result": {
-            "description": "with `wait`: `{text, messages, usage, error?}` of the finished run"
+            "description": "with `wait`: `{text, messages, usage, error?, error_kind?, termination_reason, not_sent?}` of the finished run",
+            "anyOf": [
+              {
+                "$ref": "#/methods/prompt/result/$defs/AgentRunResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "turnId": {
             "description": "id of the run this prompt started (events of that run carry the same `turnId`)",
             "type": [
               "string",
               "null"
+            ]
+          }
+        },
+        "$defs": {
+          "AgentRunResult": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "messages": {
+                "type": "array",
+                "items": true
+              },
+              "usage": true,
+              "error": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "error_kind": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "termination_reason": {
+                "$ref": "#/methods/prompt/result/$defs/AgentTerminationReason"
+              },
+              "not_sent": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "text",
+              "messages",
+              "usage",
+              "termination_reason"
+            ]
+          },
+          "AgentTerminationReason": {
+            "description": "Machine-readable final outcome; provider error text never controls this classification.",
+            "type": "string",
+            "enum": [
+              "completed",
+              "usage_limit",
+              "interrupted",
+              "turn_limit",
+              "error"
             ]
           }
         }
@@ -2997,6 +3058,128 @@
         "required": [
           "entries"
         ]
+      }
+    },
+    "session.record": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionRecordParams",
+        "description": "Session-owned custom record write. Sync acknowledges fsync, not merely file creation.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "data": {
+            "$ref": "#/methods/session.record/params/$defs/RecordData"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "string"
+          },
+          "sync": {
+            "type": "boolean",
+            "default": false
+          },
+          "persist": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "data",
+          "sessionId",
+          "generation"
+        ],
+        "$defs": {
+          "RecordData": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": true
+              },
+              {
+                "type": "array",
+                "items": true
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionRecordResult",
+        "type": "object",
+        "properties": {
+          "written": {
+            "type": "boolean"
+          },
+          "durable": {
+            "type": "boolean"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "written",
+          "durable",
+          "sessionId",
+          "generation"
+        ]
+      }
+    },
+    "session.records": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionRecordsParams",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "generation": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "sessionId",
+          "generation"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Array_of_RecordData",
+        "type": "array",
+        "items": {
+          "$ref": "#/methods/session.records/result/$defs/RecordData"
+        },
+        "$defs": {
+          "RecordData": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": true
+              },
+              {
+                "type": "array",
+                "items": true
+              }
+            ]
+          }
+        }
       }
     },
     "models.list": {
@@ -5292,6 +5475,9 @@
                 "null"
               ]
             },
+            "termination_reason": {
+              "$ref": "#/notifications/event/$defs/AgentTerminationReason"
+            },
             "not_sent": {
               "type": [
                 "boolean",
@@ -5308,9 +5494,21 @@
           "required": [
             "text",
             "messages",
-            "usage"
+            "usage",
+            "termination_reason"
           ],
           "additionalProperties": true
+        },
+        "AgentTerminationReason": {
+          "description": "Machine-readable final outcome; provider error text never controls this classification.",
+          "type": "string",
+          "enum": [
+            "completed",
+            "usage_limit",
+            "interrupted",
+            "turn_limit",
+            "error"
+          ]
         },
         "AgentError": {
           "type": "object",
@@ -7707,6 +7905,30 @@
                   "description": "why the run ended: `completed` | `error` | `usage` | `approval_unavailable` |\n`max_turns` | `timeout` | `interrupted`",
                   "type": "string",
                   "default": ""
+                },
+                "termination_reason": {
+                  "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
+                  "anyOf": [
+                    {
+                      "$ref": "#/headless/line/oneOf/39/properties/data/$defs/AgentTerminationReason"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "$defs": {
+                "AgentTerminationReason": {
+                  "description": "Machine-readable final outcome; provider error text never controls this classification.",
+                  "type": "string",
+                  "enum": [
+                    "completed",
+                    "usage_limit",
+                    "interrupted",
+                    "turn_limit",
+                    "error"
+                  ]
                 }
               }
             }
@@ -8089,6 +8311,9 @@
                 "null"
               ]
             },
+            "termination_reason": {
+              "$ref": "#/headless/line/$defs/AgentTerminationReason"
+            },
             "not_sent": {
               "type": [
                 "boolean",
@@ -8105,9 +8330,21 @@
           "required": [
             "text",
             "messages",
-            "usage"
+            "usage",
+            "termination_reason"
           ],
           "additionalProperties": true
+        },
+        "AgentTerminationReason": {
+          "description": "Machine-readable final outcome; provider error text never controls this classification.",
+          "type": "string",
+          "enum": [
+            "completed",
+            "usage_limit",
+            "interrupted",
+            "turn_limit",
+            "error"
+          ]
         },
         "AgentError": {
           "type": "object",
@@ -9746,6 +9983,9 @@
                 "null"
               ]
             },
+            "termination_reason": {
+              "$ref": "#/headless/builtinEvent/$defs/AgentTerminationReason"
+            },
             "not_sent": {
               "type": [
                 "boolean",
@@ -9762,9 +10002,21 @@
           "required": [
             "text",
             "messages",
-            "usage"
+            "usage",
+            "termination_reason"
           ],
           "additionalProperties": true
+        },
+        "AgentTerminationReason": {
+          "description": "Machine-readable final outcome; provider error text never controls this classification.",
+          "type": "string",
+          "enum": [
+            "completed",
+            "usage_limit",
+            "interrupted",
+            "turn_limit",
+            "error"
+          ]
         },
         "AgentError": {
           "type": "object",
@@ -10605,6 +10857,30 @@
           "description": "why the run ended: `completed` | `error` | `usage` | `approval_unavailable` |\n`max_turns` | `timeout` | `interrupted`",
           "type": "string",
           "default": ""
+        },
+        "termination_reason": {
+          "description": "structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)",
+          "anyOf": [
+            {
+              "$ref": "#/headless/settled/$defs/AgentTerminationReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "$defs": {
+        "AgentTerminationReason": {
+          "description": "Machine-readable final outcome; provider error text never controls this classification.",
+          "type": "string",
+          "enum": [
+            "completed",
+            "usage_limit",
+            "interrupted",
+            "turn_limit",
+            "error"
+          ]
         }
       }
     },

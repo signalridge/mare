@@ -1,6 +1,7 @@
 -- agent.service: the `agent` service, notification turns, dispose, session and frontend events;
 -- part of the `agent` plugin (plugins/agent.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
+	local outcome = require("agent.outcome")
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
 	local append, persist, orphans = D.persist.append, D.persist.persist, D.persist.orphans
 	local drain, build_user = D.inputs.drain, D.inputs.build_user
@@ -77,6 +78,7 @@ return function(D)
 			local written, err = persist({ kind = "run-end", payload = { run_id = A.turn_id }, durable = true })
 			if not written then
 				res.error = "session write failed: " .. tostring(err)
+				res.termination_reason = "error"
 			end
 		end
 		return ok, res
@@ -127,14 +129,14 @@ return function(D)
 		A.busy = false
 		wake_if_noted()
 		if not ok then
-			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
+			res = outcome.failure(res)
 			ctx:emit("agent/error", { error = res.error })
 		end
 		publish_end(res, turn_id)
 		return res
 	end
 
-	--- prompt(text, opts) -> {text, messages, usage, error}
+	--- prompt(text, opts) -> {text, messages, usage, error, error_kind, termination_reason}
 	--- opts: {images=, system=, tools={names}, messages={history to start from}, history_model=, source=}
 	function agent.prompt(_, _, text, opts)
 		opts = opts or {}
@@ -166,7 +168,7 @@ return function(D)
 					ctx.llm:set_model(target.ref, { save = false, checked = true })
 				end)
 				if not ok then
-					return { text = "", messages = A.messages, usage = {}, error = tostring(err) }
+					return outcome.failure(err, A.messages)
 				end
 			end
 		end
@@ -222,7 +224,7 @@ return function(D)
 		A.busy = false
 		wake_if_noted()
 		if not ok then
-			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
+			res = outcome.failure(res)
 			ctx:emit("agent/error", { error = res.error })
 		end
 		publish_end(res, turn_id)
@@ -295,7 +297,7 @@ return function(D)
 		ok, res = complete_run(ok, res)
 		A.busy = false
 		if not ok then
-			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
+			res = outcome.failure(res)
 			ctx:emit("agent/error", { error = res.error })
 		end
 		publish_end(res, turn_id)

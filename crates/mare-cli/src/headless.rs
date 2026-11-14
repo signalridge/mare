@@ -569,29 +569,42 @@ async fn run_inner(
         Ok(v) => {
             let error = v.get("error").and_then(|e| e.as_str()).map(clean_error);
             let kind = v.get("error_kind").and_then(|e| e.as_str());
+            let termination_reason = v
+                .get("termination_reason")
+                .cloned()
+                .and_then(|value| serde_json::from_value::<mare_protocol::AgentTerminationReason>(value).ok());
             let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
-            let outcome = match (forced, kind, &error) {
-                (Some(f), _, _) => f,
-                (None, Some("max_turns"), _) => Outcome::MaxTurns,
+            let outcome = match (forced, termination_reason, kind, &error) {
+                (Some(f), _, _, _) => f,
+                (None, Some(mare_protocol::AgentTerminationReason::TurnLimit), _, _)
+                | (None, _, Some("max_turns"), _) => Outcome::MaxTurns,
                 // exit 3 only when the run *stopped* because of an approval: the turn was aborted
                 // and an approval answered `abort` in it; a denial nobody could answer never
                 // changes the exit code (a completed turn is 0, an unrelated abort is 1)
-                (None, Some("aborted"), _) if approval_abort => Outcome::ApprovalUnavailable,
-                (None, _, Some(_)) => Outcome::Error,
-                (None, _, None) => Outcome::Completed,
+                (None, Some(mare_protocol::AgentTerminationReason::Interrupted), _, _)
+                | (None, _, Some("aborted"), _)
+                    if approval_abort =>
+                {
+                    Outcome::ApprovalUnavailable
+                }
+                (None, _, _, Some(_)) => Outcome::Error,
+                (None, _, _, None) => Outcome::Completed,
             };
             let mut usage = v.get("usage").cloned();
             if let (Some(serde_json::Value::Object(u)), Some(c)) = (usage.as_mut(), run_cost.take()) {
                 u.insert("cost".into(), c);
             }
-            (headless::Settled { text, usage, error, ..Default::default() }, outcome)
+            (headless::Settled { text, usage, error, termination_reason, ..Default::default() }, outcome)
         }
         Err(e) => (
             headless::Settled { error: Some(clean_error(&format!("{e:#}"))), ..Default::default() },
             forced.unwrap_or(Outcome::Error),
         ),
     };
-    if outcome == Outcome::ApprovalUnavailable && settled.error.as_deref().is_none_or(|e| e == "aborted") {
+    if outcome == Outcome::ApprovalUnavailable
+        && (settled.termination_reason == Some(mare_protocol::AgentTerminationReason::Interrupted)
+            || settled.error.as_deref().is_none_or(|e| e == "aborted"))
+    {
         settled.error = Some("an approval was needed and nobody could answer (denied)".into());
     }
     settled.exit_code = outcome.code();

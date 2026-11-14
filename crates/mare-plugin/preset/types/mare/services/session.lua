@@ -4,14 +4,18 @@
 ---@class mare.SessionService
 local SessionService = {}
 --- A plugin's own record ({type="custom", kind, data}); outside the message tree.
+--- When `opts.sync` is true, creates the session file if needed, flushes and fsyncs before
+--- returning, and refuses disabled, read-only or unstable sessions.
+---@async
 ---@param kind string
 ---@param data table
----@param opts? {persist?: boolean} create the session file for this record when needed
+---@param opts? {persist?: boolean, sync?: boolean, session_id?: string, generation?: string}
 ---@return boolean|nil, string? err
 function SessionService:record(kind, data, opts) end
 ---@param kind string
----@return table[]
-function SessionService:records(kind) end
+---@param opts? {session_id?: string, generation?: string}
+---@return table[]|nil, string? err
+function SessionService:records(kind, opts) end
 --- Switch this session's sandbox policy: logged in the session, effective from the next call,
 --- restored on resume (emits `sandbox/changed {policy}`).
 ---@param spec mare.SandboxSpec|nil

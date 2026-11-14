@@ -69,6 +69,14 @@ pub use fs_proc::{
     ProcessTerminalSize, ProcessWriteParams, ProcessWriteResult,
 };
 
+/// Structured agent run outcomes.
+pub mod outcome;
+/// Session-owned custom records.
+pub mod records;
+
+pub use outcome::{AgentRunResult, AgentTerminationReason};
+pub use records::{RecordData, SessionRecordParams, SessionRecordResult, SessionRecordsParams};
+
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.1";
 
@@ -215,6 +223,10 @@ pub mod methods {
     pub const SESSION_MESSAGES: &str = "session.messages";
     /// raw session entries (tree: id/parent) and the current leaf (pi `get_entries`/`get_tree`)
     pub const SESSION_ENTRIES: &str = "session.entries";
+    /// write a session-owned custom record (optionally with durable sync)
+    pub const SESSION_RECORD: &str = "session.record";
+    /// read custom records of a given kind for the expected session owner
+    pub const SESSION_RECORDS: &str = "session.records";
     /// available models and the current one (pi `get_available_models`)
     pub const MODELS_LIST: &str = "models.list";
     /// peer socket (SPEC §5.11): who this session is
@@ -447,9 +459,9 @@ pub struct PromptResult {
     /// the agent was busy: the message was queued as a follow-up
     #[serde(default)]
     pub queued: bool,
-    /// with `wait`: `{text, messages, usage, error?}` of the finished run
+    /// with `wait`: `{text, messages, usage, error?, error_kind?, termination_reason, not_sent?}` of the finished run
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<Value>,
+    pub result: Option<AgentRunResult>,
     /// id of the run this prompt started (events of that run carry the same `turnId`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,

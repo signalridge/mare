@@ -506,6 +506,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let leaf = leaf.as_str().map(str::to_string);
             Ok(serde_json::to_value(proto::SessionEntriesResult { entries, leaf }).unwrap_or(J::Null))
         }
+        methods::SESSION_RECORD => {
+            let rp: proto::SessionRecordParams = params_req(p).map_err(invalid)?;
+            super::records::write(host, rp).await.map_err(internal)
+        }
+        methods::SESSION_RECORDS => {
+            let rp: proto::SessionRecordsParams = params_req(p).map_err(invalid)?;
+            super::records::read(host, rp).await.map_err(internal)
+        }
         methods::MODELS_LIST => {
             let m = call_service(host, "llm", "models", vec![]).await.map_err(internal)?;
             let cur = call_service(host, "llm", "current", vec![]).await.unwrap_or(J::Null);

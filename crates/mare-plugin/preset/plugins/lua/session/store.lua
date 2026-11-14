@@ -879,6 +879,7 @@ return function(D)
 	local function valid(req)
 		return not req.cancelled
 			and not writer_closed
+			and not switching()
 			and (not req.owner or (req.owner.id == S.id and req.owner.generation == S.generation))
 	end
 	local function abandon(req)
@@ -920,10 +921,14 @@ return function(D)
 	end)
 	local function run_host(fn, owner, on_abandon)
 		if not mare.exec.current() then
-			if owner and (owner.id ~= S.id or owner.generation ~= S.generation) then
+			if switching() or (owner and (owner.id ~= S.id or owner.generation ~= S.generation)) then
 				return nil, "the originating session changed before the record was saved"
 			end
-			return fn()
+			return fn(function()
+				return not writer_closed
+					and not switching()
+					and (not owner or (owner.id == S.id and owner.generation == S.generation))
+			end)
 		end
 		if writer_closed or not coroutine.isyieldable() then
 			return nil, "session writer is unavailable in this tool context"

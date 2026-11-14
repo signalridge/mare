@@ -136,6 +136,8 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `prompt.try` | `{text, sessionId, generation, attachments?: [{path? \| data?, mime?}], options?: {system?, tools?, source?}}` | atomic idle admission; starts a turn immediately when idle and `{sessionId, generation}` match (`{status: "started", turn_id}`), or rejects without enqueueing (`status: "busy" \| "stale" \| "rejected"`, `error?`) |
 | `session.messages` | `{}` | `{messages}`: the model-visible conversation |
 | `session.entries` | `{}` | `{entries, leaf?}`: every session entry (tree: `id` / `parent`) |
+| `session.record` | `{kind, data, sessionId, generation, sync?, persist?}` | `{written, durable, sessionId, generation}`: owner-bound custom record (`sync` waits for fsync and rejects disabled/read-only/unstable sessions) |
+| `session.records` | `{kind, sessionId, generation}` | `[…]`: custom records of `kind` for the expected session owner |
 | `models.list` | `{}` | `{models: [{ref, …}], current?}` |
 | `steer` / `follow_up` | `{text}` | inject into the running turn / queue for after it |
 | `abort` | `{requestId?}` | interrupt; returns `{ok, cancelled}`; a pending `tool.call` is cancelled. With `requestId`, commits a durable `session/operation` receipt atomically with the inbox clear so retrying the same `requestId` after output loss or restart replays the complete cancelled inputs without cancelling a newer turn or clearing newer queue entries; clients must still preserve raw input in case a call fails before commit or omits `requestId` |

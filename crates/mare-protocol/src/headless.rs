@@ -138,6 +138,9 @@ pub struct Settled {
     /// `max_turns` | `timeout` | `interrupted`
     #[serde(default)]
     pub reason: String,
+    /// structured agent outcome (`completed` | `usage_limit` | `interrupted` | `turn_limit` | `error`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination_reason: Option<crate::AgentTerminationReason>,
 }
 
 #[cfg(test)]

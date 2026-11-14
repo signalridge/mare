@@ -2,6 +2,7 @@
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
 	local model_snapshot = require("agent.model_snapshot")
+	local outcome = require("agent.outcome")
 	local orphans, append, append_with_status, persist =
 		D.persist.orphans, D.persist.append, D.persist.append_with_status, D.persist.persist
 	local tool_calls, result_message = D.tool_exec.tool_calls, D.tool_exec.result_message
@@ -25,6 +26,12 @@ return function(D)
 		local new_msgs = {}
 		local usage = {}
 		local last_text, run_error = "", nil
+		local termination_reason, error_kind = "completed", nil
+		local function interrupt()
+			run_error = "aborted"
+			termination_reason = "interrupted"
+			error_kind = "aborted"
+		end
 		local token = A.token
 		A.run_msgs = mare.json.array()
 		A.halt = nil
@@ -46,9 +53,10 @@ return function(D)
 		-- Both preparation failures and readiness denials stop before request/build,
 		-- persistence or provider I/O. The readiness vote is repeated for every prompt.
 		if token:is_cancelled() then
-			run_error = "aborted"
+			interrupt()
 		elseif not prepared then
 			run_error = tostring(prepare_error)
+			termination_reason = "error"
 			ctx:emit("agent/error", { error = run_error })
 		else
 			-- Own the entire admission callback scope without placing an opaque token in
@@ -59,9 +67,10 @@ return function(D)
 				token:wait()
 			end)
 			if token:is_cancelled() then
-				run_error = "aborted"
+				interrupt()
 			elseif not readiness or readiness.decision ~= "allow" then
 				run_error = (readiness and readiness.reason) or "request readiness was not approved"
+				termination_reason = "error"
 				ctx:emit("agent/error", { error = run_error })
 			end
 		end
@@ -93,7 +102,7 @@ return function(D)
 		-- back to the input box (SPEC §3.6 part five, Claude Code), so sending it again
 		-- doesn't repeat it. An interrupt keeps it, as does a turn of notifications (no one
 		-- would send those again); pending notifications wait for the next prompt.
-		local refused = run_error and run_error ~= "aborted"
+		local refused = run_error and termination_reason ~= "interrupted"
 		if first_user and (not refused or first_user.notification) then
 			append(first_user)
 		end
@@ -120,6 +129,8 @@ return function(D)
 			turns = turns + 1
 			if turns > cfg.max_turns then
 				run_error = "max turns exceeded"
+				termination_reason = "turn_limit"
+				error_kind = "max_turns"
 				break
 			end
 			-- A request owns the reload gate from assembly through streaming. Closing the Lua
@@ -356,11 +367,13 @@ return function(D)
 			end
 			if msg.stop_reason == "error" then
 				run_error = msg.error or "model error"
+				error_kind = msg.error_kind
+				termination_reason = outcome.model_error(error_kind)
 				ctx:emit("agent/error", { error = run_error })
 				break
 			end
 			if msg.stop_reason == "aborted" or token:is_cancelled() then
-				run_error = "aborted"
+				interrupt()
 				break
 			end
 			if msg.stop_reason == "paused" then
@@ -529,16 +542,22 @@ return function(D)
 			ctx:emit("agent/turn-end", { message = msg, results = results, usage = msg.usage })
 			if A.halt then
 				run_error = A.halt
+				termination_reason = "error"
 				ctx:emit("agent/error", { error = run_error })
 				break
 			end
 			if token:is_cancelled() then
-				run_error = "aborted"
+				interrupt()
 				break
 			end
 			local steered, input_error = D.inputs.consume("steer", token)
 			if not steered then
 				run_error = input_error
+				if token:is_cancelled() then
+					interrupt()
+				else
+					termination_reason = "error"
+				end
 				break
 			end
 			-- notifications that arrived meanwhile join this step as one message
@@ -550,6 +569,11 @@ return function(D)
 				local follow, input_error = D.inputs.consume("follow", token)
 				if not follow then
 					run_error = input_error
+					if token:is_cancelled() then
+						interrupt()
+					else
+						termination_reason = "error"
+					end
 					break
 				end
 				if #follow == 0 then
@@ -571,7 +595,7 @@ return function(D)
 			end
 			::continue::
 		end
-		if run_error == "aborted" then
+		if termination_reason == "interrupted" then
 			-- Codex: a model-visible marker, so the next turn knows the previous one was cut off
 			-- (calls that didn't finish already carry "Aborted" results)
 			local m = text_msg(
@@ -584,19 +608,19 @@ return function(D)
 		end
 		new_msgs = A.run_msgs or mare.json.array()
 		A.run_msgs = nil
-		-- `error_kind` lets frontends map the outcome (headless exit code 4 for the turn limit)
-		local error_kind = run_error == "max turns exceeded" and "max_turns"
-			or run_error == "aborted" and "aborted"
-			or nil
+		if run_error and termination_reason == "completed" then
+			termination_reason = "error"
+		end
 		return {
 			text = last_text,
 			messages = new_msgs,
 			usage = usage,
 			error = run_error,
 			error_kind = error_kind,
+			termination_reason = termination_reason,
 			-- stopped before any request (preparation or readiness refused, e.g. a blocking
 			-- plugin failure): the frontend says "not sent", not how long it worked
-			not_sent = (run_error and run_error ~= "aborted" and not requested) or nil,
+			not_sent = (run_error and termination_reason ~= "interrupted" and not requested) or nil,
 		}
 	end
 

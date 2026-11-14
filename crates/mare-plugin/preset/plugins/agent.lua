@@ -3,7 +3,7 @@
 --
 -- Events (emit): agent/start, agent/message {message}, agent/stream {event}, agent/turn-start,
 --   agent/tool-start {call}, agent/tool-update {call, partial}, agent/tool-end {call, result},
---   agent/turn-end {message, results}, agent/end {messages, error}, agent/error {error},
+--   agent/turn-end {message, results}, agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?}, agent/error {error},
 --   agent/request-error {error, kind} (dsh), agent/notice {level, text}
 --   agent/steer {text} (the user interjected while the agent was busy)
 --   agent/queue {steer, follow} (queued inputs changed; the session persists them, dsh inbox)
