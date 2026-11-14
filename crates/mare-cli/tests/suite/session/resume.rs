@@ -334,10 +334,10 @@ async fn cancelling_directory_choice_discards_unactivated_target_without_checkpo
         let (ok, err): (bool, String) = eval(
             &h,
             r#"
-            local read = mare.store._read_tail_snapshot
-            mare.store._read_tail_snapshot = function() error('injected tail failure') end
+            local read = mare.store.read_tail_snapshot
+            mare.store.read_tail_snapshot = function() error('injected tail failure') end
             local ok, err = pcall(S.load, S, nil, TARGET)
-            mare.store._read_tail_snapshot = read
+            mare.store.read_tail_snapshot = read
             return ok, tostring(err)
         "#,
         )
@@ -653,14 +653,14 @@ async fn readonly_choice_rejects_source_replacement_during_full_read() {
                     INDEX_APPENDS = INDEX_APPENDS + 1
                     return append(...)
                 end
-                local read = mare.store._read_snapshot
-                mare.store._read_snapshot = function(...)
+                local read = mare.store.read_snapshot
+                mare.store.read_snapshot = function(...)
                     mare.fs.rename(TARGET, TARGET .. '.moved')
                     mare.fs.rename(REPLACEMENT, TARGET)
                     return read(...)
                 end
                 local ok, err = pcall(S.load, S, nil, TARGET)
-                mare.store._read_snapshot = read
+                mare.store.read_snapshot = read
                 mare.store.index_append = append
                 return ok, tostring(err), S:info(nil).id, INDEX_APPENDS
             "#,
@@ -1213,10 +1213,10 @@ async fn cancelling_during_target_read_releases_its_handle_and_keeps_old_writer(
         let (finished, switching, opened, err): (bool, bool, bool, String) = eval(
             &h,
             r#"
-            local original = mare.store._read_tail_snapshot
-            mare.store._read_tail_snapshot = function(...) mare.task.sleep(500); return original(...) end
+            local original = mare.store.read_tail_snapshot
+            mare.store.read_tail_snapshot = function(...) mare.task.sleep(500); return original(...) end
             local finished = mare.task.timeout(40, function() S:load(nil, TARGET) end)
-            mare.store._read_tail_snapshot = original
+            mare.store.read_tail_snapshot = original
             local ok, f = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
             if ok then f:close() end
             return finished, S:switching(nil), ok, tostring(f)
@@ -1565,12 +1565,12 @@ async fn select_cancellation_releases_target_before_returning() {
         let (selected, switching, opened, err): (i64, bool, bool, String) = eval(
             &h,
             r#"
-            local read = mare.store._read_tail_snapshot
-            mare.store._read_tail_snapshot = function(...) mare.task.sleep(500); return read(...) end
+            local read = mare.store.read_tail_snapshot
+            mare.store.read_tail_snapshot = function(...) mare.task.sleep(500); return read(...) end
             local selected = mare.task.select(
                 function() S:load(nil, TARGET) end,
                 function() mare.task.sleep(40); return true end)
-            mare.store._read_tail_snapshot = read
+            mare.store.read_tail_snapshot = read
             local ok, file = pcall(mare.store.open, TARGET, {existing=true, defer_activation=true})
             if ok then file:close() end
             return selected, S:switching(nil), ok, tostring(file)
@@ -1681,18 +1681,18 @@ async fn cancelled_resume_does_not_print_preparation_warnings() {
         let (finished, printed): (bool, String) = eval(
             &h,
             r#"
-            local original_tail, original_read, stderr = mare.store._read_tail_snapshot, mare.store._read_snapshot, io.stderr
+            local original_tail, original_read, stderr = mare.store.read_tail_snapshot, mare.store.read_snapshot, io.stderr
             local printed = ''
             io.stderr = { write = function(_, text) printed = printed .. text end }
-            mare.store._read_tail_snapshot = function(p)
+            mare.store.read_tail_snapshot = function(p)
                 local tail = original_tail(p)
                 tail.partial = true
                 tail.entries = {{type='message', id='leaf', parent='missing', message={role='user',content={}}}}
                 return tail
             end
-            mare.store._read_snapshot = function(...) mare.task.sleep(500); return original_read(...) end
+            mare.store.read_snapshot = function(...) mare.task.sleep(500); return original_read(...) end
             local finished = mare.task.timeout(50, function() S:load(nil, TARGET) end)
-            io.stderr, mare.store._read_snapshot, mare.store._read_tail_snapshot = stderr, original_read, original_tail
+            io.stderr, mare.store.read_snapshot, mare.store.read_tail_snapshot = stderr, original_read, original_tail
             return finished, printed
         "#,
         )

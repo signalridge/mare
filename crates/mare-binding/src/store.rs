@@ -193,7 +193,7 @@ impl UserData for AttachmentStage {
             this.inner.lock().unwrap().take();
             Ok(())
         });
-        m.add_async_method("_write", |lua, this, (name, data): (String, mlua::LuaString)| {
+        m.add_async_method("write", |lua, this, (name, data): (String, mlua::LuaString)| {
             let allowed = host_only(&lua, "write staged attachment");
             let stage = this.acquire();
             let bytes = data.as_bytes().to_vec();
@@ -310,7 +310,7 @@ impl UserData for LuaSessionFile {
             Ok(())
         });
         // A prepared target never became the active journal; do not write its checkpoint.
-        m.add_method("_discard", |lua, this, ()| {
+        m.add_method("discard", |lua, this, ()| {
             host_only(lua, "close")?;
             #[cfg(debug_assertions)]
             if crate::exec_gate::take_discard_before_release_failure(lua) {
@@ -325,7 +325,7 @@ impl UserData for LuaSessionFile {
             Ok(())
         });
         // Transfer prepared attachments into a newly-created session's exclusive directory.
-        m.add_method("_install_staged_attachments", |lua, this, stage: mlua::AnyUserData| {
+        m.add_method("install_staged_attachments", |lua, this, stage: mlua::AnyUserData| {
             host_only(lua, "install_staged_attachments")?;
             if !this.created_new {
                 return Err(rt_err("attachments can only be installed for a newly created session"));
@@ -585,7 +585,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     t.set(
-        "_read_bound",
+        "read_bound",
         lua.create_async_function(|lua, (p, lenient): (String, bool)| {
             let allowed = host_only(&lua, "read_snapshot");
             async move {
@@ -601,7 +601,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     // Fork observations are independent of the source writer and its lock.
     t.set(
-        "_read_fork_snapshot",
+        "read_fork_snapshot",
         lua.create_async_function(|lua, (path, id): (String, Option<String>)| {
             let allowed = host_only(&lua, "read_snapshot");
             async move {
@@ -618,7 +618,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     // Read via an independently opened handle verified against the locked writer.
     t.set(
-        "_read_snapshot",
+        "read_snapshot",
         lua.create_async_function(|lua, (file, revision): (mlua::AnyUserData, Option<mlua::AnyUserData>)| {
             let allowed = host_only(&lua, "read_snapshot");
             let file = file.borrow::<LuaSessionFile>().map(|f| f.file.clone());
@@ -645,7 +645,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     t.set(
-        "_read_tail_snapshot",
+        "read_tail_snapshot",
         lua.create_async_function(|lua, file: mlua::AnyUserData| {
             let allowed = host_only(&lua, "read_snapshot");
             let file = file.borrow::<LuaSessionFile>().map(|f| f.file.clone());
@@ -663,13 +663,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 out.set("entries", json_to_lua(&lua, &serde_json::Value::Array(tail.entries))?)?;
                 out.set("partial", tail.partial)?;
                 out.set("stable", true)?;
-                out.set("_revision", lua.create_userdata(SnapshotRevision { file, stamp, generation })?)?;
+                out.set("revision", lua.create_userdata(SnapshotRevision { file, stamp, generation })?)?;
                 Ok(out)
             }
         })?,
     )?;
     t.set(
-        "_snapshot_matches",
+        "snapshot_matches",
         lua.create_function(|lua, (file, revision): (mlua::AnyUserData, mlua::AnyUserData)| {
             host_only(lua, "read_snapshot")?;
             let file = file.borrow::<LuaSessionFile>()?;
@@ -684,7 +684,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     // A private, exclusively-created staging directory for a not-yet-published fork.
     t.set(
-        "_reserve_staging_attachments",
+        "reserve_staging_attachments",
         lua.create_function(|lua, path: String| {
             host_only(lua, "reserve_staging_attachments")?;
             let path = attachment_dir(Path::new(&path));
@@ -1106,7 +1106,7 @@ mod staged_attachment_tests {
         });
         ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
         let start = Instant::now();
-        lua.load("assert(handle:matches_path(path)); assert(mare.store._snapshot_matches(handle, revision)); handle:append({type='state', state='closed'}, {sync=true}); assert(not mare.store._snapshot_matches(handle, revision)); handle:close()").exec().unwrap();
+        lua.load("assert(handle:matches_path(path)); assert(mare.store.snapshot_matches(handle, revision)); handle:append({type='state', state='closed'}, {sync=true}); assert(not mare.store.snapshot_matches(handle, revision)); handle:close()").exec().unwrap();
         let elapsed = start.elapsed();
         assert!(SessionFile::open_existing(&path, None).is_err(), "the reader must retain the session lock");
         let _ = release_tx.send(());

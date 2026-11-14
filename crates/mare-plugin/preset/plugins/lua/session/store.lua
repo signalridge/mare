@@ -119,7 +119,7 @@ return function(D)
 						pcall(self.stage.close, self.stage)
 					end
 					if self.target then
-						pcall(self.discard_target and self.target._discard or self.target.close, self.target)
+						pcall(self.discard_target and self.target.discard or self.target.close, self.target)
 					end
 					release_switch(self)
 				end
@@ -139,7 +139,7 @@ return function(D)
 		end
 		if switch_lease and switch_lease.target then
 			pcall(
-				switch_lease.discard_target and switch_lease.target._discard or switch_lease.target.close,
+				switch_lease.discard_target and switch_lease.target.discard or switch_lease.target.close,
 				switch_lease.target
 			)
 		end
@@ -272,7 +272,7 @@ return function(D)
 						lease.source_file:matches_path(lease.source_path)
 						and (
 							not lease.source_revision
-							or mare.store._snapshot_matches(lease.source_file, lease.source_revision)
+							or mare.store.snapshot_matches(lease.source_file, lease.source_revision)
 						)
 					)
 			end
@@ -281,7 +281,7 @@ return function(D)
 					or (
 						snapshot.path
 						and target:matches_path(snapshot.path)
-						and (not lease.target_revision or mare.store._snapshot_matches(target, lease.target_revision))
+						and (not lease.target_revision or mare.store.snapshot_matches(target, lease.target_revision))
 					)
 			end
 			if not target_matches() or not source_matches() then
@@ -403,7 +403,7 @@ return function(D)
 					local fallback_error
 					if not retired then
 						local discarded, err = pcall(function()
-							checked_call(deferred_old._discard, deferred_old)
+							checked_call(deferred_old.discard, deferred_old)
 						end)
 						if not discarded then
 							fallback_error = err
@@ -421,7 +421,7 @@ return function(D)
 			-- Keep the source lock until the new live state is installed, then discard
 			-- its inactive reservation before completion can fail to start.
 			if lease.discard_target and lease.target and lease.target ~= target then
-				local discarded, discard_err = pcall(checked_call, lease.target._discard, lease.target)
+				local discarded, discard_err = pcall(checked_call, lease.target.discard, lease.target)
 				if not discarded then
 					poison("session publication failed: target discard failed: " .. tostring(discard_err))
 					error("session publication failed: target discard failed: " .. tostring(discard_err), 0)
@@ -608,7 +608,7 @@ return function(D)
 				local path = dir .. "/" .. name
 				local wrote
 				if stage then
-					local ok, result = pcall(stage._write, stage, name, bytes)
+					local ok, result = pcall(stage.write, stage, name, bytes)
 					wrote = ok and result
 				else
 					-- A pathname is not proof of a complete object. Always atomically replace
@@ -695,7 +695,7 @@ return function(D)
 			error("session attachment directory already exists: " .. attachments_dir(snapshot.planned), 0)
 		end
 		if has_images then
-			lease.stage = mare.store._reserve_staging_attachments(stage)
+			lease.stage = mare.store.reserve_staging_attachments(stage)
 		end
 		local batch = {
 			{
@@ -716,7 +716,7 @@ return function(D)
 		local f = mare.store.open(snapshot.planned, { create_new = true, defer_activation = true })
 		lease.target = f
 		if has_images then
-			f:_install_staged_attachments(lease.stage)
+			f:install_staged_attachments(lease.stage)
 			lease.stage:close()
 			lease.stage = nil
 		end

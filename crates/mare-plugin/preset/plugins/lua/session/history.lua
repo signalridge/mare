@@ -236,9 +236,9 @@ return function(D)
 		source.path = S.path
 		local entries
 		if S.file then
-			entries = mare.store._read_snapshot(S.file)
+			entries = mare.store.read_snapshot(S.file)
 		elseif S.readonly and not S.lenient then
-			entries = mare.store._read_fork_snapshot(S.path, S.id)
+			entries = mare.store.read_fork_snapshot(S.path, S.id)
 		else
 			entries = mare.store.read(S.path, { lenient = S.lenient })
 		end

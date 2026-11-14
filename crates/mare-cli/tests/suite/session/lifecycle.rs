@@ -157,8 +157,8 @@ async fn reloading_current_session_rejects_a_concurrent_turn_and_allows_retry() 
         exec(
             &h,
             r#"LOADING = false
-            local original = mare.store._read_tail_snapshot
-            mare.store._read_tail_snapshot = function(...)
+            local original = mare.store.read_tail_snapshot
+            mare.store.read_tail_snapshot = function(...)
                 LOADING = true; mare.task.sleep(300); return original(...)
             end"#,
         )
@@ -805,21 +805,21 @@ async fn cancelled_fork_during_attachment_preparation_keeps_old_session() {
             local read_tx, read_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
             local blocked = mare.task.token()
-            local read = mare.store._read_fork_snapshot
-            local reserve = mare.store._reserve_staging_attachments
+            local read = mare.store.read_fork_snapshot
+            local reserve = mare.store.reserve_staging_attachments
             -- Hold an earlier phase behind a barrier: cancellation must wait for _write.
-            mare.store._read_fork_snapshot = function(...)
+            mare.store.read_fork_snapshot = function(...)
                 assert(read_tx:send(true))
                 assert(release_rx:recv())
                 return read(...)
             end
-            mare.store._reserve_staging_attachments = function(...)
+            mare.store.reserve_staging_attachments = function(...)
                 local stage = reserve(...)
-                return { _write = function(_, ...)
+                return { write = function(_, ...)
                              WRITE_WAITING = true
                              assert(entered_tx:send(true))
                              blocked:wait()
-                             return stage:_write(...)
+                             return stage:write(...)
                          end,
                          close = function() return stage:close() end }
             end
@@ -836,8 +836,8 @@ async fn cancelled_fork_during_attachment_preparation_keeps_old_session() {
             )
             -- select aborts and joins the fork before we inspect its lease and artifacts.
             local finished = winner == 1
-            mare.store._read_fork_snapshot = read
-            mare.store._reserve_staging_attachments = reserve
+            mare.store.read_fork_snapshot = read
+            mare.store.reserve_staging_attachments = reserve
             return finished, WRITE_WAITING, S:switching(nil), S:info(nil).id
         "#,
         )
@@ -1010,10 +1010,10 @@ async fn cancelled_fork_during_full_history_read_preserves_loaded_session() {
             &h,
             r#"
             READ_WAITING = false
-            local read = mare.store._read_fork_snapshot
-            mare.store._read_fork_snapshot = function(...) READ_WAITING = true; mare.task.sleep(500); return read(...) end
+            local read = mare.store.read_fork_snapshot
+            mare.store.read_fork_snapshot = function(...) READ_WAITING = true; mare.task.sleep(500); return read(...) end
             local finished = mare.task.timeout(40, function() S:fork(nil, nil, true) end)
-            mare.store._read_fork_snapshot = read
+            mare.store.read_fork_snapshot = read
             return finished, READ_WAITING, S:switching(nil)
         "#,
         )
@@ -1065,8 +1065,8 @@ async fn fork_uses_its_observed_snapshot_after_source_path_replacement() {
             exec(
                 &h,
                 r#"
-                local read = mare.store._read_fork_snapshot
-                mare.store._read_fork_snapshot = function(...)
+                local read = mare.store.read_fork_snapshot
+                mare.store.read_fork_snapshot = function(...)
                     local result = table.pack(read(...))
                     if READ_STAGE == 'after_observation' then
                         mare.fs.rename(TARGET, TARGET .. '.moved')
@@ -1175,8 +1175,8 @@ async fn expanding_partial_history_cannot_overwrite_a_new_session() {
             r#"
             S:load(nil, TARGET)
             WAITING = false
-            local read = mare.store._read_snapshot
-            mare.store._read_snapshot = function(...)
+            local read = mare.store.read_snapshot
+            mare.store.read_snapshot = function(...)
                 local result = table.pack(read(...))
                 WAITING = true
                 mare.task.sleep(200)
@@ -1229,8 +1229,8 @@ async fn partial_fork_uses_the_snapshot_if_source_changes_after_read() {
             WAITING = false
             local release, wait = mare.task.channel()
             FORK_RELEASE = release
-            local read = mare.store._read_fork_snapshot
-            mare.store._read_fork_snapshot = function(...)
+            local read = mare.store.read_fork_snapshot
+            mare.store.read_fork_snapshot = function(...)
                 local result = table.pack(read(...))
                 WAITING = true
                 wait:recv()
@@ -1363,14 +1363,14 @@ async fn cancelling_partial_history_expansion_keeps_the_live_session() {
         let (finished, count): (bool, i64) = eval(
             &h,
             r#"
-            local read = mare.store._read_snapshot
-            mare.store._read_snapshot = function(...)
+            local read = mare.store.read_snapshot
+            mare.store.read_snapshot = function(...)
                 local result = table.pack(read(...))
                 mare.task.sleep(200)
                 return table.unpack(result, 1, result.n)
             end
             local finished = mare.task.timeout(40, function() S:entries(nil) end)
-            mare.store._read_snapshot = read
+            mare.store.read_snapshot = read
             return finished, #S:entries(nil)
         "#,
         )
@@ -1507,8 +1507,8 @@ async fn readonly_partial_fork_uses_a_fresh_snapshot_after_source_replacement() 
             &h,
             r#"
             FORK_READS = 0
-            local read = mare.store._read_fork_snapshot
-            mare.store._read_fork_snapshot = function(...)
+            local read = mare.store.read_fork_snapshot
+            mare.store.read_fork_snapshot = function(...)
                 FORK_READS = FORK_READS + 1
                 return read(...)
             end
@@ -1721,15 +1721,15 @@ async fn cancelled_fork_does_not_mutate_original_images() {
             local images = {}
             for _, b in ipairs(message.content) do if b.type == 'image' then images[#images+1] = b end end
             assert(#images == 2)
-            local reserve = mare.store._reserve_staging_attachments
+            local reserve = mare.store.reserve_staging_attachments
             WRITE_WAITING = false
-            mare.store._reserve_staging_attachments = function(...)
+            mare.store.reserve_staging_attachments = function(...)
                 local stage = reserve(...)
-                return { _write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:_write(...) end,
+                return { write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:write(...) end,
                          close = function() return stage:close() end }
             end
             local finished = mare.task.timeout(80, function() S:fork(nil, nil, true) end)
-            mare.store._reserve_staging_attachments = reserve
+            mare.store.reserve_staging_attachments = reserve
             return finished, WRITE_WAITING, images[1].type
         "#,
         )
@@ -1823,17 +1823,17 @@ async fn aborting_fork_task_releases_its_staging_directory() {
         let (id, path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
         let (entered, switching, after): (bool, bool, String) = eval(&h, r#"
             WRITE_WAITING = false
-            local reserve = mare.store._reserve_staging_attachments
-            mare.store._reserve_staging_attachments = function(...)
+            local reserve = mare.store.reserve_staging_attachments
+            mare.store.reserve_staging_attachments = function(...)
                 local stage = reserve(...)
-                return { _write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:_write(...) end,
+                return { write = function(_, ...) WRITE_WAITING = true; mare.task.sleep(500); return stage:write(...) end,
                          close = function() return stage:close() end }
             end
             local task = mare.task.spawn(function() S:fork(nil, nil, true) end)
             while not WRITE_WAITING do mare.task.sleep(5) end
             task:abort()
             pcall(task.wait, task)
-            mare.store._reserve_staging_attachments = reserve
+            mare.store.reserve_staging_attachments = reserve
             return WRITE_WAITING, S:switching(nil), S:info(nil).id
         "#).await;
         assert!(entered && !switching);
@@ -1893,8 +1893,8 @@ async fn concurrent_agent_context_replacement_invalidates_prepared_switch() {
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store._read_tail_snapshot
-            mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+            local original = mare.store.read_tail_snapshot
+            mare.store.read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -1930,8 +1930,8 @@ async fn in_place_agent_state_mutation_invalidates_prepared_switch() {
             global(&h, "TARGET", target.to_string_lossy().to_string());
             exec(&h, r#"
                 READ_WAITING = false
-                local original = mare.store._read_tail_snapshot
-                mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+                local original = mare.store.read_tail_snapshot
+                mare.store.read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
             "#).await;
             let loader = h.clone();
             let loading = tokio::task::spawn_local(async move {
@@ -1963,8 +1963,8 @@ async fn agent_provider_replacement_invalidates_prepared_switch() {
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store._read_tail_snapshot
-            mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+            local original = mare.store.read_tail_snapshot
+            mare.store.read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -2001,8 +2001,8 @@ async fn in_place_session_entry_mutation_invalidates_prepared_switch() {
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store._read_tail_snapshot
-            mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+            local original = mare.store.read_tail_snapshot
+            mare.store.read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -2032,8 +2032,8 @@ async fn yielding_agent_method_lookup_cannot_cross_publication_boundary() {
         global(&h, "TARGET", target.to_string_lossy().to_string());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store._read_tail_snapshot
-            mare.store._read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+            local original = mare.store.read_tail_snapshot
+            mare.store.read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -2071,8 +2071,8 @@ async fn reloading_current_session_rejects_path_replaced_during_read() {
         global(&h, "TARGET", path.clone());
         exec(&h, r#"
             READ_WAITING = false
-            local original = mare.store._read_tail_snapshot
-            mare.store._read_tail_snapshot = function(...) local result = table.pack(original(...)); READ_WAITING = true; mare.task.sleep(200); return table.unpack(result, 1, result.n) end
+            local original = mare.store.read_tail_snapshot
+            mare.store.read_tail_snapshot = function(...) local result = table.pack(original(...)); READ_WAITING = true; mare.task.sleep(200); return table.unpack(result, 1, result.n) end
         "#).await;
         let loader = h.clone();
         let loading = tokio::task::spawn_local(async move {
@@ -2108,8 +2108,8 @@ async fn loading_another_session_rejects_replaced_target_or_lock() {
                 &h,
                 r#"
                 READ_WAITING = false
-                local original = mare.store._read_tail_snapshot
-                mare.store._read_tail_snapshot = function(...)
+                local original = mare.store.read_tail_snapshot
+                mare.store.read_tail_snapshot = function(...)
                     local result = table.pack(original(...))
                     READ_WAITING = true
                     mare.task.sleep(200)

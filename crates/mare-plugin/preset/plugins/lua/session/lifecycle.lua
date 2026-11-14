@@ -289,7 +289,7 @@ return function(D)
 			if fork_available then
 				-- A lock error may hide a damaged source. Offer Fork only after a strict stable
 				-- snapshot and completed-turn validation; the chosen action reads its own snapshot.
-				local read_ok, observed = pcall(mare.store._read_fork_snapshot, path, known and known.id or nil)
+				local read_ok, observed = pcall(mare.store.read_fork_snapshot, path, known and known.id or nil)
 				if not read_ok then
 					snapshot_error = tostring(observed)
 				else
@@ -342,17 +342,17 @@ return function(D)
 		if not opened then
 			local all, nskipped
 			if fork_it then
-				all = mare.store._read_fork_snapshot(path, known and known.id or nil)
+				all = mare.store.read_fork_snapshot(path, known and known.id or nil)
 				D.validate_fork_source(all, path)
 			else
-				all, nskipped = mare.store._read_bound(path, lenient)
+				all, nskipped = mare.store.read_bound(path, lenient)
 			end
 			skipped = nskipped or 0
 			local h = all[1]
 			tail = { entries = all, partial = false, header = (h and h.type == "session") and h or nil }
 		else
-			tail = mare.store._read_tail_snapshot(f)
-			lease.target_revision = tail._revision
+			tail = mare.store.read_tail_snapshot(f)
+			lease.target_revision = tail.revision
 			stable = tail.stable ~= false
 		end
 		if not opened and not stable and fork_it then
@@ -410,7 +410,7 @@ return function(D)
 					readonly = true
 					if opened then
 						readonly_opened = true
-						lease.source_file, lease.source_path, lease.source_revision = f, path, tail._revision
+						lease.source_file, lease.source_path, lease.source_revision = f, path, tail.revision
 						lease.discard_target = not reuse
 					end
 				elseif pick == "Use the session's directory" then
@@ -456,7 +456,7 @@ return function(D)
 			S.entries, S.list = {}, {}
 			local all, _, _, st
 			if opened then
-				all, st = mare.store._read_snapshot(f, tail._revision), true
+				all, st = mare.store.read_snapshot(f, tail.revision), true
 			else
 				all, _, _, st = mare.store.read(path)
 			end

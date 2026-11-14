@@ -42,6 +42,27 @@ function mare.state.set(key, value) end
 mare.store = {}
 ---@type string
 mare.store.root = ""
+---@class mare.SessionFile
+---@field append fun(self: mare.SessionFile, entry: table, opts?: {sync?: boolean, ack?: string})
+---@field append_batch fun(self: mare.SessionFile, entries: table[], opts?: {sync?: boolean, ack?: string})
+---@field activate fun(self: mare.SessionFile)
+---@field flush fun(self: mare.SessionFile): boolean
+---@field close fun(self: mare.SessionFile)
+---@field discard fun(self: mare.SessionFile) release the journal without writing a checkpoint (prepared target rollback)
+---@field path fun(self: mare.SessionFile): string
+---@field matches_path fun(self: mare.SessionFile, path: string): boolean
+---@field checkpoint async fun(self: mare.SessionFile): boolean
+---@field stats fun(self: mare.SessionFile): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}
+---@field install_staged_attachments fun(self: mare.SessionFile, stage: mare.AttachmentStage) install only into a newly created session's exclusive directory
+
+---@class mare.SnapshotRevision
+--- Opaque in-memory file identity, stamp and journal generation. Cannot be serialized or
+--- substituted between session handles; a revision from another file is rejected.
+
+---@class mare.AttachmentStage
+---@field close fun(self: mare.AttachmentStage) release the staging owner; pending writes retain their own ownership
+---@field write async fun(self: mare.AttachmentStage, name: string, bytes: string): boolean exclusively create one plain filename and sync; identical contents are idempotent, different contents at the same name are refused
+
 --- Open a session for writing (SPEC §3.6): a non-blocking flock on `<path>.lock` (re-checked
 --- against the inode at that path) first, then strict validation of the current format — all
 --- under the lock. Unsupported versions are refused unchanged. Fails with "session locked by
@@ -68,8 +89,55 @@ mare.store.root = ""
 --- `defer_activation = true` opens an ordinary journal without activating it, even when it is the first.
 --- `create_new = true` refuses an existing path and creates atomically.
 ---@param opts? {existing?: boolean, create_new?: boolean, auxiliary?: boolean, defer_activation?: boolean}
----@return {append: fun(self, entry: table, opts?: {sync?: boolean, ack?: string}), append_batch: fun(self, entries: table[], opts?: {sync?: boolean, ack?: string}), activate: fun(self), flush: fun(self): boolean, close: fun(self), path: fun(self): string, matches_path: fun(self, path: string): boolean, checkpoint: async fun(self): boolean, stats: fun(self): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}}
+---@return mare.SessionFile
 function mare.store.open(path, opts) end
+--- Read a path-bound snapshot (optionally lenient), retaining the identity of the observed
+--- source rather than reopening it after selection. Refused inside a tool call.
+---@async
+---@param path string
+---@param lenient boolean
+---@return table[] entries
+---@return integer skipped
+function mare.store.read_bound(path, lenient) end
+
+--- Read a strict fork snapshot independent of the source writer/lock, optionally requiring
+--- the observed session header identity. Refused inside a tool call.
+---@async
+---@param path string
+---@param expected_id? string
+---@return table[] entries
+function mare.store.read_fork_snapshot(path, expected_id) end
+
+--- Read through an independently opened handle verified against the locked writer. An
+--- optional revision must belong to this handle and still match its stamp/generation.
+--- The native read retains the session lock through deferred cleanup. Refused in tool calls.
+---@async
+---@param file mare.SessionFile
+---@param revision? mare.SnapshotRevision
+---@return table[] entries
+function mare.store.read_snapshot(file, revision) end
+
+--- Capture a stable tail and revision from the same locked writer observation. A subsequent
+--- full read can use its revision to reject source mutation. Refused inside a tool call.
+---@async
+---@param file mare.SessionFile
+---@return {header: table, entries: table[], partial: boolean, stable: true, revision: mare.SnapshotRevision}
+function mare.store.read_tail_snapshot(file) end
+
+--- Check both the exact handle identity and its current journal generation/file stamp.
+--- A revision from another file returns false. Refused inside a tool call.
+---@param file mare.SessionFile
+---@param revision mare.SnapshotRevision
+---@return boolean
+function mare.store.snapshot_matches(file, revision) end
+
+--- Exclusively reserve the attachment directory for an unpublished session path. The stage
+--- owns cleanup until its owner and every pending write release it. Refused in tool calls
+--- and ephemeral read-only sessions. No existing directory is reused or overwritten.
+---@param path string unpublished session path (the attachment directory is derived by the host)
+---@return mare.AttachmentStage
+function mare.store.reserve_staging_attachments(path) end
+
 --- Read all entries, lock-free, up to the end as of the call; an unterminated final entry
 --- (still being written, or torn) never counts. Strict: any other unparseable line is an error
 --- ("session file is corrupt"). `lenient = true` (read-only views of a damaged file)

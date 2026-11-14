@@ -313,7 +313,7 @@ return function(D)
 		local revision = D.store.revision()
 		local source = S
 		if S.path then
-			local entries = mare.store._read_fork_snapshot(S.path, S.id)
+			local entries = mare.store.read_fork_snapshot(S.path, S.id)
 			validate_source(entries, S.path)
 			source = D.store.new_snapshot()
 			source.path = S.path
