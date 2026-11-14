@@ -21,6 +21,7 @@ end
 --- Core options: name -> { type, default, desc }. Plugins' options live in their `config` (opts).
 mare.options = mare.options or {
   model = { type = "string", desc = "model as provider/id" },
+  agents = { type = "table", default = { max_active = 16, max_depth = 4 }, desc = "root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation" },
   theme = { type = "table", desc = "named style overrides { MareX = spec }" },
   -- deprecated: registered but read by nothing (notifications are `plugins.notify.*`); setting
   -- one warns once, and a later release removes them (SPEC §9.1)

@@ -79,7 +79,10 @@ impl Host {
             }
             mare_shared::lua::restore_config_fns(&lua, mare.get::<mlua::Value>("config")?)?;
         }
-        lua.set_app_data(scope.unwrap_or_else(|| crate::agent_tree::Scope::root(&opts.config)));
+        lua.set_app_data(match scope {
+            Some(scope) => scope,
+            None => crate::agent_tree::Scope::root(&opts.config).map_err(anyhow::Error::msg)?,
+        });
         agent::install(&lua, &mare)?;
         mare.set("trusted", opts.project_trusted)?;
         // --no-user-plugins: built-in plugins only; packages' skills, prompts, themes and types
@@ -107,7 +110,7 @@ impl Host {
         };
         mare_shared::profile::record("init.lua", t_init.elapsed());
         if let Some(scope) = lua.app_data_ref::<crate::agent_tree::Scope>() {
-            scope.configure(&config);
+            scope.configure(&config).map_err(anyhow::Error::msg)?;
         }
         // packages (SPEC §3.3): extras.json renames, missing packages installed before plugins
         // load; enabled packages that cannot load prevent an incomplete first request.

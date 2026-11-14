@@ -59,6 +59,40 @@ async fn unknown_and_mistyped_options_warn_with_their_location() {
 }
 
 #[tokio::test]
+async fn root_agent_limits_are_registered_public_options() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup({ agents = { max_active = 2, max_depth = 1 } })")
+            .unwrap();
+        let h = env.host().faux(json!([])).build().await;
+        let warnings: Vec<String> = eval(&h, "return mare.config_warnings()").await;
+        assert!(!warnings.iter().any(|warning| warning.contains("agents")), "{warnings:?}");
+        assert_eq!(h.kernel.config()["agents"], json!({"max_active":2,"max_depth":1}));
+        assert!(eval::<bool>(&h, "return mare.options.agents.type == 'table'").await);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn invalid_root_agent_limits_fail_host_startup() {
+    local(async {
+        let env = TestEnv::new().await;
+        for invalid in [json!(false), json!({"max_active":-1}), json!({"max_depth":"2"}), json!({"max_depth":1.5})] {
+            let opts = env.host().faux(json!([])).config(json!({"agents":invalid})).opts;
+            match mare_host::Host::new(opts).await {
+                Ok(host) => {
+                    host.shutdown().await;
+                    panic!("invalid limits must not silently become defaults");
+                }
+                Err(error) => assert!(error.to_string().contains("agents"), "{error:#}"),
+            }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn builtins_can_be_disabled_and_replaced_without_breaking_the_rest() {
     local(async {
         let mut env = TestEnv::new().await;

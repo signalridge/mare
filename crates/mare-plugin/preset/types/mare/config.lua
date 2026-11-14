@@ -7,12 +7,17 @@
 
 ---@class mare.SetupOpts
 ---@field model? string "provider/id"
+---@field agents? mare.AgentLimits root-shared subagent admission limits
 ---@field theme? table<mare.StyleName, string|mare.Style>
 ---@field keys? table<string, string|false> key → action shorthand
 ---@field models? table<string, table> per-model overrides, e.g. ["openai/gpt-6.1-terra"] = { context_window = 921000 }
 ---@field notify? "always"|"unfocused"|"never" deprecated: unused, will be removed (use plugins.notify)
 ---@field scroll_lines? integer deprecated: unused, will be removed
 ---@field editor? string external editor for Ctrl+G (default $VISUAL/$EDITOR)
+
+---@class mare.AgentLimits
+---@field max_active? integer maximum live descendant threads, including startup and shutdown (default 16; zero disables delegation)
+---@field max_depth? integer maximum edges from the root (default 4; zero disables delegation)
 
 --- Layers, lowest first: defaults < state.json < user init.lua < project .mare/init.lua
 --- < env `MARE_<NAME>` < CLI `--set name=value`. Unknown names / wrong types only warn

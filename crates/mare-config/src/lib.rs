@@ -40,6 +40,7 @@ pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 /// two in sync), for the `MARE_<NAME>` environment layer (SPEC §9.1 layer 5).
 pub const CORE_OPTIONS: &[&str] = &[
     "model",
+    "agents",
     "theme",
     "notify",
     "scroll_lines",
