@@ -44,6 +44,25 @@ pub(crate) use diagnostics::{TUI_ACTIVE, write_crash_report};
 const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES: u64 = 256 * 1024;
 
+enum BoundedRead {
+    Ok(String),
+    TooLarge(u64),
+}
+
+/// Read at most `limit + 1` bytes from `file` so a file that grows after `metadata()` cannot cause
+/// unbounded allocation, then validate UTF-8.
+fn read_file_bounded(file: std::fs::File, limit: u64, size_hint: u64) -> Option<BoundedRead> {
+    use std::io::Read;
+    let mut buf = Vec::with_capacity(size_hint.min(limit).saturating_add(1) as usize);
+    file.take(limit.saturating_add(1)).read_to_end(&mut buf).ok()?;
+    let len = buf.len() as u64;
+    if len > limit {
+        return Some(BoundedRead::TooLarge(len));
+    }
+    let content = String::from_utf8(buf).ok()?;
+    Some(BoundedRead::Ok(content))
+}
+
 fn expand_one_attachment(p: &str, cwd: &std::path::Path, remaining: &mut u64) -> Option<String> {
     let path = cwd.join(p);
     let is_image = matches!(
@@ -53,7 +72,8 @@ fn expand_one_attachment(p: &str, cwd: &std::path::Path, remaining: &mut u64) ->
     if is_image {
         return None;
     }
-    let meta = std::fs::metadata(&path).ok()?;
+    let file = std::fs::File::open(&path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() {
         return None;
     }
@@ -68,19 +88,21 @@ fn expand_one_attachment(p: &str, cwd: &std::path::Path, remaining: &mut u64) ->
             "[@{p} not attached: the attachments of this message would exceed {MAX_TOTAL_ATTACHMENT_BYTES} bytes — use the read tool if it is needed]"
         ));
     }
-    let content = std::fs::read_to_string(&path).ok()?;
-    let len = content.len() as u64;
-    if len > MAX_ATTACHMENT_BYTES {
-        return Some(format!(
-            "[@{p} not attached: {len} bytes, over the {MAX_ATTACHMENT_BYTES}-byte limit per file — use the read tool if it is needed]"
-        ));
-    }
-    if len > *remaining {
-        return Some(format!(
-            "[@{p} not attached: the attachments of this message would exceed {MAX_TOTAL_ATTACHMENT_BYTES} bytes — use the read tool if it is needed]"
-        ));
-    }
-    *remaining -= len;
+    let limit = MAX_ATTACHMENT_BYTES.min(*remaining);
+    let content = match read_file_bounded(file, limit, meta.len())? {
+        BoundedRead::Ok(content) => content,
+        BoundedRead::TooLarge(len) => {
+            if len > MAX_ATTACHMENT_BYTES {
+                return Some(format!(
+                    "[@{p} not attached: {len} bytes, over the {MAX_ATTACHMENT_BYTES}-byte limit per file — use the read tool if it is needed]"
+                ));
+            }
+            return Some(format!(
+                "[@{p} not attached: the attachments of this message would exceed {MAX_TOTAL_ATTACHMENT_BYTES} bytes — use the read tool if it is needed]"
+            ));
+        }
+    };
+    *remaining -= content.len() as u64;
     Some(format!("<file path=\"{p}\">\n{content}\n</file>"))
 }
 
@@ -687,7 +709,31 @@ pub(crate) fn start_peer(host: &std::sync::Arc<Host>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, expand_attachments};
+    use super::{BoundedRead, MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, expand_attachments, read_file_bounded};
+
+    #[test]
+    fn read_file_bounded_rejects_oversized_without_unbounded_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let exact = dir.path().join("exact.txt");
+        let over = dir.path().join("over.txt");
+        let bad_utf8 = dir.path().join("bad_utf8.bin");
+        std::fs::write(&exact, "a".repeat(64)).unwrap();
+        std::fs::write(&over, "b".repeat(4096)).unwrap();
+        std::fs::write(&bad_utf8, [0xff, 0xfe, 0xfd]).unwrap();
+
+        match read_file_bounded(std::fs::File::open(&exact).unwrap(), 64, 64) {
+            Some(BoundedRead::Ok(s)) => assert_eq!(s.len(), 64),
+            other => panic!("expected BoundedRead::Ok, got {}", other.is_some()),
+        }
+
+        // Even with a small size_hint (simulating file growth after metadata), reading stops at limit + 1.
+        match read_file_bounded(std::fs::File::open(&over).unwrap(), 64, 16) {
+            Some(BoundedRead::TooLarge(n)) => assert_eq!(n, 65),
+            other => panic!("expected BoundedRead::TooLarge(65), got {}", other.is_some()),
+        }
+
+        assert!(read_file_bounded(std::fs::File::open(&bad_utf8).unwrap(), 64, 3).is_none());
+    }
 
     #[test]
     fn expand_attachments_caps_per_file_and_total_bytes() {
