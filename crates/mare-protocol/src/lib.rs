@@ -24,6 +24,9 @@ use serde_json::Value;
 pub mod events;
 /// Policy-constrained filesystem and process RPC payloads.
 pub mod fs_proc;
+/// Subagent (`agent.*`) and background job (`jobs.*`) wire types.
+pub mod agent;
+pub use agent::*;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
 mod output;
@@ -298,6 +301,18 @@ pub mod methods {
     pub const PROCESS_WRITE: &str = "process.write";
     pub const PROCESS_KILL: &str = "process.kill";
     pub const PROCESS_RESIZE: &str = "process.resize";
+    /// subagent lifecycle and control
+    pub const AGENT_SPAWN: &str = "agent.spawn";
+    pub const AGENT_LIST: &str = "agent.list";
+    pub const AGENT_GET: &str = "agent.get";
+    pub const AGENT_WAIT: &str = "agent.wait";
+    pub const AGENT_STEER: &str = "agent.steer";
+    pub const AGENT_CANCEL: &str = "agent.cancel";
+    /// background job control
+    pub const JOBS_LIST: &str = "jobs.list";
+    pub const JOBS_READ: &str = "jobs.read";
+    pub const JOBS_BACKGROUND: &str = "jobs.background";
+    pub const JOBS_KILL: &str = "jobs.kill";
 
     /// host → mare notifications
     pub const TOOL_UPDATE: &str = "tool.update";

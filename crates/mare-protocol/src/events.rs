@@ -183,6 +183,34 @@ payload!(AgentError { error: String });
 payload!(RequestError { error: Option<String>, kind: Option<String> });
 payload!(Notice { level: String, text: String });
 payload!(Steer { text: String });
+payload!(AgentChildStart {
+    id: u64,
+    agent_id: Option<String>,
+    name: Option<String>,
+    label: Option<String>,
+    run_id: Option<String>,
+    seq: Option<u64>,
+    task: Option<String>,
+    parent_session: Option<String>,
+    parent_generation: Option<String>,
+    child_session_id: Option<String>
+});
+payload!(AgentChildEnd {
+    id: u64,
+    agent_id: Option<String>,
+    name: Option<String>,
+    label: Option<String>,
+    ok: bool,
+    status: Option<String>,
+    run_id: Option<String>,
+    seq: Option<u64>,
+    parent_session: Option<String>,
+    parent_generation: Option<String>,
+    child_session_id: Option<String>,
+    text: Option<String>,
+    error: Option<String>,
+    usage: Option<Value>
+});
 payload!(ApprovalResult { call: Object, info: Object, decision: String, amendment: Option<Value>, source: Option<String>, reason: Option<String>, snapshot: Option<Value> });
 payload!(Retry { attempt: u64, delay_ms: f64, error: String, kind: Option<String>, reset: bool });
 payload!(CompactStart { messages: u64 });
@@ -302,6 +330,10 @@ pub enum BuiltinEvent {
     Notice(Notice),
     #[serde(rename = "agent/steer")]
     Steer(Steer),
+    #[serde(rename = "agent/child-start")]
+    AgentChildStart(AgentChildStart),
+    #[serde(rename = "agent/child-end")]
+    AgentChildEnd(AgentChildEnd),
     #[serde(rename = "tool/approval-result")]
     ApprovalResult(ApprovalResult),
     #[serde(rename = "llm/retry")]
