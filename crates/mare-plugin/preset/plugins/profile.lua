@@ -110,7 +110,8 @@ return {
 					})
 					for _, row in ipairs(timings) do
 						lines[#lines + 1] = ui.Line({
-							ui.Span(("%7d %8.1fms %8.1fms  "):format(row.count, row.total_ms, row.max_ms)):hl("MareMuted"),
+							ui.Span(("%7d %8.1fms %8.1fms  "):format(row.count, row.total_ms, row.max_ms))
+								:hl("MareMuted"),
 							ui.Span(("[%s] %s"):format(row.plugin, row.event)):hl("MareText"),
 						})
 					end
@@ -119,8 +120,9 @@ return {
 				local slow_cbs = ctx.slow_callbacks and ctx:slow_callbacks() or {}
 				if #slow_cbs > 0 then
 					lines[#lines + 1] = ui.Gap()
-					lines[#lines + 1] =
-						ui.Line({ ui.Span(("slow callbacks (> %gms): %d"):format(record_ms, #slow_cbs)):hl("MareAccent") })
+					lines[#lines + 1] = ui.Line({
+						ui.Span(("slow callbacks (> %gms): %d"):format(record_ms, #slow_cbs)):hl("MareAccent"),
+					})
 					for i = #slow_cbs, math.max(1, #slow_cbs - 19), -1 do
 						local cb = slow_cbs[i]
 						lines[#lines + 1] = ui.Line({

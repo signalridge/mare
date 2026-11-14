@@ -158,10 +158,8 @@ mod timing_tests {
             record_thresh,
         );
 
-        let timings: Vec<_> = mare_shared::profile::callback_timings(100)
-            .into_iter()
-            .filter(|t| t.plugin == plugin)
-            .collect();
+        let timings: Vec<_> =
+            mare_shared::profile::callback_timings(100).into_iter().filter(|t| t.plugin == plugin).collect();
         assert_eq!(timings.len(), 2);
         assert_eq!(timings[0].event, "custom/over_record");
         assert_eq!(timings[1].event, "custom/over_slow");

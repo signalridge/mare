@@ -254,10 +254,7 @@ mod tests {
         // (p2, e1): 1 call -> 50ms total, max 50ms
         super::record_callback_timing(std::time::Duration::from_millis(50), format!("{prefix}_p2"), "e1");
 
-        let all: Vec<_> = super::callback_timings(100)
-            .into_iter()
-            .filter(|r| r.plugin.starts_with(prefix))
-            .collect();
+        let all: Vec<_> = super::callback_timings(100).into_iter().filter(|r| r.plugin.starts_with(prefix)).collect();
         assert_eq!(all.len(), 3);
         // Sorted by total_ms descending: (p1, e2)=60, (p2, e1)=50, (p1, e1)=40
         assert_eq!((all[0].plugin.as_str(), all[0].event.as_str(), all[0].count), ("agg_unit_test_p1", "e2", 3));
