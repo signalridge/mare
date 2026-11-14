@@ -285,3 +285,54 @@ async fn remote_compaction_rejects_unverifiable_input_before_requesting() {
     })
     .await
 }
+
+/// Exercise the production session writer after the remote result's first stability check.
+/// The gate is before append_compaction enters its staging/commit boundary, so the journal
+/// must reject the obsolete summary as well as preserving the edited live message.
+#[tokio::test]
+async fn remote_compaction_revalidates_after_the_session_commit_call_yields() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([]))
+            .config(json!({"plugins":{"compact":{"stages":["remote"]}}})).build().await;
+        expose(&h);
+        global(&h,"K",h.service_table("compact").unwrap());
+        global(&h,"L",h.service_table("llm").unwrap());
+        exec(&h,compact_history()).await;
+        let (accepted,error,live,summaries): (bool,String,String,i64) = eval(&h,r#"
+            local messages=A:messages(nil)
+            A:set_messages(nil,{})
+            for _,message in ipairs(messages) do A:append(nil,message) end
+            assert(S:info(nil).path, 'production session file must be open')
+            L.supports_remote_compact=function() return true end
+            L.compact_remote=function() return {provider='openai',model='test',items={
+                {type='compaction',encrypted_content='STALE-SESSION-SUMMARY'}
+            }} end
+            local entered_tx,entered_rx=mare.task.channel()
+            local release_tx,release_rx=mare.task.channel()
+            local original=S.append_compaction
+            S.append_compaction=function(...)
+                entered_tx:send(true)
+                release_rx:recv()
+                return original(...)
+            end
+            local result_tx,result_rx=mare.task.channel()
+            local task=mare.task.spawn(function() result_tx:send(table.pack(K:run(nil))) end)
+            entered_rx:recv()
+            A:messages(nil)[2].content[1].text='EDITED-AFTER-INITIAL-VALIDATION'
+            release_tx:send(true)
+            local result=result_rx:recv()
+            task:wait()
+            S.append_compaction=original
+            local summaries=0
+            for _,entry in ipairs(S:entries(nil)) do if entry.type=='compaction' then summaries=summaries+1 end end
+            return result[1]==true,tostring(result[2]),mare.json.encode(A:messages(nil)),summaries
+        "#).await;
+        assert!(!accepted,"obsolete summary was accepted");
+        assert!(error.contains("stale") || error.contains("changed"),"{error}");
+        assert!(live.contains("EDITED-AFTER-INITIAL-VALIDATION"),"{live}");
+        assert!(!live.contains("STALE-SESSION-SUMMARY"),"{live}");
+        assert_eq!(summaries,0,"a refused summary must not enter the durable journal");
+        h.shutdown().await;
+    }).await
+}
