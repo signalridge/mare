@@ -1913,11 +1913,11 @@ async fn concurrent_agent_context_replacement_invalidates_prepared_switch() {
 }
 
 #[tokio::test]
-async fn in_place_agent_state_mutation_invalidates_prepared_switch() {
+async fn agent_state_mutation_invalidates_prepared_switch() {
     local(async {
         for (field, mutation) in [
             ("messages", "A:messages(nil)[1].content[1].text = 'MUTATED'"),
-            ("queue", "A:queued(nil).follow[1].text = 'MUTATED'"),
+            ("queue", "A:edit_queued(nil, A:queued(nil).follow[1].id, 'MUTATED')"),
         ] {
             let env = TestEnv::new().await;
             let target = env.write_session("in-place-race.jsonl", &[msg("m1", None, "user", "TARGET")]);
@@ -1929,16 +1929,19 @@ async fn in_place_agent_state_mutation_invalidates_prepared_switch() {
             let id: String = eval(&h, "return S:info(nil).id").await;
             global(&h, "TARGET", target.to_string_lossy().to_string());
             exec(&h, r#"
-                READ_WAITING = false
+                local entered_tx,entered_rx=mare.task.channel()
+                local release_tx,release_rx=mare.task.channel()
+                READ_READY,READ_RELEASE=entered_rx,release_tx
                 local original = mare.store.read_tail_snapshot
-                mare.store.read_tail_snapshot = function(...) READ_WAITING = true; mare.task.sleep(200); return original(...) end
+                mare.store.read_tail_snapshot = function(...) entered_tx:send(true);release_rx:recv();return original(...) end
             "#).await;
             let loader = h.clone();
             let loading = tokio::task::spawn_local(async move {
                 eval::<(bool, String)>(&loader, "local ok, e = pcall(S.load, S, nil, TARGET); return ok, tostring(e)").await
             });
-            wait_until(5, "target read", || { let h = h.clone(); async move { eval::<bool>(&h, "return READ_WAITING").await } }).await;
+            exec(&h,"READ_READY:recv()").await;
             exec(&h, mutation).await;
+            exec(&h,"READ_RELEASE:send(true)").await;
             let (ok, err) = loading.await.unwrap();
             assert!(!ok && err.contains("agent") && err.contains("changed"), "{field}: {err}");
             assert_eq!(eval::<String>(&h, "return S:info(nil).id").await, id);
