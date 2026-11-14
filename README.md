@@ -70,10 +70,18 @@ The design and its decisions are in [SPEC.md](SPEC.md) (Chinese). Third-party co
 
 ## Acknowledgements
 
-The plugin architecture follows [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-and [Cordis](https://github.com/cordiverse/cordis); the configuration model follows
-[Neovim](https://neovim.io/) and [Yazi](https://yazi-rs.github.io/). The name comes from the
-lunar maria: the core is the moon, and plugins are the seas on its surface.
+mare stands on these projects:
+
+- [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (and
+  [Cordis](https://github.com/cordiverse/cordis)): the everything-is-a-plugin architecture —
+  services, events and a replaceable agent loop.
+- [Codex](https://github.com/openai/codex): process execution, sandboxing, the patch format and
+  much of the Rust groundwork.
+- [Neovim](https://neovim.io/): the configuration model — `init.lua`, a typed Lua API and RPC.
+- [Yazi](https://yazi-rs.github.io/): the Lua plugin and package design for a Rust application.
+- [WezTerm](https://wezterm.org/): configuration as a program, reloaded without restarting.
+
+The name comes from the lunar maria: the core is the moon, and plugins are the seas on its surface.
 
 ## License
 
