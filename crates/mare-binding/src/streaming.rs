@@ -24,10 +24,12 @@ impl mlua::UserData for TextBuffer {
     }
 }
 
-/// Private plugin primitive: providers decide when to materialize a complete string.
+/// Public VM-local stream values; providers decide when to materialize complete strings.
 pub fn install(lua: &mlua::Lua, mare: &mlua::Table) -> mlua::Result<()> {
-    mare.set("_stream_buffer", lua.create_function(|_, ()| Ok(TextBuffer::new()))?)?;
-    mare.set("_stream_coalescer", lua.create_function(|_, ()| Ok(LuaCoalescer::default()))?)
+    let stream = lua.create_table()?;
+    stream.set("buffer", lua.create_function(|_, ()| Ok(TextBuffer::new()))?)?;
+    stream.set("coalescer", lua.create_function(|_, ()| Ok(LuaCoalescer::default()))?)?;
+    mare.set("stream", stream)
 }
 
 impl TextBuffer {

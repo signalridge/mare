@@ -2436,3 +2436,4 @@ end
 
 RPC自动传输断连只取消活动回合，已确认输入保留在持久队列，重启后继续；显式 `abort` 返回完整删除项，成功后重复调用返回空数组，不重复归还。客户端须保留原始输入：成功的显式 `abort` 若在传输中丢失回执，不承诺跨断连重放（照 dsh discard/Codex本地pending steer边界）。
 持久图片引用：写入图片原始字节时复用 `mare.fs.write(...,{atomic=true,sync_boundary=持久目录})`，先同步文件与目录项，再确认日志引用。`sync_boundary` 必须是目标祖先，工具内经过写权限检查且与目标位于同一受控可写根；未指定时只同步文件直接父目录与此次新建父链。已有附件路径不证明完整性，必须以原始字节原子替换；目录同步失败阻止确认。
+公开 `mare.stream.buffer()` 与 `mare.stream.coalescer()` 复用原生流累积实现，返回仅限当前Lua VM的userdata，不可跨RPC传递且不授予执行权限。buffer按字节追加、快照不可变；coalescer只合并相同kind/id，key改变时append返回false且不消费输入，由调用方flush、分发再重试。50ms阈值使用调用方提供的monotonic毫秒时钟，不创建定时任务；non-delta与最终完成/错误/取消的flush时机由调用方负责。`append_after_flush`保留同步listener重入产生的pending key，不持有userdata可变借用跨callback。完整方法见已安装`types/mare/stream.lua`。依据dsh `packages/llm/llm/src/assistant-stream.ts:100–136,402–410`的同key聚合与原序列拼接；Mare保留既有事件名和50ms调度行为。

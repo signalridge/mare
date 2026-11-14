@@ -8,7 +8,7 @@ fn buffers_are_byte_exact_independent_and_snapshots_are_immutable() {
     lua.globals().set("mare", mare).unwrap();
     lua.load(
         r#"
-        local a, b = mare._stream_buffer(), mare._stream_buffer()
+        local a, b = mare.stream.buffer(), mare.stream.buffer()
         assert(a:len() == 0 and a:snapshot() == "")
         a:append("a\0")
         local first = a:snapshot()
@@ -36,7 +36,7 @@ fn coalescer_preserves_event_order_and_samples_the_supplied_clock() {
     lua.globals().set("mare", mare).unwrap();
     lua.load(
         r#"
-        local c = mare._stream_coalescer()
+        local c = mare.stream.coalescer()
         assert(not c:has_pending() and c:flush(17) == nil)
         assert(c:append("text_delta", nil, "a"))
         assert(not c:due(49) and c:due(50))

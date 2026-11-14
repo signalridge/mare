@@ -55,7 +55,7 @@ function M._stream_append(record, key, delta, empty_if_nil)
 		value = value or ""
 	end
 	if type(value) == "string" and type(delta) == "string" then
-		local buffer = mare._stream_buffer()
+		local buffer = mare.stream.buffer()
 		buffer:append(value)
 		buffer:append(delta)
 		field.buffer, field.value = buffer, nil

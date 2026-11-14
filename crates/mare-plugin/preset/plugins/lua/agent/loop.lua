@@ -165,7 +165,7 @@ return function(D)
 			-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
 			-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
 			local pend, last_emit = nil, 0
-			local native = mare._stream_coalescer()
+			local native = mare.stream.coalescer()
 			local function flush()
 				local ev = native:take_pending()
 				if ev then
