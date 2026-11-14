@@ -58,6 +58,7 @@ mod records;
 mod peer_client;
 mod serve;
 mod services;
+mod web;
 
 pub use serve::{run, serve_peer};
 
@@ -122,6 +123,7 @@ struct Conn {
     command_registrations: RefCell<HashMap<String, commands::Registration>>,
     provider_registrations: RefCell<HashMap<String, providers::Registration>>,
     active_provider_streams: RefCell<HashMap<String, providers::ActiveStream>>,
+    owned_disposers: RefCell<HashMap<String, Function>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,

@@ -152,6 +152,7 @@ async fn serve_inner<R, W>(
         command_registrations: RefCell::new(HashMap::new()),
         provider_registrations: RefCell::new(HashMap::new()),
         active_provider_streams: RefCell::new(HashMap::new()),
+        owned_disposers: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
@@ -520,6 +521,7 @@ async fn serve_inner<R, W>(
     proc_rpc::cleanup_procs(&conn).await;
     restore_ui(&conn);
     host.kernel.dispose_ctx(conn.ctx_id).await;
+    conn.owned_disposers.borrow_mut().clear();
     events.abort();
     if primary {
         host.shutdown().await;

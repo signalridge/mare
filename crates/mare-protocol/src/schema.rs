@@ -225,6 +225,7 @@ pub fn schema() -> Value {
         },
     });
     catalog["methods"].as_object_mut().unwrap().extend(crate::peer_client::schema_methods());
+    crate::web::extend_schema(&mut catalog);
     catalog_references(&mut catalog, "", "");
     catalog
 }

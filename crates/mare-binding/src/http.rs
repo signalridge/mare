@@ -24,6 +24,7 @@ struct SseStream {
 
 pub struct Response {
     status: u16,
+    url: String,
     headers: Vec<(String, String)>,
     body: AsyncMutex<Option<ByteStream>>,
     sse: AsyncMutex<Option<SseStream>>,
@@ -158,6 +159,7 @@ fn headers_table(lua: &Lua, h: &[(String, String)]) -> mlua::Result<Table> {
 impl UserData for Response {
     fn add_fields<F: mlua::UserDataFields<Self>>(f: &mut F) {
         f.add_field_method_get("status", |_, this| Ok(this.status));
+        f.add_field_method_get("url", |_, this| Ok(this.url.clone()));
         f.add_field_method_get("ok", |_, this| Ok((200..300).contains(&this.status)));
         f.add_field_method_get("headers", |lua, this| headers_table(lua, &this.headers));
     }
@@ -313,12 +315,71 @@ struct Parts {
     /// a provider's own proxy and connect timeout (`mare.provider{ proxy, connect_timeout_ms }`,
     /// SPEC §3.3.2); unset = the environment's proxy settings and the default timeout
     route: Route,
+    redirect: Redirect,
+    max_redirects: usize,
+}
+
+/// Explicit redirect controls only narrow the core network authorization policy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Redirect {
+    Follow,
+    Manual,
+    SameOrigin,
+}
+
+fn redirect_policy(p: &Parts) -> reqwest::redirect::Policy {
+    let mode = p.redirect;
+    let max = p.max_redirects;
+    reqwest::redirect::Policy::custom(move |attempt| {
+        if mode == Redirect::Manual {
+            return attempt.stop();
+        }
+        if attempt.previous().len() > max {
+            return attempt.error("too many redirects");
+        }
+        if mode == Redirect::SameOrigin
+            && attempt.previous().first().is_some_and(|u| u.origin() != attempt.url().origin())
+        {
+            return attempt.error("cross-origin redirect blocked");
+        }
+        attempt.follow()
+    })
+}
+
+fn strip_userinfo(u: &mut url::Url) {
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct Route {
     proxy: Option<String>,
     connect_timeout_ms: Option<u64>,
+}
+
+fn apply_route(mut b: reqwest::ClientBuilder, r: &Route, fresh: bool) -> mlua::Result<reqwest::ClientBuilder> {
+    if let Some(p) = &r.proxy {
+        let lower = p.trim().to_ascii_lowercase();
+        if lower.starts_with("socks") {
+            let safe = mare_shared::redact::redact_str(p);
+            return Err(rt_err(format!("proxy {safe}: SOCKS proxies are not supported — use an HTTP or HTTPS proxy")));
+        }
+        let proxy = reqwest::Proxy::all(p.as_str())
+            .map_err(|e| {
+                let safe_p = mare_shared::redact::redact_str(p);
+                let safe_e = mare_shared::redact::redact_str(&e.to_string());
+                rt_err(format!("invalid proxy {safe_p}: {safe_e}"))
+            })?
+            .no_proxy(reqwest::NoProxy::from_env());
+        b = b.proxy(proxy);
+    }
+    if let Some(ms) = r.connect_timeout_ms {
+        b = b.connect_timeout(Duration::from_millis(ms));
+    }
+    if fresh {
+        b = b.pool_max_idle_per_host(0);
+    }
+    Ok(b)
 }
 
 /// A client for a non-default route: an explicit proxy (with the environment's `NO_PROXY` still
@@ -330,23 +391,7 @@ fn route_client(r: &Route, fresh: bool) -> mlua::Result<reqwest::Client> {
     if !fresh && let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(r) {
         return Ok(c.clone());
     }
-    let mut b = base_builder().map_err(rt_err)?;
-    if let Some(p) = &r.proxy {
-        let lower = p.trim().to_ascii_lowercase();
-        if lower.starts_with("socks") {
-            return Err(rt_err(format!("proxy {p}: SOCKS proxies are not supported — use an HTTP or HTTPS proxy")));
-        }
-        let proxy = reqwest::Proxy::all(p.as_str())
-            .map_err(|e| rt_err(format!("invalid proxy {p}: {e}")))?
-            .no_proxy(reqwest::NoProxy::from_env());
-        b = b.proxy(proxy);
-    }
-    if let Some(ms) = r.connect_timeout_ms {
-        b = b.connect_timeout(Duration::from_millis(ms));
-    }
-    if fresh {
-        b = b.pool_max_idle_per_host(0);
-    }
+    let b = apply_route(base_builder().map_err(rt_err)?, r, fresh)?;
     let c = build_client(b).map_err(rt_err)?;
     if !fresh {
         CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(r.clone(), c.clone());
@@ -368,7 +413,14 @@ async fn send(
         },
         None => cancellable(tok, fut).await?,
     };
-    res.map_err(|e| rt_err(format!("{TRANSPORT}request failed: {e}")))
+    res.map_err(|e| {
+        let safe = mare_shared::redact::redact_str(&e.to_string());
+        rt_err(if e.is_timeout() {
+            format!("{TRANSPORT}request timed out: {safe}")
+        } else {
+            format!("{TRANSPORT}request failed: {safe}")
+        })
+    })
 }
 
 fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
@@ -402,7 +454,14 @@ fn parts(lua: &Lua, opts: &Table) -> mlua::Result<Parts> {
         proxy: opts.get::<Option<String>>("proxy")?.filter(|p| !p.trim().is_empty()),
         connect_timeout_ms: opts.get::<Option<f64>>("connect_timeout_ms")?.filter(|ms| *ms > 0.0).map(|ms| ms as u64),
     };
-    Ok(Parts { method, headers, body, timeout, header_timeout, fresh, route })
+    let redirect = match opts.get::<Option<String>>("redirect")?.as_deref().unwrap_or("follow") {
+        "follow" => Redirect::Follow,
+        "manual" => Redirect::Manual,
+        "same-origin" => Redirect::SameOrigin,
+        _ => return Err(rt_err("redirect must be follow, manual, or same-origin")),
+    };
+    let max_redirects = opts.get::<Option<usize>>("max_redirects")?.unwrap_or(MAX_REDIRECTS);
+    Ok(Parts { method, headers, body, timeout, header_timeout, fresh, route, redirect, max_redirects })
 }
 
 fn builder(
@@ -445,11 +504,14 @@ async fn send_authorized(
     url: &str,
     tok: &Option<CancellationToken>,
 ) -> mlua::Result<reqwest::Response> {
-    let mut url = url::Url::parse(url).map_err(|e| rt_err(format!("invalid url {url}: {e}")))?;
+    let mut url = url::Url::parse(url)
+        .map_err(|e| rt_err(format!("invalid url {}: {e}", mare_shared::redact::redact_str(url))))?;
     let mut method = p.method.clone();
     let mut with_body = true;
     let first_host = url.host_str().unwrap_or_default().to_string();
-    for _ in 0..=MAX_REDIRECTS {
+    let first_origin = url.origin();
+    let deadline = p.timeout.map(|timeout| tokio::time::Instant::now() + timeout);
+    for hop in 0..=p.max_redirects {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(rt_err(format!(
                 "sandbox: unsupported URL scheme `{}` under a restricted network",
@@ -467,17 +529,35 @@ async fn send_authorized(
         )
         .map_err(rt_err)?;
         // credentials never follow a cross-host redirect
-        let rb = builder(&client, p, url.as_str(), method.clone(), with_body, host != first_host);
+        let mut rb = builder(&client, p, url.as_str(), method.clone(), with_body, host != first_host);
+        if let Some(deadline) = deadline {
+            let remaining = deadline
+                .checked_duration_since(tokio::time::Instant::now())
+                .ok_or_else(|| rt_err("transport: request timed out during redirects"))?;
+            rb = rb.timeout(remaining);
+        }
         crate::exec_gate::check_unpoisoned(lua)?;
         let resp = send(rb, p, tok).await?;
         let status = resp.status();
-        if !status.is_redirection() {
+        if p.redirect == Redirect::Manual || !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(resp);
         }
         let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) else {
             return Ok(resp);
         };
-        url = url.join(loc).map_err(|e| rt_err(format!("bad redirect location {loc}: {e}")))?;
+        let next = url
+            .join(loc)
+            .map_err(|e| rt_err(format!("bad redirect location {}: {e}", mare_shared::redact::redact_str(loc))))?;
+        url = next;
+        if url.host_str().unwrap_or_default() != first_host {
+            strip_userinfo(&mut url);
+        }
+        if hop == p.max_redirects {
+            return Err(rt_err(format!("too many redirects (> {})", p.max_redirects)));
+        }
+        if p.redirect == Redirect::SameOrigin && url.origin() != first_origin {
+            return Err(rt_err("cross-origin redirect blocked"));
+        }
         // 303 (and 301/302 for non-GET, as browsers do) switch to GET without a body
         if status == reqwest::StatusCode::SEE_OTHER
             || (matches!(status.as_u16(), 301 | 302)
@@ -488,13 +568,13 @@ async fn send_authorized(
             with_body = false;
         }
     }
-    Err(rt_err(format!("too many redirects (> {MAX_REDIRECTS})")))
+    unreachable!("redirect loop returns at its hop limit")
 }
 
 /// request{url, method="GET", headers={}, body=string, json=table, form=table, timeout_ms, cancel,
 /// header_timeout_ms, idle_timeout_ms, fresh, proxy, connect_timeout_ms, sse_max_line_bytes,
-/// sse_max_event_bytes}
-/// -> Response (status/ok/headers fields; read/text/json/next_event methods). `authz` = the
+/// sse_max_event_bytes, redirect="follow"|"manual"|"same-origin", max_redirects=10}
+/// -> Response (status/url/ok/headers fields; read/text/json/next_event methods). `authz` = the
 /// calling tool's context when its network is restricted (checked per hop, pinned).
 async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) -> mlua::Result<Response> {
     let url: String = opts.get("url")?;
@@ -507,7 +587,11 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         }
         None => {
             let fresh;
-            let c = if p.route != Route::default() {
+            let c = if p.redirect != Redirect::Follow || p.max_redirects != MAX_REDIRECTS {
+                let b = apply_route(base_builder().map_err(rt_err)?.redirect(redirect_policy(&p)), &p.route, p.fresh)?;
+                fresh = build_client(b).map_err(rt_err)?;
+                &fresh
+            } else if p.route != Route::default() {
                 fresh = route_client(&p.route, p.fresh)?;
                 &fresh
             } else if p.fresh {
@@ -521,6 +605,9 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
             send(rb, &p, &tok).await?
         }
     };
+    let mut final_url = resp.url().clone();
+    strip_userinfo(&mut final_url);
+    let url = final_url.to_string();
     let status = resp.status().as_u16();
     let headers = resp
         .headers()
@@ -539,6 +626,7 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
     let last_activity = std::sync::Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
     Ok(Response {
         status,
+        url,
         headers,
         body: AsyncMutex::new(Some(stamped(Box::pin(resp.bytes_stream()), last_activity.clone()))),
         sse: AsyncMutex::new(None),
@@ -721,5 +809,23 @@ mod tests {
         assert!(!bad.load(std::sync::atomic::Ordering::SeqCst), "split character accepted");
         assert!(s.next().await.is_none(), "stream ends");
         assert!(bad.load(std::sync::atomic::Ordering::SeqCst), "flagged malformed");
+    }
+
+    #[test]
+    fn strip_userinfo_and_apply_route_redact_credentials() {
+        let mut url = url::Url::parse("https://user:s3cr3t@example.com/path?q=1").unwrap();
+        strip_userinfo(&mut url);
+        assert_eq!(url.as_str(), "https://example.com/path?q=1");
+
+        let err = match apply_route(
+            reqwest::Client::builder(),
+            &Route { proxy: Some("socks5://alice:s3cr3t@proxy.local:1080".into()), connect_timeout_ms: None },
+            false,
+        ) {
+            Ok(_) => panic!("socks proxy must error"),
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("SOCKS proxies are not supported"), "{err}");
+        assert!(!err.contains("s3cr3t"), "proxy password leaked: {err}");
     }
 }

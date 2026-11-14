@@ -3,6 +3,7 @@
 
 ---@class mare.Response
 ---@field status integer
+---@field url string
 ---@field ok boolean
 ---@field headers table<string, string>
 local Response = {}
@@ -121,8 +122,10 @@ mare.http = {}
 --- MARE_CA_CERTIFICATE, else SSL_CERT_FILE plus SSL_CERT_DIR (a directory of PEM / .crt files). `proxy`: this request's own HTTP(S) proxy (NO_PROXY
 --- still applies); `connect_timeout_ms`: its connect timeout (default 30 s). `sse_max_line_bytes`
 --- / `sse_max_event_bytes`: `next_event` fails with `malformed_response` once one SSE line, or one
---- event's lines together, exceed this many bytes (default 16 MiB each).
----@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number}
+--- event's lines together, exceed this many bytes (default 16 MiB each). `redirect`:
+--- `"follow"` (default), `"manual"` (return 3xx without following), or `"same-origin"`.
+--- `max_redirects`: maximum redirects allowed (default 10).
+---@param opts {url: string, method?: string, headers?: table<string,string>, body?: string, json?: any, form?: table<string,string>, timeout_ms?: number, cancel?: mare.Token, idle_timeout_ms?: number, header_timeout_ms?: number, fresh?: boolean, proxy?: string, connect_timeout_ms?: number, sse_max_line_bytes?: number, sse_max_event_bytes?: number, redirect?: "follow"|"manual"|"same-origin", max_redirects?: integer}
 ---@return mare.Response
 function mare.http.request(opts) end
 --- `retry-after-ms`, or `Retry-After` in seconds or as an HTTP date, in milliseconds.

@@ -52,6 +52,7 @@ pub const PUBLIC_EVENTS: &[&str] = &[
     "realtime/transcript-delta",
     "realtime/error",
     "realtime/closed",
+    "web/providers-changed",
 ];
 
 /// Whether a kernel event belongs to the public headless stream.

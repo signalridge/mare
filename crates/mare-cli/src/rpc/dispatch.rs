@@ -551,6 +551,34 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         | methods::MCP_READ
         | methods::MCP_PROMPTS
         | methods::MCP_GET => super::mcp::handle(conn, method, p).await.map_err(|(c, m)| rpc_err(c, m)),
+        methods::WEB_SEARCH => {
+            let p: proto::WebSearchParams = params_req(p).map_err(invalid)?;
+            super::web::invoke(conn, proto::WebKind::Search, json!({"queries": p.queries}), p.timeout_ms)
+                .await
+                .map_err(internal)
+        }
+        methods::WEB_FETCH => {
+            let p: proto::WebFetchParams = params_req(p).map_err(invalid)?;
+            super::web::invoke(conn, proto::WebKind::Fetch, json!({"url": p.url}), p.timeout_ms).await.map_err(internal)
+        }
+        methods::WEB_SELECTION => {
+            let p: proto::WebProvidersParams = params_req(p).map_err(invalid)?;
+            super::web::inspect(conn, "selection", p.kind).await.map_err(internal)
+        }
+        methods::WEB_REGISTER => {
+            let p: proto::WebBackendParams = params_req(p).map_err(invalid)?;
+            super::web::register(conn, p).await.map_err(internal)?;
+            Ok(ok())
+        }
+        methods::WEB_UNREGISTER => {
+            let p: proto::WebBackendParams = params_req(p).map_err(invalid)?;
+            super::web::unregister(conn, p).await.map_err(internal)?;
+            Ok(ok())
+        }
+        methods::WEB_PROVIDERS => {
+            let p: proto::WebProvidersParams = params_req(p).map_err(invalid)?;
+            super::web::inspect(conn, "providers", p.kind).await.map_err(internal)
+        }
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;
             let r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])

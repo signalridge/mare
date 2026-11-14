@@ -185,3 +185,4 @@ function mare.status.hook(def) end
 -- realtime/transcript-delta (mare.RealtimeTranscriptDelta), realtime/error (mare.RealtimeError),
 -- realtime/closed (mare.RealtimeClosed): public realtime audio lifecycle events (emitted only when
 -- a realtime audio backend is active).
+-- web/providers-changed { kind = "search"|"fetch" }: web search/fetch backend registration changed.

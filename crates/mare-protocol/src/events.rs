@@ -256,6 +256,7 @@ payload!(UsageChanged {
     last_context: f64,
     last_cache_read: f64
 });
+payload!(WebProvidersChanged { kind: String });
 
 /// Provider-defined stream values are open, but known incremental variants have a
 /// checked shape; unknown variants are preserved exactly.
@@ -378,6 +379,8 @@ pub enum BuiltinEvent {
     RealtimeError(crate::realtime::RealtimeError),
     #[serde(rename = "realtime/closed")]
     RealtimeClosed(crate::realtime::RealtimeClosed),
+    #[serde(rename = "web/providers-changed")]
+    WebProvidersChanged(WebProvidersChanged),
 }
 
 /// Validate built-in payloads before delivery. An extension name stays open, but cannot override

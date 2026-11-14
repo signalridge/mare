@@ -1,0 +1,121 @@
+-- Generic web capabilities. Backends own retrieval; this service owns selection and tools.
+return {
+	name = "web",
+	provide = { "web" },
+	inject = { "tools" },
+	optional = { "llm", "commands" },
+	config = {
+		web_search = "cached",
+		search = true,
+		fetch = true,
+		search_max_queries = 10,
+		search_max_results = 10,
+		search_summary_max_chars = 800,
+		search_timeout_ms = 30000,
+		fetch_timeout_ms = 30000,
+		fetch_max_output_chars = 200000,
+		native_max_uses = 5,
+	},
+	apply = function(ctx, cfg)
+		cfg.search_provider = mare.env("MARE_WEB_SEARCH_PROVIDER") or cfg.search_provider
+		cfg.fetch_provider = mare.env("MARE_WEB_FETCH_PROVIDER") or cfg.fetch_provider
+		assert(
+			cfg.web_search == "disabled"
+				or cfg.web_search == "cached"
+				or cfg.web_search == "indexed"
+				or cfg.web_search == "live",
+			"web_search must be disabled, cached, indexed or live"
+		)
+		for _, key in ipairs({
+			"search_max_queries",
+			"search_max_results",
+			"search_summary_max_chars",
+			"search_timeout_ms",
+			"fetch_timeout_ms",
+			"fetch_max_output_chars",
+			"native_max_uses",
+		}) do
+			assert(
+				type(cfg[key]) == "number" and cfg[key] > 0 and cfg[key] % 1 == 0 and cfg[key] < 2147483648,
+				key .. " must be a positive bounded integer"
+			)
+		end
+		assert(type(cfg.search) == "boolean" and type(cfg.fetch) == "boolean", "search/fetch must be booleans")
+		assert(
+			not (cfg.allowed_domains and cfg.blocked_domains),
+			"allowed_domains and blocked_domains are mutually exclusive"
+		)
+		if cfg.context_size then
+			assert(
+				cfg.context_size == "low" or cfg.context_size == "medium" or cfg.context_size == "high",
+				"invalid context_size"
+			)
+		end
+		local service = require("web.registry")(ctx, cfg)
+		ctx:provide("web", service)
+		require("web.tools")(ctx, cfg)
+		ctx:on("doctor", function(checks)
+			for _, kind in ipairs({ "search", "fetch" }) do
+				local rows = ctx.web:providers(kind)
+				checks[#checks + 1] =
+					{ name = "web " .. kind .. " backends", ok = true, detail = mare.json.encode(rows) }
+			end
+		end)
+		if ctx.commands then
+			local function valid_mode(mode)
+				return mode == "disabled" or mode == "cached" or mode == "indexed" or mode == "live"
+			end
+			ctx:on("option/changed", function(ev)
+				if ev.name == "web_search" then
+					if valid_mode(ev.value) then
+						cfg.web_search = ev.value
+					else
+						ctx:log("warn", "mare.o.web_search: must be disabled, cached, indexed or live")
+					end
+				elseif ev.name == "web_search_provider" or ev.name == "search_provider" then
+					if ev.value == nil or (type(ev.value) == "string" and ev.value ~= "") then
+						cfg.search_provider = ev.value
+					else
+						ctx:log("warn", "mare.o." .. ev.name .. ": must be a non-empty string or nil")
+					end
+				elseif ev.name == "web_fetch_provider" or ev.name == "fetch_provider" then
+					if ev.value == nil or (type(ev.value) == "string" and ev.value ~= "") then
+						cfg.fetch_provider = ev.value
+					else
+						ctx:log("warn", "mare.o." .. ev.name .. ": must be a non-empty string or nil")
+					end
+				end
+			end)
+			ctx.commands:register("web", {
+				description = "List or switch search and fetch backends (/web [mode|search|fetch <val>])",
+				run = function(args)
+					local sub, val = (args or ""):match("^%s*(%S+)%s*(.-)%s*$")
+					if sub == "mode" then
+						assert(valid_mode(val), "usage: /web mode disabled|cached|indexed|live")
+						cfg.web_search = val
+						return "web_search mode: " .. val
+					elseif sub == "search" or sub == "fetch" then
+						assert(val ~= "", "usage: /web " .. sub .. " <id|auto>")
+						cfg[sub .. "_provider"] = val ~= "auto" and val or nil
+						local sel = ctx.web:selection(sub)
+						return sub .. " selection: " .. (sel.id or ("unavailable (" .. tostring(sel.reason) .. ")"))
+					elseif sub and sub ~= "" then
+						error("usage: /web [mode <disabled|cached|indexed|live> | search <id|auto> | fetch <id|auto>]")
+					end
+					local lines = { "mode: " .. cfg.web_search }
+					for _, kind in ipairs({ "search", "fetch" }) do
+						local sel = ctx.web:selection(kind)
+						lines[#lines + 1] = kind .. " active: " .. (sel.id or tostring(sel.reason or "unavailable"))
+						for _, p in ipairs(ctx.web:providers(kind)) do
+							lines[#lines + 1] = kind
+								.. ": "
+								.. p.id
+								.. (p.available and " (available)" or " (unavailable)")
+						end
+					end
+					return table.concat(lines, "\n")
+				end,
+			})
+		end
+	end,
+}

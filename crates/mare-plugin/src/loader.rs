@@ -30,6 +30,7 @@ macro_rules! builtins {
             "tools",
             "tools-apply-patch",
             "jobs",
+            "web",
             "mcp",
             "agent",
             "repeat-guard",

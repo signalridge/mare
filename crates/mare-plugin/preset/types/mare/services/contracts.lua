@@ -91,6 +91,7 @@ return {
 	["copy"] = { required = { "last", "text", "write", "response", "blocks", "align_tables" }, optional = {} },
 	["images"] = { required = { "show" }, optional = {} },
 	["jobs"] = { required = { "start", "track", "get", "list", "background", "kill", "read" }, optional = {} },
+	["web"] = { required = { "register_search", "register_fetch", "providers", "selection", "search", "fetch" }, optional = {} },
 	["llm"] = {
 		required = {
 			"register_provider",

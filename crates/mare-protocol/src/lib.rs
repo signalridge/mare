@@ -91,6 +91,8 @@ pub mod records;
 
 pub use outcome::{AgentRunResult, AgentTerminationReason};
 pub use records::{RecordData, SessionRecordParams, SessionRecordResult, SessionRecordsParams};
+pub mod web;
+pub use web::*;
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.1";
@@ -275,6 +277,13 @@ pub mod methods {
     pub const FLAGS_LIST: &str = "flags.list";
     /// read a registered extension CLI flag value
     pub const FLAGS_GET: &str = "flags.get";
+    pub const WEB_PROVIDERS: &str = "web.providers";
+    pub const WEB_SEARCH: &str = "web.search";
+    pub const WEB_FETCH: &str = "web.fetch";
+    pub const WEB_SELECTION: &str = "web.selection";
+    pub const WEB_REGISTER: &str = "web.register";
+    pub const WEB_UNREGISTER: &str = "web.unregister";
+    pub const WEB_CALL: &str = "web.call";
     /// peer socket (SPEC §5.11): who this session is
     pub const PEER_CLIENT_LIST: &str = "peer.client_list";
     pub const PEER_CLIENT_CONNECT: &str = "peer.client_connect";
@@ -423,6 +432,9 @@ pub struct ClientCapabilities {
     /// host answers `mcp.elicitation` (MCP server elicitation requests); primary connection only
     #[serde(default)]
     pub elicitation: bool,
+    /// host answers `web.call` for web search/fetch backends it registers
+    #[serde(default)]
+    pub web: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -745,6 +757,28 @@ pub struct EventParams {
 // ---------------------------------------------------------------------------
 // host tools / hooks
 // ---------------------------------------------------------------------------
+
+/// Public web capability kind (C17), shared by direct calls and reverse backend registration.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum WebKind {
+    Search,
+    Fetch,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebProvidersParams {
+    pub kind: WebKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct WebProviderInfo {
+    pub id: String,
+    pub available: bool,
+    #[serde(default)]
+    pub unconfined: bool,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
