@@ -159,7 +159,8 @@ function AgentService:busy() end
 ---@return mare.Message[]
 function AgentService:messages() end
 ---@param msgs mare.Message[]
-function AgentService:set_messages(msgs) end
+---@param opts? {notify?:boolean} notify=false is synchronous and event-free for guarded publication
+function AgentService:set_messages(msgs, opts) end
 --- Return an opaque provider-owned token for the current session state, synchronously and without mutation.
 --- The token must detect provider replacement and mutations of exposed nested state.
 ---@return any

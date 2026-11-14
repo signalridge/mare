@@ -743,3 +743,145 @@ async fn later_model_admission_failure_discards_prepared_summary_and_resumes_ori
     })
     .await
 }
+
+#[tokio::test]
+async fn committed_context_publication_failure_blocks_work_until_resume() {
+    local(async {
+        for fault in ["agent_throw", "agent_yield", "usage_throw"] {
+            let env = TestEnv::new().await;
+            let base = super::stages::overhead(&env).await;
+            let cfg = switch_config(base);
+            let h = env
+                .host()
+                .faux(json!([
+                    {"text":"original answer"}, {"text":"COMMITTED-PUBLICATION-SUMMARY"}, {"text":"MUST-NOT-SEND"}
+                ]))
+                .config(cfg.clone())
+                .build()
+                .await;
+            setup(&h, base).await;
+            global(&h, "U", h.service_table("usage").unwrap());
+            global(&h, "T", h.service_table("tools").unwrap());
+            global(&h, "FAULT", fault);
+            h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
+            let path: String = eval(&h, "return S:info(nil).path").await;
+            let (accepted, error): (bool, String) = eval(
+                &h,
+                r#"
+                EFFECTS = 0
+                T:register(C, "publication-effect", {description="must stay blocked", parameters={type="object"},
+                    side_effect="external", execute=function() EFFECTS=EFFECTS+1; return {content="executed"} end})
+                if FAULT == "usage_throw" then
+                    local replacement = table.copy(U)
+                    replacement.set_context = function() error("injected usage publication failure") end
+                    C:provide("usage", replacement)
+                else
+                    local replacement = table.copy(A)
+                    replacement.set_messages = function()
+                        if FAULT == "agent_yield" then mare.task.sleep(1000) end
+                        error("injected agent publication failure")
+                    end
+                    C:provide("agent", replacement)
+                end
+                local accepted, error = pcall(L.set_model, L, nil, "faux/echo2")
+                return accepted, tostring(error)
+            "#,
+            )
+            .await;
+            assert!(!accepted, "{fault}: a failed publication cannot succeed");
+            assert!(error.contains("committed") && !error.contains("discarded"), "{fault}: {error}");
+            assert!(
+                mare_shared::session_barrier::barrier(h.lua()).reason().is_some(),
+                "{fault}: no publication barrier"
+            );
+            let records: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert!(
+                records.iter().any(|r| r["type"] == "compaction"
+                    && r["summary"].as_str().unwrap_or("").contains("COMMITTED-PUBLICATION-SUMMARY")),
+                "{fault}: {records:?}"
+            );
+            assert!(records.iter().any(|r| r["type"] == "model" && r["model"] == "faux/echo2"), "{fault}: {records:?}");
+            assert!(h.prompt("MUST-NOT-SEND", json!({})).await.is_err(), "{fault}: prompt crossed the barrier");
+            let (model_call, model_change): (bool, bool) = eval(&h, r#"
+                local complete = pcall(L.complete, L, nil, {messages={{role="user",content={{type="text",text="MUST-NOT-SEND"}}}}})
+                local change = pcall(L.set_model, L, nil, "faux/echo")
+                return complete, change
+            "#).await;
+            assert!(!model_call && !model_change, "{fault}: direct model operation crossed the publication barrier");
+
+            exec(
+                &h,
+                r#"pcall(T.execute, T, nil, {id="blocked-publication", name="publication-effect", arguments={}}, {
+                approve=function() return {decision="allow"} end})"#,
+            )
+            .await;
+            assert_eq!(eval::<i64>(&h, "return EFFECTS").await, 0, "{fault}: tool crossed the barrier");
+            assert_eq!(eval::<String>(&h, "return table.concat(REQUEST_MODELS, ',')").await, "faux/echo,faux/echo");
+            h.shutdown().await;
+
+            let h = env.host().faux(json!([{"text":"RECOVERED-REPLY"}])).config(cfg).resume().build().await;
+            expose(&h);
+            global(&h, "L", h.service_table("llm").unwrap());
+            assert!(mare_shared::session_barrier::barrier(h.lua()).reason().is_none());
+            assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo2");
+            let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
+            assert!(
+                messages.contains("COMMITTED-PUBLICATION-SUMMARY") && !messages.contains("ORIGINAL-DETAIL"),
+                "{fault}: {messages}"
+            );
+            assert_eq!(h.prompt("continue recovered context", json!({})).await.unwrap()["text"], "RECOVERED-REPLY");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn compaction_observers_can_yield_after_context_and_model_are_published() {
+    local(async {
+        let env = TestEnv::new().await;
+        let base = super::stages::overhead(&env).await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"text":"original answer"}, {"text":"OBSERVED-PUBLISHED-SUMMARY"}, {"text":"target reply"}
+            ]))
+            .config(switch_config(base))
+            .build()
+            .await;
+        setup(&h, base).await;
+        h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
+        exec(
+            &h,
+            r#"
+            OBSERVED_MESSAGES, OBSERVED_USAGE = false, false
+            C:on("agent/messages-replaced", function(event)
+                assert(L:current(nil).ref == "faux/echo2", "observer ran before model publication")
+                assert(mare.json.encode(event.messages):find("OBSERVED%-PUBLISHED%-SUMMARY"))
+                OBSERVED_MESSAGES = true
+                mare.task.sleep(1)
+                error("message observer failure must not veto the durable commit")
+            end)
+            C:on("usage/changed", function()
+                if L:current(nil).ref == "faux/echo2" then
+                    assert(mare.json.encode(A:messages(nil)):find("OBSERVED%-PUBLISHED%-SUMMARY"))
+                    OBSERVED_USAGE = true
+                    mare.task.sleep(1)
+                    error("usage observer failure must not veto the durable commit")
+                end
+            end)
+            L:set_model(nil, "faux/echo2")
+        "#,
+        )
+        .await;
+        assert_eq!(eval::<(bool, bool)>(&h, "return OBSERVED_MESSAGES, OBSERVED_USAGE").await, (true, true));
+        assert!(mare_shared::session_barrier::barrier(h.lua()).reason().is_none());
+        assert_eq!(h.prompt("continue on target", json!({})).await.unwrap()["text"], "target reply");
+        h.shutdown().await;
+    })
+    .await
+}

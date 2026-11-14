@@ -1338,3 +1338,59 @@ async fn full_attachment_digest_keeps_colliding_short_prefixes_as_distinct_objec
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn failed_image_staging_cannot_remove_a_concurrent_committed_message() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().faux(json!([{"text":"seeded"}])).build().await;
+        expose(&h);
+        h.prompt("seed",json!({})).await.unwrap();
+        let state:String=eval(&h,r#"
+            local entered_tx,entered_rx=mare.task.channel()
+            local release_tx,release_rx=mare.task.channel()
+            local done_tx,done_rx=mare.task.channel()
+            local original=mare.fs.write
+            mare.fs.write=function(path,bytes,opts)
+                if path:find('%.attachments/') and bytes=='FAIL-A' then
+                    entered_tx:send(true)
+                    release_rx:recv()
+                    return nil,'controlled image staging failure'
+                end
+                return original(path,bytes,opts)
+            end
+            local a={role='user',content={{type='text',text='failed A'},{type='image',mime='image/png',data=mare.crypto.base64_encode('FAIL-A')}}}
+            local b={role='user',content={{type='text',text='committed B'}}}
+            local preparing=mare.task.spawn(function() done_tx:send(C:bail('agent/persist',{message=a,durable=true})) end)
+            entered_rx:recv()
+            local accepted=C:bail('agent/persist',{message=b,durable=true})
+            assert(accepted==true,'concurrent B must really commit')
+            local b_id=S:entry_id(nil,b)
+            release_tx:send(true)
+            local rejected=done_rx:recv()
+            preparing:wait()
+            mare.fs.write=original
+            local a_count,b_count=0,0
+            for _,entry in ipairs(S:entries(nil)) do
+                if entry.type=='message' then
+                    if entry.message==a then a_count=a_count+1 end
+                    if entry.message==b then b_count=b_count+1 end
+                end
+            end
+            return mare.json.encode({a_count=a_count,b_count=b_count,a_id=S:entry_id(nil,a) or false,
+                b_id=b_id,leaf=S:leaf(nil),error=rejected and rejected.error})
+        "#).await;
+        let state:serde_json::Value=serde_json::from_str(&state).unwrap();
+        assert_eq!(state["a_count"],0,"failed image A must leave no session-list entry: {state}");
+        assert_eq!(state["b_count"],1,"A must never delete B's committed list tail: {state}");
+        assert_eq!(state["a_id"],false,"failed A must not retain an entry identity: {state}");
+        assert_eq!(state["leaf"],state["b_id"],"leaf and committed message index must agree: {state}");
+        assert!(state["error"].is_string(),"{state}");
+        h.shutdown().await;
+        let h=env.host().resume().build().await;
+        expose(&h);
+        let history:String=eval(&h,"return mare.json.encode(A:messages(nil))").await;
+        assert!(history.contains("committed B") && !history.contains("failed A"),"journal and in-memory commit must agree after restart: {history}");
+        h.shutdown().await;
+    }).await
+}

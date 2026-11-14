@@ -93,9 +93,11 @@ return {
 			zero()
 			ctx:emit("usage/changed", U)
 		end
-		function usage.set_context(_, _, n)
+		function usage.set_context(_, _, n, opts)
 			U.last_context = n
-			ctx:emit("usage/changed", U)
+			if not (opts and opts.notify == false) then
+				ctx:emit("usage/changed", U)
+			end
 		end
 		usage.cost_of = function(_, _, model, u)
 			return cost_of(model, u)

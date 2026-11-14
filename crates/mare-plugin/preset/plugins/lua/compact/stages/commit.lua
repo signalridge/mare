@@ -27,11 +27,11 @@ return function(D)
 			if tx then
 				tx.committed, tx.messages = true, new
 			end
-			ctx.agent:set_messages(new)
+			ctx.agent:set_messages(new, { notify = false })
 			if tx and tx.publish then
 				tx.publish()
 			end
-			changed(new, prepared_overhead)
+			changed(new, prepared_overhead, false)
 		end
 		extra.validate = unchanged
 		extra.publish = publish
@@ -83,11 +83,12 @@ return function(D)
 			return new
 		end
 		if not ctx.session then
-			mare.task.call_sync(function()
+			mare.task.publish(function()
 				assert(unchanged(), "the conversation changed during compaction; result discarded")
 				publish(new)
 			end)
 		end
+		D.notify(new)
 		return new
 	end
 

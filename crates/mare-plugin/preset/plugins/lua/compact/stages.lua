@@ -53,6 +53,7 @@ return function(D)
 		msg_tokens = msg_tokens,
 		estimate = estimate,
 		changed = changed,
+		notify = D.notify,
 		budgets = budgets,
 		threshold = threshold,
 		overhead = D.overhead,
@@ -76,6 +77,8 @@ return function(D)
 		cfg = cfg,
 		estimate = estimate,
 		changed = changed,
+		notify = D.notify,
+		overhead = D.overhead,
 		msg_tokens = msg_tokens,
 		tokens = tokens,
 		cp_len = cp_len,
@@ -198,6 +201,10 @@ return function(D)
 		local cancelled = S.token:is_cancelled() and not (S.transaction and S.transaction.committed)
 		S.token = nil
 		if not ok then
+			if mare.task.session_error() then
+				S.busy = false
+				error(tostring(perr), 0)
+			end
 			errs[#errs + 1] = tostring(perr)
 		end
 		local after = measure()
@@ -214,9 +221,9 @@ return function(D)
 						local prepared_overhead = D.overhead(tx.target_model)
 						local function apply(new)
 							tx.committed, tx.messages = true, new
-							ctx.agent:set_messages(new)
+							ctx.agent:set_messages(new, { notify = false })
 							publish()
-							changed(new, prepared_overhead)
+							changed(new, prepared_overhead, false)
 						end
 						if ctx.session then
 							local new, err = ctx.session:append_prune(tx.projections, {
@@ -229,11 +236,12 @@ return function(D)
 								error(err, 0)
 							end
 						else
-							mare.task.call_sync(function()
+							mare.task.publish(function()
 								assert(unchanged(), "the conversation changed during compaction; result discarded")
 								apply(tx.messages)
 							end)
 						end
+						D.notify(tx.messages)
 					end
 				end
 			end

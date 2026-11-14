@@ -758,112 +758,110 @@ return function(D)
 		snapshot.file = f
 	end
 
-	--- add(entry, persist) -> true | nil, err. Each entry is written exactly once: the first
-	--- write creates the file with the header + earlier (unpersisted) entries, then appends this one.
-	local function add(entry, persist, sync, valid)
+	-- One writer boundary for ordinary entries and atomic input/compaction batches. All
+	-- yielding preparation stays private; the native append and complete publication do not yield.
+	local function write_batch(entries, options, validate, publication)
 		local failure = poison_reason()
 		if failure then
 			return nil, failure
 		end
-		if entry.id then
-			S.entries[entry.id] = entry
+		if mare.exec.current() then
+			return nil, "session publication is unavailable inside a tool call"
 		end
-		if entry.type == "message" and entry.message and entry.message.role == "user" then
-			S.turn_id = entry.id
-		end
-		-- a failed write leaves no trace in memory either: the agent re-sends the record
-		-- once writes work again (SPEC §3.6 part 4), so keeping it here would duplicate it
-		local function forget()
-			if entry.id and S.entries[entry.id] == entry then
-				S.entries[entry.id] = nil
-			end
-		end
-		-- a read-only view keeps what happens in memory only: nothing is written, and no write
-		-- error is emitted per record either
-		if S.readonly then
-			table.insert(S.list, entry)
-			return true
-		end
-		if persist ~= false then
-			local ok, err = pcall(ensure_file, valid)
-			if not ok then
-				forget()
-				return nil, err
-			end
-		end
-		if valid and not valid() then
-			forget()
-			return nil, "session writer request was cancelled or its owner changed"
-		end
-		table.insert(S.list, entry)
-		if persist ~= false and S.file then
-			-- fsync at semantic boundaries (SPEC §3.6): messages are fsynced before the model
-			-- request / tool run that follows them; leaf/model/name/label entries are plain
-			-- writes, made durable by the next synced write or the close (no timer)
-			local durable = entry.type == "message"
-				or entry.type == "compaction"
-				or (entry.type == "tool_state" and entry.state == "started")
-				or sync == true
-			-- a `started` record is the call's durable start: `ack` lets the host admit that
-			-- call into execution once it is fsynced (SPEC §3.6, mare.exec.run)
-			local ack = entry.type == "tool_state" and entry.state == "started" and entry.call_id or nil
-			local ok, err = pcall(function()
-				return S.file:append(stored_form(entry), { sync = durable, ack = ack })
-			end)
-			if not ok then
-				table.remove(S.list)
-				forget()
-				return nil, err
-			end
-		end
-		return true
-	end
-
-	-- Stage yielding work before the final guard. Native append_batch and publication below
-	-- are synchronous, so no observer can interleave validation, journal commit and publish.
-	local function add_batch(entries, validate, publication)
-		local failure = poison_reason()
-		if failure then
-			return nil, failure
-		end
-		if S.readonly then
+		if S.readonly and not options.allow_readonly then
 			return nil, "cannot commit to a read-only session"
 		end
-		if validate and not validate() then
+		local owner, generation = S.id, S.generation
+		local function current()
+			return S.id == owner and S.generation == generation and (not validate or validate())
+		end
+		if not current() then
 			return nil, "session transaction became stale"
 		end
-		local ok, err = pcall(ensure_file, validate)
-		if not ok then
-			return nil, err
-		end
-		local stored = {}
-		for i, entry in ipairs(entries) do
-			stored[i] = stored_form(entry, nil, nil, validate)
-			if not stored[i] then
-				return nil, "session transaction became stale"
+		local persisting = options.persist ~= false and not S.readonly
+		if persisting then
+			local ok, err = pcall(ensure_file, current)
+			if not ok then
+				return nil, err
 			end
+		end
+		local file = S.file
+		local stored = {}
+		local prepared, prepare_error = pcall(function()
+			for i, entry in ipairs(entries) do
+				stored[i] = persisting and stored_form(entry, nil, nil, current) or entry
+				if not stored[i] then
+					error("session transaction became stale", 0)
+				end
+			end
+		end)
+		if not prepared then
+			return nil, prepare_error
 		end
 		return call_sync(function()
-			if validate and not validate() then
+			local blocked = poison_reason()
+			if blocked then
+				return nil, blocked
+			end
+			if mare.exec.current() then
+				return nil, "session publication is unavailable inside a tool call"
+			end
+			if S.file ~= file or not current() then
 				return nil, "session transaction became stale"
 			end
-			if S.file then
-				ok, err = pcall(S.file.append_batch, S.file, stored, { sync = true })
+			if persisting and file then
+				local ok, err =
+					pcall(checked_call, file.append_batch, file, stored, { sync = options.sync, ack = options.ack })
 				if not ok then
 					return nil, err
 				end
 			end
-			for _, entry in ipairs(entries) do
-				S.list[#S.list + 1] = entry
-				if entry.id then
-					S.entries[entry.id] = entry
+			-- A committed batch cannot be rolled back by a failed or yielding replacement
+			-- service. The canonical native guard poisons before exposing that failure.
+			local published, publish_error = pcall(session_guard, function()
+				for _, entry in ipairs(entries) do
+					S.list[#S.list + 1] = entry
+					if entry.id then
+						S.entries[entry.id] = entry
+					end
+					if entry.type == "message" and entry.message and entry.message.role == "user" then
+						S.turn_id = entry.id
+					end
 				end
-			end
-			if publication then
-				publication()
+				if publication then
+					publication()
+				end
+			end)
+			if not published then
+				error("session committed but publication failed; recovery required: " .. tostring(publish_error), 0)
 			end
 			return true
 		end)
+	end
+
+	local function add(entry, persist, sync, validate, publication)
+		local parent = entry.parent
+		local function current()
+			return (not validate or validate()) and (entry.type ~= "message" or S.leaf == parent)
+		end
+		return write_batch(
+			{ entry },
+			{
+				persist = persist,
+				allow_readonly = true,
+				sync = sync == true
+					or entry.type == "message"
+					or entry.type == "compaction"
+					or (entry.type == "tool_state" and entry.state == "started"),
+				ack = entry.type == "tool_state" and entry.state == "started" and entry.call_id or nil,
+			},
+			current,
+			publication
+		)
+	end
+
+	local function add_batch(entries, validate, publication)
+		return write_batch(entries, { persist = true, sync = true }, validate, publication)
 	end
 
 	-- Session-owned file operations sometimes originate in a sandboxed tool (for example a

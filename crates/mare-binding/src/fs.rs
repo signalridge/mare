@@ -101,7 +101,7 @@ fn anchor(roots: &[PathBuf], path: &Path) -> Option<(PathBuf, PathBuf)> {
 }
 
 #[cfg(target_os = "linux")]
-fn open_beneath_fd(dir: i32, p: &Path, flags: i32, mode: u32) -> std::io::Result<std::os::fd::OwnedFd> {
+pub(crate) fn open_beneath_fd(dir: i32, p: &Path, flags: i32, mode: u32) -> std::io::Result<std::os::fd::OwnedFd> {
     let mut how: libc::open_how = unsafe { std::mem::zeroed() };
     how.flags = flags as u64;
     how.mode = mode as u64;
@@ -258,7 +258,7 @@ fn write_beneath(
 /// path exists — with `atomic`, the temp file is hard-linked into place so a file someone else
 /// created meanwhile is never clobbered.
 #[cfg(unix)]
-fn open_sync_directory(path: &Path, root: Option<&Path>) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_sync_directory(path: &Path, root: Option<&Path>) -> std::io::Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     #[cfg(not(target_os = "linux"))]
     use std::os::fd::FromRawFd;
@@ -300,9 +300,51 @@ fn open_sync_directory(path: &Path, root: Option<&Path>) -> std::io::Result<std:
     }
 }
 
-fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> std::io::Result<()> {
+/// Directory handles captured once and synced without reopening a replacement path.
+/// Callers may use the held leaf/parent handles for their own relative publication.
+pub(crate) struct DirectorySyncPlan {
+    #[cfg(unix)]
+    pub(crate) directories: Vec<(PathBuf, std::fs::File)>,
+}
+
+impl DirectorySyncPlan {
+    pub(crate) fn verify(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            for (path, handle) in &self.directories {
+                let held = handle.metadata()?;
+                let named = std::fs::symlink_metadata(path)?;
+                if !named.is_dir() || (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+                    return Err(std::io::Error::other("directory identity changed before durable publication"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync(&self) -> std::io::Result<()> {
+        self.verify()?;
+        #[cfg(unix)]
+        for (_, handle) in &self.directories {
+            handle.sync_all()?;
+        }
+        self.verify()
+    }
+}
+
+/// Capture physical checked parents leaf-first through the caller's durable boundary.
+pub(crate) fn capture_directory_sync_plan(
+    path: &Path,
+    boundary: &Path,
+    beneath: &Beneath,
+) -> std::io::Result<DirectorySyncPlan> {
+    if !path.parent().is_some_and(|parent| parent.starts_with(boundary)) {
+        return Err(std::io::Error::other("sync boundary must be a parent directory"));
+    }
     #[cfg(unix)]
     {
+        let mut directories = Vec::new();
         let root = match beneath {
             Some(roots) => Some(
                 roots
@@ -325,16 +367,26 @@ fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> std::io:
                 if !handle.metadata()?.is_dir() {
                     return Err(std::io::Error::other("sync parent is not a directory"));
                 }
-                handle.sync_all()?;
+                directories.push((directory.to_path_buf(), handle));
             }
             if directory == boundary {
                 break;
             }
         }
+
+        let plan = DirectorySyncPlan { directories };
+        plan.verify()?;
+        Ok(plan)
     }
     #[cfg(not(unix))]
-    let _ = (path, boundary, beneath);
-    Ok(())
+    {
+        let _ = beneath;
+        Ok(DirectorySyncPlan {})
+    }
+}
+
+fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> std::io::Result<()> {
+    capture_directory_sync_plan(path, boundary, beneath)?.sync()
 }
 
 #[derive(Default)]
@@ -1052,6 +1104,24 @@ mod tests {
             sync_parent_dirs(&physical, &root, &Some(vec![root.clone()])).is_err(),
             "sync must open relative to the controlled root without following a swapped symlink"
         );
+    }
+
+    #[test]
+    fn captured_directory_sync_plan_never_reopens_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let objects = dir.path().join("objects");
+        let saved = dir.path().join("saved");
+        std::fs::create_dir(&objects).unwrap();
+        let plan = capture_directory_sync_plan(&objects.join("image.bin"), dir.path(), &None).unwrap();
+        let held = plan.directories[0].1.metadata().unwrap();
+        std::fs::rename(&objects, &saved).unwrap();
+        std::fs::create_dir(&objects).unwrap();
+        assert!(
+            plan.sync().is_err(),
+            "a new directory at the old name cannot stand in for the held publication directory"
+        );
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(plan.directories[0].1.metadata().unwrap().ino(), held.ino());
     }
 
     /// the cap holds at the size check and again while reading: exactly at the cap is fine, a

@@ -154,10 +154,24 @@ return {
 			-- usage must not become current again when session restoration completes.
 			S.usage_version = ev and ev.compacted and -1 or S.version
 		end)
-		local function changed(new, prepared_overhead)
+		local function changed(new, prepared_overhead, notify)
 			S.version = S.version + 1 -- older usage is void until a request reports on this context
 			if ctx.usage then
-				ctx.usage:set_context(estimate(new) + (prepared_overhead or overhead()))
+				ctx.usage:set_context(estimate(new) + (prepared_overhead or overhead()), { notify = notify ~= false })
+			end
+		end
+
+		-- Observers run after the durable context/model publication, never inside the guard.
+		-- Their failure cannot turn an already committed context into a discarded result.
+		local function notify(new)
+			local ok, err = pcall(function()
+				ctx:emit("agent/messages-replaced", { messages = new })
+				if ctx.usage then
+					ctx:emit("usage/changed", ctx.usage:totals())
+				end
+			end)
+			if not ok then
+				pcall(ctx.log, ctx, "warn", "context committed; observer failed: " .. tostring(err))
 			end
 		end
 
@@ -245,6 +259,7 @@ return {
 					measure = measure,
 					overhead = overhead,
 					changed = changed,
+					notify = notify,
 					budgets = budgets,
 					threshold = threshold,
 					stages = stages,

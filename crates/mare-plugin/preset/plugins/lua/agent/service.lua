@@ -406,9 +406,11 @@ return function(D)
 		A.steer, A.follow = {}, follow
 	end
 
-	function agent.set_messages(_, _, msgs)
+	function agent.set_messages(_, _, msgs, opts)
 		A.messages = msgs or {}
-		ctx:emit("agent/messages-replaced", { messages = A.messages })
+		if not (opts and opts.notify == false) then
+			ctx:emit("agent/messages-replaced", { messages = A.messages })
+		end
 	end
 	--- restore recorded tool call states (session resume): orphan calls get their outcome
 	function agent.set_tool_states(_, _, states)

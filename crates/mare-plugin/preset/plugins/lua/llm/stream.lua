@@ -12,6 +12,10 @@ return function(D)
 	--- Track auxiliary work until its result and usage event have both been handled.
 	--- The token is a child of the caller's token, so either owner can cancel it.
 	local function with_side_request(req, run)
+		local failure = mare.task.session_error()
+		if failure then
+			error(failure, 0)
+		end
 		if (req.purpose or "other") == "agent" then
 			return run(req)
 		end

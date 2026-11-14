@@ -242,7 +242,8 @@ function UsageService:totals() end
 function UsageService:context_tokens() end
 --- Update the current conversation context token estimate and emit usage/changed.
 ---@param tokens integer
-function UsageService:set_context(tokens) end
+---@param opts? {notify?:boolean} notify=false is synchronous and event-free for guarded publication
+function UsageService:set_context(tokens, opts) end
 --- "$0.1234", "subscription, not billed", or both when the session mixes them.
 ---@param fmt? string numeric formatting pattern (default "$%.4f")
 ---@return string

@@ -176,7 +176,7 @@ return function(D)
 			end
 			local new = applied()
 			if meta.publish then
-				meta.publish(new)
+				mare.task.publish(meta.publish, new)
 			end
 			return new
 		end

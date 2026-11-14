@@ -25,10 +25,24 @@ return function(deps)
 			tx.messages = new
 			return new, before, estimate(new)
 		end
+		local prepared_overhead = deps.overhead()
+		local snapshot_hash = mare.crypto.sha256(mare.json.encode(ctx.agent:messages()))
+		local function unchanged()
+			return deps.unchanged() and mare.crypto.sha256(mare.json.encode(ctx.agent:messages())) == snapshot_hash
+		end
+		local function publish(new)
+			ctx.agent:set_messages(new, { notify = false })
+			changed(new, prepared_overhead, false)
+		end
 		local new
-		if ctx.session and ctx.session.append_prune then
+		if ctx.session then
 			local err
-			new, err = ctx.session:append_prune(map, { method = method, tokens_before = before })
+			new, err = ctx.session:append_prune(map, {
+				method = method,
+				tokens_before = before,
+				validate = unchanged,
+				publish = publish,
+			})
 			if not new then
 				return nil, err
 			end
@@ -44,8 +58,13 @@ return function(deps)
 				end
 			end
 		end
-		ctx.agent:set_messages(new)
-		changed(new)
+		if not ctx.session then
+			mare.task.publish(function()
+				assert(unchanged(), "the conversation changed during compaction; result discarded")
+				publish(new)
+			end)
+		end
+		deps.notify(new)
 		return new, before, estimate(new)
 	end
 

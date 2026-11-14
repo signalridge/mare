@@ -60,16 +60,24 @@ return function(D)
 		if failure then
 			return failure
 		end
-		S.tool_states[ev.call_id] = { state = ev.state, side_effect = ev.side_effect, idempotent = ev.idempotent }
-		local ok, err = add({
-			type = "tool_state",
-			call_id = ev.call_id,
-			name = ev.name,
-			state = ev.state,
-			side_effect = ev.side_effect,
-			idempotent = ev.idempotent,
-			timestamp = mare.task.now(),
-		}, nil, ev.durable)
+		local ok, err = add(
+			{
+				type = "tool_state",
+				call_id = ev.call_id,
+				name = ev.name,
+				state = ev.state,
+				side_effect = ev.side_effect,
+				idempotent = ev.idempotent,
+				timestamp = mare.task.now(),
+			},
+			nil,
+			ev.durable,
+			nil,
+			function()
+				S.tool_states[ev.call_id] =
+					{ state = ev.state, side_effect = ev.side_effect, idempotent = ev.idempotent }
+			end
+		)
 		if not ok then
 			return { error = "session write failed: " .. tostring(err) }
 		end
@@ -89,20 +97,21 @@ return function(D)
 			queue_id = ev.message._queue_id,
 			timestamp = mare.task.now(),
 		}
-		S.ids[ev.message] = id
-		local ok, err = add(e, nil, ev.durable)
-		if not ok then
-			return { error = "session write failed: " .. tostring(err) }
-		end
-		S.leaf = id
-		S.msg_count = S.msg_count + 1
-		if not S.preview and ev.message.role == "user" and not ev.message.compaction then
-			for _, b in ipairs(ev.message.content or {}) do
-				if b.type == "text" then
-					S.preview = b.text
-					break
+		local ok, err = add(e, nil, ev.durable, nil, function()
+			S.ids[ev.message] = id
+			S.leaf = id
+			S.msg_count = S.msg_count + 1
+			if not S.preview and ev.message.role == "user" and not ev.message.compaction then
+				for _, block in ipairs(ev.message.content or {}) do
+					if block.type == "text" then
+						S.preview = block.text
+						break
+					end
 				end
 			end
+		end)
+		if not ok then
+			return { error = "session write failed: " .. tostring(err) }
 		end
 		-- the index follows the session from its first message (not only at agent/end), so a
 		-- crash mid-run still leaves it resumable from /resume

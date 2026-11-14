@@ -245,6 +245,10 @@ return function(D)
 	--- set_model(ref, opts?) — opts.save = false: this session only (restored on resume), the
 	--- default in state.json stays as it is
 	function llm.set_model(self, caller, ref, opts)
+		local failure = mare.task.session_error()
+		if failure then
+			error(failure, 0)
+		end
 		local m = self:resolve(caller, ref)
 		if not m then
 			error("unknown model: " .. tostring(ref))
