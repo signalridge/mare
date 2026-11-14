@@ -4,7 +4,7 @@
 return function(D)
 	local ctx, S, disabled, dir = D.ctx, D.S, D.disabled, D.dir
 	local session_guard, poison, poison_reason, session_spawn =
-		mare.task._session_guard, mare.task._session_poison, mare.task._session_poison_reason, mare.task._session_spawn
+		mare.task.publish, mare.task.fail_session, mare.task.session_error, mare.task.spawn_completion
 	local call_sync = mare.task.call_sync
 
 	local function warn(note)

@@ -1985,7 +1985,7 @@ async fn cached_raw_replacement_agent_does_not_bypass_poison() {
             local prompt, continue, steer = raw.prompt, raw.continue, raw.steer
             prompt(raw, nil, 'BEFORE')
             calls = 0
-            mare.task._session_poison('injected failure')
+            mare.task.fail_session('injected failure')
             pcall(prompt, raw, nil, 'MUST-NOT-RUN')
             pcall(continue, raw, nil)
             pcall(steer, raw, nil, 'MUST-NOT-RUN')

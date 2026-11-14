@@ -1311,7 +1311,7 @@ async fn partial_fork_retires_source_and_contains_retirement_failures() {
                 A.check_session_revision = function(...) FAIL_RETIRE(); return check(...) end
                 local ok, err = pcall(S.fork, S, nil, nil, true)
                 A.check_session_revision = check
-                return ok, tostring(err), S:switching(nil), S:info(nil).path or '', tostring(mare.task._session_poison_reason())
+                return ok, tostring(err), S:switching(nil), S:info(nil).path or '', tostring(mare.task.session_error())
             "#,
             )
             .await;
@@ -1325,7 +1325,10 @@ async fn partial_fork_retires_source_and_contains_retirement_failures() {
                 assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
                 if fail_discard {
                     assert!(err.contains("discard failure before release"), "{err}");
-                    assert!(barrier.contains("fallback discard failed") && barrier.contains("before release"), "{barrier}");
+                    assert!(
+                        barrier.contains("fallback discard failed") && barrier.contains("before release"),
+                        "{barrier}"
+                    );
                 }
             }
             if !fail_discard {

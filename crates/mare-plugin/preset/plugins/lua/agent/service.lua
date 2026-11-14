@@ -8,7 +8,7 @@ return function(D)
 	local run = D.loop.run
 
 	local wake_if_noted -- defined below (needs run)
-	local poison_reason = mare.task._session_poison_reason
+	local poison_reason = mare.task.session_error
 
 	local function enqueue(queue, text, opts)
 		local kind = queue == A.steer and "steer" or "follow"

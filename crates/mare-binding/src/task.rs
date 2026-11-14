@@ -141,9 +141,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     // Public synchronous boundary: a synchronous Lua call cannot suspend across this Rust
     // frame. Used where yielding would expose half-published state.
     t.set("call_sync", lua.create_function(|_, (f, args): (Function, MultiValue)| f.call::<MultiValue>(args))?)?;
-    // Internal transaction boundary: poison before returning any failure, including a yield.
+    // Public host-only publication: poison before returning any thrown error or yield.
     t.set(
-        "_session_guard",
+        "publish",
         lua.create_function(|lua, (f, args): (Function, MultiValue)| {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(mlua::Error::runtime("session publication is unavailable inside a tool call"));
@@ -159,7 +159,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         })?,
     )?;
     t.set(
-        "_session_poison",
+        "fail_session",
         lua.create_function(|lua, reason: String| {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(mlua::Error::runtime("session poisoning is unavailable inside a tool call"));
@@ -168,11 +168,11 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
-    t.set("_session_poison_reason", lua.create_function(|lua, ()| Ok(crate::exec_gate::poison_reason(lua)))?)?;
+    t.set("session_error", lua.create_function(|lua, ()| Ok(crate::exec_gate::poison_reason(lua)))?)?;
     // Register completion with the plugin owner. Poison synchronously on failure so no
     // later frontend or tool admission can observe the committed state as ready.
     t.set(
-        "_session_spawn",
+        "spawn_completion",
         lua.create_function(|lua, (ctx, f): (AnyUserData, Function)| {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(mlua::Error::runtime("session completion is unavailable inside a tool call"));
@@ -305,5 +305,31 @@ mod tests {
         assert_eq!(lua.load("return mare.task.call_sync(function(a) return a + 1 end, 3)").eval::<i64>().unwrap(), 4);
         let err = lua.load("return mare.task.call_sync(function() coroutine.yield() end)").exec().unwrap_err();
         assert!(err.to_string().contains("yield"), "{err}");
+    }
+
+    #[test]
+    fn public_publication_preserves_values_and_poison_on_error_or_yield() {
+        for (body, diagnostic) in
+            [("error('publication sentinel')", "publication sentinel"), ("coroutine.yield()", "yield")]
+        {
+            let lua = mlua::Lua::new();
+            let mare = lua.create_table().unwrap();
+            super::install(&lua, &mare).unwrap();
+            let task: mlua::Table = mare.get("task").unwrap();
+            for old in ["_session_guard", "_session_poison", "_session_poison_reason", "_session_spawn"] {
+                assert!(task.get::<mlua::Value>(old).unwrap().is_nil(), "old alias {old}");
+            }
+            lua.globals().set("mare", mare).unwrap();
+            let values: (i64, String) =
+                lua.load("return mare.task.publish(function(a, b) return a, b end, 7, 'published')").eval().unwrap();
+            assert_eq!(values, (7, "published".into()));
+            let error = lua.load(format!("mare.task.publish(function() {body} end)")).exec().unwrap_err();
+            assert!(error.to_string().contains(diagnostic), "{error}");
+            let reason: String = lua.load("return mare.task.session_error()").eval().unwrap();
+            assert!(reason.contains(diagnostic), "{reason}");
+            let blocked = lua.load("mare.task.publish(function() ran_after_poison = true end)").exec();
+            assert!(blocked.is_err());
+            assert!(lua.globals().get::<mlua::Value>("ran_after_poison").unwrap().is_nil());
+        }
     }
 }

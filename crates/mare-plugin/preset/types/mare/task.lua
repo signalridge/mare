@@ -67,6 +67,25 @@ function mare.task.now() end
 ---@return ... any
 function mare.task.call_sync(fn, ...) end
 
+--- Host-only synchronous publication. A thrown error or yield poisons readiness before
+--- returning. Does not roll back callbacks/IO; prepare everything before publishing.
+---@param fn function
+---@param ... any
+---@return ... any
+function mare.task.publish(fn, ...) end
+--- Host-only unrecoverable publication diagnostic; blocks future admission until rebuilt.
+---@param reason string
+function mare.task.fail_session(reason) end
+--- Current unrecoverable session publication diagnostic, or nil when healthy.
+---@return string|nil
+function mare.task.session_error() end
+--- Start a completion task owned by ctx. Registration failure poisons the Host synchronously.
+--- Refused in tool contexts, including full-access/inherited tools.
+---@param ctx mare.Ctx
+---@param fn function
+---@return mare.Task
+function mare.task.spawn_completion(ctx, fn) end
+
 ---@return number monotonic ms
 function mare.task.clock() end
 ---@async

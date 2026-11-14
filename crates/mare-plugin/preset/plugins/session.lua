@@ -105,7 +105,7 @@ return {
 		require("session.startup")(D)
 		-- ctx:service can expose this implementation directly, without a service proxy.
 		-- Refuse its mutating methods before they change in-memory state or policy.
-		local poison_reason = mare.task._session_poison_reason
+		local poison_reason = mare.task.session_error
 		local diagnostic = {
 			switching = true,
 			info = true,
