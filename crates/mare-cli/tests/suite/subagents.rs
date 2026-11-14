@@ -1184,10 +1184,35 @@ async fn host_child_writer_precedes_even_a_max_priority_plugin() {
 async fn same_named_children_finish_in_reverse_order_without_swapping_transcripts() {
     local(async {
         let env = TestEnv::new().await;
+        // A file latch crosses the child VM boundary without sharing Lua userdata.
+        let pdir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(
+            pdir.join("child-finish-gate.lua"),
+            r#"
+            return { name="child-finish-gate", config={gate_dir=false}, apply=function(ctx, cfg)
+              if mare.mode ~= "child" or not cfg.gate_dir then return end
+              ctx:on("agent/end", function()
+                assert(mare.fs.write(cfg.gate_dir .. "/slow-entered", "ready"))
+                for _=1,3000 do
+                  if mare.fs.read(cfg.gate_dir .. "/slow-release") then
+                    assert(mare.fs.write(cfg.gate_dir .. "/slow-released", "observed"))
+                    return
+                  end
+                  mare.task.sleep(10)
+                end
+                error("slow child was not released by fast child-end")
+              end, {timeout_ms=false})
+            end }
+            "#,
+        )
+        .unwrap();
         let h = env.host().faux(json!([{ "text": "default" }])).build().await;
         expose(&h);
         global(&h, "CWD", env.cwd.to_string_lossy().to_string());
-        let order: String = eval(&h, r#"
+        let order: String = eval(
+            &h,
+            r#"
             local names, identities, ended = {}, {}, {}
             C:on("agent/child-start", function(ev)
               identities[ev.id] = ev.child_session_id
@@ -1198,10 +1223,25 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             end)
             C:on("agent/child-end", function(ev)
               assert(ev.child_session_id == identities[ev.id])
+              if names[ev.id] == "slow" then
+                assert(mare.fs.read(CWD .. "/slow-released"), "slow finished without release")
+              end
               ended[#ended+1] = names[ev.id]
+              if names[ev.id] == "fast" then
+                assert(mare.fs.write(CWD .. "/slow-release", "go"))
+              end
             end)
             local a = mare.agent.spawn({prompt="slow", label="same", task="slow", run_id="run", seq=1,
-              cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script_json='[{"text":"slow result","delay_ms":500}]'}}}})
+              cwd=CWD, no_session=true, config={plugins={["child-finish-gate"]={gate_dir=CWD},
+                ["provider-faux"]={script_json='[{"text":"slow result"}]'}}}})
+            -- Observe that slow is held at its real agent/end before starting fast.
+            local entered = false
+            for _=1,3000 do
+              if mare.fs.read(CWD .. "/slow-entered") then entered = true break end
+              mare.task.sleep(10)
+            end
+            assert(entered, "slow child did not enter its completion gate")
+            assert(#ended == 0, "slow child completed before release")
             local b = mare.agent.spawn({prompt="fast", label="same", task="fast", run_id="run", seq=2,
               cwd=CWD, no_session=true, config={plugins={["provider-faux"]={script_json='[{"text":"fast result"}]'}}}})
             a:wait() b:wait()
@@ -1218,10 +1258,13 @@ async fn same_named_children_finish_in_reverse_order_without_swapping_transcript
             end
             assert(results.slow == "slow result" and results.fast == "fast result")
             return table.concat(ended, ",")
-        "#).await;
+        "#,
+        )
+        .await;
         assert_eq!(order, "fast,slow");
         h.shutdown().await;
-    }).await
+    })
+    .await
 }
 
 #[tokio::test]
