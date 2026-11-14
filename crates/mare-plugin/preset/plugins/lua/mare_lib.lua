@@ -265,6 +265,9 @@ function M.validate_inbox(q)
 				if entry.images ~= nil then
 					dense(entry.images)
 				end
+				if entry.content ~= nil then
+					dense(entry.content)
+				end
 				if entry.image_markers ~= nil then
 					dense(entry.image_markers)
 					assert(#entry.image_markers == #(entry.images or {}), "invalid session queue marker count")

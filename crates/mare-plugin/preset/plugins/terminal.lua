@@ -27,7 +27,14 @@ local function cap_utf8_prefix(s, max_bytes)
 	while cut > 0 and (string.byte(s, cut + 1) or 0) >= 0x80 and (string.byte(s, cut + 1) or 0) < 0xc0 do
 		cut = cut - 1
 	end
-	return s:sub(1, cut), true
+	if cut == 0 then
+		-- First character is wider than max_bytes: advance by one UTF-8 character so pagination never stalls.
+		cut = 1
+		while cut < #s and (string.byte(s, cut + 1) or 0) >= 0x80 and (string.byte(s, cut + 1) or 0) < 0xc0 do
+			cut = cut + 1
+		end
+	end
+	return s:sub(1, cut), cut < #s
 end
 
 return {
@@ -65,9 +72,31 @@ return {
 			session.chunk_bytes = session.chunk_bytes + #chunk
 			session.cursor = session.cursor + #chunk
 			while session.chunk_bytes > session.log_limit and #session.chunks > 0 do
-				local head = table.remove(session.chunks, 1)
-				session.chunk_bytes = session.chunk_bytes - #head
-				session.base_offset = session.base_offset + #head
+				local excess = session.chunk_bytes - session.log_limit
+				local head = session.chunks[1]
+				if excess >= #head then
+					table.remove(session.chunks, 1)
+					session.chunk_bytes = session.chunk_bytes - #head
+					session.base_offset = session.base_offset + #head
+				else
+					local drop = excess
+					while drop < #head do
+						local b = string.byte(head, drop + 1) or 0
+						if b < 0x80 or b >= 0xc0 then
+							break
+						end
+						drop = drop + 1
+					end
+					if drop >= #head then
+						table.remove(session.chunks, 1)
+						session.chunk_bytes = session.chunk_bytes - #head
+						session.base_offset = session.base_offset + #head
+					else
+						session.chunks[1] = head:sub(drop + 1)
+						session.chunk_bytes = session.chunk_bytes - drop
+						session.base_offset = session.base_offset + drop
+					end
+				end
 				session.truncated = true
 			end
 		end

@@ -142,6 +142,7 @@ return function(D)
 			ctx:emit("agent/start", {
 				text = text,
 				images = opts.images,
+				content = opts.content,
 				image_markers = opts.image_markers,
 				turn_id = turn_id,
 				source = opts.source,

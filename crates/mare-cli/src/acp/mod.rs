@@ -81,6 +81,7 @@ enum Req {
         session: String,
         text: String,
         images: Vec<J>,
+        content: Vec<J>,
         updates: mpsc::UnboundedSender<J>,
         reply: oneshot::Sender<Result<String, AcpErr>>,
     },
@@ -221,14 +222,21 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
         )
         .on_receive_request(
             async move |req: PromptRequest, responder, conn| {
-                let (text, images) = match extract_prompt(&req.prompt) {
+                let extracted = match extract_prompt(&req.prompt) {
                     Ok(v) => v,
                     Err(msg) => return responder.respond_with_error(AcpErr::InvalidParams(msg).into_rpc()),
                 };
                 let session = req.session_id.to_string();
                 let (utx, mut urx) = mpsc::unbounded_channel::<J>();
                 let (rtx, mut rrx) = oneshot::channel();
-                let _ = tx_prompt.send(Req::Prompt { session: session.clone(), text, images, updates: utx, reply: rtx });
+                let _ = tx_prompt.send(Req::Prompt {
+                    session: session.clone(),
+                    text: extracted.text,
+                    images: extracted.images,
+                    content: extracted.content,
+                    updates: utx,
+                    reply: rtx,
+                });
                 // the connection dispatches incoming messages one handler at a time: run the turn in
                 // its own task so `session/cancel` (and other requests) are handled meanwhile
                 tokio::spawn(async move {
@@ -494,7 +502,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     let _ = reply.send(res);
                 });
             }
-            Req::Prompt { session, text, images, updates, reply } => {
+            Req::Prompt { session, text, images, content, updates, reply } => {
                 let Some(host) = sessions.get(&session).cloned() else {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
                     continue;
@@ -509,7 +517,13 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             }
                         }
                     });
-                    let prompt_opts = if images.is_empty() { json!({}) } else { json!({ "images": images }) };
+                    let mut prompt_opts = json!({});
+                    if !images.is_empty() {
+                        prompt_opts["images"] = json!(images);
+                    }
+                    if !content.is_empty() {
+                        prompt_opts["content"] = json!(content);
+                    }
                     let res = host.prompt(&text, prompt_opts).await;
                     let stop: Result<String, AcpErr> = match &res {
                         Err(e) => Err(AcpErr::Internal(e.to_string())),

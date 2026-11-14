@@ -38,6 +38,9 @@ return function(D)
 				if entry.images then
 					mare.json.array(entry.images)
 				end
+				if entry.content then
+					mare.json.array(entry.content)
+				end
 				if entry.image_markers then
 					mare.json.array(entry.image_markers)
 				end

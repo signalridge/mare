@@ -146,6 +146,100 @@ fn lua_terminal_read_offset_truncation_and_exit_status() {
 }
 
 #[test]
+fn lua_terminal_oversized_chunk_preserves_tail_without_dropping_whole_chunk() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().no_session().build().await;
+        let lua = host.lua();
+
+        let ctx = root_ctx(&host.kernel).unwrap();
+        let proxy = inject_terminal_proxy(&host, &ctx);
+
+        let opts = lua.create_table().unwrap();
+        opts.set("cmd", "sh").unwrap();
+        opts.set("buffer_bytes", 1024).unwrap();
+        opts.set("args", vec!["-c", "python3 -c 'import sys; sys.stdout.write(\"A\" * 2000 + \"TAIL_MARKER\\n\")'"])
+            .unwrap();
+        let opened = call_proxy(&proxy, "open", Some(opts)).await.unwrap();
+        let sid: String = opened.get("session_id").unwrap();
+
+        let mut last = opened;
+        for _ in 0..32 {
+            if last.get::<String>("status").unwrap() == "exited" {
+                break;
+            }
+            let arg = lua.create_table().unwrap();
+            arg.set("session_id", sid.as_str()).unwrap();
+            arg.set("wait_ms", 5000).unwrap();
+            last = call_proxy(&proxy, "read", Some(arg)).await.unwrap();
+        }
+        assert_eq!(last.get::<String>("status").unwrap(), "exited");
+
+        let read_arg = lua.create_table().unwrap();
+        read_arg.set("session_id", sid.as_str()).unwrap();
+        read_arg.set("cursor", 0).unwrap();
+        let res = call_proxy(&proxy, "read", Some(read_arg)).await.unwrap();
+        assert!(res.get::<bool>("truncated").unwrap());
+        let text = res.get::<String>("text").unwrap();
+        assert!(!text.is_empty(), "oversized chunk must not be dropped whole");
+        assert!(text.len() <= 1024, "retained buffer must respect log_limit: {}", text.len());
+        assert!(text.contains("TAIL_MARKER"), "expected tail in {text:?}");
+    }));
+}
+
+#[test]
+fn lua_terminal_multibyte_utf8_pagination_with_max_bytes_one_advances_cursor() {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().no_session().build().await;
+        let lua = host.lua();
+
+        let ctx = root_ctx(&host.kernel).unwrap();
+        let proxy = inject_terminal_proxy(&host, &ctx);
+
+        let opts = lua.create_table().unwrap();
+        opts.set("cmd", "sh").unwrap();
+        opts.set("emulate", false).unwrap();
+        opts.set("args", vec!["-c", "printf '你好world\\n'"]).unwrap();
+        let opened = call_proxy(&proxy, "open", Some(opts)).await.unwrap();
+        let sid: String = opened.get("session_id").unwrap();
+
+        let mut last = opened;
+        for _ in 0..32 {
+            if last.get::<String>("status").unwrap() == "exited" {
+                break;
+            }
+            let arg = lua.create_table().unwrap();
+            arg.set("session_id", sid.as_str()).unwrap();
+            arg.set("wait_ms", 5000).unwrap();
+            last = call_proxy(&proxy, "read", Some(arg)).await.unwrap();
+        }
+        assert_eq!(last.get::<String>("status").unwrap(), "exited");
+        let end_cursor = last.get::<u64>("cursor").unwrap();
+        assert!(end_cursor >= "你好world".len() as u64);
+
+        let mut cursor = 0u64;
+        let mut collected = String::new();
+        for _ in 0..64 {
+            if cursor >= end_cursor {
+                break;
+            }
+            let arg = lua.create_table().unwrap();
+            arg.set("session_id", sid.as_str()).unwrap();
+            arg.set("cursor", cursor).unwrap();
+            arg.set("max_bytes", 1).unwrap();
+            let page = call_proxy(&proxy, "read", Some(arg)).await.unwrap();
+            let next_cursor = page.get::<u64>("next_cursor").unwrap();
+            assert!(next_cursor > cursor, "cursor stalled at {cursor}: {page:?}");
+            collected.push_str(&page.get::<String>("text").unwrap());
+            cursor = next_cursor;
+        }
+        assert_eq!(cursor, end_cursor);
+        assert!(collected.contains("你好world"), "{collected:?}");
+    }));
+}
+
+#[test]
 fn rpc_terminal_lifecycle_offset_truncation_signal_resize_and_disconnect_cleanup() {
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();

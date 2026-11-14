@@ -262,3 +262,66 @@ fn acp_permission_request_forwards_and_resolves_tool_approval() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn acp_prompt_preserves_interleaved_text_and_image_order() {
+    let (mut child, home) = acp(json!([{ "text": "ok" }]));
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    let cwd = dunce::canonicalize(home.path()).unwrap();
+    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    let res = rpc.call(
+        "session/prompt",
+        json!({
+            "sessionId": sid,
+            "prompt": [
+                { "type": "text", "text": "before" },
+                { "type": "image", "data": "AQID", "mimeType": "image/png" },
+                { "type": "text", "text": "after" }
+            ]
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(res["result"]["stopReason"], "end_turn", "{res}");
+
+    let closed = rpc.call("session/close", json!({ "sessionId": sid }), |_| json!(null));
+    assert!(closed.get("result").is_some(), "{closed}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+
+    // Verify the persisted user message kept [text("before"), image, text("after")] in order.
+    let mut session_files = Vec::new();
+    let mut dirs = vec![home.path().to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                    && p.file_name().and_then(|n| n.to_str()) != Some("index.jsonl")
+                {
+                    session_files.push(p);
+                }
+            }
+        }
+    }
+    assert_eq!(session_files.len(), 1, "expected 1 session file, got {session_files:?}");
+    let raw = std::fs::read_to_string(&session_files[0]).unwrap();
+    let user_msg = raw
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["type"] == "message" && v["message"]["role"] == "user")
+        .unwrap_or_else(|| panic!("missing user message in {raw}"));
+    let content = user_msg["message"]["content"].as_array().unwrap_or_else(|| panic!("{user_msg}"));
+    assert_eq!(content.len(), 3, "{user_msg}");
+    assert_eq!(content[0], json!({ "type": "text", "text": "before" }), "{user_msg}");
+    assert_eq!(content[1]["type"], "image", "{user_msg}");
+    assert_eq!(content[1]["mime"], "image/png", "{user_msg}");
+    assert!(content[1]["attachment"].is_string() || content[1]["data"] == "AQID", "{user_msg}");
+    assert_eq!(content[2], json!({ "type": "text", "text": "after" }), "{user_msg}");
+}

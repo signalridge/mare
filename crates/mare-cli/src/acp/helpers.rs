@@ -104,15 +104,44 @@ pub(super) fn translate_mcp_servers(servers: &[McpServer]) -> Result<Map<String,
     Ok(out)
 }
 
-/// Extract text and image blocks from an ACP `session/prompt` request.
-pub(super) fn extract_prompt(blocks: &[ContentBlock]) -> Result<(String, Vec<J>), String> {
+/// Extracted ACP prompt payload preserving ordered content blocks.
+pub(super) struct ExtractedPrompt {
+    pub text: String,
+    pub images: Vec<J>,
+    pub content: Vec<J>,
+}
+
+fn push_text_block(texts: &mut Vec<String>, content: &mut Vec<J>, text: String) {
+    if let Some(last) = content.last_mut()
+        && last.get("type").and_then(J::as_str) == Some("text")
+        && let Some(prev) = last.get("text").and_then(J::as_str)
+    {
+        let merged = if prev.is_empty() {
+            text.clone()
+        } else if text.is_empty() {
+            prev.to_string()
+        } else {
+            format!("{prev}\n\n{text}")
+        };
+        last["text"] = json!(merged);
+    } else {
+        content.push(json!({ "type": "text", "text": text }));
+    }
+    texts.push(text);
+}
+
+/// Extract ordered text and image blocks from an ACP `session/prompt` request.
+pub(super) fn extract_prompt(blocks: &[ContentBlock]) -> Result<ExtractedPrompt, String> {
     let mut texts = Vec::new();
     let mut images = Vec::new();
+    let mut content = Vec::new();
     for block in blocks {
         match block {
-            ContentBlock::Text(t) => texts.push(t.text.clone()),
+            ContentBlock::Text(t) => push_text_block(&mut texts, &mut content, t.text.clone()),
             ContentBlock::Resource(r) => match &r.resource {
-                EmbeddedResourceResource::TextResourceContents(tr) => texts.push(tr.text.clone()),
+                EmbeddedResourceResource::TextResourceContents(tr) => {
+                    push_text_block(&mut texts, &mut content, tr.text.clone());
+                }
                 EmbeddedResourceResource::BlobResourceContents(_) => {
                     return Err("binary embedded resource prompt content is not supported".into());
                 }
@@ -121,16 +150,18 @@ pub(super) fn extract_prompt(blocks: &[ContentBlock]) -> Result<(String, Vec<J>)
             ContentBlock::ResourceLink(rl) => {
                 let name = serde_json::to_string(&rl.name).unwrap_or_default();
                 let uri = serde_json::to_string(&rl.uri).unwrap_or_default();
-                texts.push(format!("[resource_link name={name} uri={uri}]"));
+                push_text_block(&mut texts, &mut content, format!("[resource_link name={name} uri={uri}]"));
             }
             ContentBlock::Image(img) => {
-                images.push(json!({ "type": "image", "data": img.data, "mime": img.mime_type }));
+                let image = json!({ "type": "image", "data": img.data, "mime": img.mime_type });
+                images.push(image.clone());
+                content.push(image);
             }
             ContentBlock::Audio(_) => return Err("audio prompt content is not supported".into()),
             _ => return Err("unsupported ACP prompt content".into()),
         }
     }
-    Ok((texts.join("\n\n"), images))
+    Ok(ExtractedPrompt { text: texts.join("\n\n"), images, content })
 }
 
 fn tool_kind_str(name: &str) -> &'static str {
