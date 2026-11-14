@@ -1562,3 +1562,87 @@ async fn abort_keep_queued_during_turn_stopping_stops_before_next_turn() {
     })
     .await
 }
+
+#[tokio::test]
+async fn queued_prompt_refused_by_readiness_preserves_queue_without_persisting() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text":"ok after ready"}])).build().await;
+        expose(&h);
+        let (not_sent, queued_len, history_len, sent_text): (bool, i64, i64, String) = eval(
+            &h,
+            r#"
+            local refuse = true
+            C:on('request/ready', function()
+                if refuse then
+                    return { decision = 'deny', reason = 'not ready yet' }
+                end
+            end)
+            assert(A:follow_up(nil, 'queued before ready'))
+            local queued_before = A:queued(nil).follow
+            assert(#queued_before == 1)
+            local id_before = queued_before[1].id
+
+            local res = A:prompt(nil, '', { queued = true })
+            assert(res.not_sent == true, 'refused queued prompt must return not_sent')
+            local queued_after = A:queued(nil).follow
+            assert(#queued_after == 1 and queued_after[1].id == id_before, 'queued item and its identity must stay in queue')
+            local msgs_after = #A:messages(nil)
+            assert(msgs_after == 0, 'refused queued prompt must not persist queued items to history')
+
+            refuse = false
+            local ok_res = A:prompt(nil, '', { queued = true })
+            assert(not ok_res.not_sent and not ok_res.error, tostring(ok_res.error))
+            return res.not_sent == true, #A:queued(nil).follow, msgs_after, ok_res.text
+            "#,
+        )
+        .await;
+        assert!(not_sent);
+        assert_eq!(queued_len, 0, "accepted queued prompt consumes the queue");
+        assert_eq!(history_len, 0, "refused queued prompt must not persist to history");
+        assert_eq!(sent_text, "ok after ready");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn concurrent_queue_observer_notifications_arrive_in_commit_order() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let (seen, final_queued): (String, i64) = eval(
+            &h,
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local gate = true
+            local order = {}
+            C:on('agent/queue', function(ev)
+                if gate and #(ev.follow or {}) == 1 then
+                    gate = false
+                    entered_tx:send(true)
+                    release_rx:recv()
+                end
+            end, { priority = 1000 })
+            C:on('agent/queue', function(ev)
+                order[#order + 1] = tostring(#(ev.follow or {}))
+            end, { priority = -1000 })
+
+            local t1 = mare.task.spawn(function() assert(A:follow_up(nil, 'first')) end)
+            entered_rx:recv()
+            local t2 = mare.task.spawn(function() assert(A:follow_up(nil, 'second')) end)
+            t2:wait()
+            release_tx:send(true)
+            t1:wait()
+            return table.concat(order, ','), #A:queued(nil).follow
+            "#,
+        )
+        .await;
+        assert_eq!(seen, "1,2", "observers must receive queue snapshots in commit order");
+        assert_eq!(final_queued, 2);
+        h.shutdown().await;
+    })
+    .await
+}

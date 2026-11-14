@@ -92,6 +92,31 @@ return function(D)
 		end
 		return result
 	end
+	local pub_queue = {}
+	local publishing = false
+	local function enqueue_pub(queue_snapshot, messages)
+		pub_queue[#pub_queue + 1] = { queue = queue_snapshot, messages = messages }
+	end
+	local function flush_pub()
+		if publishing then
+			return
+		end
+		publishing = true
+		local guard <close> = setmetatable({}, {
+			__close = function()
+				publishing = false
+			end,
+		})
+		while #pub_queue > 0 do
+			local item = table.remove(pub_queue, 1)
+			ctx:emit("agent/queue", item.queue)
+			if item.messages then
+				for _, message in ipairs(item.messages) do
+					ctx:emit("agent/message", { message = message })
+				end
+			end
+		end
+	end
 	local function mutate(change, turn_id)
 		local expected = owner(turn_id)
 		local result
@@ -107,8 +132,9 @@ return function(D)
 			if changed ~= false then
 				commit(q, {}, nil, expected)
 			end
+			enqueue_pub(snapshot())
 		end
-		ctx:emit("agent/queue", snapshot())
+		flush_pub()
 		return result
 	end
 
@@ -184,11 +210,9 @@ return function(D)
 				end
 				error(err, 0)
 			end
+			enqueue_pub(snapshot(), result.messages)
 		end
-		ctx:emit("agent/queue", snapshot())
-		for _, message in ipairs(result.messages) do
-			ctx:emit("agent/message", { message = message })
-		end
+		flush_pub()
 		return result.messages
 	end
 
