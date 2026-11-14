@@ -44,6 +44,25 @@ fn duplicate(handle: HANDLE) -> Result<File, String> {
     file(copied)
 }
 
+/// Validate and own every relay endpoint before account creation or SpawnRequest delivery.
+pub(super) fn prepare_stdio(handles: [HANDLE; 3]) -> Result<[File; 3], String> {
+    let mut files = Vec::new();
+    for handle in handles {
+        let file = duplicate(handle)?;
+        if unsafe { GetFileType(file.as_raw_handle().cast()) } == FILE_TYPE_UNKNOWN {
+            return Err("runner stdio is not a file, pipe, or console stream".into());
+        }
+        files.push(file);
+    }
+    Ok(files.try_into().unwrap())
+}
+
+pub(super) fn eof_input() -> Result<File, String> {
+    let (read, write) = anonymous_pipe()?;
+    drop(write);
+    Ok(read)
+}
+
 fn io(error: std::io::Error) -> String {
     format!("runner IPC: {error}")
 }
@@ -178,7 +197,7 @@ impl Server {
         Err(failure.into())
     }
 
-    pub fn relay(mut self, pid: u32, process: HANDLE, args: &[String], stdio: [HANDLE; 3]) -> Result<i32, String> {
+    pub fn relay(mut self, pid: u32, process: HANDLE, args: &[String], stdio: [File; 3]) -> Result<i32, String> {
         Self::connect(&self.input, pid, process)?;
         Self::connect(&self.output, pid, process)?;
         let request = SpawnRequest {
@@ -188,9 +207,7 @@ impl Server {
         };
         let payload = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
         write_frame(&mut self.input, 0, &payload).map_err(io)?;
-        let mut stdin = duplicate(stdio[0])?;
-        let mut stdout = duplicate(stdio[1])?;
-        let mut stderr = duplicate(stdio[2])?;
+        let [mut stdin, mut stdout, mut stderr] = stdio;
         let input = std::thread::spawn(move || {
             let _ = std::io::copy(&mut stdin, &mut self.input);
         });
@@ -367,5 +384,28 @@ mod tests {
         assert!(error.contains("PID mismatch"), "{error}");
         close_tx.send(()).unwrap();
         client.join().unwrap();
+    }
+    fn enabled() -> bool {
+        std::env::var("CI").is_ok() || std::env::var("MARE_WIN_SANDBOX_TEST").is_ok()
+    }
+    #[test]
+    fn invalid_outer_stdio_and_explicit_eof_are_checked_without_host_input() {
+        if !enabled() {
+            return;
+        }
+        let stdin = eof_input().unwrap();
+        let (mut read, mut write) = anonymous_pipe().unwrap();
+        write.write_all(b"unread-host-input").unwrap();
+        for index in 0..3 {
+            let mut handles =
+                [stdin.as_raw_handle().cast(), write.as_raw_handle().cast(), write.as_raw_handle().cast()];
+            handles[index] = std::ptr::null_mut();
+            assert!(prepare_stdio(handles).is_err());
+        }
+        let mut eof = eof_input().unwrap();
+        assert_eq!(eof.read(&mut [0]).unwrap(), 0);
+        let mut marker = [0; 17];
+        read.read_exact(&mut marker).unwrap();
+        assert_eq!(&marker, b"unread-host-input");
     }
 }

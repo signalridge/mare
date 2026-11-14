@@ -664,6 +664,8 @@ fn run_as(acct: &Account, helper: &Path, args: &[String], cwd: &Path, stdio: [HA
     if request.account.as_deref() != Some(acct.sid.as_str()) || request.as_user.is_some() {
         return Err("account runner request identity mismatch".into());
     }
+    // No executable request may be delivered before all outer endpoints are owned/valid.
+    let stdio = ipc::prepare_stdio(stdio)?;
     let transport = ipc::Server::new(&acct.sid)?;
     let mut argv = vec![helper.to_string_lossy().into_owned()];
     argv.extend(transport.args());
@@ -825,8 +827,10 @@ impl SelfTester for RealTester {
             }
             SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
         }
-        let stdin = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
-        let code = run_as(&s.offline, &s.helper, &args, &ws, [stdin, wr, wr]);
+        // Codex process.rs stdin-closed mode: self-test must never read host/TUI input.
+        use std::os::windows::io::AsRawHandle;
+        let stdin = ipc::eof_input()?;
+        let code = run_as(&s.offline, &s.helper, &args, &ws, [stdin.as_raw_handle().cast(), wr, wr]);
         unsafe { CloseHandle(wr) };
         let mut out = String::new();
         {
@@ -841,5 +845,54 @@ impl SelfTester for RealTester {
         })?;
         let v: serde_json::Value = serde_json::from_str(line).map_err(|e| format!("self-test output: {e}"))?;
         SelfTest::from_json(&v)
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    use std::os::windows::io::AsRawHandle;
+
+    #[test]
+    fn invalid_outer_streams_never_execute_an_account_payload() {
+        if std::env::var("CI").is_err() && std::env::var("MARE_WIN_SANDBOX_TEST").is_err() {
+            return;
+        }
+        if let Err(reason) = check_environment() {
+            eprintln!("not executed: account payload regression requires WinSta0 ({reason})");
+            return;
+        }
+        let state =
+            SetupState::load(&sandbox_dir()).unwrap().expect("run formal sandbox setup before enhanced regression");
+        let workspace = std::env::temp_dir().join(format!("mare-invalid-stdio-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace).unwrap();
+        let marker = workspace.join("must-not-run.txt");
+        let args = RunnerArgs {
+            mode: "workspace-write".into(),
+            sids: vec![crate::winsandbox::workspace_write_sid(&workspace)],
+            cwd: workspace.clone(),
+            argv: vec!["cmd.exe".into(), "/c".into(), "echo forbidden>must-not-run.txt".into()],
+            as_user: None,
+            account: Some(state.offline.sid.clone()),
+            pty: None,
+        };
+        let mut request = vec![crate::winsandbox::RUNNER_ARG.into()];
+        request.extend(args.to_args());
+        let input = ipc::eof_input().unwrap();
+        let output = std::fs::OpenOptions::new().write(true).open("NUL").unwrap();
+        let valid = [input.as_raw_handle().cast(), output.as_raw_handle().cast(), output.as_raw_handle().cast()];
+        let event = unsafe { windows_sys::Win32::System::Threading::CreateEventW(null(), 1, 0, null()) };
+        assert!(!event.is_null());
+        for index in 0..3 {
+            for invalid in [null_mut(), windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE, event] {
+                let mut stdio = valid;
+                stdio[index] = invalid;
+                let error = run_as(&state.offline, &state.helper, &request, &workspace, stdio).unwrap_err();
+                assert!(error.contains("stdio"), "{error}");
+                assert!(!marker.exists(), "an account payload ran before stdio validation");
+            }
+        }
+        unsafe { CloseHandle(event) };
+        std::fs::remove_dir_all(workspace).unwrap();
     }
 }
