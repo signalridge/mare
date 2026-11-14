@@ -1061,3 +1061,21 @@ async fn queued_image_reference_repairs_existing_bytes_and_rejects_real_write_fa
     })
     .await
 }
+
+#[tokio::test]
+async fn inbox_commit_from_a_tool_reuses_the_session_owned_writer() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().build().await;
+        expose(&h);
+        let text:String=eval(&h,r#"
+            assert(C:bail('agent/tool-state',{call_id='queue-from-tool',name='probe',state='started',durable=true})==true)
+            mare.exec.run({tool='probe',call_id='queue-from-tool'},function()
+                A:follow_up(nil,'accepted from protected tool context')
+            end)
+            return A:queued(nil).follow[1].text
+        "#).await;
+        assert_eq!(text,"accepted from protected tool context");
+        h.shutdown().await;
+    }).await
+}

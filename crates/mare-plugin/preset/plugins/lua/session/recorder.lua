@@ -166,48 +166,51 @@ return function(D)
 			return nil, "cannot durably queue input in a read-only session"
 		end
 		local owner, generation, leaf = S.id, S.generation, S.leaf
-		local vote = ctx:policy("session/commit-ready", { inbox = batch.inbox, messages = batch.messages })
-		if not vote or vote.decision ~= "allow" then
-			return nil, (vote and vote.reason) or "input commit refused"
-		end
-		local publication, current, messages = ctx.agent:prepare_commit(batch.inbox, batch.messages)
-		local entries, ids, next_leaf = {}, {}, leaf
-		for i, message in ipairs(messages) do
-			local id = new_id()
-			ids[i] = id
-			entries[#entries + 1] = {
-				type = "message",
-				id = id,
-				parent = next_leaf,
-				message = message,
-				queue_id = message._queue_id,
-				timestamp = mare.task.now(),
-			}
-			next_leaf = id
-		end
-		entries[#entries + 1] =
-			{ type = "custom", kind = "agent/queue", data = batch.inbox, timestamp = mare.task.now() }
-		local function valid()
-			return S.id == owner
-				and S.generation == generation
-				and S.leaf == leaf
-				and current()
-				and (not opts.cancel or not opts.cancel:is_cancelled())
-		end
-		local ok, err = D.store.add_batch(entries, valid, function()
-			S.queue, S.leaf = batch.inbox, next_leaf
-			for i, message in ipairs(messages) do
-				S.ids[message] = ids[i]
-				if message.role == "user" then
-					S.turn_id = ids[i]
-				end
+		return D.store.run_host(function(active)
+			local vote = ctx:policy("session/commit-ready", { inbox = batch.inbox, messages = batch.messages })
+			if not vote or vote.decision ~= "allow" then
+				return nil, (vote and vote.reason) or "input commit refused"
 			end
-			S.msg_count = S.msg_count + #messages
-			publication()
-		end)
-		if not ok then
-			return nil, "input commit failed: " .. tostring(err)
-		end
-		return { messages = messages, inbox = batch.inbox }
+			local publication, current, messages = ctx.agent:prepare_commit(batch.inbox, batch.messages)
+			local entries, ids, next_leaf = {}, {}, leaf
+			for i, message in ipairs(messages) do
+				local id = new_id()
+				ids[i] = id
+				entries[#entries + 1] = {
+					type = "message",
+					id = id,
+					parent = next_leaf,
+					message = message,
+					queue_id = message._queue_id,
+					timestamp = mare.task.now(),
+				}
+				next_leaf = id
+			end
+			entries[#entries + 1] =
+				{ type = "custom", kind = "agent/queue", data = batch.inbox, timestamp = mare.task.now() }
+			local function valid()
+				return (not active or active())
+					and S.id == owner
+					and S.generation == generation
+					and S.leaf == leaf
+					and current()
+					and (not opts.cancel or not opts.cancel:is_cancelled())
+			end
+			local ok, err = D.store.add_batch(entries, valid, function()
+				S.queue, S.leaf = batch.inbox, next_leaf
+				for i, message in ipairs(messages) do
+					S.ids[message] = ids[i]
+					if message.role == "user" then
+						S.turn_id = ids[i]
+					end
+				end
+				S.msg_count = S.msg_count + #messages
+				publication()
+			end)
+			if not ok then
+				return nil, "input commit failed: " .. tostring(err)
+			end
+			return { messages = messages, inbox = batch.inbox }
+		end, { id = owner, generation = generation })
 	end
 end
