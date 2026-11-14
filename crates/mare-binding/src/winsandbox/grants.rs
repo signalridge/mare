@@ -32,6 +32,16 @@ pub fn temp_write_sid(dir: &Path) -> String {
     format!("S-1-4-{a}-{b}-1")
 }
 
+/// Independent identity for an enhanced read-only invocation (Codex readonly capability).
+/// No filesystem write ACE is ever installed for this SID; the distinct suffix also keeps it
+/// outside workspace and private-temp capability namespaces.
+pub fn readonly_capability_sid() -> String {
+    let random = uuid::Uuid::new_v4().as_u128();
+    let a = ((random as u32) % ((1 << 30) - 1)) + 1;
+    let b = (((random >> 32) as u32) % ((1 << 30) - 1)) + 1;
+    format!("S-1-4-{a}-{b}-2")
+}
+
 /// Materialize only the explicitly writable roots; do not add a private temporary grant.
 pub(crate) fn prepare_root_grants(roots: &[PathBuf]) -> Result<Vec<String>, String> {
     let mut sids = vec![];

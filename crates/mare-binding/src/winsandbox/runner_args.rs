@@ -73,8 +73,11 @@ impl RunnerArgs {
         let argv: Vec<String> = it.cloned().collect();
         let mode = mode.ok_or("missing --mode")?;
         match mode.as_str() {
-            "read-only" if sids.is_empty() => {}
-            "read-only" => return Err("read-only takes no --sid".into()),
+            "read-only" if sids.is_empty() && as_user.is_none() && account.is_none() => {}
+            "read-only" if sids.len() == 1 && (as_user.is_some() || account.is_some()) => {}
+            "read-only" => {
+                return Err("enhanced read-only needs one ungranted capability; default read-only takes none".into());
+            }
             "workspace-write" if !sids.is_empty() => {}
             "workspace-write" => return Err("workspace-write needs at least one --sid".into()),
             m => return Err(format!("unknown mode {m}")),

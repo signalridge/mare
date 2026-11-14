@@ -43,7 +43,7 @@ mod temp;
 pub(crate) mod win;
 
 pub(crate) use grants::prepare_root_grants;
-pub use grants::{prepare_grants, temp_write_sid, workspace_write_sid};
+pub use grants::{prepare_grants, readonly_capability_sid, temp_write_sid, workspace_write_sid};
 pub use runner::runner_main;
 pub use runner_args::{RunnerArgs, helper_exe};
 #[cfg(not(unix))]

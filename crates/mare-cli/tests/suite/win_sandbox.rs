@@ -390,10 +390,10 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     let sids = winsandbox::prepare_grants(std::slice::from_ref(&ws), &temp).unwrap();
     wsu::win::grant_group(&state.group_sid, &[ws.clone(), temp.clone()], &[]).unwrap();
     // the chain commands take: the outer runner (real user) → the helper as mare-sbx-off
-    let run_with_pty = |argv: &[&str], pty: Option<(u16, u16)>| -> (i32, String) {
+    let run_mode = |argv: &[&str], pty: Option<(u16, u16)>, readonly: bool| -> (i32, String) {
         let ra = winsandbox::RunnerArgs {
-            mode: "workspace-write".into(),
-            sids: sids.clone(),
+            mode: if readonly { "read-only" } else { "workspace-write" }.into(),
+            sids: if readonly { vec![winsandbox::readonly_capability_sid()] } else { sids.clone() },
             cwd: ws.clone(),
             argv: argv.iter().map(|s| s.to_string()).collect(),
             as_user: Some("offline".into()),
@@ -413,6 +413,7 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
         let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         (o.status.code().unwrap_or(-1), text)
     };
+    let run_with_pty = |argv: &[&str], pty| run_mode(argv, pty, false);
     let run = |argv: &[&str]| run_with_pty(argv, None);
     // The enhanced helper cannot start in an SSH/service window station. Verify the
     // explicit pre-launch refusal for both transports; this does not exercise enhanced
@@ -445,6 +446,17 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     assert!(unavailable_station.is_none(), "expected unavailable tier on {unavailable_station:?}");
     assert!(status_text.contains("self-test: passed"), "production mare self-test failed: {status_text}");
     assert!(status_text.contains("enforcement: partial"), "{status_text}");
+    std::fs::write(ws.join("readonly-input.txt"), "readonly-content").unwrap();
+    for (index, pty) in [None, Some((120, 40))].into_iter().enumerate() {
+        let (code, out) = run_mode(&["cmd.exe", "/c", "type readonly-input.txt"], pty, true);
+        assert_eq!(code, 0, "enhanced read-only launch failed: {out}");
+        assert!(out.contains("readonly-content"), "{out}");
+        let marker = format!("readonly-must-not-write-{index}.txt");
+        let command = format!("echo forbidden> {marker}");
+        let (code, out) = run_mode(&["cmd.exe", "/c", &command], pty, true);
+        assert_ne!(code, 0, "read-only payload wrote the workspace: {out}");
+        assert!(!ws.join(marker).exists(), "read-only created a file: {out}");
+    }
     // Query the actual confined process's desktop, twice across separate logins. This
     // exercises the complete outer runner → account runner → restricted child chain.
     let desktop_script = r#"

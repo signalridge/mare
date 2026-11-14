@@ -269,7 +269,9 @@ impl Prepared {
             _ => None,
         };
         let win = matches!(backend, Backend::WinAcl | Backend::WinUser);
-        let win_sids = if win && policy.level == Level::WorkspaceWrite {
+        let win_sids = if backend == Backend::WinUser && policy.level == Level::ReadOnly {
+            vec![crate::winsandbox::readonly_capability_sid()]
+        } else if win && policy.level == Level::WorkspaceWrite {
             let grants = if policy.exclude_tmpdir_env_var {
                 crate::winsandbox::prepare_root_grants(&policy.workspace_roots())
             } else {
@@ -537,7 +539,7 @@ impl Prepared {
                 let mut argv = vec![cmd.to_string()];
                 argv.extend(args.iter().cloned());
                 let ra = crate::winsandbox::RunnerArgs {
-                    mode: if self.win_sids.is_empty() { "read-only" } else { "workspace-write" }.into(),
+                    mode: if self.policy.level == Level::ReadOnly { "read-only" } else { "workspace-write" }.into(),
                     sids: self.win_sids.clone(),
                     cwd: self.cwd.clone(),
                     argv,

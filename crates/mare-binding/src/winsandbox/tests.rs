@@ -180,3 +180,24 @@ fn explicit_root_grants_do_not_materialize_an_implicit_temp_capability() {
     let with_temp = prepare_grants(&roots, &temp).unwrap();
     assert!(with_temp.contains(&temp_write_sid(&temp)));
 }
+
+#[test]
+fn enhanced_readonly_has_an_independent_ungranted_capability() {
+    let sid = readonly_capability_sid();
+    assert!(sid.ends_with("-2"));
+    assert_ne!(sid, readonly_capability_sid());
+    let a = RunnerArgs {
+        mode: "read-only".into(),
+        sids: vec![sid],
+        cwd: "C:/workspace".into(),
+        argv: vec!["cmd.exe".into(), "/c".into(), "echo read-only".into()],
+        as_user: Some("offline".into()),
+        account: None,
+        pty: None,
+    };
+    assert_eq!(RunnerArgs::parse(&a.to_args()).unwrap(), a);
+    let no_cap = RunnerArgs { sids: vec![], ..a.clone() };
+    assert!(RunnerArgs::parse(&no_cap.to_args()).is_err());
+    let inner = RunnerArgs { as_user: None, account: Some("S-1-5-21-1-2-3-1001".into()), ..a };
+    assert_eq!(RunnerArgs::parse(&inner.to_args()).unwrap(), inner);
+}
