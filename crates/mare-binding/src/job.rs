@@ -391,10 +391,10 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
             return Err(rt_err(format!("spawn: {e}")));
         }
     };
-    let _ = super::proc::attach_monitor(monitor, &mut child)?;
     let pid = child.id();
     // registered from the start: ends with the host, the runtime (this task) or mare
     let tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(lua)));
+    let _ = super::proc::attach_monitor(monitor, &mut child)?;
     let state = Arc::new(Mutex::new(State {
         ring: Ring::new(cap),
         cursor: 0,

@@ -203,7 +203,7 @@ impl Imp {
         // no process has been launched and the caller can safely release its sandbox resources.
         let reader = clone_master(&master)?;
         let writer = Writer(clone_master(&master)?);
-        let child = cmd.spawn()?;
+        let child = crate::trees::spawn_std_registered(&mut cmd)?;
         // the slave copies were moved into `cmd`: drop it so only the child holds the slave
         drop(cmd);
         Ok((Self { master, child }, Box::new(reader), Box::new(writer)))

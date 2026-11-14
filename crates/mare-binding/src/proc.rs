@@ -378,11 +378,12 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                     return Err(rt_err(format!("spawn {}: {e}", o.cmd)));
                 }
             };
+            let tree = super::trees::Tree::new(child.id(), Some(super::trees::Owner::of(lua)));
             let _ = attach_monitor(monitor, &mut child)?;
             Ok(Process {
                 sandbox,
                 pid: child.id(),
-                _tree: super::trees::Tree::new(child.id(), Some(super::trees::Owner::of(lua))),
+                _tree: tree,
                 stdin: AsyncMutex::new(child.stdin.take()),
                 stdout: AsyncMutex::new(child.stdout.take().map(BufReader::new)),
                 stderr: AsyncMutex::new(child.stderr.take().map(BufReader::new)),
@@ -434,11 +435,11 @@ pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {
                         return Err(rt_err(format!("spawn: {e}")));
                     }
                 };
-                let monitor = attach_monitor(monitor, &mut child)?;
                 let pid = child.id();
                 // registered until the tree is gone: a run abandoned midway (its task aborted,
                 // the runtime shutting down) ends the whole tree, not only the root
                 let tree = super::trees::Tree::new(pid, Some(super::trees::Owner::of(&lua)));
+                let monitor = attach_monitor(monitor, &mut child)?;
                 if let (Some(inp), Some(mut w)) = (input, child.stdin.take()) {
                     let data = inp.as_bytes().to_vec();
                     tokio::spawn(async move {

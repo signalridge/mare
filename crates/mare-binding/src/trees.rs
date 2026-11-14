@@ -93,23 +93,54 @@ pub fn force_cleanup() {
 /// Unix spawn + adoption + global registration is atomic with force_cleanup. The child may
 /// execute immediately, but the supervisor cannot finish its snapshot until it is registered.
 #[cfg(unix)]
-pub(crate) fn spawn_registered(command: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
-    ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(end_live_trees));
-    let mut registry = LIVE.lock().unwrap_or_else(|error| error.into_inner());
-    if STOPPING.load(Ordering::SeqCst) {
+fn admit_into<T>(
+    live: &Mutex<Option<HashSet<u32>>>,
+    stopping: &AtomicBool,
+    spawn: impl FnOnce() -> std::io::Result<(T, Option<u32>)>,
+) -> std::io::Result<T> {
+    let mut registry = live.lock().unwrap_or_else(|error| error.into_inner());
+    if stopping.load(Ordering::SeqCst) {
         return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "process tree shutdown has begun"));
     }
-    let child = command.spawn()?;
-    if let Err(error) = <platform::Process as ProcessBackend>::adopt(&child) {
-        if let Some(pid) = child.id() {
-            let _ = <platform::Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
-        }
-        return Err(error);
-    }
-    if let Some(pid) = child.id() {
+    let (child, pid) = spawn()?;
+    if let Some(pid) = pid {
         registry.get_or_insert_with(HashSet::new).insert(pid);
     }
     Ok(child)
+}
+
+#[cfg(unix)]
+fn with_spawn_admission<T>(
+    spawn: impl FnOnce() -> std::io::Result<(T, Option<u32>)>,
+) -> std::io::Result<T> {
+    ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(end_live_trees));
+    admit_into(&LIVE, &STOPPING, spawn)
+}
+
+#[cfg(unix)]
+pub(crate) fn spawn_registered(command: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    with_spawn_admission(|| {
+        let child = command.spawn()?;
+        if let Err(error) = <platform::Process as ProcessBackend>::adopt(&child) {
+            if let Some(pid) = child.id() {
+                let _ = <platform::Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+            }
+            return Err(error);
+        }
+        let pid = child.id();
+        Ok((child, pid))
+    })
+}
+
+/// Same admission gate for `std::process::Command` callers that already isolate themselves in
+/// `pre_exec` (Unix `Terminal` via `setsid`).
+#[cfg(unix)]
+pub(crate) fn spawn_std_registered(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    with_spawn_admission(|| {
+        let child = command.spawn()?;
+        let pid = Some(child.id());
+        Ok((child, pid))
+    })
 }
 
 fn track(pid: u32, live: bool) {
@@ -183,5 +214,38 @@ impl Drop for Tree {
         if !platform::tree_alive(Some(p)) {
             super::pgroups::set(p, false);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admission_registers_on_success_and_rejects_after_stopping() {
+        let live: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+        let stopping = AtomicBool::new(false);
+
+        let admitted = admit_into(&live, &stopping, || Ok(("child", Some(4242)))).unwrap();
+        assert_eq!(admitted, "child");
+        assert!(live.lock().unwrap().as_ref().is_some_and(|set| set.contains(&4242)));
+
+        let err = admit_into::<()>(&live, &stopping, || Err(std::io::Error::other("adopt failed"))).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Other);
+        assert_eq!(live.lock().unwrap().as_ref().map(HashSet::len), Some(1));
+
+        stopping.store(true, Ordering::SeqCst);
+        let stopped = admit_into::<()>(&live, &stopping, || unreachable!("spawn must not run after stop")).unwrap_err();
+        assert_eq!(stopped.kind(), std::io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn tree_drop_removes_early_registration_on_setup_error() {
+        let pid = 999_999_u32;
+        {
+            let _tree = Tree::new(Some(pid), None);
+            assert!(LIVE.lock().unwrap().as_ref().is_some_and(|set| set.contains(&pid)));
+        }
+        assert!(LIVE.lock().unwrap().as_ref().is_none_or(|set| !set.contains(&pid)));
     }
 }
