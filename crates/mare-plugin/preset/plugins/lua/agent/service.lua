@@ -3,7 +3,7 @@
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
 	local append, persist, orphans = D.persist.append, D.persist.persist, D.persist.orphans
-	local queue_changed, drain, build_user = D.inputs.queue_changed, D.inputs.drain, D.inputs.build_user
+	local drain, build_user = D.inputs.drain, D.inputs.build_user
 	local note_message, entry = D.inputs.note_message, D.inputs.entry
 	local run = D.loop.run
 
@@ -11,16 +11,11 @@ return function(D)
 	local poison_reason = mare.task._session_poison_reason
 
 	local function enqueue(queue, text, opts)
-		local e = entry(text, opts)
-		table.insert(queue, e)
-		local ok, err = pcall(queue_changed)
+		local kind = queue == A.steer and "steer" or "follow"
+		local ok, err = pcall(D.inputs.mutate, function(q)
+			q[kind][#q[kind] + 1] = entry(text, opts)
+		end, kind == "steer" and A.turn_id or nil)
 		if not ok then
-			for i, candidate in ipairs(queue) do
-				if candidate == e then
-					table.remove(queue, i)
-					break
-				end
-			end
 			return nil, tostring(err)
 		end
 		return true
@@ -88,8 +83,23 @@ return function(D)
 		A.turn_id = opts.turn_id or mare.crypto.random_hex(8)
 		-- `source`: who sent a prompt that isn't the user's (e.g. "peer": another session's
 		-- message) — listeners that count user turns (jobs' wake-up limit) skip those
-		ctx:emit("agent/start", { text = text, images = opts.images, turn_id = A.turn_id, source = opts.source })
-		local ok, res = pcall(run, build_user(text, opts.images), opts)
+		ctx:emit("agent/start", {
+			text = text,
+			images = opts.images,
+			image_markers = opts.image_markers,
+			turn_id = A.turn_id,
+			source = opts.source,
+		})
+		local ok, res = pcall(function()
+			if opts.queued then
+				local messages, err = D.inputs.consume("all", A.token)
+				if not messages then
+					error(err, 0)
+				end
+				return run(nil, opts)
+			end
+			return run(build_user(text, opts.images), opts)
+		end)
 		ok, res = complete_run(ok, res)
 		A.busy = false
 		wake_if_noted()
@@ -253,48 +263,51 @@ return function(D)
 		return append(msg)
 	end
 	--- Abort returns the complete queued inputs; the editor receives the same attachments.
-	function agent.abort(_, _)
+	function agent.abort(_, _, opts)
 		-- Cancelling active work is independent of whether the inbox can be written.
 		if A.token then
 			A.token:cancel()
 		end
-		local queued, texts, images = {}, {}, {}
-		for _, list in ipairs({ A.steer, A.follow }) do
-			for _, q in ipairs(list) do
-				queued[#queued + 1] = q
-				local text = q.text
-				local blocks = q.images or {}
-				local offset, count = #images, 0
-				-- Each submitted draft numbers its own attachments. Rebase before joining;
-				-- set_editor then resolves collisions with anything typed since submission.
-				text = string.gsub(text or "", "%[Image #%d+%]", function(marker)
-					if count >= #(blocks or {}) then
-						return marker
-					end
-					count = count + 1
-					return "[Image #" .. (offset + count) .. "]"
-				end)
-				for i, img in ipairs(blocks or {}) do
-					images[#images + 1] = img
-					if i > count then
-						text = text .. " [Image #" .. (offset + i) .. "]"
-					end
-				end
-				texts[#texts + 1] = text
-			end
+		if opts and opts.keep_queued then
+			return {}
 		end
-		local previous_follow, previous_steer = A.follow, A.steer
-		A.follow = {}
-		A.steer = {}
-		if #queued > 0 then
-			local ok, err = pcall(queue_changed)
-			if not ok then
-				A.follow, A.steer = previous_follow, previous_steer
-				error(err, 0)
+		local queued = D.inputs.mutate(function(q)
+			local all = {}
+			for _, kind in ipairs({ "steer", "follow" }) do
+				for _, item in ipairs(q[kind]) do
+					all[#all + 1] = item
+				end
+				q[kind] = {}
 			end
+			return all, #all > 0
+		end)
+		local texts, images, markers, text_offset = {}, {}, {}, 0
+		for _, q in ipairs(queued) do
+			local text, shift = q.text or "", 0
+			for i, image in ipairs(q.images or {}) do
+				images[#images + 1] = image
+				local marker = q.image_markers and q.image_markers[i]
+				local label = "[Image #" .. #images .. "]"
+				local offset = marker and marker.offset + shift
+				if marker and text:sub(offset + 1, offset + #marker.text) == marker.text then
+					text = text:sub(1, offset) .. label .. text:sub(offset + #marker.text + 1)
+					markers[#images] = { text = label, offset = text_offset + offset }
+					shift = shift + #label - #marker.text
+				else
+					-- An external image has no editor marker identity. Append an explicit one
+					-- instead of guessing that a lookalike in prose belongs to this image.
+					markers[#images] = { text = label, offset = text_offset + #text + 1 }
+					text = text .. " " .. label
+				end
+			end
+			texts[#texts + 1] = text
+			text_offset = text_offset + #text + 2
 		end
 		if #queued > 0 and mare.ui.connected() then
-			mare.ui.set_editor(table.concat(texts, "\n\n"), { prepend = true, images = images })
+			mare.ui.set_editor(
+				table.concat(texts, "\n\n"),
+				{ prepend = true, images = images, image_markers = markers }
+			)
 		end
 		return queued
 	end
@@ -314,7 +327,7 @@ return function(D)
 		return A.messages
 	end
 	-- The token belongs to this provider instance. Snapshot the raw table graph because
-	-- messages() and queued() expose mutable tables, including nested message content.
+	-- messages() exposes mutable tables, including nested message content.
 	-- Identity and contents are both checked; cycles and shared tables are supported.
 	local revisions = setmetatable({}, { __mode = "k" })
 	local function roots()
@@ -386,7 +399,6 @@ return function(D)
 		for _, t in ipairs(queued) do
 			follow[#follow + 1] = t
 		end
-		A.claimed, A.claim_order = {}, {}
 		A.session_id = snapshot.id
 		A.messages = snapshot.messages
 		A.tool_states = snapshot.tool_states
@@ -466,22 +478,44 @@ return function(D)
 	end
 	--- restore queued inputs (session resume after a crash): they run as follow-ups
 	function agent.set_queued(_, _, q)
-		require("agent.queue_shape")(q)
-		A.claimed, A.claim_order = {}, {}
-		A.steer, A.follow = {}, {}
-		for _, t in ipairs(q and q.steer or {}) do
-			A.follow[#A.follow + 1] = t
-		end
-		for _, t in ipairs(q and q.follow or {}) do
-			A.follow[#A.follow + 1] = t
-		end
+		D.inputs.restore(q)
 	end
-	function agent.persist_queued(_, _)
-		queue_changed()
-		return true
-	end
+
 	function agent.queued(_, _)
-		return { steer = A.steer, follow = A.follow }
+		return D.inputs.snapshot()
+	end
+	function agent.prepare_commit(_, _, q, messages, turn_id)
+		return D.inputs.prepare(q, messages, turn_id)
+	end
+	function agent.edit_queued(_, _, id, text, images, image_markers)
+		return D.inputs.mutate(function(q)
+			for _, kind in ipairs({ "steer", "follow" }) do
+				for i, item in ipairs(q[kind]) do
+					if item.id == id then
+						if text == nil then
+							table.remove(q[kind], i)
+						else
+							item.text, item.images, item.image_markers = text, images, image_markers
+						end
+						return true
+					end
+				end
+			end
+			return false, false
+		end)
+	end
+	function agent.move_queued(_, _, target)
+		assert(target == "steer" or target == "follow", "invalid queue target")
+		return D.inputs.mutate(function(q)
+			local all = {}
+			for _, kind in ipairs({ "steer", "follow" }) do
+				for _, item in ipairs(q[kind]) do
+					all[#all + 1] = item
+				end
+				q[kind] = {}
+			end
+			q[target] = all
+		end)
 	end
 	--- the persistence fault (SPEC §3.6 part four): the error of the session write that
 	--- failed, nil once the missing records are written again

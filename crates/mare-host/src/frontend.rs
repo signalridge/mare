@@ -123,6 +123,16 @@ impl Host {
 
     /// Submit with image attachments (`{type="image", data, mime}` blocks).
     pub async fn submit_with(&self, text: &str, images: Vec<serde_json::Value>) {
+        self.submit_draft(text, images, vec![]).await
+    }
+
+    /// Submit a draft with exact attachment marker identities kept separate from model blocks.
+    pub async fn submit_draft(
+        &self,
+        text: &str,
+        images: Vec<serde_json::Value>,
+        image_markers: Vec<serde_json::Value>,
+    ) {
         if let Some(reason) = mare_binding::exec_gate::poison_reason(self.lua())
             && !matches!(text.trim(), "/quit" | "/exit" | "/status")
         {
@@ -138,6 +148,9 @@ impl Host {
             && let Ok(v) = mare_shared::lua::json_to_lua(self.lua(), &serde_json::Value::Array(images))
         {
             let _ = t.set("images", v);
+        }
+        if let Ok(markers) = mare_shared::lua::json_to_lua(self.lua(), &serde_json::Value::Array(image_markers)) {
+            let _ = t.set("image_markers", markers);
         }
         self.kernel.emit("input/submit", MultiValue::from_vec(vec![Value::Table(t)])).await;
     }

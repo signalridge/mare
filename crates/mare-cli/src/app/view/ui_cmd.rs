@@ -164,9 +164,9 @@ impl App {
             }
             UiCmd::TranscriptView { title, node, keys } => self.show_plugin_transcript(title, node, keys),
             UiCmd::TranscriptClose { title } => self.close_plugin_transcript(title),
-            UiCmd::SetEditor { text, images, keep_draft, prepend } => {
+            UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend } => {
                 let text = if prepend || !keep_draft || self.editor.is_empty() {
-                    self.restore_images(&text, images)
+                    self.restore_images(&text, images, image_markers)
                 } else {
                     text
                 };

@@ -300,7 +300,7 @@ return function(D)
 				error("Cannot switch sessions: the file changed while it was being prepared", 0)
 			end
 			if snapshot.queue ~= nil then
-				require("agent.queue_shape")(snapshot.queue)
+				require("mare_lib").validate_inbox(snapshot.queue)
 			end
 			-- Provider lookup and revision checking can execute arbitrary Lua. A throw or
 			-- yield here is ambiguous, so the Rust guard poisons before returning it.
@@ -828,6 +828,9 @@ return function(D)
 		end
 		if S.readonly then
 			return nil, "cannot commit to a read-only session"
+		end
+		if validate and not validate() then
+			return nil, "session transaction became stale"
 		end
 		local ok, err = pcall(ensure_file, validate)
 		if not ok then

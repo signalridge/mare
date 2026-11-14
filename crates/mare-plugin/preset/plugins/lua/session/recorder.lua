@@ -154,19 +154,66 @@ return function(D)
 			return true
 		end)
 	end
-	-- queued inputs (steer / follow-up) are logged so a crash doesn't lose them (dsh inbox);
-	-- written only once the session file exists
-	ctx:on("agent/queue", function(q)
+	-- The canonical input transaction commits accepted messages and the remaining inbox in
+	-- one native batch, then publishes both together. Queue notifications are observations.
+	function session.commit(_, _, batch, opts)
+		opts = opts or {}
+		batch = mare.json.decode(mare.json.encode(batch))
+		if type(batch) ~= "table" or batch.version ~= 1 or type(batch.messages) ~= "table" then
+			return nil, "invalid input commit"
+		end
 		if S.readonly then
-			return { error = "cannot durably queue input in a read-only session" }
+			return nil, "cannot durably queue input in a read-only session"
 		end
-		q = D.store.copy_from_tool(q)
-		local ok, err =
-			add({ type = "custom", kind = "agent/queue", data = q, timestamp = mare.task.now() }, true, true)
-		if not ok then
-			return { error = "queue write failed: " .. tostring(err) }
+		local owner, generation, leaf = S.id, S.generation, S.leaf
+		if (opts.session_id and opts.session_id ~= owner) or (opts.generation and opts.generation ~= generation) then
+			return nil, "input owner changed before commit"
 		end
-		S.queue = q
-		return true
-	end)
+		return D.store.run_host(function(active)
+			local vote = ctx:policy("session/commit-ready", { inbox = batch.inbox, messages = batch.messages })
+			if not vote or vote.decision ~= "allow" then
+				return nil, (vote and vote.reason) or "input commit refused"
+			end
+			local publication, current, messages = ctx.agent:prepare_commit(batch.inbox, batch.messages, opts.turn_id)
+			local entries, ids, next_leaf = {}, {}, leaf
+			for i, message in ipairs(messages) do
+				local id = new_id()
+				ids[i] = id
+				entries[#entries + 1] = {
+					type = "message",
+					id = id,
+					parent = next_leaf,
+					message = message,
+					queue_id = message._queue_id,
+					timestamp = mare.task.now(),
+				}
+				next_leaf = id
+			end
+			entries[#entries + 1] =
+				{ type = "custom", kind = "agent/queue", data = batch.inbox, timestamp = mare.task.now() }
+			local function valid()
+				return (not active or active())
+					and S.id == owner
+					and S.generation == generation
+					and S.leaf == leaf
+					and current()
+					and (not opts.cancel or not opts.cancel:is_cancelled())
+			end
+			local ok, err = D.store.add_batch(entries, valid, function()
+				S.queue, S.leaf = batch.inbox, next_leaf
+				for i, message in ipairs(messages) do
+					S.ids[message] = ids[i]
+					if message.role == "user" then
+						S.turn_id = ids[i]
+					end
+				end
+				S.msg_count = S.msg_count + #messages
+				publication()
+			end)
+			if not ok then
+				return nil, "input commit failed: " .. tostring(err)
+			end
+			return { messages = messages, inbox = batch.inbox }
+		end, { id = owner, generation = generation })
+	end
 end

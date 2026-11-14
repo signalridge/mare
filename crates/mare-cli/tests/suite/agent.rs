@@ -746,8 +746,7 @@ async fn faux_provider_rejects_script_table_configuration_with_diagnostic() {
 }
 
 #[tokio::test]
-
-async fn durable_queue_claim_survives_restart_and_append_failure() {
+async fn durable_queue_atomic_consume_survives_restart_and_append_failure() {
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "done" }])).build().await;
@@ -757,11 +756,10 @@ async fn durable_queue_claim_survives_restart_and_append_failure() {
             local q = A:queued(nil)
             QUEUE_ID = q.follow[1].id
             assert(type(QUEUE_ID)=='string')
-            -- Claim without appending, simulating termination in the claim/append gap.
-            local state = {steer={}, follow=q.follow}
-            local input = require('agent.inputs')({ctx=C,A=state})
-            CLAIMED = input.drain(state.follow)
-            assert(#CLAIMED==1 and #state.follow==0)
+            -- The actual loop now commits consumption with its user message atomically.
+            -- Before that boundary, the accepted complete entry remains pending.
+            assert(#A:queued(nil).follow==1)
+            for _,message in ipairs(A:messages(nil)) do assert(message._queue_id~=QUEUE_ID) end
         "#).await;
         h.shutdown().await;
         let h = env.host().faux(json!([{ "text": "done" }])).resume().build().await;
@@ -770,7 +768,7 @@ async fn durable_queue_claim_survives_restart_and_append_failure() {
         assert_eq!((count,text,image),(1,"queued".into(),"AQID".into()));
         exec(&h, r#"
             FAIL_QUEUE_APPEND=true
-            C:on('agent/persist',function(e) if FAIL_QUEUE_APPEND and e.message._queue_id then return {error='injected queue append failure'} end end,{priority=1000})
+            C:on('session/commit-ready',function(e) if FAIL_QUEUE_APPEND and #e.messages>0 then return {decision='deny',reason='injected queue append failure'} end end,{priority=1000})
         "#).await;
         let result = h.prompt("trigger", json!({})).await.unwrap();
         assert!(result["error"].is_string(), "{result}");
@@ -796,7 +794,7 @@ async fn durable_queue_rejects_unacknowledged_enqueue() {
         let env = TestEnv::new().await;
         let h = env.host().build().await;
         expose(&h);
-        exec(&h,"C:on('agent/queue',function() return {error='injected queue failure'} end,{priority=1000})").await;
+        exec(&h,"C:on('session/commit-ready',function() return {decision='deny',reason='injected queue failure'} end,{priority=1000})").await;
         let (ok,error,count): (bool,String,i64) = eval(&h,"local ok,err=pcall(function() A:follow_up(nil,'must reject') end); return ok,tostring(err),#A:queued(nil).follow").await;
         assert!(!ok && error.contains("injected queue failure"),"{error}");
         assert_eq!(count,0);
@@ -820,7 +818,7 @@ async fn frontend_queue_acknowledges_errors_and_returns_cancelled_inputs() {
         let reply = h.abort_with_inputs().await.unwrap();
         assert_eq!(reply["cancelled"][0]["text"], "recover me");
         assert_eq!(reply["cancelled"][0]["images"][0]["data"], "bytes");
-        exec(&h, "C:on('agent/queue', function() return {error='frontend disk failure'} end,{priority=1000})").await;
+        exec(&h, "C:on('session/commit-ready', function() return {decision='deny',reason='frontend disk failure'} end,{priority=1000})").await;
         let err = h.follow_up("must reject").await.unwrap_err();
         assert!(err.to_string().contains("frontend disk failure"), "{err}");
         assert!(h.steer("must reject too").await.is_err());
@@ -892,11 +890,11 @@ async fn abort_queue_write_failure_retains_full_inputs() {
         expose(&h);
         h.prompt("initial", json!({})).await.unwrap();
         exec(&h, r#"
-            A:steer(nil, "one [Image #1]", {images={{type="image",mime="image/png",data="first",metadata={source="one"}}}})
-            A:follow_up(nil, "two [Image #1]", {images={{type="image",mime="image/gif",data="second",metadata={source="two"}}}})
+            A:steer(nil, "one [Image #1]", {images={{type="image",mime="image/png",data="first",metadata={source="one"}}},image_markers={{text="[Image #1]",offset=4}}})
+            A:follow_up(nil, "two [Image #1]", {images={{type="image",mime="image/gif",data="second",metadata={source="two"}}},image_markers={{text="[Image #1]",offset=4}}})
             BEFORE_ABORT = mare.json.encode(A:queued(nil))
             REJECT_QUEUE = true
-            C:on("agent/queue", function() if REJECT_QUEUE then return {error="queue clear refused"} end end, {priority=1000})
+            C:on("session/commit-ready", function() if REJECT_QUEUE then return {decision="deny",reason="queue clear refused"} end end, {priority=1000})
             EDITOR_CALLS = 0
             mare.ui.connected = function() return true end
             mare.ui.set_editor = function(text, opts) EDITOR_CALLS=EDITOR_CALLS+1; EDITOR_TEXT=text; EDITOR_IMAGES=opts.images end
@@ -938,7 +936,7 @@ async fn abort_cancels_active_token_even_when_queue_clear_is_refused() {
             local state={steer={},follow={{id='pending',text='keep'}},token=mare.task.token()}
             local service
             local ctx={on=function() end,on_dispose=function() end,with_service=function() end,provide=function(_,_,s) service=s end}
-            require('agent.service')({ctx=ctx,cfg={},A=state,persist={},inputs={queue_changed=function() error('disk failure') end},loop={}})
+            require('agent.service')({ctx=ctx,cfg={},A=state,persist={},inputs={mutate=function() error('disk failure') end},loop={}})
             local ok=pcall(service.abort,service,nil)
             return ok,state.token:is_cancelled(),#state.follow
         "#).await;
@@ -1193,4 +1191,233 @@ async fn exception_fallback_has_an_empty_messages_array() {
         h.shutdown().await;
     })
     .await;
+}
+
+#[tokio::test]
+async fn concurrent_inbox_acceptance_is_ordered_and_broadcast_to_all_observers() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let (first, second, detached, observers): (bool, bool, bool, i64) = eval(
+            &h,
+            r#"
+            local entered_tx,entered_rx=mare.task.channel()
+            local release_tx,release_rx=mare.task.channel()
+            local done_tx,done_rx=mare.task.channel()
+            local gate=true
+            C:on('session/commit-ready',function(event)
+                if gate and #event.inbox.follow==1 then
+                    gate=false
+                    entered_tx:send(true)
+                    release_rx:recv()
+                end
+            end)
+            local notifications=0
+            C:on('agent/queue',function() notifications=notifications+1; return true end,{priority=1000})
+            C:on('agent/queue',function() notifications=notifications+1 end,{priority=-1000})
+            local a=mare.task.spawn(function() done_tx:send(pcall(A.follow_up,A,nil,'A')) end)
+            entered_rx:recv()
+            local started_tx,started_rx=mare.task.channel()
+            local b=mare.task.spawn(function() started_tx:send(true); done_tx:send(pcall(A.follow_up,A,nil,'B')) end)
+            started_rx:recv()
+            release_tx:send(true)
+            local first,second=done_rx:recv(),done_rx:recv()
+            a:wait();b:wait()
+            local q=A:queued(nil)
+            q.follow[1].text='mutated external snapshot'
+            table.remove(q.follow,2)
+            local real=A:queued(nil)
+            return first,second,#real.follow==2 and real.follow[1].text=='A' and real.follow[2].text=='B',notifications
+        "#,
+        )
+        .await;
+        assert!(first && second);
+        assert!(detached, "external queue snapshots must not mutate authoritative entries");
+        assert_eq!(observers, 4, "both observers see both committed changes despite return true");
+        h.shutdown().await;
+        let h = env.host().resume().build().await;
+        expose(&h);
+        let texts: String = eval(&h, "local q=A:queued(nil).follow; return q[1].text..','..q[2].text").await;
+        assert_eq!(texts, "A,B", "both confirmed inputs survive restart in order");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn abort_during_input_commit_returns_the_uncommitted_image_once() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().faux(json!([{"text":"done"}])).build().await;
+        expose(&h);
+        let result: String=eval(&h,r#"
+            A:follow_up(nil,'image waiting',{images={{type='image',mime='image/png',data='AQID'}}})
+            local blocked_tx,blocked_rx=mare.task.channel()
+            local release_tx,release_rx=mare.task.channel()
+            C:on('session/commit-ready',function(event)
+                if #event.messages>0 then blocked_tx:send(true);release_rx:recv() end
+            end)
+            local run=mare.task.spawn(function() A:prompt(nil,'trigger') end)
+            blocked_rx:recv()
+            local started_tx,started_rx=mare.task.channel()
+            local reply_tx,reply_rx=mare.task.channel()
+            local abort=mare.task.spawn(function() started_tx:send(true);reply_tx:send(A:abort(nil)) end)
+            started_rx:recv()
+            release_tx:send(true)
+            local entries=reply_rx:recv()
+            abort:wait();run:wait()
+            local delivered=0
+            for _,message in ipairs(A:messages(nil)) do if message._queue_id then delivered=delivered+1 end end
+            return mare.json.encode({entries=entries,delivered=delivered,pending=#A:queued(nil).follow})
+        "#).await;
+        let result: serde_json::Value=serde_json::from_str(&result).unwrap();
+        assert_eq!(result["entries"].as_array().unwrap().len(),1);
+        assert_eq!(result["entries"][0]["images"][0]["data"],"AQID");
+        assert_eq!(result["delivered"],0,"cancelled candidate must never append after abort");
+        assert_eq!(result["pending"],0);
+        h.shutdown().await;
+        let h=env.host().resume().build().await;
+        expose(&h);
+        let (queued,delivered):(i64,i64)=eval(&h,"local n=0;for _,m in ipairs(A:messages(nil)) do if m._queue_id then n=n+1 end end;return #A:queued(nil).follow,n").await;
+        assert_eq!((queued,delivered),(0,0),"the returned input has a single owner after restart");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn queued_image_reference_repairs_existing_bytes_and_rejects_real_write_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text":"one"},{"text":"two"},{"text":"three"}])).build().await;
+        expose(&h);
+        let image = json!({"type":"image","mime":"image/png","data":"AQIDBA=="});
+        h.prompt("first", json!({"images":[image.clone()]})).await.unwrap();
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        let attachment_dir = std::path::PathBuf::from(path.trim_end_matches(".jsonl").to_owned() + ".attachments");
+        let name: String = eval(&h, "return mare.crypto.sha256(string.char(1,2,3,4)):sub(1,16)..'.png'").await;
+        let object = attachment_dir.join(&name);
+        std::fs::write(&object, b"partial previous crash").unwrap();
+        let second = h.prompt("repair", json!({"images":[image.clone()]})).await.unwrap();
+        assert!(second["error"].is_null(), "{second}");
+        assert_eq!(
+            std::fs::read(&object).unwrap(),
+            [1, 2, 3, 4],
+            "an existing partial object must be atomically repaired before reference commit"
+        );
+        h.follow_up_with("pending image", json!({"images":[image]})).await.unwrap();
+        let backup = attachment_dir.with_extension("backup");
+        std::fs::rename(&attachment_dir, &backup).unwrap();
+        std::fs::write(&attachment_dir, b"not a directory").unwrap();
+        let rejected = h.prompt("trigger failed consume", json!({})).await.unwrap();
+        assert!(rejected["error"].is_string(), "{rejected}");
+        let queued: i64 = eval(&h, "return #A:queued(nil).follow").await;
+        assert_eq!(queued, 1, "failed reference preparation retains the accepted complete input");
+        std::fs::remove_file(&attachment_dir).unwrap();
+        std::fs::rename(&backup, &attachment_dir).unwrap();
+        h.shutdown().await;
+        let h = env.host().resume().build().await;
+        expose(&h);
+        let (count, data): (i64, String) = eval(&h, "local q=A:queued(nil).follow;return #q,q[1].images[1].data").await;
+        assert_eq!((count, data), (1, "AQIDBA==".into()), "failed image consumption remains recoverable after restart");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn inbox_commit_from_a_tool_reuses_the_session_owned_writer() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().build().await;
+        expose(&h);
+        let text:String=eval(&h,r#"
+            assert(C:bail('agent/tool-state',{call_id='queue-from-tool',name='probe',state='started',durable=true})==true)
+            mare.exec.run({tool='probe',call_id='queue-from-tool'},function()
+                A:follow_up(nil,'accepted from protected tool context')
+            end)
+            return A:queued(nil).follow[1].text
+        "#).await;
+        assert_eq!(text,"accepted from protected tool context");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn steering_waiting_at_commit_cannot_cross_into_a_new_turn() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().build().await;
+        expose(&h);
+        let (accepted,error,pending):(bool,String,i64)=eval(&h,r#"
+            local first_tx,first_rx=mare.task.channel()
+            local second_tx,second_rx=mare.task.channel()
+            local release1,wait1=mare.task.channel()
+            local release2,wait2=mare.task.channel()
+            local requests=0
+            C:on('request/ready',function()
+                requests=requests+1
+                if requests==1 then first_tx:send(true);wait1:recv()
+                elseif requests==2 then second_tx:send(true);wait2:recv() end
+            end)
+            local queue_tx,queue_rx=mare.task.channel()
+            local release_queue,wait_queue=mare.task.channel()
+            C:on('session/commit-ready',function(batch)
+                if #batch.inbox.steer>0 then queue_tx:send(true);wait_queue:recv() end
+            end)
+            local old=mare.task.spawn(function() A:prompt(nil,'old turn') end)
+            first_rx:recv()
+            local reply_tx,reply_rx=mare.task.channel()
+            local steering=mare.task.spawn(function() reply_tx:send(table.pack(pcall(A.steer,A,nil,'old-turn-only input'))) end)
+            queue_rx:recv()
+            A:abort(nil,{keep_queued=true})
+            release1:send(true)
+            old:wait()
+            local fresh=mare.task.spawn(function() A:prompt(nil,'new turn') end)
+            second_rx:recv()
+            release_queue:send(true)
+            local result=reply_rx:recv()
+            steering:wait()
+            local pending=#A:queued(nil).steer+#A:queued(nil).follow
+            A:abort(nil,{keep_queued=true})
+            release2:send(true)
+            fresh:wait()
+            return result[1],tostring(result[2]),pending
+        "#).await;
+        assert!(!accepted,"stale steering must not be acknowledged for a replacement turn");
+        assert!(error.contains("stale") || error.contains("changed"),"{error}");
+        assert_eq!(pending,0,"old-turn steering cannot leak into the new turn inbox");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn malformed_attachment_marker_identity_is_rejected_before_queue_acceptance() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().build().await;
+        expose(&h);
+        let rejected:i64=eval(&h,r#"
+            local rejected=0
+            for _,markers in ipairs({
+                {{text='[Image #1]'}},
+                {{text='[Image #1]',offset=-1}},
+                {{text='[Image #99]',offset=0}},
+                {},
+            }) do
+                local ok=pcall(A.follow_up,A,nil,'[Image #1]',{images={{type='image',mime='image/png',data='AQID'}},image_markers=markers})
+                assert(not ok,'malformed marker identity must not be accepted')
+                rejected=rejected+1
+            end
+            assert(#A:queued(nil).follow==0)
+            assert(S:info(nil).path==nil,'rejected queue data must not create a session file')
+            A:follow_up(nil,'empty image collection',{images={},image_markers={}})
+            return rejected
+        "#).await;
+        assert_eq!(rejected,4);
+        let reply=h.abort_with_inputs().await.unwrap();
+        assert_eq!(reply["cancelled"][0]["text"],"empty image collection");
+        assert_eq!(reply["cancelled"][0]["images"],json!([]),"known attachment arrays retain their array identity even when empty");
+        h.shutdown().await;
+    }).await
 }

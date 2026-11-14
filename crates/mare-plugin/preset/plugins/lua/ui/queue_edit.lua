@@ -13,15 +13,14 @@ return function(deps)
 	local selected -- the entry table under the selection
 	local editing -- the entry table whose text is in the input
 
-	--- the live queue entries in display order: steering first, then follow-ups. A plain string
-	--- entry becomes `{ text = … }` so it can be told apart from an equal one
+	--- Detached entries in display order; stable IDs survive edits and snapshot refreshes.
 	local function items()
 		local q = ctx.agent and ctx.agent:queued() or { steer = {}, follow = {} }
 		local out = {}
 		for _, kind in ipairs({ "steer", "follow" }) do
 			local list = q[kind] or {}
 			for _, e in ipairs(list) do
-				out[#out + 1] = { kind = kind, entry = e, list = list }
+				out[#out + 1] = { kind = kind, entry = e }
 			end
 		end
 		return out
@@ -30,19 +29,18 @@ return function(deps)
 
 	local function index_of(list, entry)
 		for i, it in ipairs(list) do
-			if it.entry == entry then
+			if it.entry.id == entry.id then
 				return i
 			end
 		end
 	end
 
-	-- The agent owns persistence, including claims already awaiting message append.
-	local function persist()
-		local ok, err = pcall(ctx.agent.persist_queued, ctx.agent)
+	local function change(id, text, images, image_markers)
+		local ok, result = pcall(ctx.agent.edit_queued, ctx.agent, id, text, images, image_markers)
 		if not ok then
-			U.notify("Queued input was not changed: " .. tostring(err), "error")
+			U.notify("Queued input was not changed: " .. tostring(result), "error")
 		end
-		return ok
+		return ok, result
 	end
 
 	local function set_mode()
@@ -61,12 +59,12 @@ return function(deps)
 			for _, it in ipairs(list) do
 				local text = string.gsub(it.entry.text or "", "%s+", " ")
 				local mark, note = "  ↳ ", it.kind == "steer" and "  (steering)" or "  (queued)"
-				if it.entry == selected then
+				if selected and it.entry.id == selected.id then
 					mark = "  ▸ "
-				elseif it.entry == editing then
+				elseif editing and it.entry.id == editing.id then
 					mark, note = "  ✎ ", "  (editing)"
 				end
-				local active = it.entry == selected or it.entry == editing
+				local active = (selected and it.entry.id == selected.id) or (editing and it.entry.id == editing.id)
 				local body = ui.Span(mare.text.trunc_width(text, math.max(10, width - 24)))
 				lines[#lines + 1] = ui.Line({
 					ui.Span(mark):hl(active and "MareAccent" or "MareDim"),
@@ -86,8 +84,9 @@ return function(deps)
 	--- has taken meanwhile (an edit in the input then turns into a plain draft)
 	function M.refresh()
 		local list = items()
-		if selected and not index_of(list, selected) then
-			selected = nil
+		if selected then
+			local at = index_of(list, selected)
+			selected = at and list[at].entry or nil
 		end
 		if editing and not index_of(list, editing) then
 			editing = nil
@@ -122,7 +121,7 @@ return function(deps)
 			return M.refresh()
 		end
 		editing, selected = selected, nil
-		U.set_editor(editing.text or "")
+		U.set_editor(editing.text or "", { images = editing.images, image_markers = editing.image_markers })
 		M.refresh()
 	end
 
@@ -138,6 +137,7 @@ return function(deps)
 
 	--- Delete on the selection (the selection moves on), or Enter on an emptied input while editing
 	function M.remove()
+		local was_selected = selected ~= nil
 		local target = selected or editing
 		local list = items()
 		local at = target and index_of(list, target)
@@ -145,19 +145,10 @@ return function(deps)
 			editing = nil
 			return M.refresh()
 		end
-		local removed_at
-		for i, e in ipairs(list[at].list) do
-			if e == target then
-				removed_at = i
-				table.remove(list[at].list, i)
-				break
-			end
-		end
-		if not persist() then
-			table.insert(list[at].list, removed_at, target)
+		if not change(target.id) then
 			return M.refresh()
 		end
-		if selected then
+		if was_selected then
 			local next_item = list[at + 1] or list[at - 1]
 			selected = next_item and next_item.entry or nil
 		else
@@ -180,21 +171,13 @@ return function(deps)
 			M.refresh()
 			return false
 		end
-		local old_text, old_images = entry.text, entry.images
-		entry.text = ev.text
-		if ev.images and #ev.images > 0 then
-			entry.images = {}
-			for _, img in ipairs(old_images or {}) do
-				entry.images[#entry.images + 1] = img
-			end
-			for _, img in ipairs(ev.images) do
-				entry.images[#entry.images + 1] = img
-			end
-		end
-		if not persist() then
-			entry.text, entry.images = old_text, old_images
+		local ok, changed = change(entry.id, ev.text, ev.images, ev.image_markers)
+		if not ok then
 			editing = entry
-			U.set_editor(ev.text, { images = ev.images })
+			U.set_editor(ev.text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
+		elseif not changed then
+			M.refresh()
+			return false
 		end
 		M.refresh()
 		return true

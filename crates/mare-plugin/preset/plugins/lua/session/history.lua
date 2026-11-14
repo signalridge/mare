@@ -176,7 +176,7 @@ return function(D)
 			elseif e.type == "custom" and e.kind == "sandbox/mode" then
 				S.sandbox_mode = e.data
 			elseif e.type == "custom" and e.kind == "agent/queue" then
-				require("agent.queue_shape")(e.data)
+				require("mare_lib").validate_inbox(e.data)
 				S.queue = e.data
 			elseif e.type == "custom" and e.kind == "agent/request" then
 				S.pending_request = e.data

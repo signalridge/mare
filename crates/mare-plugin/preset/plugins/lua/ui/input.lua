@@ -37,40 +37,45 @@ return function(D)
 			if not i or i == 3 or not ctx.agent then
 				return
 			end
-			local q = ctx.agent:queued()
-			local all = {}
-			for _, kind in ipairs({ "steer", "follow" }) do
-				while q[kind] and #q[kind] > 0 do
-					local e = table.remove(q[kind], 1)
-					all[#all + 1] = type(e) == "table" and e or { text = e }
-				end
-			end
-			if i == 1 then
-				for _, e in ipairs(all) do
-					ctx.agent:steer(e.text, { images = e.images })
-				end
-			else
-				local texts, images = {}, {}
-				for _, e in ipairs(all) do
-					texts[#texts + 1] = e.text
-					for _, img in ipairs(e.images or {}) do
-						images[#images + 1] = img
+			local ok, err = pcall(function()
+				if i == 1 then
+					ctx.agent:move_queued("steer")
+				else
+					-- Keep every stable identity durably queued while the current turn stops.
+					ctx.agent:move_queued("follow")
+					ctx.agent:abort({ keep_queued = true })
+					while ctx.agent:busy() do
+						mare.task.sleep(20)
 					end
+					ctx.agent:prompt("", { queued = true })
 				end
-				ctx.agent:abort()
-				-- abort puts queued text back in the editor; we already took it out
-				U.set_editor("")
-				while ctx.agent:busy() do
-					mare.task.sleep(20)
-				end
-				ctx.agent:prompt(table.concat(texts, "\n\n"), { images = images })
+			end)
+			if not ok then
+				U.notify("Queued input was not changed: " .. tostring(err), "error")
 			end
 			refresh_queue()
 		end)
 	end)
+	ctx:on("agent/queue", refresh_queue)
 	ctx:on("agent/message", refresh_queue)
 	ctx:on("agent/end", refresh_queue)
 	ctx:on("agent/start", refresh_queue)
+
+	-- Submission transfers editor ownership only after durable acceptance. Merge a rejected
+	-- attempt ahead of any text/images typed while persistence was waiting.
+	local function queue_input(method, ev)
+		local ok, err =
+			pcall(ctx.agent[method], ctx.agent, ev.text, { images = ev.images, image_markers = ev.image_markers })
+		if not ok or err ~= true then
+			if ok then
+				err = "input acceptance was not acknowledged"
+			end
+			U.set_editor(ev.text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
+			U.notify("Input was not queued: " .. tostring(err), "error")
+		end
+		refresh_queue()
+		return ok
+	end
 
 	ctx:on("input/submit", function(ev)
 		if ev.handled or not ctx.agent then
@@ -84,12 +89,11 @@ return function(D)
 			return
 		end
 		if ctx.agent:busy() then
-			ctx.agent:follow_up(text, { images = ev.images })
-			refresh_queue()
+			queue_input("follow_up", ev)
 			return
 		end
 		ctx:spawn(function()
-			ctx.agent:prompt(text, { images = ev.images })
+			ctx.agent:prompt(text, { images = ev.images, image_markers = ev.image_markers })
 		end)
 	end, { priority = -100 })
 
@@ -99,11 +103,10 @@ return function(D)
 			return
 		end
 		if ctx.agent:busy() then
-			ctx.agent:steer(ev.text, { images = ev.images })
-			refresh_queue()
+			queue_input("steer", ev)
 		else
 			ctx:spawn(function()
-				ctx.agent:prompt(ev.text, { images = ev.images })
+				ctx.agent:prompt(ev.text, { images = ev.images, image_markers = ev.image_markers })
 			end)
 		end
 	end)
@@ -114,11 +117,10 @@ return function(D)
 			return
 		end
 		if ctx.agent:busy() then
-			ctx.agent:follow_up(ev.text, { images = ev.images })
-			refresh_queue()
+			queue_input("follow_up", ev)
 		else
 			ctx:spawn(function()
-				ctx.agent:prompt(ev.text, { images = ev.images })
+				ctx.agent:prompt(ev.text, { images = ev.images, image_markers = ev.image_markers })
 			end)
 		end
 	end)

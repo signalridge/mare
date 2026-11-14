@@ -97,4 +97,8 @@ M.READY_PRIORITY = {}
 ---@return string
 function M.policy_binding(call, info) end
 
+---@param inbox table
+---@return boolean
+function M.validate_inbox(inbox) end
+
 return M

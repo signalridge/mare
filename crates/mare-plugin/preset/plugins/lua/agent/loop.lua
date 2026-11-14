@@ -7,7 +7,7 @@ return function(D)
 	local tool_calls, result_message = D.tool_exec.tool_calls, D.tool_exec.result_message
 	local tool_state, run_tool = D.tool_exec.tool_state, D.tool_exec.run_tool
 	local text_msg, drain, note_message = D.inputs.text_msg, D.inputs.drain, D.inputs.note_message
-	local build_user, build_queued = D.inputs.build_user, D.inputs.build_queued
+	local build_user = D.inputs.build_user
 
 	local function add_usage(total, u)
 		if not u then
@@ -484,9 +484,10 @@ return function(D)
 				run_error = "aborted"
 				break
 			end
-			local steered = drain(A.steer)
-			for _, s in ipairs(steered) do
-				append(build_queued(s))
+			local steered, input_error = D.inputs.consume("steer", token)
+			if not steered then
+				run_error = input_error
+				break
 			end
 			-- notifications that arrived meanwhile join this step as one message
 			local noted = #A.notes > 0
@@ -494,7 +495,11 @@ return function(D)
 				append(note_message(drain(A.notes)))
 			end
 			if #calls == 0 and #steered == 0 and not noted then
-				local follow = drain(A.follow)
+				local follow, input_error = D.inputs.consume("follow", token)
+				if not follow then
+					run_error = input_error
+					break
+				end
 				if #follow == 0 then
 					-- agent/turn-stopping (bail): a listener may keep the loop going (goal / Ralph loop)
 					-- by returning a message (string or {message=}) that is appended as a user message
@@ -506,10 +511,6 @@ return function(D)
 						break
 					end
 					append(build_user(cont))
-				else
-					for _, f in ipairs(follow) do
-						append(build_queued(f))
-					end
 				end
 			end
 			::continue::
