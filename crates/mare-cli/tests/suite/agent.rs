@@ -333,7 +333,22 @@ async fn tool_error_is_reported_to_the_model() {
             { "text": "handled" }
         ]);
         let h = env.host().faux(script).no_session().build().await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        h.kernel.add_tap(tx);
         let res = h.prompt("go", json!({})).await.unwrap();
+        let mut terminal = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.name == "agent/tool-result" {
+                terminal.push(ev.payload);
+            }
+        }
+        assert_eq!(terminal.len(), 2, "{terminal:?}");
+        for event in &terminal {
+            assert_eq!(event["result_status"], "error");
+            assert_eq!(event["execution_status"], "unknown");
+            assert_eq!(event["call"]["id"], event["message"]["tool_call_id"]);
+            assert_eq!(event["message"]["is_error"], true);
+        }
         assert_eq!(res["text"], "handled");
         let msgs = res["messages"].as_array().unwrap();
         let results: Vec<_> = msgs.iter().filter(|m| m["role"] == "tool_result").collect();
@@ -731,6 +746,7 @@ async fn faux_provider_rejects_script_table_configuration_with_diagnostic() {
 }
 
 #[tokio::test]
+
 async fn durable_queue_claim_survives_restart_and_append_failure() {
     local(async {
         let env = TestEnv::new().await;
@@ -929,4 +945,252 @@ async fn abort_cancels_active_token_even_when_queue_clear_is_refused() {
         assert_eq!(result, (false, true, 1));
         h.shutdown().await;
     }).await
+}
+
+#[tokio::test]
+
+async fn refused_tool_still_reports_a_model_visible_terminal_result() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "probe_refusal", "arguments": {} }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RAN = false
+            T:register(C, "probe_refusal", { parameters = { type = "object" },
+              execute = function() RAN = true; return "ran" end })
+            C:on("tool/before", function(call)
+              if call.name == "probe_refusal" then return {decision = "deny", reason = "test refusal"} end
+            end)"#,
+        )
+        .await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        h.kernel.add_tap(tx);
+        let res = h.prompt("go", json!({})).await.unwrap();
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        let item = events.iter().find(|e| e.name == "agent/tool-result").unwrap();
+        assert_eq!(item.payload["result_status"], "denied");
+        assert_eq!(item.payload["execution_status"], "unknown");
+        assert_eq!(item.payload["call"]["id"], item.payload["message"]["tool_call_id"]);
+        assert!(!events.iter().any(|e| e.name == "agent/tool-end"));
+        assert!(!eval::<bool>(&h, "return RAN").await);
+        assert!(res["error"].is_null(), "{res}");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn cancelled_tool_result_does_not_claim_execution_state() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "tool_calls": [{ "name": "slow_result_probe", "arguments": {} }] }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"STARTED = false
+            T:register(C, "slow_result_probe", { parameters = { type = "object" },
+              execute = function() STARTED = true; mare.task.sleep(60000); return "done" end })"#,
+        )
+        .await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        h.kernel.add_tap(tx);
+        let other = h.clone();
+        let run = tokio::task::spawn_local(async move { other.prompt("go", json!({})).await.unwrap() });
+        wait_until(60, "tool to start", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return STARTED").await }
+        })
+        .await;
+        h.abort().await.unwrap();
+        let res = tokio::time::timeout(std::time::Duration::from_secs(10), run).await.unwrap().unwrap();
+        assert_eq!(res["error"], "aborted", "{res}");
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        let item = events.iter().find(|e| e.name == "agent/tool-result").unwrap();
+        assert_eq!(item.payload["result_status"], "cancelled");
+        assert_eq!(item.payload["execution_status"], "unknown");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn real_faux_tool_events_can_be_strictly_serialized() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("a.txt"), "alpha").unwrap();
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "a.txt" } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        let failure = h.kernel.add_reliable_tap(
+            tx,
+            1 << 20,
+            1 << 20,
+            std::sync::Arc::new(|e| mare_protocol::headless::is_public(e).then_some(true)),
+        );
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
+        let mut names = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            mare_protocol::events::validate_builtin(&ev.event.name, &ev.event.payload)
+                .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.event.name, ev.event.payload));
+            names.push(ev.event.name);
+        }
+        for name in [
+            "agent/start",
+            "agent/turn-start",
+            "agent/stream",
+            "agent/message",
+            "agent/tool-start",
+            "agent/tool-end",
+            "agent/tool-result",
+            "agent/turn-end",
+            "agent/end",
+            "usage/changed",
+        ] {
+            assert!(names.iter().any(|n| n == name), "missing {name}: {names:?}");
+        }
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_job_uses_private_handle_and_public_json_events() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "JOBS", h.service_table("jobs").unwrap());
+		exec(
+			&h,
+			"SAW_HANDLE = false; C:on_local('jobs/internal-changed', function(e) SAW_HANDLE = type(e.job.handle.wait) == 'function' end)",
+		)
+		.await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let failure = h.kernel.add_reliable_tap(
+            tx,
+            65536,
+            65536,
+			std::sync::Arc::new(|event| matches!(event, "jobs/changed" | "jobs/internal-changed").then_some(true)),
+        );
+        exec(&h, r#"JOBS:start(nil, {cmd = "true", kind = "test"})"#).await;
+        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
+        let event = rx.recv().await.unwrap().event;
+        assert_eq!(event.name, "jobs/changed");
+        assert_eq!(event.payload["job"]["kind"], "test");
+        assert!(event.payload["job"].get("handle").is_none());
+		assert!(rx.try_recv().is_err(), "process-local job event leaked to a frontend tap");
+		assert!(eval::<bool>(&h, "return SAW_HANDLE").await);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn non_json_public_plugin_extension_fails_its_subscription() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut failure = h.kernel.add_reliable_tap(
+            tx,
+            65536,
+            65536,
+            std::sync::Arc::new(|name| (name == "myplugin/event").then_some(true)),
+        );
+        exec(&h, r#"C:emit("myplugin/event", { extra = { answer = 42 }, kept = "value" })"#).await;
+        let good = rx.recv().await.unwrap().event;
+        assert_eq!(good.payload["extra"]["answer"], 42);
+        assert_eq!(good.payload["kept"], "value");
+        exec(&h, r#"C:emit("myplugin/event", { extra = function() end, kept = "value" })"#).await;
+        tokio::time::timeout(std::time::Duration::from_secs(1), failure.changed()).await.unwrap().unwrap();
+        assert!(failure.borrow().as_deref().unwrap().contains("conversion"));
+        assert!(rx.recv().await.is_none());
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn model_changed_is_json_and_model_routes_stay_process_local() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"SAW_MAPPING = false
+			C:on_local("llm/model-changed", function(e)
+              if e.model.provider == "map-probe" then
+                SAW_MAPPING = type(e.model.params.custom.wire.responses) == "function"
+              end
+            end)
+            L:register_provider(C, { name = "map-probe", is_configured = function() return true end,
+              models = { { id = "m", context_window = 100000, max_output = 4096,
+                extra = "kept", params = { custom = { default = true,
+                  wire = { responses = function() end, chat = { ["custom"] = "$value" } },
+                  options = { { value = "one", wire = { responses = function() end, chat = { x = true } } } } } } } },
+              stream = function() return {role = "assistant", stop_reason = "stop", content = {}} end })"#,
+        )
+        .await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let failure = h.kernel.add_reliable_tap(
+            tx,
+            65536,
+            65536,
+            std::sync::Arc::new(|name| matches!(name, "model/changed" | "llm/model-changed").then_some(true)),
+        );
+        exec(&h, r#"L:set_model(nil, "map-probe/m", {save = false})"#).await;
+        assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
+        let event = rx.recv().await.unwrap().event;
+        assert_eq!(event.payload["ref"], "map-probe/m");
+        assert_eq!(event.payload["provider"], "map-probe");
+        assert!(event.payload.get("model").is_none());
+        assert!(rx.try_recv().is_err(), "process-local model event leaked to a frontend tap");
+        assert!(eval::<bool>(&h, "return SAW_MAPPING").await);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn exception_fallback_has_an_empty_messages_array() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "unused" }])).no_session().build().await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        h.kernel.add_tap(tx);
+        let result = h.prompt("go", json!({"messages": 42})).await.unwrap();
+        assert!(result["error"].is_string(), "{result}");
+        let mut end = None;
+        while let Ok(ev) = rx.try_recv() {
+            if ev.name == "agent/end" {
+                end = Some(ev.payload);
+            }
+        }
+        let end = end.expect("missing agent/end");
+        assert_eq!(end["messages"], json!([]), "{end}");
+        mare_protocol::events::validate_builtin("agent/end", &end).unwrap();
+        h.shutdown().await;
+    })
+    .await;
 }

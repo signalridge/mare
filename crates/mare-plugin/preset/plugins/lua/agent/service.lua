@@ -94,7 +94,7 @@ return function(D)
 		A.busy = false
 		wake_if_noted()
 		if not ok then
-			res = { text = "", messages = {}, usage = {}, error = tostring(res) }
+			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
 			ctx:emit("agent/error", { error = res.error })
 		end
 		ctx:emit("agent/end", res)
@@ -138,7 +138,7 @@ return function(D)
 		A.busy = false
 		wake_if_noted()
 		if not ok then
-			res = { text = "", messages = {}, usage = {}, error = tostring(res) }
+			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
 			ctx:emit("agent/error", { error = res.error })
 		end
 		ctx:emit("agent/end", res)
@@ -202,7 +202,7 @@ return function(D)
 		ok, res = complete_run(ok, res)
 		A.busy = false
 		if not ok then
-			res = { text = "", messages = {}, usage = {}, error = tostring(res) }
+			res = { text = "", messages = mare.json.array(), usage = {}, error = tostring(res) }
 			ctx:emit("agent/error", { error = res.error })
 		end
 		ctx:emit("agent/end", res)
