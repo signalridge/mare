@@ -21,7 +21,7 @@
   5. **类型和文档同步**：扩展点写进 LuaLS 类型定义（`preset/types/`：入口 `mare.lua`，各命名空间在 `mare/*.lua`）；RPC 的变化写进 `docs/rpc.md`。
 
 **非目标**
-- 不做 Web UI，不做 client/server，是单进程。
+- 不做 Web UI，仍是单进程；但提供 Web 接口（第 5.13 节：HTTP/WebSocket 原语、`webserver` 服务、插件前端资源、RPC over WebSocket），Web 外壳和页面由插件实现，mare 自己不做（2026-11-15 用户决定）。
 - 不兼容 pi 的扩展 API，插件 API 自己设计。
 - 不做插件市场；插件通过 git 安装（第 3.3 节），插件仓库是 `signalridge/mare-plugins`。
 - 不追求覆盖所有 provider。
@@ -1556,6 +1556,17 @@ mare.ui.renderer("workflow/panel", function(run, width, max_height) --[[ 整块�
 - **子会话存储**：第 5.1 节。
 - **transcript 浮层可以打开任意会话**，包括正在写入的会话。
 
+### 5.13 Web 接口（只提供接口，不做 Web 外壳；照 dsh `packages/host/webserver` 和 `packages/client/modules`）
+
+2026-11-15 用户决定：mare 不做 Web 外壳，但提供让插件做 Web 服务和前端的接口。分四部分，核心只管需要系统接口和安全的部分，其余是内置插件或第三方插件：
+
+1. **HTTP/WebSocket 原语（核心，`mare-binding`）**：`mare.http.serve { host, port, tls?, handler }` 返回服务句柄（`close()`、`addr()`）；`handler(req)` 是异步 Lua 函数，`req` 带 method、path、query、headers、body 读取器、取消令牌，返回 `{ status, headers, body }`，`body` 可以是字符串或生成器（流式，含 SSE）；`req:upgrade()` 得到 WebSocket 连接（`send`/`recv`/`close`，背压按有界队列）。默认只监听 127.0.0.1；监听非回环地址必须配置 `tls`（证书和私钥文件，启动时读一次）并要求访问令牌，否则拒绝启动（照 dsh webserver 的回环规则）。HTTP 实现用依赖树里已有的 hyper；不引入 Web 框架。
+2. **`webserver` 服务（内置插件，默认不启用）**：照 dsh 的命名路由：`register(name, {method, path, handler})`、`upgrade(name, {path, handler})`、`static(name, {path, dir})`、`fallback(handler)`，路由互不重叠，冲突时报错；注册返回撤销函数，插件卸载或重载时自动撤销其路由（C8 的撤销句柄）。配置 `host`、`port`、`tls`、`token`；令牌放在 `state` 目录的 0600 文件里，首次启用时生成，`/webserver` 显示地址。所有请求先校验令牌和 Origin（防跨站请求），再分发。
+3. **插件前端资源**：插件定义可声明 `web = { dir = "web" }`，指向插件包里**预先构建好**的静态文件（mare 运行时不构建、不需要 Node）；`webserver` 启用时在 `/plugins/<插件名>/` 下发，响应头带严格的 CSP。前端如何组合（外壳、iframe 隔离等）由插件自己决定。
+4. **RPC over WebSocket**：`webserver` 内置一个 `/rpc` 升级路由，复用现有 JSON-RPC 的方法集、事件和回调（第 3.7 节、`docs/rpc.md`），只是多一种传输；浏览器连接按 peer 的最小权限对待（第 5.11 节），默认不开放 `prompt`、审批、服务注册等高权限方法，需在配置里逐项允许。
+
+不做：Web 外壳、Web 面板、webhook 规则运行时（都可以作为插件做）；模板引擎、会话 cookie、用户账号。
+
 ## 6. UI
 
 ### 6.1 模式：主屏幕（和 Claude Code、Kimi Code 默认模式相同）
@@ -2429,7 +2440,7 @@ end
 - 不兼容 pi：自用，API 按自己顺手的方式设计。
 - 核心部分（agent loop、会话、compaction、工具、headless、RPC）不只照 pi，pi、dsh、Codex 三家并列，取各自所长：pi 的循环精简、会话树独有；dsh 的插件化循环、崩溃检查点、先修剪工具结果再摘要；Codex 是同语言（Rust）的生产级实现。Responses API、命令执行和进程管理、会话落盘、审批流程这四块以 Codex 为主（第 10.1 节）。
 - 配置用 Lua 而不是 TOML：配置和插件同一种语言，能写条件和函数；程序运行时改的设置写进单独的 state.json，`init.lua` 只归用户（和 chezmoi）管理。
-- 不做 Web：单进程，TUI 只是事件总线的一个订阅者，headless 模式几乎不需要额外成本。
+- 不做 Web 外壳，只提供接口（2026-11-15 用户决定，替换原“不做 Web”）：仍是单进程，TUI 只是事件总线的一个订阅者；照 dsh `host-webserver` + `client-modules`，核心提供 HTTP/WebSocket 原语，内置 `webserver` 服务管理路由，插件可附带预先构建的前端资源，RPC 可走 WebSocket；Web 外壳、Web 面板、webhook 都是插件，不进核心也不进内置。
 - 主屏幕而不是全屏：保留终端原生的搜索、滚动和复制；弹窗和组件区足够承载插件 UI（以前的 pi 扩展都是在这个模式下做的）；折叠展开用“历史放精简版、`Ctrl+T` 看展开版”。
 - 默认配色「薄暮」：灰色骨架用成熟的 Catppuccin，主色（蓝紫）和撞色（粉橙）是 mare 自己的，不和 Claude 的橙色撞；启动 logo 照 slipway 的像素字和错位阴影（第 6.3.2 节）。
 - 对话内容照 Claude Code、Kimi Code（无边框、安静），界面外壳照 Yazi 和 lazygit（圆角边框、焦点高亮、按键提示行、模式胶囊、通知卡片）：前者保证长时间阅读不累，后者保证弹窗和面板好看、操作一目了然。
