@@ -1806,7 +1806,19 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
     let probe_before = std::fs::read(&probe).unwrap();
     let h = env.host().faux(json!([{ "text": "OLD" }])).build().await;
     expose(&h);
+    exec(
+        &h,
+        r#"
+        TURN_STARTED = false
+        C:on('agent/turn-start', function() TURN_STARTED = true end, {priority=math.maxinteger})
+    "#,
+    )
+    .await;
     h.prompt("BEFORE", json!({})).await.unwrap();
+    assert!(
+        eval::<bool>(&h, "return TURN_STARTED").await,
+        "positive control: agent/turn-start must fire on a healthy turn"
+    );
     let old_path: String = eval(&h, "return S:info(nil).path").await;
     let old_before = std::fs::read(&old_path).unwrap();
     global(&h, "TARGET", path.to_string_lossy().to_string());
@@ -1847,9 +1859,12 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
     assert_eq!(session_after, session_before, "{err}");
     assert_ne!(agent_after, agent_before, "the defective provider really changed agent identity");
     assert_ne!(messages_after, messages_before, "the defective provider really changed context");
+    let (entries_before, records_before): (String, String) =
+        eval(&h, "return mare.json.encode(S:entries(nil)), mare.json.encode(S:records(nil))").await;
     let (switching, prompt_err, lease_err, exec_ok, append_ok, open_ok, http_ok, record_ok, proxy_ok, event_error):
         (bool, String, String, bool, bool, bool, bool, bool, bool, String) = eval(&h, r#"
         INPUT_ESCAPED = false
+        TURN_STARTED = false
         C:on('input/submit', function() INPUT_ESCAPED = true end, {priority=math.maxinteger})
         C:on('frontend/prompt', function() error('blocked event was dispatched') end, {priority=math.maxinteger})
         local proxy = C:inject('agent')
@@ -1898,6 +1913,13 @@ async fn assert_partial_adoption_poisoned(mode: &str) {
     assert!(!eval::<bool>(&h, "return INPUT_ESCAPED").await);
     assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
     assert!(h.continue_turn().await.is_err());
+    assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await, messages_after);
+    assert!(!eval::<bool>(&h, "return A:busy(nil)").await);
+    assert!(!eval::<bool>(&h, "return TURN_STARTED").await);
+    let (entries_after, records_after): (String, String) =
+        eval(&h, "return mare.json.encode(S:entries(nil)), mare.json.encode(S:records(nil))").await;
+    assert_eq!(entries_after, entries_before);
+    assert_eq!(records_after, records_before);
     assert_eq!(std::fs::read(&old_path).unwrap(), old_before);
     assert_eq!(std::fs::read(&path).unwrap(), target_before);
     assert_eq!(std::fs::read(&probe).unwrap(), probe_before);
