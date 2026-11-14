@@ -20,20 +20,28 @@ fn load_file_at(
         }
         Err(e) => return Err(e.into()),
     };
-    if text.trim().is_empty() {
-        return Ok((serde_json::Map::new(), serde_json::Map::new()));
-    }
     let raw: serde_json::Map<String, serde_json::Value> = match serde_json::from_str(&text)? {
         serde_json::Value::Object(m) => m,
         _ => anyhow::bail!("{} is corrupt (expected JSON object)", p.display()),
     };
-    if raw.contains_key("version") {
-        let d = raw.get("decisions").and_then(|d| d.as_object()).cloned().unwrap_or_default();
+    if let Some(version) = raw.get("version") {
+        if version.as_u64() != Some(VERSION) {
+            anyhow::bail!("{} is corrupt (unsupported version)", p.display());
+        }
+        let d = match raw.get("decisions") {
+            Some(serde_json::Value::Object(m)) => m.clone(),
+            _ => anyhow::bail!("{} is corrupt (expected 'decisions' object)", p.display()),
+        };
+        if d.values().any(|v| !v.is_boolean()) {
+            anyhow::bail!("{} is corrupt (expected boolean decisions)", p.display());
+        }
         Ok((raw, d))
     } else {
-        // v0: every boolean entry was a decision
-        let d = raw.into_iter().filter(|(_, v)| v.is_boolean()).collect();
-        Ok((serde_json::Map::new(), d))
+        // v0: every entry is a boolean decision
+        if raw.values().any(|v| !v.is_boolean()) {
+            anyhow::bail!("{} is corrupt (expected boolean decisions)", p.display());
+        }
+        Ok((serde_json::Map::new(), raw))
     }
 }
 
@@ -51,19 +59,27 @@ fn key(cwd: &Path) -> String {
     dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned()
 }
 
-fn decision_at(p: &Path, cwd: &Path) -> Option<bool> {
-    let Ok((_, t)) = load_file_at(p) else {
-        return None;
-    };
+fn lookup_at(p: &Path, cwd: &Path) -> Result<Option<bool>> {
+    let (_, t) = load_file_at(p)?;
     let k = key(cwd);
     let mut dir = Some(Path::new(&k));
     while let Some(d) = dir {
         if let Some(v) = t.get(&*d.to_string_lossy()).and_then(|v| v.as_bool()) {
-            return Some(v);
+            return Ok(Some(v));
         }
         dir = d.parent();
     }
-    None
+    Ok(None)
+}
+
+fn decision_at(p: &Path, cwd: &Path) -> Option<bool> {
+    match lookup_at(p, cwd) {
+        Ok(d) => d,
+        Err(err) => {
+            tracing::warn!(path = %p.display(), "trust file is corrupt, failing closed: {err:#}");
+            None
+        }
+    }
 }
 
 fn set_at(p: &Path, cwd: &Path, trusted: bool) -> Result<()> {
@@ -225,11 +241,20 @@ pub fn resolve_with(cwd: &Path, interactive: bool, cli: Option<bool>) -> Trust {
 /// [`resolve_with`] with the global default given: `Trust` / `Distrust` decide a folder that has
 /// nothing saved instead of asking ([`Source::Default`]).
 pub fn resolve_with_default(cwd: &Path, interactive: bool, cli: Option<bool>, default: DefaultTrust) -> Trust {
+    resolve_with_default_at(&mare_shared::paths::trust_file(), cwd, interactive, cli, default)
+}
+
+fn resolve_with_default_at(p: &Path, cwd: &Path, interactive: bool, cli: Option<bool>, default: DefaultTrust) -> Trust {
     if let Some(t) = cli {
         return Trust { trusted: t, source: Source::Cli };
     }
-    if let Some(d) = decision(cwd) {
-        return Trust { trusted: d, source: Source::Saved };
+    match lookup_at(p, cwd) {
+        Ok(Some(d)) => return Trust { trusted: d, source: Source::Saved },
+        Ok(None) => {}
+        Err(err) => {
+            tracing::warn!(path = %p.display(), "trust file is corrupt, failing closed: {err:#}");
+            return Trust { trusted: false, source: Source::Saved };
+        }
     }
     let by_default = |asked: Source| match default {
         DefaultTrust::Ask => Trust { trusted: false, source: asked },
@@ -412,6 +437,51 @@ mod tests {
         }
         for (i, p) in projects.iter().enumerate() {
             assert_eq!(decision_at(&trust_path, p), Some(i % 2 == 0), "lost concurrent decision for proj-{i}");
+        }
+    }
+
+    #[test]
+    fn corrupt_trust_file_fails_closed_and_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("proj");
+        std::fs::create_dir_all(proj.join(".mare/prompts")).unwrap();
+        let trust_path = dir.path().join("state/trust.json");
+        std::fs::create_dir_all(trust_path.parent().unwrap()).unwrap();
+
+        // Missing file still uses the configured default.
+        assert_eq!(
+            resolve_with_default_at(&trust_path, &proj, false, None, DefaultTrust::Trust),
+            Trust { trusted: true, source: Source::Default }
+        );
+
+        let corrupt_cases = [
+            "",
+            "   \n",
+            "{not json",
+            "[]",
+            "null",
+            r#"{"version":1}"#,
+            r#"{"version":1,"decisions":"invalid"}"#,
+            r#"{"version":1,"decisions":[]}"#,
+            r#"{"version":1,"decisions":{"/a":"yes"}}"#,
+            r#"{"version":2,"decisions":{}}"#,
+            r#"{"version":"1","decisions":{}}"#,
+            r#"{"/a":"yes"}"#,
+        ];
+
+        for raw in corrupt_cases {
+            std::fs::write(&trust_path, raw).unwrap();
+            assert!(load_file_at(&trust_path).is_err(), "expected error for {raw:?}");
+            assert!(set_at(&trust_path, &proj, true).is_err(), "must not overwrite {raw:?}");
+            assert_eq!(std::fs::read_to_string(&trust_path).unwrap(), raw, "corrupt file modified for {raw:?}");
+            assert_eq!(decision_at(&trust_path, &proj), None, "decision_at for {raw:?}");
+
+            for interactive in [false, true] {
+                let t = resolve_with_default_at(&trust_path, &proj, interactive, None, DefaultTrust::Trust);
+                assert!(!t.trusted, "trust_default=trust must fail closed for {raw:?} (interactive={interactive})");
+                assert_eq!(t.state(), "untrusted", "state for {raw:?}");
+                assert_eq!(t.source, Source::Saved, "source for {raw:?} must not trigger default");
+            }
         }
     }
 }
