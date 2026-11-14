@@ -229,7 +229,7 @@ return function(D)
 								error(err, 0)
 							end
 						else
-							mare.task._call_sync(function()
+							mare.task.call_sync(function()
 								assert(unchanged(), "the conversation changed during compaction; result discarded")
 								apply(tx.messages)
 							end)

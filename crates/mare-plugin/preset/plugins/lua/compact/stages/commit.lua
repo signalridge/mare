@@ -83,7 +83,7 @@ return function(D)
 			return new
 		end
 		if not ctx.session then
-			mare.task._call_sync(function()
+			mare.task.call_sync(function()
 				assert(unchanged(), "the conversation changed during compaction; result discarded")
 				publish(new)
 			end)
