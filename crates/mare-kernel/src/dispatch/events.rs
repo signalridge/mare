@@ -293,7 +293,7 @@ impl Kernel {
         record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(value.clone());
-        self.tap(event, &tapped);
+        self.tap_event(event, &tapped).await;
         for (id, f, plugin) in self.listeners(event) {
             if !self.alive(event, id) {
                 continue;

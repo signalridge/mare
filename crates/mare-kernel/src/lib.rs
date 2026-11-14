@@ -15,7 +15,7 @@ use mlua::{Function, Lua, LuaSerdeExt, Table, Value};
 use tokio::task::AbortHandle;
 
 use crate::dispatch::services::PRELUDE;
-use crate::dispatch::tap::Tap;
+use crate::dispatch::tap::{HeadlessTap, ReliableTap, Tap};
 use crate::lua_env::modules::Modules;
 
 mod bytecode;
@@ -28,7 +28,10 @@ mod source;
 
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
 pub use dispatch::events::recent_events;
-pub use dispatch::tap::{TAP_CAPACITY, TapEvent};
+pub use dispatch::tap::{
+    HeadlessEvent, HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableEvent, TAP_CAPACITY,
+    TapEvent,
+};
 pub use dispatch::timing::{SLOW_CALLBACK, timed};
 pub use lua_env::modules::set_builtin_modules;
 pub use lua_env::watchdog::install_watchdog;
@@ -111,6 +114,8 @@ struct State {
     provided: HashMap<String, Vec<String>>,
     ctxs: HashMap<u64, CtxState>,
     taps: Vec<Tap>,
+    reliable_taps: Vec<ReliableTap>,
+    headless_taps: Vec<HeadlessTap>,
     /// failures / skips for diagnostics
     problems: Vec<String>,
     /// (plugin, what failed) with a problem line: every handler error is notified (SPEC §3.6
