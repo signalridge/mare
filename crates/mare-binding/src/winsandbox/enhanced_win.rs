@@ -650,8 +650,15 @@ fn env_block() -> Vec<u16> {
     b
 }
 
+fn check_environment() -> Result<(), String> {
+    let station = crate::winsandbox::desktop::process_station_name()
+        .map_err(|e| format!("cannot determine enhanced helper parent window station: {e}"))?;
+    super::check_enhanced_station(&station)
+}
+
 /// Start `helper args…` as `acct` with the given stdio, wait, return the exit code.
 fn run_as(acct: &Account, helper: &Path, args: &[String], cwd: &Path, stdio: [HANDLE; 3]) -> Result<i32, String> {
+    check_environment()?;
     let password = open_password(&acct.password)?;
     let user = wide(&acct.name);
     let domain = wide(".");
@@ -743,6 +750,10 @@ pub fn run_outer(a: &RunnerArgs, which: &str) -> Result<i32, String> {
 pub struct RealTester;
 
 impl SelfTester for RealTester {
+    fn check_environment(&self) -> Result<(), String> {
+        check_environment()
+    }
+
     fn setup(&self) -> Result<Option<SetupState>, String> {
         SetupState::load(&sandbox_dir())
     }

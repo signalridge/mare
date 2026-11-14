@@ -72,6 +72,11 @@ fn object_name(h: *mut c_void) -> Result<String, String> {
     Ok(String::from_utf16_lossy(&buf[..n]))
 }
 
+/// The station inherited by a child when STARTUPINFO.lpDesktop is null.
+pub(crate) fn process_station_name() -> Result<String, String> {
+    object_name(unsafe { GetProcessWindowStation() })
+}
+
 /// A desktop created for one confined process tree; closed (and so destroyed once the tree's own
 /// handles are gone) when the runner is done with it.
 pub struct LaunchDesktop {

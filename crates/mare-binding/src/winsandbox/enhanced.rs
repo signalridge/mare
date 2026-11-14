@@ -318,6 +318,19 @@ pub fn in_proxy_range(port: u16) -> bool {
     (PROXY_PORT_RANGE.0..=PROXY_PORT_RANGE.1).contains(&port)
 }
 
+/// The enhanced helper inherits the parent's window station. There is no station transfer
+/// implementation, so reject unsupported stations before creating a run-as-account process.
+#[cfg(any(windows, test))]
+pub(crate) fn check_enhanced_station(station: &str) -> Result<(), String> {
+    if station.eq_ignore_ascii_case("WinSta0") {
+        Ok(())
+    } else {
+        Err(format!(
+            "enhanced sandbox requires WinSta0; parent window station is {station}; starting the enhanced helper in this station is unsupported"
+        ))
+    }
+}
+
 // ---- honesty gate ----------------------------------------------------------------------------
 
 /// One self-test check.
@@ -373,6 +386,10 @@ impl SelfTest {
 
 /// Runs the self-test through the real sandbox chain (Windows) — or a mock in tests.
 pub trait SelfTester {
+    /// Check host capabilities before attempting to launch the enhanced helper.
+    fn check_environment(&self) -> Result<(), String> {
+        Ok(())
+    }
     /// The installed setup, if any (`Err` = present but unreadable).
     fn setup(&self) -> Result<Option<SetupState>, String>;
     /// sha256 of the running executable (to detect a mare newer than the setup)
@@ -397,6 +414,9 @@ pub fn evaluate(t: &dyn SelfTester) -> Gate {
         Ok(None) => return Gate::NotConfigured,
         Err(e) => return Gate::Fallback(format!("enhanced tier unusable: {e}")),
     };
+    if let Err(why) = t.check_environment() {
+        return Gate::Fallback(format!("enhanced tier unusable: {why}"));
+    }
     if let Some(why) = setup.staleness(t.current_exe_sha256().as_deref()) {
         return Gate::Fallback(format!("enhanced tier unusable: {why}"));
     }
@@ -793,3 +813,7 @@ mod tests {
         assert!(in_proxy_range(PROXY_PORT_RANGE.0) && !in_proxy_range(PROXY_PORT_RANGE.1 + 1));
     }
 }
+
+#[cfg(test)]
+#[path = "enhanced_station_tests.rs"]
+mod station_tests;
