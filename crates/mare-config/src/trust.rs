@@ -10,61 +10,83 @@ use anyhow::Result;
 const VERSION: u64 = 1;
 
 /// The whole file (unknown fields kept) and its decisions.
-fn load_file() -> (serde_json::Map<String, serde_json::Value>, serde_json::Map<String, serde_json::Value>) {
-    let raw: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(mare_shared::paths::trust_file())
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
+fn load_file_at(
+    p: &Path,
+) -> Result<(serde_json::Map<String, serde_json::Value>, serde_json::Map<String, serde_json::Value>)> {
+    let text = match std::fs::read_to_string(p) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((serde_json::Map::new(), serde_json::Map::new()));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if text.trim().is_empty() {
+        return Ok((serde_json::Map::new(), serde_json::Map::new()));
+    }
+    let raw: serde_json::Map<String, serde_json::Value> = match serde_json::from_str(&text)? {
+        serde_json::Value::Object(m) => m,
+        _ => anyhow::bail!("{} is corrupt (expected JSON object)", p.display()),
+    };
     if raw.contains_key("version") {
         let d = raw.get("decisions").and_then(|d| d.as_object()).cloned().unwrap_or_default();
-        (raw, d)
+        Ok((raw, d))
     } else {
         // v0: every boolean entry was a decision
         let d = raw.into_iter().filter(|(_, v)| v.is_boolean()).collect();
-        (serde_json::Map::new(), d)
+        Ok((serde_json::Map::new(), d))
     }
 }
 
-fn load() -> serde_json::Map<String, serde_json::Value> {
-    load_file().1
-}
-
-/// Atomic write via [`mare_shared::paths::write_atomic`].
-fn save(t: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
-    let p = mare_shared::paths::trust_file();
-    if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::create_dir_all(dir)?;
+fn lock_file(p: &Path) -> Result<std::fs::File> {
+    let lp = p.with_file_name("trust.json.lock");
+    if let Some(dir) = lp.parent().filter(|d| !d.as_os_str().is_empty()) {
+        mare_shared::private::create_dir_all(dir)?;
     }
-    let (mut file, _) = load_file();
-    file.insert("version".into(), VERSION.into());
-    file.insert("decisions".into(), serde_json::Value::Object(t.clone()));
-    let json = serde_json::to_string_pretty(&file)? + "\n";
-    mare_shared::paths::write_atomic(&p, json.as_bytes(), None)?;
-    Ok(())
+    let f = mare_shared::private::open(std::fs::OpenOptions::new().write(true).create(true).truncate(false), &lp)?;
+    f.lock()?;
+    Ok(f)
 }
 
 fn key(cwd: &Path) -> String {
     dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).to_string_lossy().into_owned()
 }
 
-/// Recorded decision for a directory (or its nearest recorded ancestor).
-pub fn decision(cwd: &Path) -> Option<bool> {
-    let t = load();
+fn decision_at(p: &Path, cwd: &Path) -> Option<bool> {
+    let Ok((_, t)) = load_file_at(p) else {
+        return None;
+    };
     let k = key(cwd);
-    let mut p = Some(Path::new(&k));
-    while let Some(d) = p {
+    let mut dir = Some(Path::new(&k));
+    while let Some(d) = dir {
         if let Some(v) = t.get(&*d.to_string_lossy()).and_then(|v| v.as_bool()) {
             return Some(v);
         }
-        p = d.parent();
+        dir = d.parent();
     }
     None
 }
 
-pub fn set(cwd: &Path, trusted: bool) -> Result<()> {
-    let mut t = load();
+fn set_at(p: &Path, cwd: &Path, trusted: bool) -> Result<()> {
+    if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        mare_shared::private::create_dir_all(dir)?;
+    }
+    let _guard = lock_file(p)?;
+    let (mut file, mut t) = load_file_at(p)?;
     t.insert(key(cwd), serde_json::Value::Bool(trusted));
-    save(&t)
+    file.insert("version".into(), VERSION.into());
+    file.insert("decisions".into(), serde_json::Value::Object(t));
+    let json = serde_json::to_string_pretty(&file)? + "\n";
+    mare_shared::paths::write_atomic(p, json.as_bytes(), Some(0o600))?;
+    Ok(())
+}
+
+/// Recorded decision for a directory (or its nearest recorded ancestor).
+pub fn decision(cwd: &Path) -> Option<bool> {
+    decision_at(&mare_shared::paths::trust_file(), cwd)
+}
+
+pub fn set(cwd: &Path, trusted: bool) -> Result<()> {
+    set_at(&mare_shared::paths::trust_file(), cwd, trusted)
 }
 
 /// Project resources that only load in a trusted project (SPEC §3.3, after pi
@@ -357,5 +379,39 @@ mod tests {
         // inside the repo, project skills still count
         std::fs::create_dir_all(repo.join(".agents/skills")).unwrap();
         assert_eq!(protected_resources(&repo.join("src")).len(), 1);
+    }
+
+    #[test]
+    fn concurrent_sets_preserve_all_trust_and_distrust_decisions() {
+        let dir = tempfile::tempdir().unwrap();
+        let trust_path = dir.path().join("state/trust.json");
+        let n = 16;
+        let projects: Vec<_> = (0..n)
+            .map(|i| {
+                let p = dir.path().join(format!("proj-{i}"));
+                std::fs::create_dir_all(&p).unwrap();
+                p
+            })
+            .collect();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(n));
+        let handles: Vec<_> = projects
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let trust_path = trust_path.clone();
+                let p = p.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    set_at(&trust_path, &p, i % 2 == 0).unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        for (i, p) in projects.iter().enumerate() {
+            assert_eq!(decision_at(&trust_path, p), Some(i % 2 == 0), "lost concurrent decision for proj-{i}");
+        }
     }
 }
