@@ -85,6 +85,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if caps.approvals {
                 subscribe_approvals(conn).map_err(|e| internal(e.into()))?;
             }
+            if !caps.tools {
+                conn.active_tool_calls.borrow_mut().clear();
+            }
             *conn.caps.borrow_mut() = caps;
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);

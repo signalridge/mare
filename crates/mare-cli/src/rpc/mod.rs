@@ -51,6 +51,7 @@ pub use serve::{run, serve_peer};
 
 struct PendingRequest {
     method: String,
+    tool_call_id: Option<String>,
     reply: oneshot::Sender<Result<J, proto::RpcError>>,
 }
 type Pending = RefCell<HashMap<String, PendingRequest>>;
@@ -63,8 +64,13 @@ struct PendingGuard<'a> {
 
 impl Drop for PendingGuard<'_> {
     fn drop(&mut self) {
-        if self.conn.pending.borrow_mut().remove(&self.id).is_some() && !self.conn.closed.get() {
-            self.conn.notify(methods::CANCEL_REQUEST, json!({ "id": self.id }));
+        if let Some(request) = self.conn.pending.borrow_mut().remove(&self.id) {
+            if let Some(call_id) = &request.tool_call_id {
+                self.conn.active_tool_calls.borrow_mut().remove(call_id);
+            }
+            if !self.conn.closed.get() {
+                self.conn.notify(methods::CANCEL_REQUEST, json!({ "id": self.id }));
+            }
         }
     }
 }
@@ -113,6 +119,8 @@ struct Conn {
     seq: Cell<u64>,
     session_id: RefCell<Option<String>>,
     turn_id: RefCell<Option<String>>,
+    /// active in-flight `tool.call` entries owned by this connection (keyed by `callId`)
+    active_tool_calls: RefCell<HashMap<String, host_tools::ActiveToolCall>>,
 }
 
 #[derive(Default)]
@@ -219,6 +227,9 @@ impl Conn {
             ids.into_iter().filter_map(|id| map.remove(&id).map(|p| (id, p))).collect::<Vec<_>>()
         };
         for (id, p) in pending {
+            if let Some(call_id) = &p.tool_call_id {
+                self.active_tool_calls.borrow_mut().remove(call_id);
+            }
             if !self.closed.get() {
                 self.notify(methods::CANCEL_REQUEST, json!({ "id": id }));
             }
@@ -228,11 +239,25 @@ impl Conn {
     }
 
     async fn call(&self, method: &str, params: J) -> Option<J> {
-        self.call_with_timeout(method, params, Some(self.timeout.get())).await
+        self.call_with_timeout_tagged(method, None, params, Some(self.timeout.get())).await
+    }
+
+    async fn call_tool(&self, method: &str, call_id: String, params: J) -> Option<J> {
+        self.call_with_timeout_tagged(method, Some(call_id), params, Some(self.timeout.get())).await
     }
 
     /// Human approval has no default timeout; disconnect and cancellation still end the wait.
     async fn call_with_timeout(&self, method: &str, params: J, timeout: Option<Duration>) -> Option<J> {
+        self.call_with_timeout_tagged(method, None, params, timeout).await
+    }
+
+    async fn call_with_timeout_tagged(
+        &self,
+        method: &str,
+        tool_call_id: Option<String>,
+        params: J,
+        timeout: Option<Duration>,
+    ) -> Option<J> {
         if self.closed.get() {
             return None;
         }
@@ -240,7 +265,9 @@ impl Conn {
         self.next_id.set(n + 1);
         let id = format!("mare-{n}");
         let (tx, rx) = oneshot::channel();
-        self.pending.borrow_mut().insert(id.clone(), PendingRequest { method: method.into(), reply: tx });
+        self.pending
+            .borrow_mut()
+            .insert(id.clone(), PendingRequest { method: method.into(), tool_call_id, reply: tx });
         let _guard = PendingGuard { conn: self, id: id.clone() };
         self.send(&Message::request(RequestId::String(id), method, params));
         if self.closed.get() {

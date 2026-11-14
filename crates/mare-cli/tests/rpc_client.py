@@ -65,6 +65,12 @@ class Client:
         self.send({"id": self.next_id, "method": method, "params": params or {}})
         return self.next_id
 
+    def notify(self, method, params=None):
+        self.send({"method": method, "params": params or {}})
+
+    def tool_update(self, call_id, partial):
+        self.notify("tool.update", {"callId": call_id, "partial": partial})
+
     def read(self):
         line = self.p.stdout.readline()
         if not line:
@@ -475,7 +481,12 @@ def main():
 
         def tool_result(m):
             if m["params"]["name"] == "lookup":
-                return {"content": "42"}
+                call_id = m["params"]["callId"]
+                c.tool_update(call_id, {"output": "searching..."})
+                c.tool_update("unknown-call-id", {"output": "should-be-dropped"})
+                c.send({"id": m["id"], "result": {"content": "42"}})
+                c.tool_update(call_id, {"output": "late-after-result"})
+                return None
             if m["params"]["name"] == "malformed":
                 reply = next(malformed_results)
                 if reply is None:
@@ -509,6 +520,14 @@ def main():
             assert tr["message"]["role"] == "tool_result", tr
             assert isinstance(tr["message"]["content"], list), tr
             assert tr["message"]["tool_call_id"] == tr["call"]["id"], tr
+        tool_updates = [e for e in c.events if e["type"] == "agent/tool-update"]
+        assert any(
+            e["data"].get("partial", {}).get("output") == "searching..." for e in tool_updates
+        ), tool_updates
+        assert not any(
+            e["data"].get("partial", {}).get("output") in ("should-be-dropped", "late-after-result")
+            for e in tool_updates
+        ), tool_updates
         # every event of the run carries the prompt's turnId; seq strictly increases
         turn = r["turnId"]
         run_events = [e for e in c.events if e.get("turnId") == turn]
@@ -534,6 +553,10 @@ def main():
         assert r["started"], r
         while not any(t["name"] == "slow" for t in c.tool_calls):
             c.dispatch(c.read())
+        slow_call_id = next(t["callId"] for t in c.tool_calls if t["name"] == "slow")
+        c.tool_update(slow_call_id, {"output": "working..."})
+        live_update = c.wait_event("agent/tool-update")
+        assert live_update["data"]["partial"]["output"] == "working...", live_update
         try:
             c.call("session.new")
         except RuntimeError as error:
@@ -541,8 +564,14 @@ def main():
         else:
             raise AssertionError("RPC session.new switched while a turn was running")
         assert c.call("abort")["ok"]
+        c.tool_update(slow_call_id, {"output": "late-after-cancel"})
         end = c.wait_event("agent/end")
         assert "never reached" not in json.dumps(end), end
+        assert not any(
+            e["type"] == "agent/tool-update"
+            and e["data"].get("partial", {}).get("output") == "late-after-cancel"
+            for e in c.events
+        ), c.events
 
         state = c.call("state.get")
         assert isinstance(state, dict), state

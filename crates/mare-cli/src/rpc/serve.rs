@@ -170,6 +170,7 @@ async fn serve_inner<R, W>(
         seq: Cell::new(0),
         session_id: RefCell::new(None),
         turn_id: RefCell::new(None),
+        active_tool_calls: RefCell::new(HashMap::new()),
     });
 
     // event stream → `event` notifications (same shape as `mare -p --json`)
@@ -341,6 +342,9 @@ async fn serve_inner<R, W>(
                     RequestId::Number(n) => n.to_string(),
                 };
                 if let Some(request) = conn.pending.borrow_mut().remove(&key) {
+                    if let Some(call_id) = &request.tool_call_id {
+                        conn.active_tool_calls.borrow_mut().remove(call_id);
+                    }
                     let _ = request.reply.send(match msg.error {
                         Some(e) => Err(e),
                         None => Ok(msg.result.unwrap_or(J::Null)),
@@ -371,8 +375,14 @@ async fn serve_inner<R, W>(
                     c.inflight.set(c.inflight.get().saturating_sub(1));
                 });
             }
-            // notification from the host: nothing defined yet (ignored, forward compatible)
-            (Some(_), None) => {}
+            // notification from the host (unknown methods ignored for forward compatibility)
+            (Some(method), None) => {
+                if method == methods::TOOL_UPDATE
+                    && let Ok(tp) = params_req::<proto::ToolUpdateParams>(&msg.params)
+                {
+                    host_tools::handle_tool_update(&conn, tp);
+                }
+            }
             (None, None) => {
                 conn.send(&Message::error(None, codes::INVALID_REQUEST, "neither a request nor a response"));
             }

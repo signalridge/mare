@@ -363,6 +363,73 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
     s.shutdown();
 }
 
+#[test]
+fn peer_tool_update_is_isolated_to_owning_connection() {
+    let call = json!({ "tool_calls": [{ "name": "primary_tool", "arguments": {} }] });
+    let mut s = session(json!([call, { "text": "done" }]), "");
+    // Re-initialize primary with tools capability enabled.
+    let init = s.primary.call("initialize", json!({ "capabilities": { "tools": true } }), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+    let reg = s.primary.call(
+        "tools.register",
+        json!({ "tools": [{ "name": "primary_tool", "description": "primary", "parameters": { "type": "object" } }] }),
+        |_| json!(null),
+    );
+    assert!(reg.get("error").is_none(), "{reg}");
+
+    let mut peer = s.peer_with(json!({ "tools": true }));
+    let prompt_id = s.primary.request("prompt", json!({ "text": "go", "wait": false }));
+    let mut events = Vec::new();
+    let call_msg = loop {
+        let m = s.primary.read();
+        if m["method"] == "event" {
+            events.push(m["params"].clone());
+        } else if m["method"] == "tool.call" {
+            break m;
+        } else if m["id"] == prompt_id {
+            assert_eq!(m["result"]["started"], true, "{m}");
+        }
+    };
+    let call_id = call_msg["params"]["callId"].as_str().unwrap().to_owned();
+
+    // A different connection MUST NOT be able to inject `tool.update` for primary's in-flight call.
+    peer.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "spoofed-by-peer" } }));
+    // Synchronize the peer socket so its notification has been processed by the server before primary updates.
+    let info = peer.call("peer.info", json!({}), |_| json!(null));
+    assert!(info.get("error").is_none(), "{info}");
+
+    s.primary.notify("tool.update", json!({ "callId": call_id, "partial": { "output": "from-primary" } }));
+    loop {
+        let m = s.primary.read();
+        if m["method"] == "event" {
+            let p = m["params"].clone();
+            events.push(p.clone());
+            if p["type"] == "agent/tool-update" {
+                break;
+            }
+        }
+    }
+    s.primary.send(json!({ "jsonrpc": "2.0", "id": call_msg["id"], "result": { "content": "ok" } }));
+    loop {
+        let m = s.primary.read();
+        if m["method"] == "event" {
+            let p = m["params"].clone();
+            events.push(p.clone());
+            if p["type"] == "agent/end" {
+                break;
+            }
+        }
+    }
+    let outputs: Vec<_> = events
+        .iter()
+        .filter(|e| e["type"] == "agent/tool-update")
+        .map(|e| e["data"]["partial"]["output"].as_str().unwrap())
+        .collect();
+    assert_eq!(outputs, vec!["from-primary"], "{events:?}");
+    drop(peer);
+    s.shutdown();
+}
+
 /// Read primary messages until an `event` whose data mentions `needle` (or panic after 20 s);
 /// answers nothing (the primary has no pending callbacks in these tests).
 fn wait_event(p: &mut Primary, kind: &str, needle: &str) -> Value {

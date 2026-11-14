@@ -8,6 +8,7 @@
 //!
 //! Directions:
 //! * host → mare requests: [`methods`] (`initialize`, `session.*`, `prompt`, …)
+//! * host → mare notifications: `tool.update` ([`ToolUpdateParams`])
 //! * mare → host notifications: `event` ([`EventParams`], identical to `mare -p --json` lines)
 //!   `ui.notify` and `status/changed` ([`StatusParams`], the unified agent state, SPEC §5.10)
 //! * mare → host requests (callbacks): `tool.call`, `hook.call`, `approval.request`,
@@ -29,6 +30,13 @@ mod schema;
 mod tests;
 
 pub use schema::{schema, schema_text, validate_schema_at};
+/// Host tool registration, invocation, and incremental progress wire types.
+pub mod tools;
+
+pub use tools::{
+    ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams,
+    ToolUpdatePartial, ToolsRegisterParams,
+};
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.0";
@@ -166,6 +174,9 @@ pub mod methods {
     pub const PEER_MESSAGE: &str = "peer.message";
     /// peer socket: one `peer.idle` notification the next time this session goes idle (or exits)
     pub const PEER_NOTIFY_WHEN_IDLE: &str = "peer.notify_when_idle";
+
+    /// host → mare notifications
+    pub const TOOL_UPDATE: &str = "tool.update";
 
     /// mare → host notifications
     pub const EVENT: &str = "event";
@@ -552,70 +563,6 @@ pub struct EventParams {
 // ---------------------------------------------------------------------------
 // host tools / hooks
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolsRegisterParams {
-    pub tools: Vec<ToolSpec>,
-}
-
-/// A tool implemented by the host; equal to built-in tools (same truncation, timeout, display).
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolSpec {
-    pub name: String,
-    pub description: String,
-    /// JSON Schema of the arguments
-    #[serde(default)]
-    pub parameters: Value,
-    /// no side effects: may run in parallel with other read-only calls
-    #[serde(default)]
-    pub readonly: bool,
-    /// one line for the system prompt's tool list
-    #[serde(default)]
-    pub snippet: Option<String>,
-}
-
-/// `tool.call` (mare → host)
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolCallParams {
-    pub name: String,
-    pub call_id: String,
-    #[serde(default)]
-    pub arguments: Value,
-}
-
-/// `tool.call` result (host → mare)
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolCallResult {
-    /// text, or content blocks (`[{"type": "text", "text": ...}]`)
-    pub content: ToolResultContent,
-    #[serde(default)]
-    pub is_error: bool,
-}
-
-/// Host tool content is lossless text or the public text/image content blocks.
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(untagged)]
-pub enum ToolResultContent {
-    Text(String),
-    Blocks(Vec<ToolResultBlock>),
-}
-
-impl Default for ToolResultContent {
-    fn default() -> Self {
-        Self::Text(String::new())
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ToolResultBlock {
-    Text { text: String },
-    Image { data: String, mime: String },
-}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]

@@ -144,6 +144,12 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `hooks.subscribe` | `{hooks: [{event, mode: "emit"\|"bail"\|"waterfall"\|"policy", priority?}]}` | kernel events; policy subscriptions require `capabilities.hooks=true`; every event dispatched through `ctx:policy` / `Kernel::policy` invokes the callback as `policy` (fail-closed), regardless of subscription mode or event name |
 | `shutdown` | `{}` | clean exit |
 
+Host → mare notifications (no `id`, no response; also accepted from an allowed peer socket for its own in-flight `tool.call`):
+
+| notification | params | notes |
+|---|---|---|
+| `tool.update` | `{callId, partial}` | incremental progress for an active `tool.call`, matching `tctx.update(partial)` / `agent/tool-update` (`partial` is an object, e.g. `{output?: string, …}`). Unknown `callId`, invalid payloads, updates after `tool.call` completion or cancellation, or updates from another/disconnected connection are ignored |
+
 ## mare → host
 
 - `event` notification `{type, data, sessionId?, turnId?, seq}`: `turnId` matches the `prompt`
@@ -163,7 +169,7 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 
 | callback | params | result |
 |---|---|---|
-| `tool.call` | `{name, callId, arguments}` | `{content, isError?}`; required `content` is a string (including empty text) or a list of `{type:"text", text}` / `{type:"image", data, mime}` blocks; missing/null/invalid content or an invalid/unparseable result becomes a tool error, never an empty success |
+| `tool.call` | `{name, callId, arguments}` | `{content, isError?}`; required `content` is a string (including empty text) or a list of `{type:"text", text}` / `{type:"image", data, mime}` blocks; missing/null/invalid content or an invalid/unparseable result becomes a tool error, never an empty success. While in-flight, the host may stream progress via `tool.update` notifications carrying `callId` |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
 | `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene for `bail`/`waterfall` and ordinary policy abstentions; if `capabilities.hooks` is missing or withdrawn, policy hooks deny. `net/approval` additionally requires an explicit affirmative answer; bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"ask"\|"deny", "reason"?, "grant"?: "allow"\|"allow_session"\|"allow_amend" (with allow), "abort"?: true (with deny), "amendment"?, "sandbox"?}` — strict: an unknown decision or field (including `arguments`), a timeout, disconnect or invalid answer counts as deny; the first deny stops the dispatch. Arguments are rewritten earlier, by `tool/rewrite` hooks (`{value: <new arguments>}` or null); a failed rewrite refuses the call |
 | `ui.select` | `{title, body?: [string], items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |

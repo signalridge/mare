@@ -1614,6 +1614,44 @@
       }
     }
   },
+  "clientNotifications": {
+    "tool.update": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ToolUpdateParams",
+      "description": "`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.",
+      "type": "object",
+      "properties": {
+        "callId": {
+          "description": "Active `tool.call` identifier from [`ToolCallParams::call_id`].",
+          "type": "string"
+        },
+        "partial": {
+          "description": "Incremental update payload matching `tctx.update(partial)` / `agent/tool-update`\n(for example `{\"output\": \"...\"}`).",
+          "$ref": "#/clientNotifications/tool.update/$defs/ToolUpdatePartial"
+        }
+      },
+      "required": [
+        "callId",
+        "partial"
+      ],
+      "$defs": {
+        "ToolUpdatePartial": {
+          "description": "Incremental progress payload for `tool.update`.",
+          "type": "object",
+          "properties": {
+            "output": {
+              "description": "Latest live output text (for example a rolling output tail).",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": true
+        }
+      }
+    }
+  },
   "notifications": {
     "$/cancelRequest": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -30,6 +30,7 @@ mod prompt_registry;
 mod providers;
 mod readiness;
 mod render;
+mod rpc_tool_updates;
 mod sandbox;
 mod session;
 mod shutdown_trees;

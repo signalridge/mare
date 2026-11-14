@@ -1,6 +1,96 @@
 //! Host tools and hooks registered on the connection ctx (tools service, kernel listeners).
 
+use std::rc::Weak;
+
+use mare_binding::task::Token;
+
 use super::*;
+
+pub(super) struct ActiveToolCall {
+    id: u64,
+    tx: mpsc::Sender<proto::ToolUpdatePartial>,
+    cancel: Option<Token>,
+}
+
+struct ActiveCallGuard<'a> {
+    conn: &'a Conn,
+    call_id: String,
+    id: u64,
+    worker: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ActiveCallGuard<'_> {
+    fn deactivate(&self) {
+        let mut map = self.conn.active_tool_calls.borrow_mut();
+        if map.get(&self.call_id).is_some_and(|e| e.id == self.id) {
+            map.remove(&self.call_id);
+        }
+    }
+}
+
+impl Drop for ActiveCallGuard<'_> {
+    fn drop(&mut self) {
+        self.deactivate();
+        if let Some(worker) = self.worker.take() {
+            worker.abort();
+        }
+    }
+}
+
+fn spawn_update_worker(
+    weak_conn: Weak<Conn>,
+    lua: mlua::Lua,
+    update: Function,
+    cancel: Option<Token>,
+    tool_name: String,
+    mut rx: mpsc::Receiver<proto::ToolUpdatePartial>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::task::spawn_local(async move {
+        while let Some(partial) = rx.recv().await {
+            let Some(conn) = weak_conn.upgrade() else { break };
+            if conn.closed.get()
+                || conn.shutdown.get()
+                || conn.output_lost.get()
+                || !conn.caps.borrow().tools
+                || cancel.as_ref().is_some_and(|t| t.0.is_cancelled())
+            {
+                break;
+            }
+            let Ok(value) = serde_json::to_value(&partial) else { continue };
+            match json_to_lua(&lua, &value) {
+                Ok(lua_partial) => {
+                    if let Err(err) = update.call_async::<()>(lua_partial).await {
+                        tracing::debug!("rpc host tool `{tool_name}` update callback failed: {err}");
+                    }
+                }
+                Err(err) => {
+                    tracing::debug!("rpc host tool `{tool_name}` invalid update payload: {err}");
+                }
+            }
+        }
+    })
+}
+
+/// Forward a validated `tool.update` notification to the active host tool's `tctx.update`.
+pub(super) fn handle_tool_update(conn: &Conn, params: proto::ToolUpdateParams) {
+    if conn.closed.get() || conn.shutdown.get() || conn.output_lost.get() || !conn.caps.borrow().tools {
+        return;
+    }
+    let tx = {
+        let mut map = conn.active_tool_calls.borrow_mut();
+        let Some(entry) = map.get(&params.call_id) else {
+            return;
+        };
+        if entry.cancel.as_ref().is_some_and(|t| t.0.is_cancelled()) {
+            map.remove(&params.call_id);
+            return;
+        }
+        entry.tx.clone()
+    };
+    if let Err(err) = tx.try_send(params.partial) {
+        tracing::debug!("rpc: dropping tool.update for {}: {err}", params.call_id);
+    }
+}
 
 /// Register a host tool through the tools service, owned by the connection ctx.
 pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::Result<()> {
@@ -34,7 +124,7 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
             let call_id = format!("call-{n}");
             let params = serde_json::to_value(proto::ToolCallParams {
                 name: name.clone(),
-                call_id,
+                call_id: call_id.clone(),
                 arguments: mare_shared::lua::strict_lua_to_json(&lua, args)?,
             })
             .unwrap_or(J::Null);
@@ -42,17 +132,44 @@ pub(super) async fn register_tool(conn: &Rc<Conn>, t: proto::ToolSpec) -> mlua::
             let token = tctx
                 .as_ref()
                 .and_then(|t| t.get::<Option<AnyUserData>>("cancel").ok().flatten())
-                .and_then(|ud| ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()));
-            let res = match token {
+                .and_then(|ud| ud.borrow::<Token>().ok().map(|t| t.clone()));
+            let update_fn = tctx.as_ref().and_then(|t| t.get::<Option<Function>>("update").ok().flatten());
+            let mut active_guard = update_fn.map(|update| {
+                let (tx, rx) = mpsc::channel::<proto::ToolUpdatePartial>(1024);
+                let worker =
+                    spawn_update_worker(Rc::downgrade(&conn), lua.clone(), update, token.clone(), name.clone(), rx);
+                conn.active_tool_calls
+                    .borrow_mut()
+                    .insert(call_id.clone(), ActiveToolCall { id: n, tx, cancel: token.clone() });
+                ActiveCallGuard { conn: &conn, call_id: call_id.clone(), id: n, worker: Some(worker) }
+            });
+            let res = match &token {
                 Some(tok) => tokio::select! {
-                    r = conn.call(methods::TOOL_CALL, params) => r,
-                    _ = tok.cancelled() => return err_result(&lua, "aborted"),
+                    r = conn.call_tool(methods::TOOL_CALL, call_id, params) => r,
+                    _ = tok.0.cancelled() => return err_result(&lua, "aborted"),
                 },
-                None => conn.call(methods::TOOL_CALL, params).await,
+                None => conn.call_tool(methods::TOOL_CALL, call_id, params).await,
             };
             let Some(v) = res else {
                 return err_result(&lua, &format!("host tool `{name}` did not respond"));
             };
+            // Drain updates received before the tool.call response so `agent/tool-update` precedes
+            // `agent/tool-end`, while dropping any updates arriving after completion.
+            if let Some(mut guard) = active_guard.take() {
+                guard.deactivate();
+                if let Some(worker) = guard.worker.as_mut() {
+                    match &token {
+                        Some(tok) => tokio::select! {
+                            _ = worker => {}
+                            _ = tok.0.cancelled() => return err_result(&lua, "aborted"),
+                        },
+                        None => {
+                            let _ = worker.await;
+                        }
+                    }
+                }
+                guard.worker = None;
+            }
             let r: proto::ToolCallResult = match serde_json::from_value(v) {
                 Ok(r) => r,
                 Err(e) => return err_result(&lua, &format!("RPC host tool `{name}` returned an invalid result: {e}")),

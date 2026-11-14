@@ -9,7 +9,8 @@ use crate::{
     OutputSpillResult, PeerIdleParams, PeerInfo, PeerMessageParams, PeerMessageResult,
     PeerMessageStatus, PromptParams, PromptResult, PROTOCOL_VERSION, SessionEntriesResult, SessionForkParams,
     SessionInfo, SessionListParams, SessionMessagesResult, SessionNewParams, SessionResumeParams, StatusParams,
-    StreamFailedParams, TextParams, ToolCallParams, ToolCallResult, ToolsRegisterParams, UiConfirmParams,
+    StreamFailedParams, TextParams, ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams,
+    UiConfirmParams,
     UiConfirmResult, UiInputParams, UiInputResult, UiNotifyParams, UiSelectParams, UiSelectResult, codes, events,
     headless, methods,
 };
@@ -93,6 +94,9 @@ pub fn schema() -> Value {
             STATUS_GET: m(s::<EmptyParams>(), s::<StatusParams>()),
             PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>()),
             PEER_NOTIFY_WHEN_IDLE: m(s::<EmptyParams>(), s::<OkResult>()),
+        },
+        "clientNotifications": {
+            TOOL_UPDATE: s::<ToolUpdateParams>(),
         },
         "notifications": {
             CANCEL_REQUEST: s::<CancelRequestParams>(),
