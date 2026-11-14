@@ -512,7 +512,8 @@ async fn deleting_real_image_element_after_inserting_same_literal_sends_no_image
 #[tokio::test]
 async fn kill_and_yank_preserves_image_attachment_across_submit_and_undo_does_not_panic() {
     local(async {
-        let mut t = Term::new(json!([{"text":"saw image"},{"text":"after undo"}]), 100, 30).await;
+        let mut t =
+            Term::new(json!([{"text":"saw image"},{"text":"after undo"},{"text":"after second undo"}]), 100, 30).await;
         expose(&t.vt.host);
         let image = t._env.cwd.join("kill-yank.png");
         std::fs::write(&image, TINY_PNG).unwrap();
@@ -520,7 +521,7 @@ async fn kill_and_yank_preserves_image_attachment_across_submit_and_undo_does_no
         t.vt.type_str(" describe");
         assert_eq!(t.vt.editor_text(), "[Image #1] describe");
 
-        // Kill to start of line (Ctrl+U), then yank twice (Ctrl+Y, Ctrl+Y) and delete the extra copy
+        // Kill to start of line (Ctrl+U), then yank twice (Ctrl+Y, Ctrl+Y) and undo the second yank
         // so the surviving element comes from a yank.
         t.key(KeyCode::Char('u'), Modifiers::CONTROL);
         assert_eq!(t.vt.editor_text(), "");
@@ -528,7 +529,6 @@ async fn kill_and_yank_preserves_image_attachment_across_submit_and_undo_does_no
         assert_eq!(t.vt.editor_text(), "[Image #1] describe");
         t.key(KeyCode::Char('y'), Modifiers::CONTROL);
         assert_eq!(t.vt.editor_text(), "[Image #1] describe[Image #1] describe");
-        // Kill the second copy with Ctrl+K after moving to start? Simpler: undo the second yank (Ctrl+_).
         t.key(KeyCode::Char('_'), Modifiers::CONTROL);
         assert_eq!(t.vt.editor_text(), "[Image #1] describe");
 
@@ -536,31 +536,102 @@ async fn kill_and_yank_preserves_image_attachment_across_submit_and_undo_does_no
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
 
-        let (count, sent_text, dbg): (i64, String, String) = eval(
-            &t.vt.host,
-            r#"
-            local n = 0
-            local txt = ""
-            local msgs = A:messages(nil)
-            for _, m in ipairs(msgs) do
-                for _, b in ipairs(m.content or {}) do
-                    if b.type == 'image' then n = n + 1 end
-                    if b.type == 'text' and m.role == 'user' then txt = b.text end
-                end
-            end
-            return n, txt, mare.json.encode(msgs)
-            "#,
-        )
-        .await;
-        assert_eq!(count, 1, "yanked image element must still submit its image attachment: {dbg}");
-        assert_eq!(sent_text, "[Image #1] describe");
+        let encoded: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+        let msgs: Value = serde_json::from_str(&encoded).unwrap();
+        let user_images = |idx: usize| -> Vec<Value> {
+            msgs.as_array().unwrap().iter().filter(|m| m["role"] == "user").nth(idx).unwrap()["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|b| b["type"] == "image")
+                .cloned()
+                .collect()
+        };
+        let first_images = user_images(0);
+        assert_eq!(first_images.len(), 1, "yanked image element must submit its image attachment: {encoded}");
+        let expected_data = first_images[0]["data"].as_str().unwrap().to_owned();
+        assert!(!expected_data.is_empty());
+        assert_eq!(first_images[0]["mime"], "image/png");
 
-        // Post-submit Ctrl+_ (undo) restores the element without panicking, and cross-submit Ctrl+Y works.
-        t.key(KeyCode::Char('_'), Modifiers::CONTROL);
-        assert_eq!(t.vt.editor_text(), "[Image #1] describe");
+        // Post-submit Ctrl+_ (undo) restores the element AND keeps its image data for the 2nd and 3rd submits.
+        for turn in 1..=2 {
+            t.key(KeyCode::Char('_'), Modifiers::CONTROL);
+            assert_eq!(t.vt.editor_text(), "[Image #1] describe");
+            t.ended = t.vt.turns_ended();
+            t.key(KeyCode::Enter, Modifiers::NONE);
+            t.idle().await;
+
+            let encoded: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+            let msgs: Value = serde_json::from_str(&encoded).unwrap();
+            let imgs: Vec<Value> =
+                msgs.as_array().unwrap().iter().filter(|m| m["role"] == "user").nth(turn).unwrap()["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|b| b["type"] == "image")
+                    .cloned()
+                    .collect();
+            assert_eq!(imgs.len(), 1, "post-submit undo turn {turn} must still send full image data: {encoded}");
+            assert_eq!(imgs[0]["mime"], "image/png");
+            assert_eq!(imgs[0]["data"], expected_data);
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn repeated_yank_and_cross_submit_yank_preserve_full_image_data() {
+    local(async {
+        let mut t =
+            Term::new(json!([{"text":"plain"},{"text":"yanked after submit"},{"text":"yanked twice"}]), 100, 30).await;
+        expose(&t.vt.host);
+        let image = t._env.cwd.join("repeat-yank.png");
+        std::fs::write(&image, TINY_PNG).unwrap();
+        t.vt.paste(&image.display().to_string());
+        t.vt.type_str(" pic");
+        assert_eq!(t.vt.editor_text(), "[Image #1] pic");
+
+        // Kill the image prompt, submit a plain text prompt, then yank across submit.
+        t.key(KeyCode::Char('u'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "");
+        t.vt.type_str("plain");
         t.ended = t.vt.turns_ended();
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.idle().await;
+
+        t.key(KeyCode::Char('y'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "[Image #1] pic");
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+
+        // Yank twice in the next prompt and submit both copies.
+        t.key(KeyCode::Char('y'), Modifiers::CONTROL);
+        t.key(KeyCode::Char('y'), Modifiers::CONTROL);
+        assert_eq!(t.vt.editor_text(), "[Image #1] pic[Image #1] pic");
+        t.ended = t.vt.turns_ended();
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.idle().await;
+
+        let encoded: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
+        let msgs: Value = serde_json::from_str(&encoded).unwrap();
+        let user_msgs: Vec<&Value> = msgs.as_array().unwrap().iter().filter(|m| m["role"] == "user").collect();
+        assert_eq!(user_msgs.len(), 3, "{encoded}");
+
+        let imgs_for = |m: &Value| -> Vec<Value> {
+            m["content"].as_array().unwrap().iter().filter(|b| b["type"] == "image").cloned().collect()
+        };
+        assert_eq!(imgs_for(user_msgs[0]).len(), 0, "plain prompt has no images");
+        let second = imgs_for(user_msgs[1]);
+        assert_eq!(second.len(), 1, "cross-submit yank must keep image data: {encoded}");
+        let expected_data = second[0]["data"].as_str().unwrap();
+        assert!(!expected_data.is_empty());
+        assert_eq!(second[0]["mime"], "image/png");
+
+        let third = imgs_for(user_msgs[2]);
+        assert_eq!(third.len(), 2, "repeated yank must send both image attachments: {encoded}");
+        assert_eq!(third[0]["data"], expected_data);
+        assert_eq!(third[1]["data"], expected_data);
     })
     .await
 }

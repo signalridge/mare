@@ -254,6 +254,16 @@ impl Editor {
         self.last_submitted_elements = elements;
     }
 
+    /// Element IDs still reachable in the current buffer, undo history, kill ring, or last submit.
+    pub fn referenced_element_ids(&self) -> std::collections::HashSet<u64> {
+        let mut ids: std::collections::HashSet<u64> = self.elements.iter().map(|e| e.id).collect();
+        ids.extend(self.undo.iter().flat_map(|(_, _, _, _, elems)| elems.iter().map(|e| e.id)));
+        ids.extend(self.kill_ring.iter().flat_map(|entry| entry.elements.iter().map(|e| e.id)));
+        ids.extend(self.yank_base.iter().flat_map(|(_, _, _, elems)| elems.iter().map(|e| e.id)));
+        ids.extend(self.last_submitted_elements.iter().map(|e| e.id));
+        ids
+    }
+
     pub fn set_text(&mut self, text: &str) {
         self.snapshot();
         // a `!cmd` (history, a queued message given back) comes back in shell mode

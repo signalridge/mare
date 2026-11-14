@@ -26,18 +26,24 @@ impl App {
     }
 
     /// Attachments whose tracked editor element survived submission (deleted elements are dropped).
+    /// Retains attachments still reachable via the editor's undo history or kill ring so post-submit
+    /// undo and repeated/cross-submit yank keep their full image data.
     pub(super) fn take_images(
         &mut self,
         elements: &[mare_tui::editor::TextElementSnapshot],
     ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
-        let all = std::mem::take(&mut self.attachments);
-        let mut selected: Vec<_> = all
-            .into_iter()
-            .filter_map(|(id, token, image)| {
-                elements.iter().find(|elem| elem.id == id).map(|elem| (elem.range.start, token, image))
+        let mut selected: Vec<_> = elements
+            .iter()
+            .filter_map(|elem| {
+                self.attachments
+                    .iter()
+                    .find(|(id, _, _)| *id == elem.id)
+                    .map(|(_, token, image)| (elem.range.start, token.clone(), image.clone()))
             })
             .collect();
         selected.sort_by_key(|(position, _, _)| *position);
+        let live = self.editor.referenced_element_ids();
+        self.attachments.retain(|(id, _, _)| live.contains(id));
         let mut images = Vec::new();
         let mut markers = Vec::new();
         for (position, token, image) in selected {
@@ -55,6 +61,7 @@ impl App {
         images: Vec<serde_json::Value>,
         markers: Vec<serde_json::Value>,
     ) -> (String, Vec<(std::ops::Range<usize>, String, serde_json::Value)>) {
+        let (editor_text, active_elements) = self.editor.text_with_elements();
         let mut restored = String::new();
         let mut ranges = Vec::new();
         let mut rest = text;
@@ -81,13 +88,14 @@ impl App {
                 restored.push(' ');
                 self.fresh_image_marker(text)
             };
-            let marker = if self.attachments.iter().any(|(_, token, _)| token == &marker)
-                || self.editor.text().contains(&marker)
-            {
-                self.fresh_image_marker(text)
-            } else {
-                marker
-            };
+            // Only collide against markers active in the current editor buffer, not attachments
+            // retained in undo/kill history for post-submit undo or yank.
+            let has_active_marker = self
+                .attachments
+                .iter()
+                .any(|(id, token, _)| token == &marker && active_elements.iter().any(|elem| elem.id == *id));
+            let marker =
+                if has_active_marker || editor_text.contains(&marker) { self.fresh_image_marker(text) } else { marker };
             let start = restored.len();
             restored.push_str(&marker);
             let end = restored.len();

@@ -207,8 +207,9 @@ impl App {
                         ));
                     }
                 } else {
-                    self.attachments.clear();
                     self.editor.set_text(&text);
+                    let live = self.editor.referenced_element_ids();
+                    self.attachments.retain(|(id, _, _)| live.contains(id));
                     for (range, marker, image) in restored_elements {
                         if let Some(id) = self.editor.register_element_in_text(&text, range, &marker) {
                             self.attachments.push((id, marker, image));
