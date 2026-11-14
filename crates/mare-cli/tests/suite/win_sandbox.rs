@@ -429,9 +429,14 @@ public class MareDesktop {
 '@
 Write-Output ('MARE-DESKTOP=' + [MareDesktop]::Name([MareDesktop]::GetProcessWindowStation()) + '\' + [MareDesktop]::Name([MareDesktop]::GetThreadDesktop([MareDesktop]::GetCurrentThreadId())))
 "#;
+    // CreateProcessWithLogonW limits its command line to 1024 UTF-16 characters.
+    // Keep the query in this test's workspace instead of embedding it in RunnerArgs.
+    let desktop_script_path = ws.join("desktop-probe.ps1");
+    std::fs::write(&desktop_script_path, desktop_script).unwrap();
+    let desktop_script_path = desktop_script_path.to_str().unwrap();
     let desktop_name = |pty| {
         let (code, out) = run_with_pty(
-            &["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", desktop_script],
+            &["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-File", desktop_script_path],
             pty,
         );
         assert_eq!(code, 0, "enhanced PowerShell launch failed: {out}");
