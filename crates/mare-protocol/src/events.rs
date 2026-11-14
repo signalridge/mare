@@ -75,15 +75,16 @@ payload!(CompactStalled {
 });
 payload!(JobsChanged { job: Object });
 payload!(StatusChanged { state: String, message: String, session: Object, seq: u64 });
+payload!(ApprovalChanged { policy: Value, revision: u64 });
+payload!(ApprovalReviewResult { category: String, snapshot: Option<Value>, result: Object });
 payload!(PermissionChanged { preset: Option<String>, label: Option<String>, partial: Option<bool> });
 payload!(SessionChanged { id: String, path: Option<String>, reason: String });
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ModelChanged {
-    pub model: Option<Object>,
-    pub provider: Option<String>,
-    pub id: Option<String>,
+    pub provider: String,
+    pub id: String,
     #[serde(rename = "ref")]
-    pub model_ref: Option<String>,
+    pub model_ref: String,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -195,6 +196,10 @@ pub enum BuiltinEvent {
     JobsChanged(JobsChanged),
     #[serde(rename = "status/changed")]
     StatusChanged(StatusChanged),
+    #[serde(rename = "approval/changed")]
+    ApprovalChanged(ApprovalChanged),
+    #[serde(rename = "approval/review-result")]
+    ApprovalReviewResult(ApprovalReviewResult),
     #[serde(rename = "permission/changed")]
     PermissionChanged(PermissionChanged),
     #[serde(rename = "session/changed")]

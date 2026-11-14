@@ -173,7 +173,7 @@ def queued_image_prompt(mare, env, work, crash=False):
             "--set", "plugins.provider-openai.transport=http",
         ]
         c = Client(argv + ([] if crash else ["--no-session"]), rpc_env, work)
-        c.call("initialize", {"protocolVersion": "1.3"})
+        c.call("initialize", {"protocolVersion": "2.0"})
         started = c.call("prompt", {"text": "first turn"})
         assert started["started"] and not started["queued"], started
         _, first = requests.get(timeout=15)
@@ -192,7 +192,7 @@ def queued_image_prompt(mare, env, work, crash=False):
             c.p.stdout.close()
             release.set()
             c = Client(argv + ["--continue"], rpc_env, work)
-            c.call("initialize", {"protocolVersion": "1.3"})
+            c.call("initialize", {"protocolVersion": "2.0"})
             assert c.call("command.run", {"text": "/continue"})["ok"]
             _, retry = requests.get(timeout=15)
             assert "first turn" in json.dumps(retry), retry
@@ -217,7 +217,7 @@ def queued_image_prompt(mare, env, work, crash=False):
         if crash:
             # A second restart must not resurrect the consumed inbox entry.
             c = Client(argv + ["--continue"], rpc_env, work)
-            c.call("initialize", {"protocolVersion": "1.3"})
+            c.call("initialize", {"protocolVersion": "2.0"})
             completed = c.call("prompt", {"text": "fresh turn", "wait": True})
             assert not completed.get("queued", False), completed
             _, replayed = requests.get(timeout=15)
@@ -465,7 +465,7 @@ def main():
                 {"text": "done"},
             ], f)
         c = Client([mare, "--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"], env, work)
-        c.call("initialize", {"protocolVersion": "1.3", "capabilities": {"approvals": True}})
+        c.call("initialize", {"protocolVersion": "2.0", "capabilities": {"approvals": True}})
         c.on_approval = lambda p: {"decision": "allow", "permissions": {"write": [grant_dir]}, "scope": "session"}
         c.call("prompt", {"text": "write report", "wait": True})
         assert len(c.approvals) == 1, c.approvals

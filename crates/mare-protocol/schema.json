@@ -1776,6 +1776,38 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "approval/changed"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/ApprovalChanged"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "approval/review-result"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/ApprovalReviewResult"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "const": "permission/changed"
                 },
                 "data": {
@@ -2579,6 +2611,40 @@
           ],
           "additionalProperties": true
         },
+        "ApprovalChanged": {
+          "type": "object",
+          "properties": {
+            "policy": true,
+            "revision": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "policy",
+            "revision"
+          ],
+          "additionalProperties": true
+        },
+        "ApprovalReviewResult": {
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "string"
+            },
+            "snapshot": true,
+            "result": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "category",
+            "result"
+          ],
+          "additionalProperties": true
+        },
         "PermissionChanged": {
           "type": "object",
           "properties": {
@@ -2628,32 +2694,21 @@
         "ModelChanged": {
           "type": "object",
           "properties": {
-            "model": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": true
-            },
             "provider": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "ref": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
+          "required": [
+            "provider",
+            "id",
+            "ref"
+          ],
           "additionalProperties": true
         },
         "UsageChanged": {
@@ -3879,6 +3934,38 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "approval/changed"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/ApprovalChanged"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "approval/review-result"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/ApprovalReviewResult"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "permission/changed"
             },
             "data": {
@@ -4834,6 +4921,40 @@
           ],
           "additionalProperties": true
         },
+        "ApprovalChanged": {
+          "type": "object",
+          "properties": {
+            "policy": true,
+            "revision": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "policy",
+            "revision"
+          ],
+          "additionalProperties": true
+        },
+        "ApprovalReviewResult": {
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "string"
+            },
+            "snapshot": true,
+            "result": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "category",
+            "result"
+          ],
+          "additionalProperties": true
+        },
         "PermissionChanged": {
           "type": "object",
           "properties": {
@@ -4883,32 +5004,21 @@
         "ModelChanged": {
           "type": "object",
           "properties": {
-            "model": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": true
-            },
             "provider": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "ref": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
+          "required": [
+            "provider",
+            "id",
+            "ref"
+          ],
           "additionalProperties": true
         },
         "UsageChanged": {
@@ -5369,6 +5479,38 @@
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/StatusChanged"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "approval/changed"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalChanged"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "approval/review-result"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/ApprovalReviewResult"
             }
           },
           "required": [
@@ -6134,6 +6276,40 @@
           ],
           "additionalProperties": true
         },
+        "ApprovalChanged": {
+          "type": "object",
+          "properties": {
+            "policy": true,
+            "revision": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "policy",
+            "revision"
+          ],
+          "additionalProperties": true
+        },
+        "ApprovalReviewResult": {
+          "type": "object",
+          "properties": {
+            "category": {
+              "type": "string"
+            },
+            "snapshot": true,
+            "result": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "category",
+            "result"
+          ],
+          "additionalProperties": true
+        },
         "PermissionChanged": {
           "type": "object",
           "properties": {
@@ -6183,32 +6359,21 @@
         "ModelChanged": {
           "type": "object",
           "properties": {
-            "model": {
-              "type": [
-                "object",
-                "null"
-              ],
-              "additionalProperties": true
-            },
             "provider": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "id": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             },
             "ref": {
-              "type": [
-                "string",
-                "null"
-              ]
+              "type": "string"
             }
           },
+          "required": [
+            "provider",
+            "id",
+            "ref"
+          ],
           "additionalProperties": true
         },
         "UsageChanged": {
