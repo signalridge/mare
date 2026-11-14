@@ -16,6 +16,7 @@ thread_local! {
     /// Runs after the rollback offset and odd revision are durable but before the JSONL truncate.
     pub(crate) static AFTER_ROLLBACK_MARKER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     /// The next fsync on this thread fails (tests run concurrently).
+    pub(crate) static BEFORE_DURABLE_SYNC: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static BEFORE_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
@@ -221,15 +222,32 @@ impl SessionFile {
         Ok(Some(Checkpoint { len: self.len, mtime_ns: st.mtime_ns }))
     }
 
+    fn ensure_live_identity(&mut self) -> std::io::Result<()> {
+        if !self.matches_path(&self.path) {
+            self.poisoned = true;
+            return Err(std::io::Error::other(
+                "session file identity changed before durable acknowledgement; reopen it",
+            ));
+        }
+        Ok(())
+    }
+
     fn sync(&mut self, committed_len: u64) -> std::io::Result<()> {
+        self.ensure_live_identity()?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_DURABLE_SYNC.with(|h| h.borrow_mut().take()) {
+            hook();
+        }
         #[cfg(test)]
         if FAIL_NEXT_SYNC.with(|f| f.replace(false)) {
             return Err(std::io::Error::other("injected fsync failure"));
         }
         self.file.sync_data()?;
+        self.ensure_live_identity()?;
         // JSONL is authoritative. If this rebuildable projection cannot advance, retain the last
         // known durable prefix; a fork may be refused until the next successful publication.
         let _ = crate::lock::write_committed_prefix(&self.path, &self.file, committed_len);
+        self.ensure_live_identity()?;
         Ok(())
     }
 
@@ -245,6 +263,9 @@ impl SessionFile {
     /// `index.ts` appendLines) and the error returned; if even that fails, the file refuses
     /// further appends until reopened.
     pub fn append_batch(&mut self, entries: &[Value], sync: bool) -> Result<()> {
+        if !self.matches_path(&self.path) {
+            anyhow::bail!("session file identity changed before append; reopen it");
+        }
         if self.poisoned {
             anyhow::bail!("session file has a partial write that could not be rolled back; reopen it");
         }
@@ -273,6 +294,7 @@ impl SessionFile {
             if let Some(hook) = BEFORE_ROLLBACK.with(|h| h.borrow_mut().take()) {
                 hook();
             }
+            self.ensure_live_identity()?;
             if let Err(revision_error) = self._lock.begin_rollback_revision(&self.path, &self.file, before) {
                 self.poisoned = true;
                 anyhow::bail!("session batch failed ({e}) and rollback could not be recorded: {revision_error}");
@@ -292,6 +314,7 @@ impl SessionFile {
             if let Some(hook) = AFTER_ROLLBACK_TRUNCATE.with(|h| h.borrow_mut().take()) {
                 hook();
             }
+            self.ensure_live_identity()?;
             if let Err(rollback_error) = self._lock.clear_rollback_marker(&self.path) {
                 self.poisoned = true;
                 anyhow::bail!(
@@ -307,6 +330,7 @@ impl SessionFile {
             let _ = crate::lock::write_committed_prefix(&self.path, &self.file, before);
             return Err(e.into());
         }
+        self.ensure_live_identity()?;
         self.len += buf.len() as u64;
         if sync {
             self.dirty = false;
@@ -319,6 +343,10 @@ impl SessionFile {
     /// fsync pending writes. Returns whether anything was flushed. On
     /// failure the writes stay in place and `dirty`, so the next flush retries them.
     pub fn flush(&mut self) -> Result<bool> {
+        if self.poisoned {
+            anyhow::bail!("session writer is poisoned; reopen it");
+        }
+        self.ensure_live_identity()?;
         if !self.dirty {
             return Ok(false);
         }

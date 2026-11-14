@@ -1000,3 +1000,41 @@ fn open_refuses_lock_replacement_after_validation() {
     });
     assert!(SessionFile::open_existing(&path, None).is_err());
 }
+
+#[test]
+fn append_rejects_a_replaced_session_path_without_modifying_either_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let saved = dir.path().join("saved.jsonl");
+    std::fs::write(&path, SESSION).unwrap();
+    let mut writer = SessionFile::open(&path).unwrap();
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::write(&path, SESSION.replace("\\\"s\\\"", "\\\"replacement\\\"")).unwrap();
+    let before = std::fs::read(&saved).unwrap();
+    let replacement = std::fs::read(&path).unwrap();
+    let error = writer.append_batch(&[serde_json::json!({"type":"name","name":"must reject"})], true).unwrap_err();
+    assert!(error.to_string().contains("identity changed"), "{error}");
+    assert_eq!(std::fs::read(&saved).unwrap(), before);
+    assert_eq!(std::fs::read(&path).unwrap(), replacement);
+}
+
+#[test]
+fn replacement_during_sync_refuses_ack_and_never_writes_replacement_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let saved = dir.path().join("saved.jsonl");
+    std::fs::write(&path, SESSION).unwrap();
+    let mut writer = SessionFile::open(&path).unwrap();
+    let (a, b) = (path.clone(), saved.clone());
+    crate::session_file::BEFORE_DURABLE_SYNC.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::rename(&a, &b).unwrap();
+            std::fs::write(&a, SESSION).unwrap();
+        }));
+    });
+    let error = writer.append_batch(&[serde_json::json!({"type":"name","name":"unconfirmed"})], true).unwrap_err();
+    assert!(error.to_string().contains("identity changed"), "{error}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), SESSION);
+    assert!(!crate::lock::rollback_path(&path).exists(), "must not publish rollback intent for replacement");
+    assert!(writer.flush().is_err(), "a replaced file must never be acknowledged by a later flush");
+}
