@@ -249,7 +249,7 @@ return {
 	</array>
 </dict>
 </plist>
-]]
+]],
 	},
 	{
 		name = "base16",
@@ -494,6 +494,6 @@ return {
 	</array>
 </dict>
 </plist>
-]]
+]],
 	},
 }

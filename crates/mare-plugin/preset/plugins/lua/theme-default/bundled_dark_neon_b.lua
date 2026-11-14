@@ -21,7 +21,9 @@ return {
 		red = "#e18964",
 		blue = "#62b1fe",
 	},
-	syntax = require("theme-default.bundled_dark_neon_a") .. "\n" .. [[
+	syntax = require("theme-default.bundled_dark_neon_a")
+		.. "\n"
+		.. [[
 			<string>meta.preprocessor.c keyword</string>
 			<key>settings</key>
 			<dict>

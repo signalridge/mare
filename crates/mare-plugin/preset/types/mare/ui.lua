@@ -748,13 +748,13 @@ function ui.image_resource(namespace, key, width, height) end
 ---@return {materialized_bytes:integer,entries:integer,budget_bytes:integer,max_image_bytes:integer,max_pending_per_resolver:integer}
 function ui.image_cache_info() end
 ---@class mare.UiService
-local ArtifactUi={}
+local ArtifactUi = {}
 --- Bind a saved output image to the current session generation. Locator/digest/dimensions
 --- remain in history; reads use the same output service, with authorization and digest check.
 ---@param artifact {session_id:string,handle:string,sha256:string,width:integer,height:integer}
 ---@param opts? {max_rows?:integer,max_cols?:integer,image_id?:integer,fallback?:mare.Node}
 ---@return mare.Node
-function ArtifactUi:artifact_image(artifact,opts) end
+function ArtifactUi:artifact_image(artifact, opts) end
 
 ---@class mare.OutputImageKey
 ---@field session_id string Storage owner; validated against the originating session

@@ -6,7 +6,11 @@ fn acp(script: Value) -> (std::process::Child, tempfile::TempDir) {
     acp_with_args(script, &[], &[])
 }
 
-fn acp_with_args(script: Value, extra_args: &[&str], envs: &[(&str, &str)]) -> (std::process::Child, tempfile::TempDir) {
+fn acp_with_args(
+    script: Value,
+    extra_args: &[&str],
+    envs: &[(&str, &str)],
+) -> (std::process::Child, tempfile::TempDir) {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("faux.json");
     std::fs::write(&path, script.to_string()).unwrap();
@@ -101,11 +105,10 @@ fn acp_capabilities_authenticate_and_config_options() {
     assert_eq!(model_opt["currentValue"], "faux/echo", "{s}");
 
     // set_config_option rejects unknown configId and unknown model
-    let bad_id = rpc.call(
-        "session/set_config_option",
-        json!({ "sessionId": sid, "configId": "nope", "value": "x" }),
-        |_| json!(null),
-    );
+    let bad_id =
+        rpc.call("session/set_config_option", json!({ "sessionId": sid, "configId": "nope", "value": "x" }), |_| {
+            json!(null)
+        });
     assert_eq!(bad_id["error"]["code"], -32602, "{bad_id}");
 
     let bad_val = rpc.call(
@@ -130,11 +133,8 @@ fn acp_capabilities_authenticate_and_config_options() {
 
 #[test]
 fn acp_session_list_resume_and_close() {
-    let (mut child, home) = acp_with_args(
-        json!([{ "text": "first turn" }, { "text": "resumed turn" }]),
-        &["--name", "named-acp"],
-        &[],
-    );
+    let (mut child, home) =
+        acp_with_args(json!([{ "text": "first turn" }, { "text": "resumed turn" }]), &["--name", "named-acp"], &[]);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
     let cwd = dunce::canonicalize(home.path()).unwrap();
@@ -142,9 +142,10 @@ fn acp_session_list_resume_and_close() {
     let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
 
     // Run one prompt so the session is persisted to disk
-    let p1 = rpc.call("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] }), |_| {
-        json!(null)
-    });
+    let p1 =
+        rpc.call("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "hi" }] }), |_| {
+            json!(null)
+        });
     assert_eq!(p1["result"]["stopReason"], "end_turn", "{p1}");
 
     // Active session is excluded from session/list
@@ -153,11 +154,8 @@ fn acp_session_list_resume_and_close() {
     assert!(!arr.iter().any(|e| e["sessionId"] == sid), "{listed_active}");
 
     // Resuming an already-active session fails with invalid params
-    let dup_resume = rpc.call(
-        "session/resume",
-        json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }),
-        |_| json!(null),
-    );
+    let dup_resume =
+        rpc.call("session/resume", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }), |_| json!(null));
     assert_eq!(dup_resume["error"]["code"], -32602, "{dup_resume}");
 
     // Close the session
@@ -172,19 +170,13 @@ fn acp_session_list_resume_and_close() {
 
     // Resume with mismatched cwd fails
     let wrong_cwd = std::env::temp_dir().join("nonexistent-acp-cwd");
-    let bad_resume = rpc.call(
-        "session/resume",
-        json!({ "sessionId": sid, "cwd": wrong_cwd, "mcpServers": [] }),
-        |_| json!(null),
-    );
+    let bad_resume =
+        rpc.call("session/resume", json!({ "sessionId": sid, "cwd": wrong_cwd, "mcpServers": [] }), |_| json!(null));
     assert_eq!(bad_resume["error"]["code"], -32602, "{bad_resume}");
 
     // Resume with matching cwd succeeds and can run a prompt
-    let resumed = rpc.call(
-        "session/resume",
-        json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }),
-        |_| json!(null),
-    );
+    let resumed =
+        rpc.call("session/resume", json!({ "sessionId": sid, "cwd": cwd, "mcpServers": [] }), |_| json!(null));
     assert!(resumed["result"]["configOptions"].is_array(), "{resumed}");
     let p2 = rpc.call(
         "session/prompt",

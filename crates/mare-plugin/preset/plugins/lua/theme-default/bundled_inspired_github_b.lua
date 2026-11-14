@@ -20,7 +20,9 @@ return {
 		red = "#a71d5d",
 		blue = "#0086b3",
 	},
-	syntax = require("theme-default.bundled_inspired_github_a") .. "\n" .. [[
+	syntax = require("theme-default.bundled_inspired_github_a")
+		.. "\n"
+		.. [[
 			<dict>
 				<key>foreground</key>
 				<string>#183691</string>

@@ -2472,7 +2472,6 @@ RPC services.list/call/register/unregister 只发现/调用显式 exports；反�
 - 忙碌时返回 `{status = "busy"}`，陈旧会话/代次时返回 `{status = "stale"}`，参数非法、未就绪、只读/已毒化或选项冻结失败时返回 `{status = "rejected", error}`；以上拒绝均不入队、不写入历史、不污染 `A.busy`/`A.run_id`/`A.token`/`A.turn_id`。
 - `turn_id` 同步广播于 `agent/start`、`agent/end` 与 `try_prompt` 返回值；`frontend/abort-turn` 按 `turn_id` 精确取消当前回合；取消完成后清理已取消的 `A.token` 使后续空闲 `try_prompt` 可重新准入，且异步执行前深拷贝冻结 `opts`。
 
-<<<<<<< HEAD
 ### 通用隔离应用状态 CAS（state.snapshot / state.compare_exchange）
 
 mare.state.snapshot({namespace})与compare_exchange({namespace,expected_revision,value,delete?},{cancel?})
@@ -2497,8 +2496,7 @@ Lua/RPC/child/headless共用实现和类型，调用线程的ephemeral-read-only
 schedule/schedule/src/index.ts:568-587的revision CAS；本接口名称与JSON envelope为Mare适配，不声称参考已有同名API。
 接口注册/清理参考Neovim runtime/doc/api.txt:2157,2266-2273、Yazi yazi-plugin/src/utils/sync.rs:19-41及scope_ext.rs:16-18、
 WezTerm lua-api-crates/time-funcs/src/lib.rs:151-177；私有原子写复用本仓库paths.rs原实现，不新增插件名/provider名分支。
-||||||| parent of 31761c37 (feat(c21): add theme rendering, image resources, and presentation RPC support)
-=======
+
 #### Scoped fenced-code presenters
 
 The replaceable `ui` service adds `markdown_presenter(language, {render,preview?,timeout_ms?})`,
@@ -2542,4 +2540,3 @@ resource-based presenters. Older consumers receive complete source and a diagnos
 without executing such a presenter. Wire descriptions use the typed resource/key
 schemas and never native resolver identities or arbitrary paths; output bytes are
 read on the originating connection through the existing authorized output method.
->>>>>>> 31761c37 (feat(c21): add theme rendering, image resources, and presentation RPC support)

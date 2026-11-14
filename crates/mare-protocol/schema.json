@@ -857,6 +857,351 @@
         }
       }
     },
+    "ui.markdown.present": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "MarkdownPresentParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 8388608
+          },
+          "viewport": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/ui.markdown.present/params/$defs/MarkdownViewport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "replay": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "source"
+        ],
+        "$defs": {
+          "MarkdownViewport": {
+            "type": "object",
+            "properties": {
+              "width": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint16",
+                "minimum": 1,
+                "maximum": 10000
+              },
+              "height": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint16",
+                "minimum": 1,
+                "maximum": 10000
+              },
+              "supportsImages": {
+                "description": "This consumer can display image data. Does not alter native terminal capabilities.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "supportsArtifactImages": {
+                "description": "This consumer resolves output-backed image references through the same connection.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "MarkdownPresentation",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sessionGeneration": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pending": {
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "enhanced": {
+            "type": "boolean"
+          },
+          "diagnostic": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "node": {
+            "description": "Existing Node description. Image bytes become bounded canonical base64 `data`; no paths,\ncallbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend."
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "revision",
+          "generation",
+          "pending",
+          "enhanced",
+          "node"
+        ]
+      }
+    },
+    "ui.markdown.snapshot": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "MarkdownIdParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Nullable_MarkdownPresentation",
+        "anyOf": [
+          {
+            "$ref": "#/methods/ui.markdown.snapshot/result/$defs/MarkdownPresentation"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "$defs": {
+          "MarkdownPresentation": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              },
+              "revision": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "generation": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "sessionId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sessionGeneration": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "pending": {
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0
+              },
+              "enhanced": {
+                "type": "boolean"
+              },
+              "diagnostic": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "node": {
+                "description": "Existing Node description. Image bytes become bounded canonical base64 `data`; no paths,\ncallbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend."
+              }
+            },
+            "required": [
+              "id",
+              "source",
+              "revision",
+              "generation",
+              "pending",
+              "enhanced",
+              "node"
+            ]
+          }
+        }
+      }
+    },
+    "ui.markdown.cancel": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "MarkdownIdParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OkResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    "ui.markdown.release": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "MarkdownIdParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "OkResult",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    "ui.markdown.presenters": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Array_of_MarkdownPresenter",
+        "type": "array",
+        "items": {
+          "$ref": "#/methods/ui.markdown.presenters/result/$defs/MarkdownPresenter"
+        },
+        "$defs": {
+          "MarkdownPresenter": {
+            "type": "object",
+            "properties": {
+              "language": {
+                "type": "string"
+              },
+              "requiresArtifactImages": {
+                "type": "boolean"
+              },
+              "preview": {
+                "type": "boolean"
+              },
+              "timeoutMs": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "language",
+              "requiresArtifactImages",
+              "preview",
+              "timeoutMs"
+            ]
+          }
+        }
+      }
+    },
     "session.new": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3477,6 +3822,1269 @@
             "additionalProperties": true
           }
         }
+      }
+    },
+    "theme.list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Array_of_ThemeDescriptor",
+        "type": "array",
+        "items": {
+          "$ref": "#/methods/theme.list/result/$defs/ThemeDescriptor"
+        },
+        "$defs": {
+          "ThemeDescriptor": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "variants": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/methods/theme.list/result/$defs/ThemeAppearance"
+                }
+              },
+              "origin": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "label",
+              "variants",
+              "origin"
+            ]
+          },
+          "ThemeAppearance": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          }
+        }
+      }
+    },
+    "theme.inspect": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "name",
+            "style"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "style": {
+              "$schema": "https://json-schema.org/draft/2020-12/schema",
+              "title": "ThemeStyle",
+              "type": "object",
+              "properties": {
+                "fg": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "bg": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "bold": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "dim": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "italic": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "underline": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "strike": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "reverse": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    },
+    "theme.get": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeSnapshot",
+        "type": "object",
+        "properties": {
+          "syntax": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preference": {
+            "type": "string"
+          },
+          "active": {
+            "type": "string"
+          },
+          "appearance": {
+            "$ref": "#/methods/theme.get/result/$defs/ThemeAppearance"
+          },
+          "dark": {
+            "type": "string"
+          },
+          "light": {
+            "type": "string"
+          },
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "styles": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/methods/theme.get/result/$defs/ThemeStyle"
+            }
+          },
+          "component": true,
+          "icons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "preference",
+          "active",
+          "appearance",
+          "dark",
+          "light",
+          "revision",
+          "styles",
+          "component",
+          "icons"
+        ],
+        "$defs": {
+          "ThemeAppearance": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          },
+          "ThemeStyle": {
+            "type": "object",
+            "properties": {
+              "fg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bold": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dim": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "italic": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "underline": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "strike": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "reverse": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "theme.select": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeSelectParams",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "save": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeSnapshot",
+        "type": "object",
+        "properties": {
+          "syntax": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preference": {
+            "type": "string"
+          },
+          "active": {
+            "type": "string"
+          },
+          "appearance": {
+            "$ref": "#/methods/theme.select/result/$defs/ThemeAppearance"
+          },
+          "dark": {
+            "type": "string"
+          },
+          "light": {
+            "type": "string"
+          },
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "styles": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/methods/theme.select/result/$defs/ThemeStyle"
+            }
+          },
+          "component": true,
+          "icons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "preference",
+          "active",
+          "appearance",
+          "dark",
+          "light",
+          "revision",
+          "styles",
+          "component",
+          "icons"
+        ],
+        "$defs": {
+          "ThemeAppearance": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          },
+          "ThemeStyle": {
+            "type": "object",
+            "properties": {
+              "fg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bold": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dim": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "italic": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "underline": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "strike": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "reverse": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "theme.preview": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeNameParams",
+        "description": "A registered declarative theme. Colors and style values are validated by the provider.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeSnapshot",
+        "type": "object",
+        "properties": {
+          "syntax": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preference": {
+            "type": "string"
+          },
+          "active": {
+            "type": "string"
+          },
+          "appearance": {
+            "$ref": "#/methods/theme.preview/result/$defs/ThemeAppearance"
+          },
+          "dark": {
+            "type": "string"
+          },
+          "light": {
+            "type": "string"
+          },
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "styles": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/methods/theme.preview/result/$defs/ThemeStyle"
+            }
+          },
+          "component": true,
+          "icons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "preference",
+          "active",
+          "appearance",
+          "dark",
+          "light",
+          "revision",
+          "styles",
+          "component",
+          "icons"
+        ],
+        "$defs": {
+          "ThemeAppearance": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          },
+          "ThemeStyle": {
+            "type": "object",
+            "properties": {
+              "fg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bold": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dim": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "italic": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "underline": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "strike": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "reverse": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "theme.cancel_preview": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeSnapshot",
+        "type": "object",
+        "properties": {
+          "syntax": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preference": {
+            "type": "string"
+          },
+          "active": {
+            "type": "string"
+          },
+          "appearance": {
+            "$ref": "#/methods/theme.cancel_preview/result/$defs/ThemeAppearance"
+          },
+          "dark": {
+            "type": "string"
+          },
+          "light": {
+            "type": "string"
+          },
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "styles": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/methods/theme.cancel_preview/result/$defs/ThemeStyle"
+            }
+          },
+          "component": true,
+          "icons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "preference",
+          "active",
+          "appearance",
+          "dark",
+          "light",
+          "revision",
+          "styles",
+          "component",
+          "icons"
+        ],
+        "$defs": {
+          "ThemeAppearance": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          },
+          "ThemeStyle": {
+            "type": "object",
+            "properties": {
+              "fg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bold": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dim": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "italic": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "underline": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "strike": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "reverse": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "theme.register": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeRegisterParams",
+        "type": "object",
+        "properties": {
+          "definition": {
+            "$ref": "#/methods/theme.register/params/$defs/ThemeDefinition"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "definition"
+        ],
+        "$defs": {
+          "ThemeDefinition": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "icons": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "base": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/theme.register/params/$defs/ThemeAppearance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "syntax": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "palette": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "styles": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "$ref": "#/methods/theme.register/params/$defs/ThemeStyle"
+                }
+              },
+              "variants": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/theme.register/params/$defs/ThemeVariants"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "name"
+            ]
+          },
+          "ThemeAppearance": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          },
+          "ThemeStyle": {
+            "type": "object",
+            "properties": {
+              "fg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bold": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dim": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "italic": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "underline": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "strike": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "reverse": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "ThemeVariants": {
+            "type": "object",
+            "properties": {
+              "dark": {
+                "$ref": "#/methods/theme.register/params/$defs/ThemeVariant"
+              },
+              "light": {
+                "$ref": "#/methods/theme.register/params/$defs/ThemeVariant"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "dark",
+              "light"
+            ]
+          },
+          "ThemeVariant": {
+            "type": "object",
+            "properties": {
+              "base": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/theme.register/params/$defs/ThemeAppearance"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "syntax": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "palette": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "styles": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "additionalProperties": {
+                  "$ref": "#/methods/theme.register/params/$defs/ThemeStyle"
+                }
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeSnapshot",
+        "type": "object",
+        "properties": {
+          "syntax": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preference": {
+            "type": "string"
+          },
+          "active": {
+            "type": "string"
+          },
+          "appearance": {
+            "$ref": "#/methods/theme.register/result/$defs/ThemeAppearance"
+          },
+          "dark": {
+            "type": "string"
+          },
+          "light": {
+            "type": "string"
+          },
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "styles": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/methods/theme.register/result/$defs/ThemeStyle"
+            }
+          },
+          "component": true,
+          "icons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "preference",
+          "active",
+          "appearance",
+          "dark",
+          "light",
+          "revision",
+          "styles",
+          "component",
+          "icons"
+        ],
+        "$defs": {
+          "ThemeAppearance": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          },
+          "ThemeStyle": {
+            "type": "object",
+            "properties": {
+              "fg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bold": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dim": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "italic": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "underline": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "strike": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "reverse": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "theme.unregister": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeNameParams",
+        "description": "A registered declarative theme. Colors and style values are validated by the provider.",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "boolean",
+        "type": "boolean"
+      }
+    },
+    "theme.override": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeOverrideParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "styles": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/methods/theme.override/params/$defs/ThemeStyle"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "styles"
+        ],
+        "$defs": {
+          "ThemeStyle": {
+            "type": "object",
+            "properties": {
+              "fg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bold": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dim": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "italic": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "underline": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "strike": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "reverse": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeSnapshot",
+        "type": "object",
+        "properties": {
+          "syntax": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preference": {
+            "type": "string"
+          },
+          "active": {
+            "type": "string"
+          },
+          "appearance": {
+            "$ref": "#/methods/theme.override/result/$defs/ThemeAppearance"
+          },
+          "dark": {
+            "type": "string"
+          },
+          "light": {
+            "type": "string"
+          },
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "revision": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "styles": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/methods/theme.override/result/$defs/ThemeStyle"
+            }
+          },
+          "component": true,
+          "icons": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "preference",
+          "active",
+          "appearance",
+          "dark",
+          "light",
+          "revision",
+          "styles",
+          "component",
+          "icons"
+        ],
+        "$defs": {
+          "ThemeAppearance": {
+            "type": "string",
+            "enum": [
+              "dark",
+              "light"
+            ]
+          },
+          "ThemeStyle": {
+            "type": "object",
+            "properties": {
+              "fg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bg": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "bold": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "dim": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "italic": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "underline": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "strike": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "reverse": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      }
+    },
+    "theme.reset": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ThemeResetParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "boolean",
+        "type": "boolean"
       }
     },
     "options.get": {
@@ -11447,6 +13055,67 @@
         "align"
       ]
     },
+    "ui.markdown.changed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "MarkdownPresentation",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "generation": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionGeneration": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pending": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0
+        },
+        "enhanced": {
+          "type": "boolean"
+        },
+        "diagnostic": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "node": {
+          "description": "Existing Node description. Image bytes become bounded canonical base64 `data`; no paths,\ncallbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend."
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "revision",
+        "generation",
+        "pending",
+        "enhanced",
+        "node"
+      ]
+    },
     "status/changed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "StatusParams",
@@ -11743,6 +13412,73 @@
         "processHandle"
       ]
     }
+  },
+  "uiImageResource": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "Descriptor",
+    "description": "Portable reference carried by UI image nodes. Native resolver identities never cross\nthe wire; receiving frontends explicitly rebind this descriptor to a local resolver.",
+    "type": "object",
+    "properties": {
+      "namespace": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64
+      },
+      "key": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 131072
+      },
+      "width": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 1,
+        "maximum": 4096
+      },
+      "height": {
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 1,
+        "maximum": 4096
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "namespace",
+      "key",
+      "width",
+      "height"
+    ]
+  },
+  "uiOutputImageKey": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "OutputImageKey",
+    "description": "JSON payload of an image resource key in the built-in `output` namespace. The locator is\nopaque and must be read on the originating RPC connection; these facts grant no access.",
+    "type": "object",
+    "properties": {
+      "session_id": {
+        "type": "string"
+      },
+      "generation": {
+        "type": "string"
+      },
+      "handle": {
+        "type": "string"
+      },
+      "sha256": {
+        "type": "string",
+        "minLength": 64,
+        "maxLength": 64,
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "session_id",
+      "generation",
+      "handle",
+      "sha256"
+    ]
   },
   "callbacks": {
     "service.call": {

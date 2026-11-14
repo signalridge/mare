@@ -229,13 +229,8 @@ pub(super) async fn config_options(host: &Host) -> Vec<SessionConfigOption> {
             .collect();
         if !groups.is_empty() {
             out.push(
-                SessionConfigOption::select(
-                    "model",
-                    "Model",
-                    current_ref,
-                    SessionConfigSelectOptions::Grouped(groups),
-                )
-                .category(SessionConfigOptionCategory::Model),
+                SessionConfigOption::select("model", "Model", current_ref, SessionConfigSelectOptions::Grouped(groups))
+                    .category(SessionConfigOptionCategory::Model),
             );
         }
     }
@@ -362,13 +357,7 @@ fn collect_persisted_sessions() -> Vec<PersistedSession> {
             }
             let title = read_session_title(&info.path, header);
             let modified_ms = info.modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-            out.push(PersistedSession {
-                id: id.to_string(),
-                cwd,
-                title,
-                path: info.path,
-                modified_ms,
-            });
+            out.push(PersistedSession { id: id.to_string(), cwd, title, path: info.path, modified_ms });
         }
     }
     out.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms).then_with(|| a.id.cmp(&b.id)));

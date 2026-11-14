@@ -125,7 +125,9 @@ pub(super) fn install(host: &Arc<Host>, session_id: &str, conn: &ConnectionTo<Cl
                             "allow-always" => vote("allow", Some("allow_session"), false, None),
                             _ => vote("deny", None, false, Some("rejected by ACP client")),
                         },
-                        RequestPermissionOutcome::Cancelled => vote("deny", None, true, Some("cancelled by ACP client")),
+                        RequestPermissionOutcome::Cancelled => {
+                            vote("deny", None, true, Some("cancelled by ACP client"))
+                        }
                         _ => vote("deny", None, false, Some("unknown permission outcome")),
                     },
                     Err(e) => unavailable(&format!("ACP client permission request failed: {e}")),

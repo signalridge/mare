@@ -247,6 +247,6 @@ return {
 	</array>
 </dict>
 </plist>
-]]
+]],
 	},
 }

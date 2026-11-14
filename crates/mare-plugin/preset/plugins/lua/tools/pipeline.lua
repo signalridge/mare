@@ -759,10 +759,7 @@ return function(D)
 		if ectx.denials then
 			res.sandbox_denials = ectx.denials
 		end
-		local program_out = opts.audience == "program"
-				and program_value ~= nil
-				and clone(program_value)
-			or nil
+		local program_out = opts.audience == "program" and program_value ~= nil and clone(program_value) or nil
 		return D.results.report_partial(res, deny_read_partial), frozen, program_out
 	end
 
