@@ -218,9 +218,10 @@ pub async fn run(
     json: bool,
     stream_deltas: bool,
     timeout: Option<std::time::Duration>,
+    output_schema: Option<serde_json::Value>,
 ) -> Result<i32> {
     let output = crate::headless_output::Output::new()?;
-    let run = run_inner(host.clone(), prompt, json, stream_deltas, &output);
+    let run = run_inner(host.clone(), prompt, json, stream_deltas, output_schema, &output);
     if let Some(timeout) = timeout {
         match tokio::time::timeout(timeout, run).await {
             Ok(result) => result,
@@ -261,6 +262,7 @@ async fn run_inner(
     prompt: String,
     json: bool,
     stream_deltas: bool,
+    output_schema: Option<serde_json::Value>,
     output: &crate::headless_output::Output,
 ) -> Result<i32> {
     // `--resume <unknown>` / `-c` with nothing to continue: an error (exit 1), never a silent
@@ -350,12 +352,17 @@ async fn run_inner(
         // listening before the turn starts, for the whole loop (see `Interrupts`)
         let mut sigint = crate::signals::Interrupts::new();
         // empty prompt + -c: continue the interrupted turn instead of starting a new one
+        let mut opts = serde_json::Map::new();
+        if let Some(schema) = output_schema {
+            opts.insert("output_schema".into(), schema);
+        }
+        let opts = serde_json::Value::Object(opts);
         let producer_host = host.clone();
         let mut fut = tokio::task::spawn_local(async move {
             if prompt.trim().is_empty() {
-                producer_host.continue_turn().await
+                producer_host.continue_turn_with(opts).await
             } else {
-                producer_host.prompt(&prompt, json!({})).await
+                producer_host.prompt(&prompt, opts).await
             }
         });
         // The producer keeps polling while the output consumer awaits an I/O acknowledgement.
@@ -565,6 +572,7 @@ async fn run_inner(
         tracing::info!("headless: stdout closed — the turn was stopped");
         return Ok(STDOUT_CLOSED_CODE);
     }
+    let mut invalid_output = false;
     let (mut settled, outcome) = match &res {
         Ok(v) => {
             let error = v.get("error").and_then(|e| e.as_str()).map(clean_error);
@@ -573,7 +581,9 @@ async fn run_inner(
                 .get("termination_reason")
                 .cloned()
                 .and_then(|value| serde_json::from_value::<mare_protocol::AgentTerminationReason>(value).ok());
+            invalid_output = kind == Some("invalid_output");
             let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            let structured = if error.is_none() { v.get("structured").cloned() } else { None };
             let outcome = match (forced, termination_reason, kind, &error) {
                 (Some(f), _, _, _) => f,
                 (None, Some(mare_protocol::AgentTerminationReason::TurnLimit), _, _)
@@ -594,7 +604,7 @@ async fn run_inner(
             if let (Some(serde_json::Value::Object(u)), Some(c)) = (usage.as_mut(), run_cost.take()) {
                 u.insert("cost".into(), c);
             }
-            (headless::Settled { text, usage, error, termination_reason, ..Default::default() }, outcome)
+            (headless::Settled { text, structured, usage, error, termination_reason, ..Default::default() }, outcome)
         }
         Err(e) => (
             headless::Settled { error: Some(clean_error(&format!("{e:#}"))), ..Default::default() },
@@ -614,7 +624,7 @@ async fn run_inner(
             write_line(output, "turn.failed", serde_json::to_value(headless::TurnFailed { error: e.clone() })?).await;
         }
         write_line(output, "settled", serde_json::to_value(&settled)?).await;
-    } else if res.is_ok() {
+    } else if res.is_ok() && !invalid_output {
         write_out(output, &settled.text).await;
     }
     if stdout_closed() {

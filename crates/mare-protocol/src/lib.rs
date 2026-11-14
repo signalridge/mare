@@ -66,9 +66,9 @@ pub use realtime::{
 };
 /// History search, event reading, and lineage tracing wire contracts.
 pub mod history;
-pub mod services;
 /// Outbound peer-client resources and idle subscriptions.
 pub mod peer_client;
+pub mod services;
 
 pub use peer_client::*;
 
@@ -539,6 +539,9 @@ pub struct PromptParams {
     /// content is an error (`REQUEST_ID_CONFLICT`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// Optional JSON Schema that the final assistant output must conform to
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -550,7 +553,7 @@ pub struct PromptResult {
     /// the agent was busy: the message was queued as a follow-up
     #[serde(default)]
     pub queued: bool,
-    /// with `wait`: `{text, messages, usage, error?, error_kind?, termination_reason, not_sent?}` of the finished run
+    /// with `wait`: `{text, messages, usage, structured?, error?, error_kind?, termination_reason, not_sent?}` of the finished run
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<AgentRunResult>,
     /// id of the run this prompt started (events of that run carry the same `turnId`)

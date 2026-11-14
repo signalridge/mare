@@ -60,6 +60,7 @@
 ---@field tool_choice? any
 ---@field max_tokens? integer
 ---@field effort? string
+---@field output_schema? table
 ---@field params? table<string, any>
 ---@field cancel? mare.Token
 ---@field cache? boolean

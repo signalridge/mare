@@ -31,6 +31,9 @@ pub(crate) struct Cli {
     /// without it the stream is item level (starts, messages, tool calls, usage)
     #[arg(long)]
     pub(crate) stream_deltas: bool,
+    /// JSON Schema file that the final assistant output must conform to (headless runs: -p / --json)
+    #[arg(long, value_name = "FILE", conflicts_with = "rpc")]
+    pub(crate) output_schema: Option<PathBuf>,
     /// Bidirectional JSON-RPC 2.0 over stdin/stdout (same as --mode rpc; `mare rpc schema`)
     #[arg(long, conflicts_with_all = ["print", "json", "mode"])]
     pub(crate) rpc: bool,

@@ -779,7 +779,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 图片输入原语 | 读取剪贴板里的图片、识别拖入的图片路径、缩放和编码；输入框里显示为附件标签（pi、dsh、Kimi、Codex） |
 | 外部编辑器 | 暂停 TUI，用 `$EDITOR` 打开当前输入，保存退出后回填（pi、Kimi、Codex），默认绑定 Ctrl+G |
 | 终端通知原语 | 发送 OSC 9 或响铃；跟踪终端是否失焦，可以设成只在失焦时通知（Codex、Kimi） |
-| CLI 参数和管道输入 | `--model`、`--thinking`、`-c`（续接最近的会话）、`-r`（选择会话续接）、`--tools`、`--append-system-prompt`、`--max-turns <n>`、`--timeout <时长>`、`--no-session`（不落盘、不能续接、没有崩溃恢复保证，状态栏和 headless 首行标出 `ephemeral`）；管道输入作为提示，输出不是终端时自动切到 headless，`@文件` 作为附件（pi） |
+| CLI 参数和管道输入 | `--model`、`--thinking`、`-c`（续接最近的会话）、`-r`（选择会话续接）、`--tools`、`--append-system-prompt`、`--max-turns <n>`、`--timeout <时长>`、`--output-schema <文件>`（最终回答须是符合该 JSON Schema 的 JSON：`settled.structured` 带解析结果；不符合时退出 `1`，`-p` 不打印文本；Codex `exec/src/cli.rs:42`）、`--no-session`（不落盘、不能续接、没有崩溃恢复保证，状态栏和 headless 首行标出 `ephemeral`）；管道输入作为提示，输出不是终端时自动切到 headless，`@文件` 作为附件（pi） |
 | headless 退出码 | `0` 正常完成；`1` 运行出错；`2` 参数或配置错误；`3` 本轮因审批而中止（本轮以 aborted 结束，并且本轮里有一次审批结果的 `decision` 是 `abort`；没人能回答的拒绝本身不影响退出码，和审批无关的中止——比如 `tool/before` 策略的 `abort`——退出 `1`，即使本轮早些时候有调用被拒；`settled.error` 此时写“an approval was needed and nobody could answer (denied)”）。**只是有调用因没人能回答而被拒绝、本轮照常完成的，退出码仍是 `0`，也没有 `settled.error`**（Codex `exec/src/lib.rs:1795-1797`：单次拒绝不置错误；pi `print-mode.ts:146-169`；dsh `headless/README.md:96`）；被拒的调用不进 `settled`，事件流里的 `tool/approval-result` 已带 `call`、`decision`、`source`，由 stderr 逐条列出：一行 `mare: N approval(s) were needed and nobody could answer (denied)`，每个被拒的调用一行 `mare:   denied <工具>: <命令或输入的一行摘要，截断> (<原因或来源>)`（照 Codex `event_processor_with_human_output.rs:144-148` 对每条被拒命令打一行 `declined`）；`4` 到了 `--max-turns` 或 `--timeout` 的上限；`130` 被 SIGINT 中断；`141` stdout 被关闭（比如 `| head` 已经退出，本轮随即中止，不再继续花 token）；JSON 事件流的最后一行 `settled` 记录里带 `exit_code` 和 `reason` |
 | `mare doctor` | 检查配置、登录状态、provider 连通性（只检查配置了的 provider）和插件加载错误；在所有平台上按静态表报告终端能力，并检查按键冲突；`mare doctor --fix` 建缺的 config、state、data、sessions、log 目录（0700），把 `auth.json` 和会话文件改成 0600、目录改成 0700（残留的锁和溢出文件启动时已经自动清理）；凭据文件对组或其他用户可读时提示 `chmod 600`（照 dsh `credentials-local`），**拒绝使用这样的凭据已经做了**（`llm.auth_get` 读到对组或其他用户可读的 `auth.json` 时报错并提示 `mare doctor --fix`，`lua/llm/auth_store.lua:40-44`，测试 `permissions/protected_paths.rs:79` 的 `credential_files_readable_by_others_are_refused`）；插件可以通过 `doctor` 事件补充自己的检查项（Kimi、jcode） |
 | `mare runtime`、`mare init` | 打印运行时目录；生成默认的 `init.lua` 和 `.luarc.json`（第 3.5 节） |
@@ -1117,7 +1117,7 @@ mare.tool.command {
 |---|---|
 | `initialize` | 握手：交换协议版本和能力列表；宿主声明自己支持哪些回调（工具、hook、界面） |
 | `session.new` / `session.resume` / `session.fork` / `session.list` | 会话管理 |
-| `prompt` | 发送一条消息，支持附件（文件、图片）；返回这一轮的 `turnId`。可选的 `requestId`：同一会话内重复提交返回第一次的答复（`duplicate: true`，不带 `result`），同一 id 内容不同报 `-32003`；记录上限 4096 条；TUI 不需要 |
+| `prompt` | 发送一条消息，支持附件（文件、图片）；返回这一轮的 `turnId`。可选的 `requestId`：同一会话内重复提交返回第一次的答复（`duplicate: true`，不带 `result`），同一 id 内容不同报 `-32003`；可选的 `outputSchema`：最终回答按该 JSON Schema 解析校验，结果带 `structured`，不符合报 `error_kind: "invalid_output"`；记录上限 4096 条；TUI 不需要 |
 | `session.messages` / `session.entries` / `models.list` | 读取当前对话、会话的全部条目（树）和当前叶子、可用模型 |
 | `steer` / `follow_up` / `abort` | 插话、排队、中断；排队只有持久化成功才确认，失败返回 RPC 错误；`abort` 返回 `{ok=true,cancelled=[完整队列项…]}`，包含稳定 ID、文字和图片 |
 | `options.get` / `options.set` | 读写选项（相当于 `mare.o.xxx`），包括模型 |

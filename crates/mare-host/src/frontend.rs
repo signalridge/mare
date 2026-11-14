@@ -66,7 +66,12 @@ impl Host {
 
     /// Continue an interrupted turn from the existing context (no new user message).
     pub async fn continue_turn(&self) -> Result<serde_json::Value> {
-        self.frontend("frontend/continue", serde_json::json!({})).await
+        self.continue_turn_with(serde_json::json!({})).await
+    }
+
+    /// Continue an interrupted turn from the existing context with prompt options.
+    pub async fn continue_turn_with(&self, opts: serde_json::Value) -> Result<serde_json::Value> {
+        self.frontend("frontend/continue", serde_json::json!({ "opts": opts })).await
     }
 
     pub async fn steer(&self, text: &str) -> Result<()> {

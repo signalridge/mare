@@ -351,6 +351,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 ));
             }
             check_open()?;
+            let validated_schema = match &pp.output_schema {
+                Some(raw) => {
+                    mare_shared::schema::OutputSchema::compile(raw.clone())
+                        .map_err(|e| invalid(format!("invalid outputSchema: {e}")))?;
+                    Some(raw.clone())
+                }
+                None => None,
+            };
             // idempotency (SPEC §5.8): the same `requestId` in the same session returns the first
             // answer's turn instead of starting another turn
             let dedupe_key = match pp.request_id.as_deref().filter(|r| !r.is_empty()) {
@@ -365,9 +373,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         .and_then(|i| i.get("id").and_then(J::as_str).map(str::to_string))
                         .unwrap_or_default();
                     check_open()?;
-                    let content = serde_json::to_string(
-                        &json!({ "text": pp.text, "attachments": pp.attachments, "content": pp.content }),
-                    )
+                    let content = serde_json::to_string(&json!({
+                        "text": pp.text,
+                        "attachments": pp.attachments,
+                        "content": pp.content,
+                        "outputSchema": validated_schema,
+                    }))
                     .unwrap_or_default();
                     let key = (sid, rid.to_string());
                     if let Some((prev_content, prev)) = PROMPT_REQUESTS.with(|m| m.borrow().get(&key).cloned()) {
@@ -410,6 +421,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             };
             check_open()?;
             if busy {
+                if validated_schema.is_some() {
+                    return Err(invalid(
+                        "outputSchema is not supported when queueing a follow-up on a busy agent".to_string(),
+                    ));
+                }
                 host.follow_up_with(&text, json!({ "images": images })).await.map_err(internal)?;
                 let v =
                     serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null);
@@ -418,7 +434,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             // the agent tags every event of this run with the turn id (`agent/start`)
             let turn_id = new_turn_id();
-            let opts = json!({ "images": images, "turn_id": turn_id });
+            let mut opts = json!({ "images": images, "turn_id": turn_id });
+            if let Some(schema) = validated_schema {
+                opts["output_schema"] = schema;
+            }
             // record before running: a retry while this turn is still going is a duplicate too
             remember(&json!({ "started": true, "queued": false, "turnId": turn_id }));
             if pp.wait {

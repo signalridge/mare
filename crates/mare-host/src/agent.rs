@@ -382,6 +382,10 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
     }
     inherit_params(lua, &mut spec, &config);
     // Forked history must be priced before the child switches from its source model.
+    if let Some(schema) = spec.get("output_schema").filter(|v| !v.is_null()) {
+        mare_shared::schema::OutputSchema::compile(schema.clone())
+            .map_err(|e| rt_err(format!("invalid output_schema: {e}")))?;
+    }
     // This is runtime state: the parent may have selected a session-only model.
     let history_model =
         if spec.get("messages").and_then(serde_json::Value::as_array).is_some_and(|messages| !messages.is_empty()) {
@@ -589,6 +593,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
                     "history_model": history_model,
                     "system": spec.get("system").cloned().unwrap_or(serde_json::Value::Null),
                     "tools": spec.get("tools").cloned().unwrap_or(serde_json::Value::Null),
+                    "output_schema": spec.get("output_schema").cloned().unwrap_or(serde_json::Value::Null),
                 });
                 let r = tokio::select! {
                     biased;

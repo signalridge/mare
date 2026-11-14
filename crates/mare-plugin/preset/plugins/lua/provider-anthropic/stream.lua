@@ -45,6 +45,13 @@ return function(D)
 			end
 		end
 		local guard_tools = require("mare_lib").guard_tool_declarations(body)
+		if req.output_schema ~= nil then
+			body.output_config = body.output_config or {}
+			body.output_config.format = {
+				type = "json_schema",
+				schema = req.output_schema,
+			}
+		end
 		local headers = {
 			["anthropic-version"] = M.VERSION,
 			["accept"] = "text/event-stream",

@@ -177,6 +177,15 @@ return function(D)
 		if not codex and not req.max_tokens then
 			body.max_output_tokens = M.output_cap(model, body.instructions, body.input, body.tools)
 		end
+		if req.output_schema ~= nil then
+			body.text = body.text or {}
+			body.text.format = {
+				type = "json_schema",
+				name = "mare_output_schema",
+				strict = true,
+				schema = req.output_schema,
+			}
+		end
 		-- the model's parameters (effort → reasoning.effort, verbosity → text.verbosity, only
 		-- for models that have them; Codex client.rs); reasoning.summary only when the model
 		-- supports summaries; no service_tier

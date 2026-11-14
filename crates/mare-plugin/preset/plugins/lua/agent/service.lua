@@ -162,8 +162,20 @@ return function(D)
 		return res
 	end
 
-	--- prompt(text, opts) -> {text, messages, usage, error, error_kind, termination_reason}
-	--- opts: {images=, system=, tools={names}, messages={history to start from}, history_model=, source=}
+	local function validate_output_schema(opts)
+		if not opts or opts.output_schema == nil then
+			return nil
+		end
+		local ok, compiled = pcall(mare.schema.compile_output, opts.output_schema)
+		if not ok then
+			return "invalid output_schema: " .. tostring(compiled)
+		end
+		opts.output_schema = compiled
+		return nil
+	end
+
+	--- prompt(text, opts) -> {text, messages, usage, structured?, error?, error_kind?, termination_reason?}
+	--- opts: {images=, system=, tools={names}, messages={history to start from}, history_model=, source=, output_schema=}
 	function agent.prompt(_, _, text, opts)
 		opts = opts or {}
 		local failure = poison_reason()
@@ -177,7 +189,14 @@ return function(D)
 		if switching() then
 			return { error = "session switch in progress; retry" }
 		end
+		local schema_err = validate_output_schema(opts)
+		if schema_err then
+			return { text = "", messages = mare.json.array(), usage = {}, error = schema_err, error_kind = "invalid" }
+		end
 		if A.busy then
+			if opts.output_schema ~= nil then
+				return { error = "output_schema is not supported when queueing a follow-up on a busy agent" }
+			end
 			local accepted, err = enqueue(A.follow, text, opts)
 			if not accepted then
 				return { error = err }
@@ -238,6 +257,10 @@ return function(D)
 		end
 		if not self.interrupted(self, caller) then
 			return { error = "nothing to continue" }
+		end
+		local schema_err = validate_output_schema(opts)
+		if schema_err then
+			return { text = "", messages = mare.json.array(), usage = {}, error = schema_err, error_kind = "invalid" }
 		end
 		A.busy = true
 		A.run_id = A.run_id + 1

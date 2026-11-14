@@ -348,11 +348,45 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
     });
 
     let headless_json = mode == Mode::Json;
-    // --timeout bounds a headless run only (clap already refuses it with --rpc)
+    // --timeout and --output-schema bound headless runs only (clap already refuses them with --rpc)
     if cli.timeout.is_some() && !matches!(mode, Mode::Print | Mode::Json) {
         eprintln!("mare: --timeout only applies to headless runs (-p / --json)");
         return Ok(2);
     }
+    if cli.output_schema.is_some() && !matches!(mode, Mode::Print | Mode::Json) {
+        eprintln!("mare: --output-schema only applies to headless runs (-p / --json)");
+        return Ok(2);
+    }
+    let output_schema = if let Some(path) = &cli.output_schema {
+        let resolved = cwd.join(path);
+        let raw = match std::fs::read_to_string(&resolved) {
+            Ok(s) => s,
+            Err(e) => {
+                return Ok(crate::headless::usage_error(
+                    headless_json,
+                    &format!("reading --output-schema {}: {e}", path.display()),
+                ));
+            }
+        };
+        let parsed: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(e) => {
+                return Ok(crate::headless::usage_error(
+                    headless_json,
+                    &format!("invalid JSON in --output-schema {}: {e}", path.display()),
+                ));
+            }
+        };
+        if let Err(e) = mare_shared::schema::OutputSchema::compile(parsed.clone()) {
+            return Ok(crate::headless::usage_error(
+                headless_json,
+                &format!("invalid schema in --output-schema {}: {e}", path.display()),
+            ));
+        }
+        Some(parsed)
+    } else {
+        None
+    };
     let mut prompt;
     if matches!(mode, Mode::Print | Mode::Json) {
         // `-` (or no prompt with piped stdin) reads the prompt from stdin; a prompt argument
@@ -459,7 +493,7 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
             if cli.peer {
                 start_peer(&host);
             }
-            crate::headless::run(host, prompt, json, cli.stream_deltas, timeout).await
+            crate::headless::run(host, prompt, json, cli.stream_deltas, timeout, output_schema).await
         }
         Mode::Rpc => {
             let host = Host::new(opts).await?;

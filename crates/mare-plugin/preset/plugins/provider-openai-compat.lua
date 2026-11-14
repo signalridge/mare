@@ -512,6 +512,16 @@ return {
 				if req.max_tokens then
 					body.max_tokens = req.max_tokens
 				end
+				if req.output_schema ~= nil then
+					body.response_format = {
+						type = "json_schema",
+						json_schema = {
+							name = "mare_output_schema",
+							strict = true,
+							schema = req.output_schema,
+						},
+					}
+				end
 				local headers = { accept = "text/event-stream" }
 				-- the model's parameters (effort → the endpoint's `effort_param` field; below)
 				llm:apply_params(req, { body = body, headers = headers })

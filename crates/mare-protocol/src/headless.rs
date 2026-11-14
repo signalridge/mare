@@ -128,6 +128,9 @@ pub struct Settled {
     /// final assistant text
     #[serde(default)]
     pub text: String,
+    /// parsed JSON result when `--output-schema` was given and validation succeeded
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

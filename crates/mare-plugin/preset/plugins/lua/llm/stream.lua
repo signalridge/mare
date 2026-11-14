@@ -178,6 +178,21 @@ return function(D)
 			end
 			req = copy
 		end
+		if req.output_schema ~= nil then
+			local ok_schema, compiled = pcall(mare.schema.compile_output, req.output_schema)
+			if not ok_schema then
+				return {
+					role = "assistant",
+					content = {},
+					stop_reason = "error",
+					error = "invalid output_schema: " .. tostring(compiled),
+					error_kind = "invalid",
+					model = model.id,
+					provider = model.provider,
+				}
+			end
+			req.output_schema = compiled:value()
+		end
 		req.model = model
 		-- the model's parameters by layer (llm/params): the effort the session / config / model
 		-- default asks for, adjusted to what the model offers (never silently: llm/params-adjusted

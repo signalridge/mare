@@ -24,8 +24,8 @@ mare.agent = {}
 --- An ephemeral or read-only parent does not record a child transcript. A direct tool call
 --- against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent
 --- before it starts its tools.
----@param opts {prompt: string, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table}
----@return {id: fun(self): string, next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, messages: table[], usage: table, error?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
+---@param opts {prompt: string, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table, output_schema?: table}
+---@return {id: fun(self): string, next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, structured?: any, messages: table[], usage: table, error?: string, error_kind?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
 function mare.agent.spawn(opts) end
 ---@class mare.AgentInfo
 ---@field id string

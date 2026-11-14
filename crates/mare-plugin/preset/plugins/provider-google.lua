@@ -274,6 +274,10 @@ return {
 				contents = M.convert_messages(req.messages),
 				generationConfig = { maxOutputTokens = req.max_tokens or model.max_output },
 			}
+			if req.output_schema ~= nil then
+				body.generationConfig.responseMimeType = "application/json"
+				body.generationConfig.responseJsonSchema = req.output_schema
+			end
 			if req.system and req.system ~= "" then
 				body.systemInstruction = { parts = { { text = req.system } } }
 			end

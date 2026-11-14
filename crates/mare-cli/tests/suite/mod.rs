@@ -21,6 +21,7 @@ mod mcp;
 mod net;
 mod net_proxy_linux;
 mod operability;
+mod output_schema;
 mod packages;
 mod peers;
 mod permissions;

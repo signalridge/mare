@@ -61,6 +61,29 @@ impl<'de> serde::Deserialize<'de> for UniqueJson {
     }
 }
 
+struct OutputSchema {
+    schema: mare_shared::schema::OutputSchema,
+    wire: serde_json::Value,
+}
+
+impl UserData for OutputSchema {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("value", |lua, this, ()| {
+            let value = json_to_lua_lossless(lua, &this.wire)?;
+            mare_shared::lua::mark_tool_schema(lua, &value)?;
+            Ok(value)
+        });
+        m.add_method("validate", |lua, this, value: Value| {
+            let value = strict_lua_to_json(lua, value)?;
+            this.schema.validate(&value).map_err(rt_err)
+        });
+        m.add_method("validate_text", |lua, this, text: String| {
+            let parsed = this.schema.validate_json_text(&text).map_err(rt_err)?;
+            json_to_lua_lossless(lua, &parsed)
+        });
+    }
+}
+
 struct ToolSchema {
     schema: mare_shared::schema::Schema,
     wire: serde_json::Value,
@@ -167,6 +190,20 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let wire = strict_lua_to_json(lua, value)?;
             let schema = mare_shared::schema::Schema::compile(wire.clone()).map_err(rt_err)?;
             lua.create_userdata(ToolSchema { schema, wire })
+        })?,
+    )?;
+    schemas.set(
+        "compile_output",
+        lua.create_function(|lua, value: Value| {
+            if let Value::UserData(ud) = &value
+                && let Ok(existing) = ud.borrow::<OutputSchema>()
+            {
+                return lua
+                    .create_userdata(OutputSchema { schema: existing.schema.clone(), wire: existing.wire.clone() });
+            }
+            let wire = strict_lua_to_json(lua, value)?;
+            let schema = mare_shared::schema::OutputSchema::compile(wire.clone()).map_err(rt_err)?;
+            lua.create_userdata(OutputSchema { schema, wire })
         })?,
     )?;
     mare.set("schema", schemas)?;

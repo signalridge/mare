@@ -25,12 +25,23 @@ return function(D)
 	local function run(first_user, opts)
 		local new_msgs = {}
 		local usage = {}
-		local last_text, run_error = "", nil
+		local last_text, final_text, run_error, structured = "", "", nil, nil
 		local termination_reason, error_kind = "completed", nil
 		local function interrupt()
 			run_error = "aborted"
 			termination_reason = "interrupted"
 			error_kind = "aborted"
+		end
+		local compiled_output_schema = nil
+		if opts and opts.output_schema ~= nil then
+			local ok_schema, compiled = pcall(mare.schema.compile_output, opts.output_schema)
+			if not ok_schema then
+				run_error = "invalid output_schema: " .. tostring(compiled)
+				error_kind = "invalid"
+				ctx:emit("agent/error", { error = run_error })
+			else
+				compiled_output_schema = compiled
+			end
 		end
 		local token = A.token
 		A.run_msgs = mare.json.array()
@@ -195,6 +206,7 @@ return function(D)
 				end)(),
 				cancel = token,
 				session_id = A.session_id,
+				output_schema = compiled_output_schema and compiled_output_schema:value() or nil,
 			}
 			req = ctx:waterfall("request/build", req) or req
 			if req.model ~= model or not model_snapshot.equal(req.model, frozen_model) then
@@ -390,6 +402,7 @@ return function(D)
 				end
 			end
 			local text = ctx.llm:text_of(msg)
+			final_text = text
 			if text ~= "" then
 				last_text = text
 			end
@@ -606,13 +619,29 @@ return function(D)
 			m.turn_aborted = true
 			append(m)
 		end
+		if not run_error and compiled_output_schema then
+			local ok_out, parsed = pcall(compiled_output_schema.validate_text, compiled_output_schema, final_text)
+			if not ok_out then
+				run_error = "output schema validation failed: " .. tostring(parsed)
+				error_kind = "invalid_output"
+				ctx:emit("agent/error", { error = run_error })
+			else
+				structured = parsed
+			end
+		end
 		new_msgs = A.run_msgs or mare.json.array()
 		A.run_msgs = nil
 		if run_error and termination_reason == "completed" then
 			termination_reason = "error"
 		end
+		-- `error_kind` lets frontends map the outcome (headless exit code 4 for the turn limit)
+		error_kind = error_kind
+			or (run_error == "max turns exceeded" and "max_turns")
+			or (run_error == "aborted" and "aborted")
+			or nil
 		return {
 			text = last_text,
+			structured = structured,
 			messages = new_msgs,
 			usage = usage,
 			error = run_error,

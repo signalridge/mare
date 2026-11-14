@@ -124,8 +124,8 @@ function ToolsService:env_policy() end
 local AgentService = {}
 ---@async
 ---@param text string
----@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string, source?: string}
----@return {text?: string, messages?: mare.Message[], usage?: table, error?: string, error_kind?: string, termination_reason?: mare.AgentTerminationReason, not_sent?: boolean, queued?: boolean, turn_id?: string}
+---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string, source?: string, output_schema?: table}
+---@return {text?: string, structured?: any, messages?: mare.Message[], usage?: table, error?: string, error_kind?: string, termination_reason?: mare.AgentTerminationReason, not_sent?: boolean, queued?: boolean, turn_id?: string}
 function AgentService:prompt(text, opts) end
 --- Atomically reserve a distinct whole run only for this exact session incarnation.
 --- Synchronous admission; never queues or injects text when busy/stale/rejected.
