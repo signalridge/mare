@@ -9,9 +9,16 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     }
     let lua = conn.host.lua();
     let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
-    for k in ["select", "input", "confirm", "notify"] {
+    for k in ["select", "input", "confirm", "notify", "connected"] {
         conn.saved_ui.borrow_mut().push((k, ui.get::<Value>(k)?));
     }
+    let w = Rc::downgrade(conn);
+    ui.set(
+        "connected",
+        lua.create_function(move |_, ()| {
+            Ok(w.upgrade().is_some_and(|conn| !conn.closed.get() && conn.caps.borrow().ui))
+        })?,
+    )?;
     let w = Rc::downgrade(conn);
     ui.set(
         "select",

@@ -685,7 +685,9 @@ return function(D)
 				error(a, 0)
 			end
 		end, function()
-			if mare.task.sleep(timeout, tok) then
+			if def.timeout_policy == "managed" then
+				tok:wait()
+			elseif mare.task.sleep(timeout, tok) then
 				timed_out = true
 				tok:cancel()
 			end

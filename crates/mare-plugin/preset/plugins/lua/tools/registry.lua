@@ -28,6 +28,7 @@ return function(D)
 	--- `readonly = true` tool is "read". `unconfined = true` marks tools executed outside this
 	--- process (MCP servers, RPC hosts): the local sandbox can't confine them.
 	local function normalize(def)
+		assert(def.timeout_policy == nil or def.timeout_policy == "managed", "invalid tool timeout_policy")
 		if def.side_effect == nil then
 			def.side_effect = def.readonly == true and "read" or "external"
 		end

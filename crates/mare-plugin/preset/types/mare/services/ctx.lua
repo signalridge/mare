@@ -163,6 +163,7 @@ function Ctx:problems() end
 ---@field render? fun(args: table, result: table, expanded: boolean): mare.Node
 ---@field enabled? fun(model: table, edit_mode: string): boolean
 ---@field timeout_ms? number
+---@field timeout_policy? "managed" execution owns its finite timeout; the pipeline still enforces cancellation and cancel_grace_ms
 ---@field freeform? {description?: string, syntax?: "lark"|"regex", definition: string} grammar form; providers that support custom tools (OpenAI Responses) declare it instead of `parameters`, the raw input arrives as `args.input`
 
 ---@class mare.RateLimitWindow

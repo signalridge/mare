@@ -1080,3 +1080,48 @@ async fn shell_tracing_never_leaks_the_persistent_shells_markers() {
     })
     .await
 }
+
+#[tokio::test]
+async fn managed_tool_timeout_preserves_forced_cancellation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({"plugins":{"tools":{
+                "timeout_ms": 10, "cancel_grace_ms": 20
+            }}}))
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            TOKEN = mare.task.token()
+            T:register(C, "managed", {
+                description = "owns its timeout", parameters = { type = "object" },
+                side_effect = "read", timeout_policy = "managed",
+                execute = function()
+                    ENTERED = true
+                    while true do mare.task.sleep(20) end
+                end,
+            })
+            CALL = mare.task.spawn(function()
+                RESULT = T:execute(nil, {id="managed-call",name="managed",arguments={}}, {cancel=TOKEN})
+            end)
+        "#,
+        )
+        .await;
+        wait_until(5, "managed tool execution", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return ENTERED == true").await }
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(eval::<bool>(&h, "return RESULT == nil").await, "managed execution used the pipeline wall clock");
+        exec(&h, "TOKEN:cancel(); CALL:wait()").await;
+        assert!(eval::<bool>(&h, "return RESULT.cancelled == true and RESULT.is_error == true").await);
+        h.shutdown().await;
+    })
+    .await
+}

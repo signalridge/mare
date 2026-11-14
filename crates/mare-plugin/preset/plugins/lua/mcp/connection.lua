@@ -146,6 +146,7 @@ return function(D)
 			description = ("[MCP %s] %s"):format(e.name, type(t.description) == "string" and t.description or t.name),
 			parameters = t.inputSchema,
 			unconfined = true,
+			timeout_policy = "managed", -- native call owns cancellable idle/total active-time budgets
 			_is_current = current,
 			side_effect = (type(t.annotations) == "table" and t.annotations.readOnlyHint) and "read" or "external",
 			summary = function()
