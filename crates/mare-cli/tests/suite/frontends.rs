@@ -1244,3 +1244,63 @@ fn headless_never_is_a_deterministic_refusal_with_normal_completion() {
     assert_eq!(code, Some(0), "{settled}");
     assert_eq!(settled["reason"], "completed", "{settled}");
 }
+
+#[test]
+fn rpc_disconnect_cancels_work_but_keeps_acknowledged_images_for_restart() {
+    use std::io::Write;
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), &mut input);
+    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    rpc.call("hooks.subscribe", json!({"hooks":[{"event":"request/ready","mode":"policy"}]}), |_| json!(null));
+    rpc.call("prompt", json!({"text":"held","wait":false}), |_| json!({"value":{"decision":"allow"}}));
+    loop {
+        if rpc.read()["method"] == "hook.call" {
+            break;
+        }
+    }
+    let accepted = rpc.call(
+        "prompt",
+        json!({"text":"queued disconnect bytes","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
+        |_| json!(null),
+    );
+    assert_eq!(accepted["result"]["queued"], true, "{accepted}");
+    let sessions = rpc.call("session.list", json!({}), |_| json!(null));
+    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    drop(rpc); // output is gone while the provider is still held at an explicit policy gate
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).unwrap();
+    input.flush().unwrap();
+    let _ = child.wait().unwrap();
+    drop(input);
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--resume", &path])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    let state = rpc.call("state.get", json!({}), |_| json!(null));
+    assert_eq!(state["result"]["queued"], 1, "disconnect must retain the accepted durable input: {state}");
+    let delivered = rpc.call("prompt", json!({"text":"deliver pending","wait":true}), |_| json!(null));
+    assert!(delivered["error"].is_null(), "{delivered}");
+    let messages = rpc.call("session.messages", json!({}), |_| json!(null));
+    let body = messages.to_string();
+    assert!(body.contains("queued disconnect bytes") && body.contains("AQIDBA=="), "{messages}");
+    let state = rpc.call("state.get", json!({}), |_| json!(null));
+    assert_eq!(state["result"]["queued"], 0, "{state}");
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

@@ -2421,3 +2421,5 @@ end
 - 多代理编排做 workflow（脚本编排），不单独做 swarm 工具：swarm 只能“一个模板配 N 个 item”单层扇出，workflow 能做多阶段、反驳验证和循环，而且 mare 的编排脚本天然就是 Lua；机制、工具接口、记录全部照 dsh；另外加了 `/workflow on|off` 开关，默认关闭，不靠关键词触发；单层扇出用 workflow 的 `parallel` 写，不做 `/swarm` 命令，只借用 Kimi 的进度面板。
 - 权限插件内置并默认启用，预设名照 Codex（`read-only` / `auto` / `full-access`），不信任的项目默认只读：mare 不只自己用，默认完全放开对别人不安全；`safe` 会被误解成没有风险，`yolo` 是俚语。
 - 核心照 pi / dsh 的风格精简：内置 6 个工具，grep、find 等由用户自己注册（第 5.6 节）、核心不决定权限偏好（策略由内置的 permissions 插件决定，核心强制执行）、除权限插件里一份小的危险命令询问清单外没有风险分级、配置不做 schema 校验、token 存文件不接钥匙串。省下的精力放在 UI 的渲染质量上。
+
+RPC自动传输断连只取消活动回合，已确认输入保留在持久队列，重启后继续；显式 `abort` 返回完整删除项，成功后重复调用返回空数组，不重复归还。客户端须保留原始输入：成功的显式 `abort` 若在传输中丢失回执，不承诺跨断连重放（照 dsh discard/Codex本地pending steer边界）。

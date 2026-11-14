@@ -549,8 +549,9 @@ return function(D)
 	end)
 	-- The ID check prevents a disconnect from cancelling a different, newer turn.
 	ctx:on("frontend/abort-turn", function(req)
-		if A.busy and req.turn_id == A.turn_id then
-			agent.abort(agent, ctx)
+		if A.busy and req.turn_id == A.turn_id and A.token then
+			-- Transport loss cannot return drafts to its caller. Retain the durable inbox.
+			A.token:cancel()
 		end
 		return true
 	end)
