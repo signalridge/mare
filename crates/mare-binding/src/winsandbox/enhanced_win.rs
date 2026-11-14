@@ -859,6 +859,10 @@ mod startup_tests {
             return;
         }
         if let Err(reason) = check_environment() {
+            assert!(
+                std::env::var("MARE_REQUIRE_ENHANCED_SANDBOX").as_deref() != Ok("1"),
+                "required interactive account payload regression cannot run: {reason}"
+            );
             eprintln!("not executed: account payload regression requires WinSta0 ({reason})");
             return;
         }

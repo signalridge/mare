@@ -858,3 +858,11 @@ restoration follow upstream. See [Apache-2.0](licenses/Codex-Apache-2.0.txt) and
 The WFP adaptation also resides in `crates/mare-binding/src/winsandbox/enhanced_wfp_win.rs`,
 from Codex `codex-rs/windows-sandbox-rs/src/wfp.rs` at the same commit. IPC pipe DACLs
 follow `elevated/runner_pipe.rs:55` (only the target sandbox account); no SYSTEM ACE is added.
+
+The bounded startup adaptation also lives in `crates/mare-binding/src/winsandbox/ipc_io_win.rs`:
+Codex `elevated/runner_client.rs:159-166,443-476` supplies the complete SpawnReady deadline
+contract; mare uses owned Win32 overlapped operations and drains cancellation rather than
+leaving helper threads. `default_win.rs` calls the readiness acknowledgement after actual
+process creation; self-test stdin follows Codex `process.rs:302-310` closed-input handling.
+Enhanced read-only selection follows `spawn_prep.rs:169-173` and
+`bin/command_runner/win.rs:269-287` with a distinct ungranted capability identity.

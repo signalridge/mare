@@ -6,7 +6,11 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+#[path = "ipc_io_win.rs"]
+mod pipe_io;
+use pipe_io::Pipe;
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::*;
@@ -16,7 +20,7 @@ use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
 use windows_sys::Win32::System::IO::CancelSynchronousIo;
 use windows_sys::Win32::System::Pipes::*;
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId};
 
 use super::{last, wide};
 use crate::winsandbox::RunnerArgs;
@@ -91,8 +95,8 @@ fn validate_names(names: &[String]) -> Result<u32, String> {
 
 pub(super) struct Server {
     names: [String; 2],
-    input: File,
-    output: File,
+    input: Pipe,
+    output: Pipe,
 }
 
 impl Server {
@@ -122,7 +126,7 @@ impl Server {
             file(unsafe {
                 CreateNamedPipeW(
                     wide(name).as_ptr(),
-                    access | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                    access | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
                     1,
                     65536,
@@ -136,7 +140,8 @@ impl Server {
         let output =
             if input.is_ok() { make(&names[1], PIPE_ACCESS_INBOUND) } else { Err("input pipe creation failed".into()) };
         unsafe { LocalFree(descriptor) };
-        Ok(Self { names, input: input?, output: output? })
+        let deadline = Instant::now() + TIMEOUT;
+        Ok(Self { names, input: Pipe::new(input?, deadline), output: Pipe::new(output?, deadline) })
     }
 
     pub fn args(&self) -> Vec<String> {
@@ -149,52 +154,13 @@ impl Server {
         ]
     }
 
-    fn connect(pipe: &File, pid: u32, process: HANDLE) -> Result<(), String> {
-        // Like Codex, use a cancellable synchronous connect. Keep pipe ownership in the
-        // worker so timeout cleanup can never race a borrowed/reused HANDLE.
-        let pipe = pipe.try_clone().map_err(io)?;
-        let worker = std::thread::Builder::new()
-            .name("mare-runner-connect".into())
-            .spawn(move || {
-                let connected = unsafe { ConnectNamedPipe(pipe.as_raw_handle().cast(), std::ptr::null_mut()) } != 0;
-                let error = unsafe { GetLastError() };
-                if !connected && error != ERROR_PIPE_CONNECTED {
-                    return Err(format!("runner pipe connect failed: {error}"));
-                }
-                let mut actual = 0;
-                if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle().cast(), &mut actual) } == 0
-                    || actual != pid
-                {
-                    return Err("runner pipe client PID mismatch".into());
-                }
-                Ok(())
-            })
-            .map_err(io)?;
-        let deadline = Instant::now() + TIMEOUT;
-        let failure = loop {
-            if worker.is_finished() {
-                return worker.join().map_err(|_| "runner connect worker panicked")?;
-            }
-            if unsafe { WaitForSingleObject(process, 0) } == WAIT_OBJECT_0 {
-                break "account runner exited before pipe connection";
-            }
-            if Instant::now() >= deadline {
-                break "timed out connecting account runner";
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        // Retry cancellation across the race before ConnectNamedPipe starts, with a bounded
-        // cleanup deadline. A detached worker still owns its File; runner process exit closes
-        // it, and the caller closes the job/terminates the account process on this error.
-        let cancel_deadline = Instant::now() + Duration::from_secs(1);
-        while !worker.is_finished() && Instant::now() < cancel_deadline {
-            unsafe { CancelSynchronousIo(worker.as_raw_handle().cast()) };
-            std::thread::sleep(Duration::from_millis(1));
+    fn connect(pipe: &Pipe, pid: u32, _process: HANDLE) -> Result<(), String> {
+        pipe.connect().map_err(io)?;
+        let mut actual = 0;
+        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle().cast(), &mut actual) } == 0 || actual != pid {
+            return Err("runner pipe client PID mismatch".into());
         }
-        if worker.is_finished() {
-            let _ = worker.join();
-        }
-        Err(failure.into())
+        Ok(())
     }
 
     pub fn relay(mut self, pid: u32, process: HANDLE, args: &[String], stdio: [File; 3]) -> Result<i32, String> {
@@ -207,9 +173,31 @@ impl Server {
         };
         let payload = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
         write_frame(&mut self.input, 0, &payload).map_err(io)?;
+        // The same deadline covers connections, the entire request write, and SpawnReady.
         let [mut stdin, mut stdout, mut stderr] = stdio;
+        let (kind, data) = read_frame(&mut self.output).map_err(io)?;
+        if kind == 4 {
+            return Err(String::from_utf8_lossy(&data).into_owned());
+        }
+        if kind != 5 || !data.is_empty() {
+            return Err("expected runner SpawnReady".into());
+        }
+        self.input.running();
+        self.output.running();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let worker_stop = Arc::clone(&stopped);
+        let cancel_input = self.input.cancellation();
         let input = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut stdin, &mut self.input);
+            let mut buffer = [0; 8192];
+            while !worker_stop.load(Ordering::SeqCst) {
+                let Ok(size) = stdin.read(&mut buffer) else { break };
+                if size == 0 || worker_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                if self.input.write_all(&buffer[..size]).is_err() {
+                    break;
+                }
+            }
         });
         let result = (|| {
             loop {
@@ -223,32 +211,37 @@ impl Server {
                 }
             }
         })();
-        // Cancel the specific synchronous stdio operation, including a race into its next read.
-        // The job owner remains alive until this worker and all runner handles are closed.
-        let cancel_deadline = Instant::now() + Duration::from_secs(1);
-        while !input.is_finished() && Instant::now() < cancel_deadline {
+        // Stop before cancellation so the worker cannot issue a subsequent read/write.
+        // Overlapped pipe operations are canceled/drained; synchronous host reads are canceled
+        // across their start race and joined. No detached thread retains a pipe or stdio handle.
+        stopped.store(true, Ordering::SeqCst);
+        cancel_input.cancel();
+        while !input.is_finished() {
             unsafe { CancelSynchronousIo(input.as_raw_handle().cast()) };
             std::thread::sleep(Duration::from_millis(1));
-        }
-        if !input.is_finished() {
-            // The worker owns its handles. Do not wait forever or close handles under a
-            // pending operation; the outer runner exits after returning this startup error.
-            return Err("timed out cancelling runner stdin relay".into());
         }
         let _ = input.join();
         result
     }
 }
 
-fn client_pipe(name: &str, access: u32, expected_pid: u32) -> Result<File, String> {
+fn client_pipe(name: &str, access: u32, expected_pid: u32) -> Result<Pipe, String> {
     let pipe = file(unsafe {
-        CreateFileW(wide(name).as_ptr(), access, 0, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut())
+        CreateFileW(
+            wide(name).as_ptr(),
+            access,
+            0,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_OVERLAPPED,
+            std::ptr::null_mut(),
+        )
     })?;
     let mut actual = 0;
     if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle().cast(), &mut actual) } == 0 || actual != expected_pid {
         return Err("runner pipe server PID mismatch".into());
     }
-    Ok(pipe)
+    Ok(Pipe::new(pipe, Instant::now() + TIMEOUT))
 }
 
 fn anonymous_pipe() -> Result<(File, File), String> {
@@ -259,7 +252,7 @@ fn anonymous_pipe() -> Result<(File, File), String> {
     Ok((file(read)?, file(write)?))
 }
 
-fn output_worker(mut read: File, output: Arc<Mutex<File>>, kind: u8) -> std::thread::JoinHandle<()> {
+fn output_worker(mut read: File, output: Arc<Mutex<Pipe>>, kind: u8) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut buffer = [0; 8192];
         while let Ok(size) = read.read(&mut buffer) {
@@ -279,38 +272,29 @@ pub(super) fn run_client(raw: &[String]) -> Result<i32, String> {
     }
     let names = [raw[1].clone(), raw[3].clone()];
     let pid = validate_names(&names)?;
-    let mut input = client_pipe(&names[0], GENERIC_READ, pid)?;
+    let input = client_pipe(&names[0], GENERIC_READ, pid)?;
     let output = client_pipe(&names[1], GENERIC_WRITE, pid)?;
-    // The server connects both pipes before writing. Bound waiting for a request header.
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        let mut available = 0;
-        if unsafe {
-            PeekNamedPipe(
-                input.as_raw_handle().cast(),
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                &mut available,
-                std::ptr::null_mut(),
-            )
-        } == 0
-        {
-            return Err(last("PeekNamedPipe(spawn request)"));
+    let output = Arc::new(Mutex::new(output));
+    let result = client_request(input, Arc::clone(&output));
+    let mut output = output.lock().unwrap();
+    match result {
+        Ok(code) => {
+            write_frame(&mut *output, 3, &code.to_le_bytes()).map_err(io)?;
+            Ok(code)
         }
-        if available >= 5 {
-            break;
+        Err(error) => {
+            let _ = write_frame(&mut *output, 4, error.as_bytes());
+            Err(error)
         }
-        if Instant::now() >= deadline {
-            return Err("timed out waiting for spawn request".into());
-        }
-        std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn client_request(mut input: Pipe, output: Arc<Mutex<Pipe>>) -> Result<i32, String> {
     let (kind, data) = read_frame(&mut input).map_err(io)?;
     if kind != 0 {
         return Err("expected runner spawn request".into());
     }
-    let request: SpawnRequest = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    let request: SpawnRequest = serde_json::from_slice(&data).map_err(|error| error.to_string())?;
     if request.version != VERSION {
         return Err("unsupported runner protocol".into());
     }
@@ -328,28 +312,49 @@ pub(super) fn run_client(raw: &[String]) -> Result<i32, String> {
             return Err(last("SetStdHandle(runner bridge)"));
         }
     }
-    let output = Arc::new(Mutex::new(output));
-    let stdout_worker = output_worker(stdout_read, Arc::clone(&output), 1);
-    let stderr_worker = output_worker(stderr_read, Arc::clone(&output), 2);
-    // Process exit owns cancellation of this input reader, after run_client returns.
-    let _input_worker = std::thread::spawn(move || {
-        let _ = std::io::copy(&mut input, &mut stdin_write);
+    input.running();
+    let mut stdout_read = Some(stdout_read);
+    let mut stderr_read = Some(stderr_read);
+    let mut output_workers = None;
+    let cancel_input = input.cancellation();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let worker_stop = Arc::clone(&stopped);
+    let input_worker = std::thread::spawn(move || {
+        let mut buffer = [0; 8192];
+        while !worker_stop.load(Ordering::SeqCst) {
+            let Ok(size) = input.read(&mut buffer) else { break };
+            if size == 0 || worker_stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if stdin_write.write_all(&buffer[..size]).is_err() {
+                break;
+            }
+        }
     });
-    let result = crate::winsandbox::win::run_with_env(&args, &request.env);
-    drop((stdin, stdout, stderr));
-    let _ = stdout_worker.join();
-    let _ = stderr_worker.join();
-    let mut output = output.lock().unwrap();
-    match result {
-        Ok(code) => {
-            write_frame(&mut *output, 3, &code.to_le_bytes()).map_err(io)?;
-            Ok(code)
-        }
-        Err(error) => {
-            write_frame(&mut *output, 4, error.as_bytes()).map_err(io)?;
-            Err(error)
-        }
+    let result = crate::winsandbox::win::run_with_env_ready(&args, &request.env, &mut || {
+        let mut sender = output.lock().unwrap();
+        write_frame(&mut *sender, 5, &[]).map_err(io)?;
+        sender.running();
+        drop(sender);
+        output_workers = Some((
+            output_worker(stdout_read.take().unwrap(), Arc::clone(&output), 1),
+            output_worker(stderr_read.take().unwrap(), Arc::clone(&output), 2),
+        ));
+        Ok(())
+    });
+    stopped.store(true, Ordering::SeqCst);
+    cancel_input.cancel();
+    while !input_worker.is_finished() {
+        unsafe { CancelSynchronousIo(input_worker.as_raw_handle().cast()) };
+        std::thread::sleep(Duration::from_millis(1));
     }
+    let _ = input_worker.join();
+    drop((stdin, stdout, stderr));
+    if let Some((stdout_worker, stderr_worker)) = output_workers {
+        let _ = stdout_worker.join();
+        let _ = stderr_worker.join();
+    }
+    result
 }
 
 #[cfg(test)]
@@ -385,9 +390,80 @@ mod tests {
         close_tx.send(()).unwrap();
         client.join().unwrap();
     }
+    fn local_pair() -> (Server, Pipe, Pipe) {
+        let (user, _) = crate::winsandbox::win::current_sids().unwrap();
+        let sid = crate::winsandbox::win::sid_string(user.ptr()).unwrap();
+        let server = Server::new(&sid).unwrap();
+        let pid = unsafe { GetCurrentProcessId() };
+        let input = client_pipe(&server.names[0], GENERIC_READ, pid).unwrap();
+        let output = client_pipe(&server.names[1], GENERIC_WRITE, pid).unwrap();
+        Server::connect(&server.input, pid, unsafe { GetCurrentProcess() }).unwrap();
+        Server::connect(&server.output, pid, unsafe { GetCurrentProcess() }).unwrap();
+        (server, input, output)
+    }
+
     fn enabled() -> bool {
         std::env::var("CI").is_ok() || std::env::var("MARE_WIN_SANDBOX_TEST").is_ok()
     }
+
+    #[test]
+    fn startup_deadline_covers_connected_peer_that_does_not_read_and_partial_frame() {
+        if !enabled() {
+            return;
+        }
+        let (mut server, _input, mut output) = local_pair();
+        server.input.set_deadline(Instant::now() + Duration::from_millis(40));
+        let error = write_frame(&mut server.input, 0, &vec![1; 262144]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        output.write_all(&[0, 100, 0, 0, 0, 1]).unwrap();
+        server.output.set_deadline(Instant::now() + Duration::from_millis(40));
+        assert_eq!(read_frame(&mut server.output).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn complete_request_larger_than_pipe_buffer_and_cancellation_races_are_reclaimed() {
+        if !enabled() {
+            return;
+        }
+        let (mut server, mut input, _output) = local_pair();
+        let (user, _) = crate::winsandbox::win::current_sids().unwrap();
+        let account = crate::winsandbox::win::sid_string(user.ptr()).unwrap();
+        let request = SpawnRequest {
+            version: VERSION,
+            args: RunnerArgs {
+                mode: "read-only".into(),
+                sids: vec!["S-1-4-1-2-2".into()],
+                cwd: "C:/".into(),
+                argv: vec!["cmd.exe".into(), "/c".into(), "echo ready".into()],
+                as_user: None,
+                account: Some(account),
+                pty: None,
+            }
+            .to_args(),
+            env: (0..16).map(|index| (format!("ENV_{index}").encode_utf16().collect(), vec![0x78; 4096])).collect(),
+        };
+        RunnerArgs::parse(&request.args).unwrap();
+        let payload = serde_json::to_vec(&request).unwrap();
+        assert!(payload.len() > 65536);
+        let reader = std::thread::spawn(move || read_frame(&mut input).unwrap());
+        write_frame(&mut server.input, 0, &payload).unwrap();
+        assert_eq!(reader.join().unwrap(), (0, payload));
+        for _ in 0..16 {
+            let (server, _input, _output) = local_pair();
+            let mut pipe = server.output;
+            let cancellation = pipe.cancellation();
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let worker_barrier = Arc::clone(&barrier);
+            let reader = std::thread::spawn(move || {
+                worker_barrier.wait();
+                pipe.read(&mut [0]).unwrap_err()
+            });
+            barrier.wait();
+            cancellation.cancel();
+            assert_eq!(reader.join().unwrap().kind(), std::io::ErrorKind::ConnectionAborted);
+        }
+    }
+
     #[test]
     fn invalid_outer_stdio_and_explicit_eof_are_checked_without_host_input() {
         if !enabled() {
@@ -407,5 +483,41 @@ mod tests {
         let mut marker = [0; 17];
         read.read_exact(&mut marker).unwrap();
         assert_eq!(&marker, b"unread-host-input");
+    }
+    #[test]
+    fn pipe_dacl_contains_only_the_target_account() {
+        if !enabled() {
+            return;
+        }
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows_sys::Win32::Security::{ACCESS_ALLOWED_ACE, DACL_SECURITY_INFORMATION, EqualSid, GetAce};
+        let (user, _) = crate::winsandbox::win::current_sids().unwrap();
+        let sid = crate::winsandbox::win::sid_string(user.ptr()).unwrap();
+        let server = Server::new(&sid).unwrap();
+        unsafe {
+            let mut dacl = std::ptr::null_mut();
+            let mut descriptor = std::ptr::null_mut();
+            assert_eq!(
+                GetSecurityInfo(
+                    server.input.as_raw_handle().cast(),
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut dacl,
+                    std::ptr::null_mut(),
+                    &mut descriptor
+                ),
+                0
+            );
+            assert!(!dacl.is_null());
+            assert_eq!((*dacl).AceCount, 1);
+            let mut ace = std::ptr::null_mut();
+            assert_ne!(GetAce(dacl, 0, &mut ace), 0);
+            let ace = &*ace.cast::<ACCESS_ALLOWED_ACE>();
+            assert_eq!(ace.Header.AceType, 0);
+            assert_ne!(EqualSid((&ace.SidStart as *const u32).cast_mut().cast(), user.ptr()), 0);
+            LocalFree(descriptor);
+        }
     }
 }

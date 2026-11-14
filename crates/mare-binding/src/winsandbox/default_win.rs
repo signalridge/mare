@@ -688,6 +688,14 @@ pub fn run(a: &RunnerArgs) -> Result<i32, String> {
 /// Launch with the IPC request's exact UTF-16 environment, including hidden drive
 /// entries and unpaired surrogates. No process-global environment changes are needed.
 pub(super) fn run_with_env(a: &RunnerArgs, env: &[(Vec<u16>, Vec<u16>)]) -> Result<i32, String> {
+    run_with_env_ready(a, env, &mut || Ok(()))
+}
+
+pub(super) fn run_with_env_ready(
+    a: &RunnerArgs,
+    env: &[(Vec<u16>, Vec<u16>)],
+    ready: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<i32, String> {
     if env.iter().any(|(key, value)| key.is_empty() || key.contains(&0) || value.contains(&0)) {
         return Err("sandbox environment contains an empty key or embedded NUL".into());
     }
@@ -695,7 +703,7 @@ pub(super) fn run_with_env(a: &RunnerArgs, env: &[(Vec<u16>, Vec<u16>)]) -> Resu
     allow_null_device(&caps);
     let environment = environment_block(env);
     if let Some(size) = a.pty {
-        return run_pty(a, &caps, size, &environment);
+        return run_pty(a, &caps, size, &environment, ready);
     }
     unsafe {
         // Ctrl+C belongs to the confined child; the runner stays to mirror its exit code
@@ -741,10 +749,18 @@ pub(super) fn run_with_env(a: &RunnerArgs, env: &[(Vec<u16>, Vec<u16>)]) -> Resu
             &si.StartupInfo,
             &mut pi,
         );
+        let launch_error =
+            (ok == 0).then(|| last(&format!("starting {:?} confined (CreateProcessAsUserW)", a.argv[0])));
         drop(pipe_stdio);
         CloseHandle(token);
-        if ok == 0 {
-            return Err(last(&format!("starting {:?} confined (CreateProcessAsUserW)", a.argv[0])));
+        if let Some(error) = launch_error {
+            return Err(error);
+        }
+        if let Err(error) = ready() {
+            windows_sys::Win32::System::Threading::TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            return Err(error);
         }
         CloseHandle(pi.hThread);
         WaitForSingleObject(pi.hProcess, INFINITE);
@@ -759,7 +775,13 @@ pub(super) fn run_with_env(a: &RunnerArgs, env: &[(Vec<u16>, Vec<u16>)]) -> Resu
 /// command can't attach to a console mare owns, so the runner creates the ConPTY, starts the
 /// command on it under the confined token, and bridges it over its own stdio — framed input
 /// and resizes in ([`crate::ptybridge`]), the terminal's raw output out.
-fn run_pty(a: &RunnerArgs, caps: &[LocalSid], (cols, rows): (u16, u16), environment: &[u16]) -> Result<i32, String> {
+fn run_pty(
+    a: &RunnerArgs,
+    caps: &[LocalSid],
+    (cols, rows): (u16, u16),
+    environment: &[u16],
+    ready: &mut dyn FnMut() -> Result<(), String>,
+) -> Result<i32, String> {
     use std::io::{Read, Write};
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::System::Console::{
@@ -872,14 +894,24 @@ fn run_pty(a: &RunnerArgs, caps: &[LocalSid], (cols, rows): (u16, u16), environm
             &si.StartupInfo,
             &mut pi,
         );
+        let launch_error =
+            (ok == 0).then(|| last(&format!("starting {:?} confined on a ConPTY (CreateProcessAsUserW)", a.argv[0])));
         CloseHandle(token);
         DeleteProcThreadAttributeList(attrs);
-        if ok == 0 {
-            let e = last(&format!("starting {:?} confined on a ConPTY (CreateProcessAsUserW)", a.argv[0]));
+        if let Some(e) = launch_error {
             close_all(hpc);
             CloseHandle(in_wr);
             CloseHandle(out_rd);
             return Err(e);
+        }
+        if let Err(error) = ready() {
+            windows_sys::Win32::System::Threading::TerminateProcess(pi.hProcess, 1);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            close_all(hpc);
+            CloseHandle(in_wr);
+            CloseHandle(out_rd);
+            return Err(error);
         }
         CloseHandle(pi.hThread);
 

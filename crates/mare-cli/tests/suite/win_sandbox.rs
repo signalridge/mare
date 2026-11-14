@@ -402,6 +402,8 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
         };
         let o = Command::new(mare_bin())
             .env("MARE_IPC_ENV_TEST", "mare-env-世界")
+            // A valid Unicode environment makes SpawnRequest larger than the pipe buffer.
+            .envs((0..16).map(|index| (format!("MARE_IPC_BULK_{index}"), "x".repeat(4096))))
             .arg(winsandbox::RUNNER_ARG)
             .args(ra.to_args())
             .env("TEMP", &temp)
