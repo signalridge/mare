@@ -518,7 +518,7 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
             }
             crate::rpc::run(host).await
         }
-        Mode::Acp => crate::acp::run(opts).await,
+        Mode::Acp => crate::acp::run(opts, cli.strict_config).await,
         Mode::Child => unreachable!(),
     }
 }
@@ -539,7 +539,7 @@ fn trust_source(s: mare_config::trust::Source) -> &'static str {
 /// Headless and RPC never ask (SPEC §3.3 part four): `trust/resolve` plugins and the configured
 /// default may still decide; when nothing does, the project resources stay unloaded and stderr
 /// says why.
-async fn settle_headless_trust(host: &std::sync::Arc<Host>) -> anyhow::Result<()> {
+pub(crate) async fn settle_headless_trust(host: &std::sync::Arc<Host>) -> anyhow::Result<()> {
     if host.settle_trust().await? {
         eprintln!(
             "mare: this folder has project resources (.mare/…, .agents/skills) that were not loaded: \
@@ -625,7 +625,7 @@ fn prompt_with_stdin(prompt: &str, stdin: &str) -> String {
 /// Headless / RPC: configuration warnings (unknown `mare.o.*` names, type errors, bad `MARE_*`
 /// values) go to stderr, where scripts see them (Codex cli/src/main.rs config warnings);
 /// `--strict-config` turns them into a usage error.
-fn report_config_warnings(host: &Host, strict: bool) -> std::result::Result<(), String> {
+pub(crate) fn report_config_warnings(host: &Host, strict: bool) -> std::result::Result<(), String> {
     let mut warnings = mare_config::env_warnings();
     if let Ok(mare) = host.lua().globals().get::<mlua::Table>("mare")
         && let Ok(Some(w)) = mare.get::<Option<Vec<String>>>("_warnings")
@@ -646,7 +646,7 @@ fn report_config_warnings(host: &Host, strict: bool) -> std::result::Result<(), 
 
 /// Headless / RPC: plugins that failed at startup without blocking requests (SPEC §3.3) are
 /// reported once on stderr; the run goes on without them.
-fn report_plugin_warnings(host: &Host) {
+pub(crate) fn report_plugin_warnings(host: &Host) {
     for w in host.plugin_warnings() {
         eprintln!("mare: warning: {w}");
     }

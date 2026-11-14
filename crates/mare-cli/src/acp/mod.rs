@@ -1,0 +1,549 @@
+//! ACP server (`mare acp`): Agent Client Protocol over stdio via the `agent-client-protocol`
+//! crate. The protocol connection runs on its own thread; mare hosts (one per ACP session) stay
+//! on the main LocalSet (actor model) and are driven through channels.
+
+mod approvals;
+mod helpers;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use agent_client_protocol::v1::schema::{
+    AgentCapabilities, AuthenticateRequest, AuthenticateResponse, CancelNotification, CloseSessionRequest,
+    CloseSessionResponse, Implementation, InitializeRequest, InitializeResponse, ListSessionsRequest,
+    ListSessionsResponse, McpCapabilities, McpServer, NewSessionRequest, NewSessionResponse, PromptCapabilities,
+    PromptRequest, PromptResponse, ResumeSessionRequest, ResumeSessionResponse,
+    SessionCapabilities, SessionCloseCapabilities, SessionConfigOption, SessionConfigOptionValue,
+    SessionListCapabilities, SessionNotification, SessionResumeCapabilities, SetSessionConfigOptionRequest,
+    SetSessionConfigOptionResponse, StopReason,
+};
+use agent_client_protocol::v1::{ConnectionTo, Responder};
+use agent_client_protocol::{Agent, Client, JsonRpcResponse, Stdio};
+use anyhow::Result;
+use serde_json::{Map, Value as J, json};
+use tokio::sync::{mpsc, oneshot};
+
+use mare_host::{Host, HostOptions};
+use mare_shared::ui::Mode;
+
+use helpers::{
+    config_options, extract_prompt, find_session, list_sessions, resolve_cwd, same_directory, set_config_option,
+    to_update, translate_mcp_servers,
+};
+
+enum AcpErr {
+    InvalidParams(String),
+    Internal(String),
+}
+
+impl AcpErr {
+    fn into_rpc(self) -> agent_client_protocol::Error {
+        match self {
+            Self::InvalidParams(msg) => agent_client_protocol::Error::invalid_params().data(msg),
+            Self::Internal(msg) => agent_client_protocol::Error::internal_error().data(msg),
+        }
+    }
+}
+
+enum Req {
+    NewSession {
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+        mcp_servers: Vec<McpServer>,
+        conn: ConnectionTo<Client>,
+        reply: oneshot::Sender<Result<(String, Vec<SessionConfigOption>), AcpErr>>,
+    },
+    ResumeSession {
+        session_id: String,
+        cwd: PathBuf,
+        additional_directories: Vec<PathBuf>,
+        mcp_servers: Vec<McpServer>,
+        conn: ConnectionTo<Client>,
+        reply: oneshot::Sender<Result<Vec<SessionConfigOption>, AcpErr>>,
+    },
+    ListSessions {
+        cwd: Option<PathBuf>,
+        cursor: Option<String>,
+        reply: oneshot::Sender<Result<ListSessionsResponse, AcpErr>>,
+    },
+    CloseSession {
+        session: String,
+        reply: oneshot::Sender<Result<(), AcpErr>>,
+    },
+    SetConfigOption {
+        session: String,
+        config_id: String,
+        value: SessionConfigOptionValue,
+        reply: oneshot::Sender<Result<Vec<SessionConfigOption>, AcpErr>>,
+    },
+    Prompt {
+        session: String,
+        text: String,
+        images: Vec<J>,
+        updates: mpsc::UnboundedSender<J>,
+        reply: oneshot::Sender<Result<String, AcpErr>>,
+    },
+    Cancel {
+        session: String,
+    },
+}
+
+fn send_reply<T>(responder: Responder<T>, res: Result<T, AcpErr>) -> agent_client_protocol::Result<()>
+where
+    T: serde::Serialize + JsonRpcResponse,
+{
+    match res {
+        Ok(val) => responder.respond(val),
+        Err(err) => responder.respond_with_error(err.into_rpc()),
+    }
+}
+
+fn channel_closed<T>(responder: Responder<T>) -> agent_client_protocol::Result<()>
+where
+    T: serde::Serialize + JsonRpcResponse,
+{
+    responder.respond_with_error(agent_client_protocol::Error::internal_error())
+}
+
+/// Protocol side (separate thread, Send world).
+async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<()> {
+    let tx_new = tx.clone();
+    let tx_resume = tx.clone();
+    let tx_list = tx.clone();
+    let tx_close = tx.clone();
+    let tx_cfg = tx.clone();
+    let tx_prompt = tx.clone();
+    let tx_cancel = tx;
+
+    Agent
+        .v1()
+        .name("mare")
+        .on_receive_request(
+            async move |init: InitializeRequest, responder, _conn| {
+                let caps = AgentCapabilities::new()
+                    .mcp_capabilities(McpCapabilities::new().http(true))
+                    .prompt_capabilities(PromptCapabilities::new().image(true).embedded_context(true))
+                    .session_capabilities(
+                        SessionCapabilities::new()
+                            .list(SessionListCapabilities::new())
+                            .resume(SessionResumeCapabilities::new())
+                            .close(SessionCloseCapabilities::new()),
+                    );
+                responder.respond(
+                    InitializeResponse::new(init.protocol_version)
+                        .agent_info(Implementation::new("mare", env!("CARGO_PKG_VERSION")))
+                        .agent_capabilities(caps),
+                )
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |_auth: AuthenticateRequest, responder, _conn| responder.respond(AuthenticateResponse::new()),
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: NewSessionRequest, responder, conn| {
+                let (rtx, rrx) = oneshot::channel();
+                let _ = tx_new.send(Req::NewSession {
+                    cwd: req.cwd,
+                    additional_directories: req.additional_directories,
+                    mcp_servers: req.mcp_servers,
+                    conn,
+                    reply: rtx,
+                });
+                match rrx.await {
+                    Ok(Ok((id, opts))) => responder.respond(NewSessionResponse::new(id).config_options(opts)),
+                    Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                    Err(_) => channel_closed(responder),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: ResumeSessionRequest, responder, conn| {
+                let (rtx, rrx) = oneshot::channel();
+                let _ = tx_resume.send(Req::ResumeSession {
+                    session_id: req.session_id.to_string(),
+                    cwd: req.cwd,
+                    additional_directories: req.additional_directories,
+                    mcp_servers: req.mcp_servers,
+                    conn,
+                    reply: rtx,
+                });
+                match rrx.await {
+                    Ok(Ok(opts)) => responder.respond(ResumeSessionResponse::new().config_options(opts)),
+                    Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                    Err(_) => channel_closed(responder),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: ListSessionsRequest, responder, _conn| {
+                let (rtx, rrx) = oneshot::channel();
+                let _ = tx_list.send(Req::ListSessions { cwd: req.cwd, cursor: req.cursor, reply: rtx });
+                match rrx.await {
+                    Ok(res) => send_reply(responder, res),
+                    Err(_) => channel_closed(responder),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: CloseSessionRequest, responder, _conn| {
+                let (rtx, rrx) = oneshot::channel();
+                let _ = tx_close.send(Req::CloseSession { session: req.session_id.to_string(), reply: rtx });
+                match rrx.await {
+                    Ok(Ok(())) => responder.respond(CloseSessionResponse::new()),
+                    Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                    Err(_) => channel_closed(responder),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: SetSessionConfigOptionRequest, responder, _conn| {
+                let (rtx, rrx) = oneshot::channel();
+                let _ = tx_cfg.send(Req::SetConfigOption {
+                    session: req.session_id.to_string(),
+                    config_id: req.config_id.to_string(),
+                    value: req.value,
+                    reply: rtx,
+                });
+                match rrx.await {
+                    Ok(Ok(opts)) => responder.respond(SetSessionConfigOptionResponse::new(opts)),
+                    Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                    Err(_) => channel_closed(responder),
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |req: PromptRequest, responder, conn| {
+                let (text, images) = match extract_prompt(&req.prompt) {
+                    Ok(v) => v,
+                    Err(msg) => return responder.respond_with_error(AcpErr::InvalidParams(msg).into_rpc()),
+                };
+                let session = req.session_id.to_string();
+                let (utx, mut urx) = mpsc::unbounded_channel::<J>();
+                let (rtx, mut rrx) = oneshot::channel();
+                let _ = tx_prompt.send(Req::Prompt { session: session.clone(), text, images, updates: utx, reply: rtx });
+                // the connection dispatches incoming messages one handler at a time: run the turn in
+                // its own task so `session/cancel` (and other requests) are handled meanwhile
+                tokio::spawn(async move {
+                    let stop = loop {
+                        tokio::select! {
+                            Some(u) = urx.recv() => {
+                                if let Ok(n) = serde_json::from_value::<SessionNotification>(
+                                    json!({ "sessionId": session, "update": u }),
+                                ) {
+                                    let _ = conn.send_notification(n);
+                                }
+                            }
+                            r = &mut rrx => break r.unwrap_or_else(|_| Err(AcpErr::Internal("mare: prompt task ended unexpectedly".into()))),
+                        }
+                    };
+                    while let Ok(u) = urx.try_recv() {
+                        if let Ok(n) = serde_json::from_value::<SessionNotification>(
+                            json!({ "sessionId": session, "update": u }),
+                        ) {
+                            let _ = conn.send_notification(n);
+                        }
+                    }
+                    let stop = match stop {
+                        Ok(s) => s,
+                        Err(err) => return responder.respond_with_error(err.into_rpc()),
+                    };
+                    let reason = match stop.as_str() {
+                        "cancelled" => StopReason::Cancelled,
+                        "max_tokens" => StopReason::MaxTokens,
+                        _ => StopReason::EndTurn,
+                    };
+                    responder.respond(PromptResponse::new(reason))
+                });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_request!(),
+        )
+        .on_receive_notification(
+            async move |n: CancelNotification, _conn| {
+                let _ = tx_cancel.send(Req::Cancel { session: n.session_id.to_string() });
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_to(Stdio::new())
+        .await
+}
+
+fn build_session_config(mut base: J, mcp_servers: Map<String, J>) -> J {
+    if mcp_servers.is_empty() {
+        return base;
+    }
+    let root = base.as_object_mut();
+    if let Some(root) = root {
+        let plugins = root.entry("plugins").or_insert_with(|| json!({}));
+        if let Some(plugins_obj) = plugins.as_object_mut() {
+            let mcp = plugins_obj.entry("mcp").or_insert_with(|| json!({}));
+            if let Some(mcp_obj) = mcp.as_object_mut() {
+                let servers = mcp_obj.entry("servers").or_insert_with(|| json!({}));
+                if let Some(servers_obj) = servers.as_object_mut() {
+                    for (k, v) in mcp_servers {
+                        servers_obj.insert(k, v);
+                    }
+                }
+            }
+        }
+    }
+    base
+}
+
+fn session_trust(opts: &HostOptions, cwd: &std::path::Path) -> bool {
+    if opts.no_user_plugins {
+        return false;
+    }
+    if opts.args.get("trust_source").and_then(|v| v.as_str()) == Some("cli") {
+        return opts.args.get("trust").and_then(|v| v.as_str()) == Some("trusted");
+    }
+    mare_config::trust::resolve(cwd, false)
+}
+
+fn session_args(opts: &HostOptions, trusted: bool, resume: Option<&str>) -> J {
+    let mut args = opts.args.clone();
+    if let Some(obj) = args.as_object_mut() {
+        obj.insert("trust".into(), J::String(if trusted { "trusted" } else { "untrusted" }.into()));
+        if obj.get("trust_source").and_then(|v| v.as_str()) != Some("cli") {
+            obj.insert("trust_source".into(), J::String(if trusted { "saved" } else { "none" }.into()));
+        }
+        if let Some(r) = resume {
+            obj.insert("resume".into(), J::String(r.to_string()));
+        }
+    }
+    args
+}
+
+async fn start_host(
+    base_opts: &HostOptions,
+    cwd: PathBuf,
+    mcp_servers: Map<String, J>,
+    resume: Option<&str>,
+    strict_config: bool,
+) -> Result<Arc<Host>, AcpErr> {
+    let trusted = session_trust(base_opts, &cwd);
+    let o = HostOptions {
+        cwd,
+        mode: Mode::Acp,
+        config: build_session_config(base_opts.config.clone(), mcp_servers),
+        load_init: base_opts.load_init,
+        project_trusted: trusted,
+        args: session_args(base_opts, trusted, resume),
+        no_user_plugins: base_opts.no_user_plugins,
+    };
+    let host = Host::new(o).await.map_err(|e| AcpErr::Internal(e.to_string()))?;
+    if let Err(msg) = crate::report_config_warnings(&host, strict_config) {
+        host.shutdown().await;
+        return Err(AcpErr::InvalidParams(msg));
+    }
+    if let Some(msg) = host.config_error() {
+        host.shutdown().await;
+        return Err(AcpErr::Internal(msg));
+    }
+    crate::report_plugin_warnings(&host);
+    if let Err(e) = crate::settle_headless_trust(&host).await {
+        host.shutdown().await;
+        return Err(AcpErr::Internal(format!("{e:#}")));
+    }
+    if resume.is_some()
+        && let Some(err) = crate::headless::resume_error(&host).await
+    {
+        host.shutdown().await;
+        return Err(AcpErr::InvalidParams(err));
+    }
+    Ok(host)
+}
+
+pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
+    if strict_config {
+        let warnings = mare_config::env_warnings();
+        if !warnings.is_empty() {
+            eprintln!("mare: configuration warnings (--strict-config): {}", warnings.join("; "));
+            return Ok(2);
+        }
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel::<Req>();
+    let proto = std::thread::Builder::new().name("mare-acp".into()).spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("acp runtime");
+        if let Err(e) = rt.block_on(serve(tx)) {
+            eprintln!("mare acp: {e:?}");
+        }
+    })?;
+    let mut sessions: HashMap<String, Arc<Host>> = HashMap::new();
+    while let Some(req) = rx.recv().await {
+        match req {
+            Req::NewSession { cwd, additional_directories, mcp_servers, conn, reply } => {
+                if !additional_directories.is_empty() {
+                    let _ = reply.send(Err(AcpErr::InvalidParams("additionalDirectories is not supported".into())));
+                    continue;
+                }
+                let cwd = match resolve_cwd(&cwd, &opts.cwd) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = reply.send(Err(AcpErr::InvalidParams(e)));
+                        continue;
+                    }
+                };
+                let mcp = match translate_mcp_servers(&mcp_servers) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = reply.send(Err(AcpErr::InvalidParams(e)));
+                        continue;
+                    }
+                };
+                match start_host(&opts, cwd, mcp, None, strict_config).await {
+                    Ok(host) => {
+                        let id = crate::rpc::call_service(&host, "session", "info", vec![])
+                            .await
+                            .ok()
+                            .and_then(|v| v.get("id").and_then(|s| s.as_str()).map(str::to_string))
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
+                        if let Err(e) = approvals::install(&host, &id, &conn) {
+                            host.shutdown().await;
+                            let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                            continue;
+                        }
+                        let cfg_opts = config_options(&host).await;
+                        sessions.insert(id.clone(), host);
+                        let _ = reply.send(Ok((id, cfg_opts)));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            Req::ResumeSession { session_id, cwd, additional_directories, mcp_servers, conn, reply } => {
+                if !additional_directories.is_empty() {
+                    let _ = reply.send(Err(AcpErr::InvalidParams("additionalDirectories is not supported".into())));
+                    continue;
+                }
+                let cwd = match resolve_cwd(&cwd, &opts.cwd) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        let _ = reply.send(Err(AcpErr::InvalidParams(e)));
+                        continue;
+                    }
+                };
+                if sessions.contains_key(&session_id) {
+                    let _ = reply.send(Err(AcpErr::InvalidParams(format!("session is already active: {session_id}"))));
+                    continue;
+                }
+                let Some(persisted) = find_session(&session_id) else {
+                    let _ = reply.send(Err(AcpErr::InvalidParams(format!("session is not resumable: {session_id}"))));
+                    continue;
+                };
+                if !same_directory(&persisted.cwd, &cwd) {
+                    let _ = reply
+                        .send(Err(AcpErr::InvalidParams(format!("session cwd does not match: {}", cwd.display()))));
+                    continue;
+                }
+                let mcp = match translate_mcp_servers(&mcp_servers) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        let _ = reply.send(Err(AcpErr::InvalidParams(e)));
+                        continue;
+                    }
+                };
+                let path_str = persisted.path.to_string_lossy().into_owned();
+                match start_host(&opts, cwd, mcp, Some(&path_str), strict_config).await {
+                    Ok(host) => {
+                        if let Err(e) = approvals::install(&host, &session_id, &conn) {
+                            host.shutdown().await;
+                            let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
+                            continue;
+                        }
+                        let cfg_opts = config_options(&host).await;
+                        sessions.insert(session_id, host);
+                        let _ = reply.send(Ok(cfg_opts));
+                    }
+                    Err(e) => {
+                        let _ = reply.send(Err(e));
+                    }
+                }
+            }
+            Req::ListSessions { cwd, cursor, reply } => {
+                let active: HashSet<String> = sessions.keys().cloned().collect();
+                let res = list_sessions(cwd.as_deref(), cursor.as_deref(), &active).map_err(AcpErr::InvalidParams);
+                let _ = reply.send(res);
+            }
+            Req::CloseSession { session, reply } => {
+                let Some(host) = sessions.remove(&session) else {
+                    let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
+                    continue;
+                };
+                host.shutdown().await;
+                let _ = reply.send(Ok(()));
+            }
+            Req::SetConfigOption { session, config_id, value, reply } => {
+                let Some(host) = sessions.get(&session).cloned() else {
+                    let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
+                    continue;
+                };
+                tokio::task::spawn_local(async move {
+                    let res = set_config_option(&host, &config_id, &value).await.map_err(AcpErr::InvalidParams);
+                    let _ = reply.send(res);
+                });
+            }
+            Req::Prompt { session, text, images, updates, reply } => {
+                let Some(host) = sessions.get(&session).cloned() else {
+                    let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
+                    continue;
+                };
+                tokio::task::spawn_local(async move {
+                    let (etx, mut erx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
+                    host.kernel.add_tap(etx);
+                    let fwd = tokio::spawn(async move {
+                        while let Some(ev) = erx.recv().await {
+                            if let Some(u) = to_update(&ev.name, &ev.payload) {
+                                let _ = updates.send(u);
+                            }
+                        }
+                    });
+                    let prompt_opts = if images.is_empty() { json!({}) } else { json!({ "images": images }) };
+                    let res = host.prompt(&text, prompt_opts).await;
+                    let stop: Result<String, AcpErr> = match &res {
+                        Err(e) => Err(AcpErr::Internal(e.to_string())),
+                        Ok(v) if v["error"] == "aborted" => Ok("cancelled".into()),
+                        Ok(v) if v["error"].is_string() => {
+                            Err(AcpErr::Internal(v["error"].as_str().unwrap_or("error").to_string()))
+                        }
+                        Ok(v)
+                            if v["messages"]
+                                .as_array()
+                                .and_then(|m| m.last())
+                                .map(|m| m["stop_reason"] == "length")
+                                .unwrap_or(false) =>
+                        {
+                            Ok("max_tokens".into())
+                        }
+                        _ => Ok("end_turn".into()),
+                    };
+                    // let queued events flush, then detach the tap
+                    tokio::task::yield_now().await;
+                    fwd.abort();
+                    let _ = reply.send(stop);
+                });
+            }
+            Req::Cancel { session } => {
+                if let Some(h) = sessions.get(&session) {
+                    let _ = h.abort().await;
+                }
+            }
+        }
+    }
+    for (_, h) in sessions {
+        h.shutdown().await;
+    }
+    let _ = proto.join();
+    Ok(0)
+}

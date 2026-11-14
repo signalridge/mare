@@ -384,7 +384,7 @@ fn params_req<T: serde::de::DeserializeOwned>(p: &Option<J>) -> Result<T, String
     serde_json::from_value(p.clone().unwrap_or(J::Null)).map_err(|e| e.to_string())
 }
 
-async fn call_service(host: &Host, service: &str, method: &str, args: Vec<J>) -> Result<J> {
+pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args: Vec<J>) -> Result<J> {
     let lua = host.lua();
     let mut mv = MultiValue::new();
     for a in args {
