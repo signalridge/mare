@@ -5,7 +5,7 @@ return function(D)
 	local ctx, S, disabled, dir = D.ctx, D.S, D.disabled, D.dir
 	local session_guard, poison, poison_reason, session_spawn =
 		mare.task._session_guard, mare.task._session_poison, mare.task._session_poison_reason, mare.task._session_spawn
-	local call_sync = mare.task._call_sync
+	local call_sync = mare.task.call_sync
 
 	local function new_id()
 		-- 16 hex chars (64 bits), retried on a collision with a loaded entry (pi generateId).

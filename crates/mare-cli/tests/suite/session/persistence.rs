@@ -812,7 +812,7 @@ async fn tool_context_cannot_begin_or_publish_a_session_switch() {
             local ok, err, adopting, adopt_err, sync_ok, sync_err = mare.exec.run({tool="probe"}, function()
                 local ok, err = pcall(S.new, S, nil)
                 local aok, aerr = pcall(A.adopt_session, A, nil, {id="forged", messages={}})
-                local sok, serr = pcall(mare.task._call_sync, function() return S:new(nil) end)
+                local sok, serr = pcall(mare.task.call_sync, function() return S:new(nil) end)
                 return ok, tostring(err), aok, tostring(aerr), sok, tostring(serr)
             end)
             return ok, err, adopting, adopt_err, sync_ok, sync_err, S:info(nil).id == id

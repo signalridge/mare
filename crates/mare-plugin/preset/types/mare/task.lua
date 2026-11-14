@@ -60,6 +60,13 @@ function mare.task.select(...) end
 function mare.task.timeout(ms, fn, ...) end
 ---@return number epoch ms
 function mare.task.now() end
+
+--- Synchronous call in the same execution context; yielding is an error.
+---@param fn function
+---@param ... any
+---@return ... any
+function mare.task.call_sync(fn, ...) end
+
 ---@return number monotonic ms
 function mare.task.clock() end
 ---@async
