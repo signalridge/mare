@@ -43,6 +43,8 @@ return {
 		max_lines = MAX_LINES, -- tool output truncation (pi defaults)
 		max_bytes = MAX_BYTES,
 		max_line_chars = 500, -- search output: per-line cap (pi GREP_MAX_LINE_LENGTH)
+		-- read: lines longer than this are cut on a UTF-8 boundary (dsh tool-fs readMaxLineLength 2000)
+		read_max_line_bytes = 2000,
 		image_max_dim = 2000, -- images read by `read` are downscaled to fit
 		-- files at or above this size are read by streaming the requested window (dsh tool-fs
 		-- readStreamMinSize); edit / apply_patch refuse larger files (dsh FS_TOO_LARGE)

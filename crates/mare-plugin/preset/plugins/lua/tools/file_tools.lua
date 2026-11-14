@@ -130,11 +130,14 @@ return function(D)
 				-- only the window's lines become strings
 				sel, total = mare.text.split_lines(data, offset, offset + limit - 1)
 			end
-			local MAX_LINE_BYTES = 2000
+			local MAX_LINE_BYTES = cfg.read_max_line_bytes
 			for i = 1, #sel do
 				local line = sel[i]
 				if #line > MAX_LINE_BYTES then
-					sel[i] = mare.text.cut(line, MAX_LINE_BYTES) .. " ... [line truncated at 2000 bytes]"
+					sel[i] = mare.text.cut(line, MAX_LINE_BYTES)
+						.. " ... [line truncated at "
+						.. MAX_LINE_BYTES
+						.. " bytes]"
 				end
 			end
 			local body = table.concat(sel, "\n")
