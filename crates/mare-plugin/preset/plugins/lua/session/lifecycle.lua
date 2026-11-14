@@ -476,7 +476,7 @@ return function(D)
 			-- Inbox snapshots and message commit identities can precede the compaction
 			-- tail. Replay a detached projection without expanding live message history.
 			local inbox = D.store.new_snapshot()
-			local all = opened and mare.store._read_snapshot(f, tail._revision) or mare.store.read(path)
+			local all = opened and mare.store.read_snapshot(f, tail.revision) or mare.store.read(path)
 			require("session.history")({ ctx = ctx, S = inbox, disabled = disabled, store = D.store }).apply_entries(
 				all,
 				true
