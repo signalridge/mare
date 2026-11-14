@@ -131,3 +131,87 @@ themes = ["my-themes"]
     );
     assert!(resource_dirs(&cfg, Some("bogus")).is_err());
 }
+
+static TEST_HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn git_cmd(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn init_test_repo(dir: &Path, file: &str) -> String {
+    std::fs::create_dir_all(dir.join("plugins")).unwrap();
+    std::fs::write(dir.join("plugins").join(file), "return { ok = true }\n").unwrap();
+    git_cmd(dir, &["init", "-q", "-b", "main"]);
+    git_cmd(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    git_cmd(dir, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", file]);
+    git_cmd(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn checkout_lock_blocks_concurrent_holder_and_cancels_cleanly() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let dir = checkout_dir("https://example.com/me/locked.git");
+    let guard = crate::lock::checkout_lock(&dir).unwrap();
+
+    let ready = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let ready_worker = ready.clone();
+    let token = tokio_util::sync::CancellationToken::new();
+    let token_worker = token.clone();
+    let dir_worker = dir.clone();
+
+    let handle = std::thread::spawn(move || {
+        with_cancel(&token_worker, || {
+            ready_worker.wait();
+            crate::lock::checkout_lock(&dir_worker).map(|_| ())
+        })
+    });
+
+    ready.wait();
+    token.cancel();
+    let err = handle.join().unwrap().unwrap_err().to_string();
+    assert!(err.contains("cancelled"), "expected cancellation while waiting for lock, got: {err}");
+
+    drop(guard);
+    assert!(crate::lock::checkout_lock(&dir).is_ok(), "lock must be acquirable once released");
+}
+
+#[test]
+fn upgrade_rolls_back_when_lock_commit_fails() {
+    if std::process::Command::new("git").arg("--version").output().is_err() {
+        return;
+    }
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let src = tempfile::tempdir().unwrap();
+    let v1 = init_test_repo(src.path(), "v1.lua");
+    let url = src.path().to_string_lossy().to_string();
+    let cfg = serde_json::json!({ "packages": [{ "name": "me/p", "url": url, "branch": "main" }] });
+
+    sync(&cfg, &mut |_| ()).unwrap();
+    let dir = checkout_dir(&url);
+    assert!(dir.join("plugins/v1.lua").exists());
+
+    std::fs::write(src.path().join("plugins/v2.lua"), "return { v2 = true }\n").unwrap();
+    git_cmd(src.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    git_cmd(src.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v2"]);
+
+    *crate::lock::BEFORE_LOCK_COMMIT.lock().unwrap() = Some(Box::new(|| bail!("injected lock write failure")));
+
+    let mut log = vec![];
+    let err = upgrade(&cfg, None, &mut |l| log.push(l)).unwrap_err().to_string();
+    assert!(err.contains("injected lock write failure"), "{err}");
+    assert!(log.iter().any(|l| l.contains("rolled back")), "expected rollback log: {log:?}");
+
+    // Checkout and lockfile must both be back at v1.
+    assert_eq!(git_cmd(&dir, &["rev-parse", "HEAD"]), v1);
+    assert!(dir.join("plugins/v1.lua").exists());
+    assert!(!dir.join("plugins/v2.lua").exists());
+    assert_eq!(read_lock().unwrap().packages["me/p"].commit, v1);
+}

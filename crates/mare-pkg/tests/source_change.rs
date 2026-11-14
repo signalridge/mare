@@ -259,3 +259,130 @@ fn a_corrupt_extras_file_is_reported_at_startup() {
     assert!(mare_pkg::set_extra("lang.x", false).is_err());
     assert_eq!(std::fs::read_to_string(&p).unwrap(), r#"{"version":99,"extras":[]}"#);
 }
+
+fn head_of(dir: &Path) -> String {
+    let out = Command::new("git").current_dir(dir).args(["rev-parse", "HEAD"]).output().unwrap();
+    assert!(out.status.success());
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn upgrade_rolls_back_on_broken_submodule() {
+    if !have_git() {
+        return;
+    }
+    let _g = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _home = fresh_home();
+
+    let src = tempfile::tempdir().unwrap();
+    repo(src.path(), "v1.lua");
+    let v1 = head_of(src.path());
+    let url = src.path().to_string_lossy().to_string();
+    let cfg = serde_json::json!({ "packages": [{ "name": "me/sub", "url": url, "branch": "main" }] });
+
+    mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
+    let dir = mare_pkg::checkout_dir(&url);
+    assert!(dir.join("plugins/v1.lua").exists());
+
+    // v2 adds a new plugin file and a submodule pointing to a non-existent repo.
+    std::fs::write(src.path().join("plugins/v2.lua"), "return {}\n").unwrap();
+    std::fs::write(
+        src.path().join(".gitmodules"),
+        "[submodule \"missing\"]\n\tpath = missing\n\turl = /no/such/submodule/repo\n",
+    )
+    .unwrap();
+    git(src.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    git(
+        src.path(),
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{v1},missing"),
+        ],
+    );
+    git(src.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v2 broken submodule"]);
+
+    let mut log = vec![];
+    assert!(mare_pkg::upgrade(&cfg, None, &mut |l| log.push(l)).is_err());
+    assert!(log.iter().any(|l| l.contains("rolled back")), "{log:?}");
+    assert_eq!(head_of(&dir), v1, "checkout must roll back to v1");
+    assert!(dir.join("plugins/v1.lua").exists());
+    assert!(!dir.join("plugins/v2.lua").exists());
+    assert_eq!(mare_pkg::read_lock().unwrap().packages["me/sub"].commit, v1);
+}
+
+#[test]
+fn upgrade_rolls_back_on_incompatible_manifest_and_fresh_failure() {
+    if !have_git() {
+        return;
+    }
+    let _g = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _home = fresh_home();
+
+    let src = tempfile::tempdir().unwrap();
+    repo(src.path(), "v1.lua");
+    let v1 = head_of(src.path());
+    let url = src.path().to_string_lossy().to_string();
+    let cfg = serde_json::json!({ "packages": [{ "name": "me/compat", "url": url, "branch": "main" }] });
+
+    mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
+    let dir = mare_pkg::checkout_dir(&url);
+
+    // v2 introduces an incompatible mare-pkg.toml requirement.
+    std::fs::write(src.path().join("plugins/v2.lua"), "return {}\n").unwrap();
+    std::fs::write(src.path().join("mare-pkg.toml"), "requires = \">=99.0\"\n").unwrap();
+    git(src.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    git(src.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "v2 incompatible"]);
+
+    let mut log = vec![];
+    let err = mare_pkg::upgrade(&cfg, None, &mut |l| log.push(l)).unwrap_err().to_string();
+    assert!(err.contains(">=99.0"), "{err}");
+    assert!(log.iter().any(|l| l.contains("rolled back")), "{log:?}");
+    assert_eq!(head_of(&dir), v1);
+    assert!(dir.join("plugins/v1.lua").exists());
+    assert!(!dir.join("plugins/v2.lua").exists());
+    assert_eq!(mare_pkg::read_lock().unwrap().packages["me/compat"].commit, v1);
+    assert_eq!(mare_pkg::installed(&cfg).len(), 1, "original working plugin remains installed");
+
+    // Fresh upgrade on a brand-new incompatible package must remove the partial checkout.
+    let bad = tempfile::tempdir().unwrap();
+    repo(bad.path(), "bad.lua");
+    std::fs::write(bad.path().join("mare-pkg.toml"), "requires = \">=99.0\"\n").unwrap();
+    git(bad.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "add", "."]);
+    git(bad.path(), &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "bad"]);
+    let bad_url = bad.path().to_string_lossy().to_string();
+    let bad_cfg = serde_json::json!({ "packages": [{ "name": "me/bad", "url": bad_url }] });
+    assert!(mare_pkg::upgrade(&bad_cfg, None, &mut |_| ()).is_err());
+    assert!(!mare_pkg::checkout_dir(&bad_url).exists(), "partial fresh checkout must be removed");
+    assert!(!mare_pkg::read_lock().unwrap().packages.contains_key("me/bad"));
+}
+
+#[test]
+fn upgrade_failure_on_fetch_preserves_existing_checkout_and_lock() {
+    if !have_git() {
+        return;
+    }
+    let _g = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _home = fresh_home();
+
+    let src = tempfile::tempdir().unwrap();
+    repo(src.path(), "v1.lua");
+    let v1 = head_of(src.path());
+    let url = src.path().to_string_lossy().to_string();
+    let cfg = serde_json::json!({ "packages": [{ "name": "me/gone", "url": url, "branch": "main" }] });
+
+    mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
+    let dir = mare_pkg::checkout_dir(&url);
+
+    // Remove the upstream directory so `git fetch` fails.
+    drop(src);
+    assert!(mare_pkg::upgrade(&cfg, None, &mut |_| ()).is_err());
+    assert_eq!(head_of(&dir), v1);
+    assert!(dir.join("plugins/v1.lua").exists());
+    assert_eq!(mare_pkg::read_lock().unwrap().packages["me/gone"].commit, v1);
+}

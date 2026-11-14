@@ -2,7 +2,7 @@
 
 use super::runner::{failures, install_one, run_each};
 use crate::effective::specs::declared_names;
-use crate::lock::{SharedLock, lock_file_exists, write_lock};
+use crate::lock::SharedLock;
 use crate::repo::legacy::migrate_legacy;
 use crate::*;
 
@@ -98,18 +98,11 @@ pub fn sync_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resul
         }
         install_one(&o, s, &lock, log)
     });
-    let mut l = lock.into_inner();
     if only.is_none() && !cancelled() {
         let keep = declared_names(cfg);
-        let before = l.packages.len();
-        l.packages.retain(|k, _| keep.contains(k));
-        if l.packages.len() != before {
-            write_lock(&l)?;
-        }
-    }
-    if !lock_file_exists() {
-        // nothing was installed (all local, or all failed): still leave a lock behind
-        write_lock(&l)?;
+        lock.prune_undeclared(&keep)?;
+    } else {
+        lock.ensure_exists()?;
     }
     failures(results)
 }

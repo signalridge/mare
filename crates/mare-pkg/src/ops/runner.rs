@@ -1,8 +1,8 @@
 //! Installing one package and running an operation over many in parallel.
 
-use crate::lock::SharedLock;
+use crate::lock::{SharedLock, checkout_lock};
 use crate::repo::checkout::{
-    branch_of, checkout, ensure_clone, fetch, flag_local_changes, resolve, short, stop_if_cancelled,
+    PreCheckout, branch_of, checkout, ensure_clone, fetch, flag_local_changes, resolve, short, stop_if_cancelled,
 };
 use crate::repo::hash::lock_hash;
 use crate::*;
@@ -10,37 +10,50 @@ use crate::*;
 /// Install one package at its locked commit (or the resolved target) and lock it.
 pub(super) fn install_one(o: &PkgOptions, s: &PackageSpec, lock: &SharedLock, log: Log) -> Result<()> {
     stop_if_cancelled()?;
-    let (dir, changed) = ensure_clone(o, s, log)?;
-    let locked = lock.get(&s.name).filter(|e| e.url == s.url && !changed);
-    // init.lua's constraint changed since this entry was locked: init.lua wins (SPEC §3.3)
-    let desc = s.target.descriptor();
-    let constraint_changed = locked.as_ref().is_some_and(|e| e.rev != desc);
-    if constraint_changed {
-        log(format!(
-            "  constraint changed in init.lua ({} → {}): checking out the new one",
-            locked.as_ref().and_then(|e| e.rev.clone()).unwrap_or_else(|| "latest".into()),
-            desc.clone().unwrap_or_else(|| "latest".into())
-        ));
+    let target_dir = checkout_dir(&s.url);
+    let _pkg_lock = checkout_lock(&target_dir)?;
+    let pre = PreCheckout::capture(o, target_dir);
+    let res = (|| -> Result<()> {
+        let (dir, changed) = ensure_clone(o, s, log)?;
+        let locked = lock.refresh_get(&s.name)?.filter(|e| e.url == s.url && !changed);
+        // init.lua's constraint changed since this entry was locked: init.lua wins (SPEC §3.3)
+        let desc = s.target.descriptor();
+        let constraint_changed = locked.as_ref().is_some_and(|e| e.rev != desc);
+        if constraint_changed {
+            log(format!(
+                "  constraint changed in init.lua ({} → {}): checking out the new one",
+                locked.as_ref().and_then(|e| e.rev.clone()).unwrap_or_else(|| "latest".into()),
+                desc.clone().unwrap_or_else(|| "latest".into())
+            ));
+        }
+        let target = match locked.as_ref().filter(|_| !constraint_changed) {
+            Some(e) => e.commit.clone(),
+            None => {
+                fetch(o, &dir)?;
+                resolve(o, &dir, &s.target)?
+            }
+        };
+        let commit = match checkout(o, &dir, &target, s.submodules) {
+            Ok(c) => c,
+            Err(_) => {
+                fetch(o, &dir)?;
+                checkout(o, &dir, &target, s.submodules)?
+            }
+        };
+        flag_local_changes(o, &dir, log);
+        let branch = branch_of(o, &dir, &s.target);
+        let hash = lock_hash(o, &dir, &commit, locked.as_ref())?;
+        lock.commit(&s.name, LockEntry { url: s.url.clone(), commit: commit.clone(), rev: desc, branch, hash })?;
+        log(format!("  ⎿ {}", short(&commit)));
+        Ok(())
+    })();
+    if let Err(err) = res {
+        if let Err(rb_err) = pre.rollback(o, s.submodules, log) {
+            return Err(anyhow::anyhow!("{err:#}; rollback failed: {rb_err:#}"));
+        }
+        return Err(err);
     }
-    let target = match locked.as_ref().filter(|_| !constraint_changed) {
-        Some(e) => e.commit.clone(),
-        None => {
-            fetch(o, &dir)?;
-            resolve(o, &dir, &s.target)?
-        }
-    };
-    let commit = match checkout(o, &dir, &target, s.submodules) {
-        Ok(c) => c,
-        Err(_) => {
-            fetch(o, &dir)?;
-            checkout(o, &dir, &target, s.submodules)?
-        }
-    };
-    flag_local_changes(o, &dir, log);
-    log(format!("  ⎿ {}", short(&commit)));
-    let branch = branch_of(o, &dir, &s.target);
-    let hash = lock_hash(o, &dir, &commit, locked.as_ref())?;
-    lock.commit(&s.name, LockEntry { url: s.url.clone(), commit, rev: desc, branch, hash })
+    Ok(())
 }
 
 /// Run `f` for each package on up to `concurrency` threads (lazy.nvim runs tasks in parallel;

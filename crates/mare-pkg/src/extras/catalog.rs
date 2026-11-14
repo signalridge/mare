@@ -88,6 +88,7 @@ pub fn fetch_catalog_for(cfg: &serde_json::Value, log: Log) -> Result<()> {
     for repo in catalog_sources(&PkgOptions::from_config(cfg)) {
         let s = catalog_spec(&repo).with_context(|| format!("{repo} is not a valid source"))?;
         let r = (|| {
+            let _pkg_lock = crate::lock::checkout_lock(&checkout_dir(&s.url))?;
             let (dir, _) = ensure_clone(&o, &s, log)?;
             fetch(&o, &dir)?;
             let target = resolve(&o, &dir, &s.target)?;

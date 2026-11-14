@@ -172,6 +172,7 @@ pub fn set_extra(name: &str, on: bool) -> Result<()> {
 /// enabled one needs can't be turned off, conflicts are checked both ways (and for the extras
 /// the new one brings along).
 pub fn set_extra_for(name: &str, on: bool, cfg: &serde_json::Value) -> Result<()> {
+    let _guard = crate::lock::extras_lock_guard()?;
     let mut f = read_extras()?;
     let cat = catalog_for(cfg);
     if hand_enabled(cfg, &cat).contains(name) {

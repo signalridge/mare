@@ -1,7 +1,69 @@
-//! The lock file (`mare-lock.json`): its entries, atomic reads and writes, the lock shared by
-//! parallel workers.
+//! The lock file (`mare-lock.json`): its entries, atomic reads and writes, cross-process file
+//! locks, and the lock shared by parallel workers.
 
 use crate::*;
+
+/// Exclusive cross-process file lock guard (`File::try_lock`, released on drop).
+pub(crate) struct ProcessLockGuard(Option<std::fs::File>);
+
+impl Drop for ProcessLockGuard {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            let _ = f.unlock();
+        }
+    }
+}
+
+fn sibling_lock_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".lock");
+    PathBuf::from(os)
+}
+
+pub(crate) fn checkout_lock_path(checkout_dir: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(checkout_dir.to_string_lossy().as_bytes());
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    mare_shared::paths::packages_dir().join(".locks").join(format!("{hex}.lock"))
+}
+
+/// Acquire a cross-process exclusive lock on `path`, polling `File::try_lock` so cancellation
+/// stops the wait promptly.
+pub(crate) fn acquire_file_lock(path: &Path) -> Result<ProcessLockGuard> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
+    let f = mare_shared::private::open(
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false),
+        path,
+    )
+    .with_context(|| format!("opening lock {}", path.display()))?;
+    loop {
+        if cancelled() {
+            bail!("cancelled");
+        }
+        match f.try_lock() {
+            Ok(()) => return Ok(ProcessLockGuard(Some(f))),
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(15)),
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("locking {}", path.display()));
+            }
+        }
+    }
+}
+
+pub(crate) fn lockfile_guard() -> Result<ProcessLockGuard> {
+    acquire_file_lock(&sibling_lock_path(&mare_shared::paths::lock_file()))
+}
+
+pub(crate) fn extras_lock_guard() -> Result<ProcessLockGuard> {
+    acquire_file_lock(&sibling_lock_path(&extras_path()))
+}
+
+pub(crate) fn checkout_lock(checkout_dir: &Path) -> Result<ProcessLockGuard> {
+    acquire_file_lock(&checkout_lock_path(checkout_dir))
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct LockFile {
@@ -58,27 +120,70 @@ pub(crate) fn write_json_atomic<T: Serialize>(p: &Path, v: &T) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) type BeforeLockCommitHook = Box<dyn FnOnce() -> Result<()> + Send>;
+
+#[cfg(test)]
+/// Test seam: runs inside `SharedLock::commit` right before writing `mare-lock.json`.
+pub(crate) static BEFORE_LOCK_COMMIT: std::sync::Mutex<Option<BeforeLockCommitHook>> = std::sync::Mutex::new(None);
+
 pub(crate) fn write_lock(l: &LockFile) -> Result<()> {
     write_json_atomic(&mare_shared::paths::lock_file(), l)
 }
 
-/// The lock shared by parallel workers: each finished package is written at once.
+/// The lock shared by parallel workers: each finished package is merged into the on-disk lock
+/// under a cross-process file lock as soon as it is done.
 pub(crate) struct SharedLock(pub(crate) Mutex<LockFile>);
 
 impl SharedLock {
-    pub(crate) fn get(&self, name: &str) -> Option<LockEntry> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).packages.get(name).cloned()
+    pub(crate) fn refresh_get(&self, name: &str) -> Result<Option<LockEntry>> {
+        let _guard = lockfile_guard()?;
+        let disk = read_lock()?;
+        let entry = disk.packages.get(name).cloned();
+        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = disk;
+        Ok(entry)
     }
+
     pub(crate) fn commit(&self, name: &str, e: LockEntry) -> Result<()> {
         let mut l = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if l.packages.get(name) == Some(&e) {
+        let _guard = lockfile_guard()?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_LOCK_COMMIT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            hook()?;
+        }
+        let mut disk = read_lock()?;
+        if disk.packages.get(name) == Some(&e) {
+            *l = disk;
             return Ok(());
         }
-        l.packages.insert(name.to_string(), e);
-        write_lock(&l).context("writing the lock file")
+        disk.packages.insert(name.to_string(), e);
+        write_lock(&disk).context("writing the lock file")?;
+        *l = disk;
+        Ok(())
     }
-    pub(crate) fn into_inner(self) -> LockFile {
-        self.0.into_inner().unwrap_or_else(|e| e.into_inner())
+
+    pub(crate) fn prune_undeclared(&self, keep: &BTreeSet<String>) -> Result<()> {
+        let mut l = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lockfile_guard()?;
+        let mut disk = read_lock()?;
+        let before = disk.packages.len();
+        disk.packages.retain(|k, _| keep.contains(k));
+        if disk.packages.len() != before || !lock_file_exists() {
+            write_lock(&disk)?;
+        }
+        *l = disk;
+        Ok(())
+    }
+
+    pub(crate) fn ensure_exists(&self) -> Result<()> {
+        let mut l = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lockfile_guard()?;
+        if !lock_file_exists() {
+            let disk = read_lock()?;
+            write_lock(&disk)?;
+            *l = disk;
+        }
+        Ok(())
     }
 }
 

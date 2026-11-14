@@ -46,6 +46,52 @@ pub(crate) fn stop_if_cancelled() -> Result<()> {
     Ok(())
 }
 
+/// Snapshot of a checkout directory before an install/upgrade mutation, used to roll back
+/// partial changes on failure.
+pub(crate) struct PreCheckout {
+    pub(crate) dir: PathBuf,
+    pub(crate) existed: bool,
+    pub(crate) head: Option<String>,
+    pub(crate) origin: Option<String>,
+}
+
+impl PreCheckout {
+    pub(crate) fn capture(o: &PkgOptions, dir: PathBuf) -> Self {
+        let existed = dir.join(".git").exists();
+        let head = existed.then(|| head(o, &dir)).flatten();
+        let origin = existed.then(|| o.git(Some(&dir), &["remote", "get-url", "origin"]).ok()).flatten();
+        Self { dir, existed, head, origin }
+    }
+
+    pub(crate) fn rollback(&self, o: &PkgOptions, submodules: bool, log: Log) -> Result<()> {
+        let fresh = tokio_util::sync::CancellationToken::new();
+        with_cancel(&fresh, || {
+            if !self.existed {
+                if self.dir.exists() {
+                    std::fs::remove_dir_all(&self.dir)
+                        .with_context(|| format!("removing partial checkout {}", self.dir.display()))?;
+                    super::legacy::prune_empty_parents(&self.dir);
+                    log("  ⎿ rolled back (removed partial checkout)".into());
+                }
+                return Ok(());
+            }
+            if let Some(orig) = &self.origin {
+                let current = o.git(Some(&self.dir), &["remote", "get-url", "origin"]).ok();
+                if current.as_deref() != Some(orig.as_str()) {
+                    let _ = o.git(Some(&self.dir), &["remote", "set-url", "origin", orig]);
+                }
+            }
+            if let Some(prev) = &self.head
+                && head(o, &self.dir).as_deref() != Some(prev.as_str())
+            {
+                checkout(o, &self.dir, prev, submodules).with_context(|| format!("restoring {}", short(prev)))?;
+                log(format!("  ⎿ rolled back to {}", short(prev)));
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Clone into a temporary directory next to the checkout, then rename it into place (lazy.nvim
 /// clones with a `.cloning` marker; Yazi `git.rs` the same idea): an interrupted clone never
 /// looks installed. `core.autocrlf=false`, `--filter=blob:none`, submodules unless

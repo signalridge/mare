@@ -472,3 +472,76 @@ async fn a_package_plugin_colliding_with_a_builtin_needs_override() {
     })
     .await
 }
+
+#[test]
+fn concurrent_pkg_processes_serialize_and_merge_lockfile() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+
+    let r1 = package_repo("one", None, "v1.0.0");
+    let r2 = package_repo("two", None, "v1.0.0");
+    std::fs::write(
+        cfg.join("init.lua"),
+        format!(
+            "mare.setup {{ model = \"faux/echo\" }}\nmare.packages {{\n  {{ \"me/one\", url = {:?}, branch = \"main\" }},\n  {{ \"me/two\", url = {:?}, branch = \"main\" }},\n}}\n",
+            r1.path().to_string_lossy(),
+            r2.path().to_string_lossy(),
+        ),
+    )
+    .unwrap();
+
+    let run_pkg = |args: &[&str]| {
+        Command::new(mare_bin()).args(args).env("MARE_HOME", home.path()).current_dir(home.path()).output().unwrap()
+    };
+
+    let init = run_pkg(&["pkg", "sync"]);
+    assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
+
+    // Advance both upstream repos.
+    std::fs::write(r1.path().join("v2"), "2").unwrap();
+    git(r1.path(), &["add", "v2"]);
+    git(r1.path(), &["commit", "-q", "-m", "v2"]);
+    std::fs::write(r2.path().join("v2"), "2").unwrap();
+    git(r2.path(), &["add", "v2"]);
+    git(r2.path(), &["commit", "-q", "-m", "v2"]);
+
+    let rev_head = |p: &Path| {
+        String::from_utf8(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(p).output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let h1 = rev_head(r1.path());
+    let h2 = rev_head(r2.path());
+
+    // Spawn three concurrent `mare pkg upgrade` processes: two racing on `me/one`, one on `me/two`.
+    let spawn = |pkg: &str| {
+        Command::new(mare_bin())
+            .args(["pkg", "upgrade", pkg])
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let c1a = spawn("me/one");
+    let c1b = spawn("me/one");
+    let c2 = spawn("me/two");
+
+    for child in [c1a, c1b, c2] {
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "concurrent upgrade failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(cfg.join("mare-lock.json")).unwrap()).unwrap();
+    assert_eq!(lock["packages"]["me/one"]["commit"], h1, "{lock}");
+    assert_eq!(lock["packages"]["me/two"]["commit"], h2, "{lock}");
+}

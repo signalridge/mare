@@ -93,6 +93,7 @@ pub fn migrate_extras_for(cfg: &serde_json::Value) -> Vec<String> {
     if table.renamed.is_empty() && table.deprecated.is_empty() {
         return notices;
     }
+    let Ok(_guard) = crate::lock::extras_lock_guard() else { return notices };
     // an unreadable extras.json is reported by `problems`
     let Ok(mut f) = read_extras() else { return notices };
     let mut out: Vec<String> = vec![];
