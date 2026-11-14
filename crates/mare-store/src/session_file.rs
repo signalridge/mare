@@ -185,8 +185,27 @@ impl SessionFile {
 
     /// Reuse is safe only when the target has the same lock name and still names this handle.
     pub fn matches_path(&self, path: &Path) -> bool {
-        self._lock.matches_path(path)
-            && matches!((crate::lock::file_id(&self.file), crate::lock::path_id(path)), (Ok(a), Ok(b)) if a == b)
+        self.path_binding(path).unwrap_or(false)
+    }
+
+    /// False proves the requested path does not identify the healthy held file/lock (missing
+    /// or different identities). Other IO failures and a poisoned writer are errors.
+    pub fn matches_path_checked(&self, path: &Path) -> std::io::Result<bool> {
+        if self.poisoned {
+            return Err(std::io::Error::other("session writer is poisoned; reopen it"));
+        }
+        self.path_binding(path)
+    }
+
+    fn path_binding(&self, path: &Path) -> std::io::Result<bool> {
+        let lock_matches = self._lock.matches_path_checked(path)?;
+        let held = crate::lock::file_id(&self.file)?;
+        let file_matches = match crate::lock::path_id(path) {
+            Ok(current) => held == current,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error),
+        };
+        Ok(lock_matches && file_matches)
     }
 
     /// Clone the held identity and session lock without sharing a file cursor with readers.

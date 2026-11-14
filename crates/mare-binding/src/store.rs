@@ -363,7 +363,13 @@ impl UserData for LuaSessionFile {
         });
         m.add_method("matches_path", |lua, this, path: String| {
             host_only(lua, "matches_path")?;
-            Ok(this.file.lock().map_err(rt_err)?.as_ref().ok_or_else(closed)?.matches_path(Path::new(&path)))
+            this.file
+                .lock()
+                .map_err(rt_err)?
+                .as_ref()
+                .ok_or_else(closed)?
+                .matches_path_checked(Path::new(&path))
+                .map_err(rt_err)
         });
     }
 }

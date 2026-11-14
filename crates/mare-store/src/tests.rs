@@ -1037,6 +1037,22 @@ fn replacement_during_sync_refuses_ack_and_never_writes_replacement_sidecars() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), SESSION);
     assert!(!crate::lock::rollback_path(&path).exists(), "must not publish rollback intent for replacement");
     assert!(writer.flush().is_err(), "a replaced file must never be acknowledged by a later flush");
+    assert!(writer.matches_path_checked(&path).is_err(), "a poisoned writer is not safely detached for retirement");
+}
+
+#[cfg(unix)]
+#[test]
+fn checked_writer_binding_distinguishes_detachment_from_identity_io_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let mut writer = SessionFile::open(&path).unwrap();
+    writer.append(&json!({"type":"session","version":2,"id":"s"}), true).unwrap();
+    assert!(writer.matches_path_checked(&path).unwrap());
+    assert!(!writer.matches_path_checked(&dir.path().join("missing.jsonl")).unwrap());
+    let invalid_parent = path.join("child.jsonl");
+    assert_eq!(writer.matches_path_checked(&invalid_parent).unwrap_err().kind(), std::io::ErrorKind::NotADirectory);
+    assert!(!writer.matches_path(&invalid_parent), "ordinary guards remain fail closed");
+    writer.append(&json!({"type":"name","name":"still usable"}), true).unwrap();
 }
 
 #[cfg(unix)]

@@ -50,7 +50,7 @@ mare.store.root = ""
 ---@field close fun(self: mare.SessionFile)
 ---@field discard fun(self: mare.SessionFile) release the journal without writing a checkpoint (prepared target rollback)
 ---@field path fun(self: mare.SessionFile): string
----@field matches_path fun(self: mare.SessionFile, path: string): boolean
+---@field matches_path fun(self: mare.SessionFile, path: string): boolean false proves a missing/different file or lock identity; other IO failures and poisoned writers raise
 ---@field checkpoint async fun(self: mare.SessionFile): boolean
 ---@field stats fun(self: mare.SessionFile): {scanned_from: integer, checkpoint_mismatch: boolean, torn_bytes: integer}
 ---@field install_staged_attachments fun(self: mare.SessionFile, stage: mare.AttachmentStage) install only into a newly created session's exclusive directory

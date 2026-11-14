@@ -7,6 +7,18 @@ return function(D)
 		mare.task._session_guard, mare.task._session_poison, mare.task._session_poison_reason, mare.task._session_spawn
 	local call_sync = mare.task.call_sync
 
+	local function warn(note)
+		pcall(ctx.log, ctx, "warn", note)
+		local connected_ok, connected = pcall(mare.ui.connected)
+		if connected_ok and connected then
+			local shown = pcall(ui.notify, note, "warning")
+			if shown then
+				return
+			end
+		end
+		pcall(io.stderr.write, io.stderr, "mare: " .. note .. "\n")
+	end
+
 	local function new_id()
 		-- 16 hex chars (64 bits), retried on a collision with a loaded entry (pi generateId).
 		-- A resumed session may have loaded only its tail, so the check can't see older
@@ -391,14 +403,31 @@ return function(D)
 				S[k] = v
 			end
 			if deferred_old then
-				local marked, marker_err = pcall(
-					checked_call,
-					deferred_old.append,
-					deferred_old,
-					{ type = "state", state = "closed", timestamp = mare.task.now() },
-					{ sync = true }
-				)
-				local retired, retire_err = pcall(checked_call, deferred_old.close, deferred_old)
+				local checked, bound = pcall(function()
+					return deferred_old:matches_path(deferred_old:path())
+				end)
+				local marked, marker_err, retire
+				if not checked or type(bound) ~= "boolean" then
+					marked = false
+					marker_err = "old session binding could not be verified: " .. tostring(bound)
+					retire = deferred_old.discard
+				elseif not bound then
+					-- The validated snapshot has already been installed. A detached writer
+					-- cannot publish another marker or checkpoint at its former path.
+					marked, retire = true, deferred_old.discard
+					lease.retirement_warning =
+						"Previous session file or lock changed externally; continuing from the captured snapshot"
+				else
+					marked, marker_err = pcall(
+						checked_call,
+						deferred_old.append,
+						deferred_old,
+						{ type = "state", state = "closed", timestamp = mare.task.now() },
+						{ sync = true }
+					)
+					retire = deferred_old.close
+				end
+				local retired, retire_err = pcall(checked_call, retire, deferred_old)
 				if not marked or not retired then
 					local fallback_error
 					if not retired then
@@ -447,6 +476,11 @@ return function(D)
 					release_switch(lease)
 				end,
 			})
+			if lease.retirement_warning then
+				local note = lease.retirement_warning
+				lease.retirement_warning = nil
+				pcall(warn, note)
+			end
 			local failure
 			local function attempt(step, critical)
 				local ok, err = pcall(step)
@@ -941,6 +975,7 @@ return function(D)
 	end
 
 	return {
+		warn = warn,
 		drain_side = drain_side,
 		require_idle = require_idle,
 		turn_active = turn_active,

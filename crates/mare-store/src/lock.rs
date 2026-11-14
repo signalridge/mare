@@ -139,10 +139,19 @@ pub struct LockGuard {
 impl LockGuard {
     /// Check the actual locked file, including names that differ by case or separators.
     pub(crate) fn matches_path(&self, session_path: &Path) -> bool {
+        self.matches_path_checked(session_path).unwrap_or(false)
+    }
+
+    pub(crate) fn matches_path_checked(&self, session_path: &Path) -> std::io::Result<bool> {
         if !cfg!(any(unix, windows)) {
-            return false;
+            return Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "session lock identity is unavailable"));
         }
-        matches!((file_id(&self._file), path_id(&lock_path(session_path))), (Ok(a), Ok(b)) if a == b)
+        let held = file_id(&self._file)?;
+        match path_id(&lock_path(session_path)) {
+            Ok(current) => Ok(held == current),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Begin a rollback by making the persistent per-session revision odd. While this writer holds

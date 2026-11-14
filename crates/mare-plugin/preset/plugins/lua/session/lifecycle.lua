@@ -8,17 +8,7 @@ return function(D)
 	-- PolicyUd snapshot bypasses Lua-table parsing when restoring the session baseline.
 	local restore_sandbox_base = mare.proc.sandbox.restore_snapshot
 	local restoring_model = false -- resume sets the model: not a new model record
-	local function warn(note)
-		pcall(ctx.log, ctx, "warn", note)
-		local connected_ok, connected = pcall(mare.ui.connected)
-		if connected_ok and connected then
-			local shown = pcall(ui.notify, note, "warning")
-			if shown then
-				return
-			end
-		end
-		pcall(io.stderr.write, io.stderr, "mare: " .. note .. "\n")
-	end
+	local warn = D.store.warn
 	-- nil alone is a legitimate success for setters; false or nil accompanied by
 	-- an error is a reported failure and must not be mistaken for restoration.
 	local function critical_call(fn, ...)
