@@ -253,11 +253,14 @@ return function(D)
 						restoring_model = false
 					end,
 				})
+				local restored_default_model = false
 				if not rec then
 					if not requested then
-						restore_default_model()
+						restored_default_model = restore_default_model()
 					end
-					restore_default_effort("branch has no effort record")
+					if not restored_default_model then
+						restore_default_effort("branch has no effort record")
+					end
 				end
 				if source_model then
 					local restored, err = recoverable_llm_call(
@@ -274,10 +277,10 @@ return function(D)
 								{ model = ctx.llm:current(), source_unknown = true }
 							)
 						end
-						restore_default_model()
+						restored_default_model = restore_default_model()
 					end
 				end
-				if rec and not rec.effort and not requested then
+				if rec and not rec.effort and not requested and not restored_default_model then
 					restore_default_effort("branch has no effort record")
 				end
 				if rec and rec.effort then
