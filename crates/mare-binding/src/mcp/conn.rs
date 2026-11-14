@@ -397,8 +397,7 @@ async fn spawn_stdio(
     c.kill_on_drop(true);
     // its own process group (Windows: job), like every mare.proc child
     <platform::Process as ProcessBackend>::isolate(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("starting {cmd}: {e}"))?;
-    <platform::Process as ProcessBackend>::adopt(&child).map_err(|e| format!("starting {cmd}: {e}"))?;
+    let mut child = platform::spawn(&mut c).map_err(|e| format!("starting {cmd}: {e}"))?;
     // registered from the start: an initialize that fails or times out still ends the tree
     let tree = crate::trees::Tree::new(child.id(), owner);
     if let Some(err) = child.stderr.take() {

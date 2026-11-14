@@ -14,6 +14,7 @@
 //!   are KILL_ON_JOB_CLOSE), and on macOS they are in the crash registry ([`crate::pgroups`]).
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
@@ -60,6 +61,7 @@ pub fn end_all(lua: &Lua) {
 
 // ---- trees still running, ended when mare exits -------------------------------------------
 static LIVE: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
+static STOPPING: AtomicBool = AtomicBool::new(false);
 static ATEXIT: Once = Once::new();
 
 extern "C" fn end_live_trees() {
@@ -73,12 +75,52 @@ extern "C" fn end_live_trees() {
     super::pgroups::clear();
 }
 
+/// Force-shutdown hook for the existing native shutdown supervisor. Call outside signal
+/// handlers: it takes the same registry lock as spawn/registration. Closing admission first
+/// prevents a tool, PTY or MCP server from escaping between the snapshot and process exit.
+/// Whole-group SIGKILL follows Codex336b19ab26e0d4e36b16d8a21d668632cd800207
+/// codex-rs/utils/pty/src/process_group.rs:88-105; no plugin-specific process list.
+pub fn force_cleanup() {
+    STOPPING.store(true, Ordering::SeqCst);
+    let registry = LIVE.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(trees) = registry.as_ref() {
+        for &pid in trees {
+            let _ = <platform::Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+        }
+    }
+}
+
+/// Unix spawn + adoption + global registration is atomic with force_cleanup. The child may
+/// execute immediately, but the supervisor cannot finish its snapshot until it is registered.
+#[cfg(unix)]
+pub(crate) fn spawn_registered(command: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
+    ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(end_live_trees));
+    let mut registry = LIVE.lock().unwrap_or_else(|error| error.into_inner());
+    if STOPPING.load(Ordering::SeqCst) {
+        return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "process tree shutdown has begun"));
+    }
+    let child = command.spawn()?;
+    if let Err(error) = <platform::Process as ProcessBackend>::adopt(&child) {
+        if let Some(pid) = child.id() {
+            let _ = <platform::Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+        }
+        return Err(error);
+    }
+    if let Some(pid) = child.id() {
+        registry.get_or_insert_with(HashSet::new).insert(pid);
+    }
+    Ok(child)
+}
+
 fn track(pid: u32, live: bool) {
     ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(end_live_trees));
     let mut g = LIVE.lock().unwrap_or_else(|e| e.into_inner());
     let set = g.get_or_insert_with(HashSet::new);
     if live {
         set.insert(pid);
+        if STOPPING.load(Ordering::SeqCst) {
+            let _ = <platform::Process as ProcessBackend>::signal_tree(pid, Signal::Kill);
+        }
     } else {
         set.remove(&pid);
     }

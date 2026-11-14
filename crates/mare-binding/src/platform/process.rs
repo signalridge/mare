@@ -158,6 +158,14 @@ pub fn exit(code: i32) -> ! {
 /// [`ProcessBackend::isolate`]) and adopt it into its process group / job. Every isolated spawn
 /// must go through here: on Windows the child starts suspended until adopted.
 pub fn spawn(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
+    #[cfg(unix)]
+    return crate::trees::spawn_registered(cmd);
+    #[cfg(not(unix))]
+    spawn_adopted(cmd)
+}
+
+#[cfg(not(unix))]
+fn spawn_adopted(cmd: &mut tokio::process::Command) -> io::Result<tokio::process::Child> {
     let child = cmd.spawn()?;
     if let Err(e) = <Process as ProcessBackend>::adopt(&child) {
         // a child we can't contain must not keep running unattended
