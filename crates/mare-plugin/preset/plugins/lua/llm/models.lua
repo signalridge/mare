@@ -288,7 +288,7 @@ return function(D)
 			lib.save_state(ctx, "recent_models", recent, true)
 		end
 		local emit = ctx.emit
-		local local_emit = emit == ctx.emit_checked and ctx.emit_checked_local or ctx.emit_local
+		local local_emit = ctx.emit_local
 		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
 		-- Public consumers get only the JSON model identity. Local listeners needing the executable
 		-- model data use the process-only `llm/model-changed` event above.
@@ -397,7 +397,7 @@ return function(D)
 		end
 		apply_pinned(ref, m)
 		local emit = ctx.emit_checked
-		local local_emit = emit == ctx.emit_checked and ctx.emit_checked_local or ctx.emit_local
+		local local_emit = ctx.emit_checked_local
 		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
 		-- Session restoration uses checked emission because this follows mutation in a committed
 		-- switch. A failing listener keeps the host's poison barrier intact.
@@ -423,7 +423,7 @@ return function(D)
 			self:remember_param(caller, m.ref, "effort", e)
 		end
 		local emit = opts and opts.checked and ctx.emit_checked or ctx.emit
-		local local_emit = emit == ctx.emit_checked and ctx.emit_checked_local or ctx.emit_local
+		local local_emit = opts and opts.checked and ctx.emit_checked_local or ctx.emit_local
 		local_emit(ctx, "llm/model-changed", { model = m, effort = self:effort(caller) })
 	end
 
