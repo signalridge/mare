@@ -3,6 +3,7 @@
 
 --- Requests that crash mare (SPEC §3.6 part four; core, survives restarts, bounded to 64 entries —
 --- only ended entries are evicted, never a request still recovering).
+---@class mare.crash
 mare.crash = {}
 --- Durably mark a request in flight (persisted before it returns); a mark a dead process left
 --- counts as one crash. The fingerprint is the stable request id (`llm` uses `"req:" .. id`).
@@ -22,6 +23,7 @@ function mare.crash.release(fingerprint) end
 
 --- mare's runtime state (`<state>/state.json`): locked, atomic read-modify-write; a corrupt file
 --- is backed up to `state.json.bak` and never overwritten (the write fails instead).
+---@class mare.state
 mare.state = {}
 --- The whole state (`{}` when missing); nil + error when the file is corrupt.
 ---@return table|nil state, string|nil err
@@ -36,6 +38,7 @@ function mare.state.update(fn) end
 function mare.state.set(key, value) end
 
 ---@async
+---@class mare.store
 mare.store = {}
 ---@type string
 mare.store.root = ""

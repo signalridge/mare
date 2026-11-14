@@ -443,6 +443,7 @@ function ui.render_text(node, width) end
 --- (`tmux load-buffer -w -`) or OSC 52; locally the native clipboard, then PowerShell on WSL, then
 --- the terminal. OSC 52 goes through the single write exit (or `/dev/tty` without a TUI) and is
 --- capped at `max_osc52_bytes`; it can't be confirmed, so `verified = false` — never say "copied".
+---@class mare.clipboard
 mare.clipboard = {}
 ---@type integer
 mare.clipboard.max_osc52_bytes = 100000
@@ -591,6 +592,7 @@ function ui.Editor:apply() end
 ---@field width integer
 ---@field height integer
 
+---@class mare.image
 mare.image = {}
 --- Load, downscale (longest side ≤ max_dim) and encode an image file.
 ---@async

@@ -2,6 +2,7 @@
 -- LuaLS definitions: the package manager (entry: types/mare.lua)
 
 --- Package manager for `/pkg` (SPEC §3.3); the same operations as `mare pkg …`.
+---@class mare.pkg
 mare.pkg = {}
 ---@async
 ---@return {name: string, display: string, url: string, dir: string, local: boolean, installed: boolean, disabled: boolean, commit?: string, locked?: string, branch?: string, dirty: boolean, problem?: string, constraint?: string}[] commit: what is checked out (HEAD); locked: the lock's

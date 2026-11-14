@@ -7,6 +7,7 @@
 ---@alias mare.KeyMode "editor"|"transcript"
 --- Predicates the core evaluates (no Lua per key); "!x" negates, a list means all of them.
 ---@alias mare.KeyWhen "editor_empty"|"completion_open"|"paste_burst"|"working"|string
+---@class mare.keymap
 mare.keymap = {}
 --- Bind a key (Neovim `vim.keymap.set`). mode: "editor" (or a list of modes). key: "<C-t>",
 --- "<M-CR>", "ctrl+t", ... `unique = true` raises when the key is already bound in that mode.

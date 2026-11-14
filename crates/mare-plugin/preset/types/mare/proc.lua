@@ -172,6 +172,7 @@ function Process:kill(sig) end
 ---@field host? string
 ---@field marker? string e.g. "[sandbox: file access denied under workspace-write mode]"
 
+---@class mare.proc
 mare.proc = {}
 ---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, stdin?: boolean, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec}
 ---@return mare.Process
@@ -182,6 +183,7 @@ function mare.proc.spawn(opts) end
 --- start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command.
 ---@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, dropped: integer, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
 function mare.proc.run(opts) end
+---@class mare.proc.sandbox
 mare.proc.sandbox = {}
 --- Same rules as a sandboxed spawn. Inside a tool call core already enforces the current policy
 --- on mare.fs/proc/http/net (SPEC §3.6); this is for asking ahead.
@@ -259,6 +261,7 @@ function mare.proc.open(url) end
 function mare.proc.which(name) end
 
 --- coroutines it starts) is checked by core against the sandbox policy.
+---@class mare.exec
 mare.exec = {}
 --- Run `fn(...)` tagged with `ctx` (an outer context is never replaced: a nested run belongs
 --- to the outer call). While a session journal (`mare.store.open`) is open, a new call is
@@ -298,6 +301,7 @@ function Pty:pid() end
 ---@return mare.SandboxReport|nil
 function Pty:sandbox() end
 
+---@class mare.pty
 mare.pty = {}
 --- Run a program in a pseudo-terminal (interactive tools). Inside a confined tool call (or with
 --- `sandbox`) the program is confined like `mare.proc`: Seatbelt / bubblewrap wrap it inside the

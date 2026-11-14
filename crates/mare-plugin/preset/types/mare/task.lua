@@ -28,6 +28,7 @@ function Task:done() end
 --- `ctx:every(ms, fn)`: they belong to the plugin, so unloading or reloading it cancels them; the
 --- returned `mare.Task` cancels one early with `:abort()`, and an error in `fn` is shown in the UI
 --- without stopping an `every` timer (return `false` to stop it).
+---@class mare.task
 mare.task = {}
 ---@param fn async fun(...): any
 ---@return mare.Task

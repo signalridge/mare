@@ -1,6 +1,7 @@
 ---@meta _
 -- LuaLS definitions: sub-agents and the codemode sandbox VM (entry: types/mare.lua)
 
+---@class mare.agent
 mare.agent = {}
 --- Run an independent agent loop in a new VM + thread.
 --- Root config `agents.max_active` (default 16) bounds all live descendant threads, including
@@ -57,6 +58,7 @@ local Sandbox = {}
 ---@return string|nil err
 function Sandbox:run(code) end
 
+---@class mare.sandbox
 mare.sandbox = {}
 --- Whitelist VM for codemode: only table/string/math/utf8/coroutine + exposed functions.
 ---@param opts? {expose?: table<string, any>, timeout_ms?: number}

@@ -42,6 +42,7 @@ function mare._reload_version() end
 ---@return string?
 function mare.deprecate(old, new, version) end
 --- Bytecode cache (Neovim `vim.loader`, ~/.cache/mare/luac).
+---@class mare.loader
 mare.loader = {}
 --- Drop the whole cache, or one source file's entry. Returns how many entries were removed.
 ---@param path? string

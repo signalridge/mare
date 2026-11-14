@@ -64,6 +64,7 @@ function mare.builtins.enable(names) end
 ---@param fn fun(payload: any): any
 function mare.on(event, fn) end
 
+---@class mare.prompt
 mare.prompt = {}
 --- Add (or replace) a system-prompt section.
 ---@param def mare.PromptSection
@@ -72,6 +73,7 @@ function mare.prompt.section(def) end
 ---@param name string
 function mare.prompt.remove(name) end
 
+---@class mare.command
 mare.command = {}
 --- `/short` runs `/target ...`.
 ---@param short string
@@ -107,6 +109,7 @@ function mare.command.alias(short, target) end
 ---@param list (mare.PackageSpec|string)[]
 function mare.packages(list) end
 
+---@class mare.tool
 mare.tool = {}
 ---@class mare.CommandToolParam
 ---@field type? "string"|"integer"|"number"|"boolean"
@@ -126,6 +129,7 @@ function mare.tool.command(def) end
 ---@param name string
 ---@param text string
 function mare.tool.describe(name, text) end
+---@class mare.tools
 mare.tools = {}
 ---@param names string[]
 function mare.tools.disable(names) end

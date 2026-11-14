@@ -31,6 +31,7 @@ local McpOAuthLogin = {}
 ---@param timeout_ms? number default 300000
 function McpOAuthLogin:finish(timeout_ms) end
 
+---@class mare.mcp
 mare.mcp = {}
 --- stdio: `{command, args?, env?, cwd?, env_include?, env_exclude?}` (scrubbed parent env, then
 --- `env`); HTTP: `{url, headers?, bearer_token?, oauth? = key}`; `timeout_ms` bounds startup.

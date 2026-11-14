@@ -22,6 +22,7 @@ function Regex:replace(s, rep, all) end
 ---@return string[]
 function Regex:split(s) end
 
+---@class mare.json
 mare.json = {}
 ---@param v any
 ---@param opts? {pretty?: boolean}
@@ -48,6 +49,7 @@ function mare.json.array(t) end
 function mare.json.is_array(t) end
 mare.json.null = nil
 
+---@class mare.crypto
 mare.crypto = {}
 ---@param s string
 ---@return string hex
@@ -71,6 +73,7 @@ function mare.crypto.base64url_decode(s) end
 ---@async
 ---@async
 ---@async
+---@class mare.text
 mare.text = {}
 ---@param pattern string
 ---@return mare.Regex|nil, string|nil

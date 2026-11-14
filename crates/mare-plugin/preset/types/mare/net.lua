@@ -38,7 +38,9 @@ function UnixConn:read_line(opts) end
 function UnixConn:close() end
 
 --- Generic line-oriented Unix socket client. Failures return `nil, err`, never raise.
+---@class mare.net
 mare.net = {}
+---@class mare.net.unix
 mare.net.unix = {}
 ---@async
 ---@param path string
@@ -82,6 +84,7 @@ function mare.net.unix.listen(path, handler, opts) end
 --- `plugins.session = {id, name?}`, `plugins.status = {held}`; absent in older entries and opaque
 --- to core: validate before use
 ---@field plugins table<string, table>|nil
+---@class mare.peers
 mare.peers = {}
 --- Put `fields` (JSON-serialisable, named) into this process's registry entry as
 --- `plugins.<namespace>`, replacing what that namespace held; `nil` removes it. Other namespaces
@@ -102,6 +105,7 @@ function mare.peers.self() end
 ---@return string
 function mare.peers.dir() end
 
+---@class mare.http
 mare.http = {}
 ---@async
 --- Failures read `transport: …` (retryable), `malformed_response: …` (an unparseable stream,

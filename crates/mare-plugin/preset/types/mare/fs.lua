@@ -1,6 +1,7 @@
 ---@meta _
 -- LuaLS definitions: files, file index, file locks and the snapshot journal (entry: types/mare.lua)
 
+---@class mare.fs
 mare.fs = {}
 ---@type string
 mare.fs.cwd = ""
@@ -72,6 +73,7 @@ function mare.fs.index(dir, opts) end
 local FileLockGuard = {}
 function FileLockGuard:release() end
 --- Cross-process locks (e.g. credential refreshes shared by sub-agents).
+---@class mare.lock
 mare.lock = {}
 --- Exclusive lock on `path` (created if missing); `cancel` / `timeout_ms` only end the wait.
 ---@async
@@ -82,6 +84,7 @@ function mare.lock.file(path, opts) end
 
 --- File snapshot journal (SPEC §5.4.1): core backs files up before tools write, remove or
 --- rename them. The `changes` plugin points it at the session and starts turns.
+---@class mare.snapshot
 mare.snapshot = {}
 ---@param opts {dir: string, cap_bytes?: integer}|nil nil turns it off
 function mare.snapshot.configure(opts) end

@@ -26,6 +26,7 @@
 ---@field error string the whole error, traceback included
 ---@field blocks boolean every request is refused until it is fixed (SPEC §3.3): the plugin is responsible for an essential service (agent, llm, tools, permissions, session), declares `required = true`, or belongs to an enabled package; a config file always blocks
 
+---@class mare.plugins
 mare.plugins = {}
 
 --- The state of plugin `name`; an unknown name gives `defined = false`.
