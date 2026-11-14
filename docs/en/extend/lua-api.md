@@ -130,6 +130,7 @@ Defined in `types/mare/proc.lua`.
 | `mare.exec.run(ctx, fn, ...)` | Run `fn(...)` tagged with `ctx` (an outer context is never replaced: a nested run belongs to the outer call). While a session journal (`mare.store.open`) is open, a new call is admitted only on its durable start — a… |
 | `mare.exec.current()` | A detached, read-only view of the calling code's context (nil outside tool calls). `denials` lists refusals so far; changing this view cannot change the active policy. |
 | `mare.exec.check(op, target)` | Raise if `op` ("write"\|"read"\|"network") on `target` is refused for the calling code. |
+| `mare.exec.check_mutation(operation)` | Refuse a host-state mutation inside ephemeral-read-only execution. Called before changing options or service state; filesystem/network/process operations also enforce their policies. |
 
 ## mare.flags
 
@@ -356,7 +357,8 @@ Defined in `types/mare/proc.lua`.
 
 | | |
 |---|---|
-| `mare.pty.spawn(opts)` | Run a program in a pseudo-terminal (interactive tools). Inside a confined tool call (or with `sandbox`) the program is confined like `mare.proc`: Seatbelt / bubblewrap wrap it inside the PTY; Landlock (and… |
+| `mare.pty.capabilities()` | Discover enforced transport budgets and optional platform foreground capabilities. |
+| `mare.pty.spawn(opts)` | Run a program in a pseudo-terminal (interactive tools). Per-call policy elevations are refused because their authority must not escape into later input calls. While a PTY tree is alive, sandbox policy changes raise… |
 
 ## mare.sandbox
 
