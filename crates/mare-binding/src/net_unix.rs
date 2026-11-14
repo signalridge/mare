@@ -1,5 +1,5 @@
 //! `mare.net.unix`: a small line-oriented Unix socket client (connect, write a line, read a line,
-//! all with timeouts) plus `listen` for the server side. Generic on purpose — integrations such
+//! with finite defaults and an explicit unbounded read) plus `listen` for the server side. Generic on purpose — integrations such
 //! as herdr's pane API or peer sessions build on it.
 //! Errors come back as `nil, err` (never raised) so callers can ignore failures cheaply.
 
@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, ReadHalf, WriteHalf};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 use crate::platform::{self, IpcBackend};
 
@@ -19,13 +19,20 @@ const DEFAULT_TIMEOUT_MS: u64 = 5000;
 /// longest line read_line accepts (protects against a peer that never sends '\n')
 const MAX_LINE: usize = 1 << 20;
 
-struct Halves {
-    r: BufReader<ReadHalf<Stream>>,
-    w: WriteHalf<Stream>,
+struct Reader {
+    stream: BufReader<ReadHalf<Stream>>,
+    partial: Vec<u8>,
+    failed: bool,
+}
+
+struct Connection {
+    reader: Mutex<Option<Reader>>,
+    writer: Mutex<Option<WriteHalf<Stream>>>,
+    closed: watch::Sender<bool>,
 }
 
 #[derive(Clone)]
-pub struct UnixConn(Arc<Mutex<Option<Halves>>>);
+pub struct UnixConn(Arc<Connection>);
 
 fn timeout_of(opts: &Option<Table>, fallback: u64) -> Duration {
     let ms = opts.as_ref().and_then(|t| t.get::<Option<f64>>("timeout_ms").ok().flatten());
@@ -36,7 +43,7 @@ fn fail(lua: &Lua, msg: impl Into<String>) -> mlua::Result<MultiValue> {
     Ok(MultiValue::from_vec(vec![Value::Nil, Value::String(lua.create_string(msg.into())?)]))
 }
 
-async fn connect(path: &str, d: Duration) -> Result<UnixConn, String> {
+pub(crate) async fn connect(path: &str, d: Duration) -> Result<UnixConn, String> {
     let s = tokio::time::timeout(d, <platform::Ipc as IpcBackend>::connect(path))
         .await
         .map_err(|_| "timeout".to_string())?
@@ -45,58 +52,90 @@ async fn connect(path: &str, d: Duration) -> Result<UnixConn, String> {
 }
 
 impl UnixConn {
-    async fn write_line(&self, line: &str, d: Duration) -> Result<(), String> {
-        let mut g = self.0.lock().await;
-        let h = g.as_mut().ok_or("closed")?;
+    pub(crate) async fn write_line(&self, line: &str, d: Duration) -> Result<(), String> {
+        let mut closed = self.0.closed.subscribe();
+        let mut g = self.0.writer.lock().await;
+        if *closed.borrow() {
+            return Err("closed".into());
+        }
+        let w = g.as_mut().ok_or("closed")?;
         let mut buf = line.as_bytes().to_vec();
         if buf.last() != Some(&b'\n') {
             buf.push(b'\n');
         }
-        tokio::time::timeout(d, async {
-            h.w.write_all(&buf).await?;
-            h.w.flush().await
-        })
-        .await
-        .map_err(|_| "timeout".to_string())?
-        .map_err(|e| e.to_string())
+        let write = tokio::time::timeout(d, async {
+            w.write_all(&buf).await?;
+            w.flush().await
+        });
+        tokio::select! {
+            biased;
+            _ = closed.changed() => Err("closed".into()),
+            result = write => result.map_err(|_| "timeout".to_string())?.map_err(|e| e.to_string()),
+        }
     }
 
     async fn read_line(&self, d: Duration) -> Result<String, String> {
-        let mut g = self.0.lock().await;
-        let h = g.as_mut().ok_or("closed")?;
-        let mut buf = Vec::new();
-        let n = tokio::time::timeout(d, async {
-            let mut total = 0;
+        self.read_line_with_timeout(Some(d)).await
+    }
+
+    pub(crate) async fn read_line_with_timeout(&self, deadline: Option<Duration>) -> Result<String, String> {
+        let mut closed = self.0.closed.subscribe();
+        if *closed.borrow() {
+            return Err("closed".into());
+        }
+        let read = async {
+            let mut guard = self.0.reader.lock().await;
+            if *self.0.closed.borrow() {
+                return Err("closed".into());
+            }
+            let reader = guard.as_mut().ok_or("closed")?;
+            if reader.failed {
+                return Err("closed".into());
+            }
             loop {
-                let chunk = h.r.fill_buf().await?;
+                let chunk = reader.stream.fill_buf().await.map_err(|e| e.to_string())?;
                 if chunk.is_empty() {
-                    return Ok::<usize, std::io::Error>(total);
+                    reader.failed = true;
+                    return Err(if reader.partial.is_empty() { "eof" } else { "incomplete frame" }.into());
                 }
                 let (take, done) = match chunk.iter().position(|&b| b == b'\n') {
                     Some(i) => (i + 1, true),
                     None => (chunk.len(), false),
                 };
-                buf.extend_from_slice(&chunk[..take]);
-                h.r.consume(take);
-                total += take;
-                if done || buf.len() > MAX_LINE {
-                    return Ok(total);
+                if reader.partial.len() + take > MAX_LINE {
+                    reader.failed = true;
+                    return Err("line too long".into());
+                }
+                reader.partial.extend_from_slice(&chunk[..take]);
+                reader.stream.consume(take);
+                if done {
+                    let mut frame = std::mem::take(&mut reader.partial);
+                    frame.pop();
+                    if frame.last() == Some(&b'\r') {
+                        frame.pop();
+                    }
+                    return String::from_utf8(frame).map_err(|_| "invalid utf-8".into());
                 }
             }
-        })
-        .await
-        .map_err(|_| "timeout".to_string())?
-        .map_err(|e| e.to_string())?;
-        if n == 0 {
-            return Err("eof".into());
+        };
+        let expiration = async {
+            match deadline {
+                Some(d) => tokio::time::sleep(d).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = closed.changed() => Err("closed".into()),
+            result = read => result,
+            _ = expiration => Err("timeout".into()),
         }
-        if buf.len() > MAX_LINE {
-            return Err("line too long".into());
-        }
-        while matches!(buf.last(), Some(b'\n' | b'\r')) {
-            buf.pop();
-        }
-        Ok(String::from_utf8_lossy(&buf).into_owned())
+    }
+
+    pub(crate) async fn close(&self) {
+        self.0.closed.send_replace(true);
+        self.0.reader.lock().await.take();
+        self.0.writer.lock().await.take();
     }
 }
 
@@ -112,14 +151,16 @@ impl UserData for UnixConn {
         });
         // conn:read_line([{timeout_ms}]) -> line | nil, err ("timeout" | "eof" | io error)
         m.add_async_method("read_line", |lua, this, opts: Option<Table>| async move {
-            let d = timeout_of(&opts, DEFAULT_TIMEOUT_MS);
-            match this.read_line(d).await {
+            let unbounded =
+                opts.as_ref().is_some_and(|t| matches!(t.get::<Value>("timeout_ms"), Ok(Value::Boolean(false))));
+            let deadline = if unbounded { None } else { Some(timeout_of(&opts, DEFAULT_TIMEOUT_MS)) };
+            match this.read_line_with_timeout(deadline).await {
                 Ok(s) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_string(s)?)])),
                 Err(e) => fail(&lua, e),
             }
         });
         m.add_async_method("close", |_, this, ()| async move {
-            this.0.lock().await.take();
+            this.close().await;
             Ok(())
         });
     }
@@ -127,7 +168,12 @@ impl UserData for UnixConn {
 
 fn conn_of(s: Stream) -> UnixConn {
     let (r, w) = tokio::io::split(s);
-    UnixConn(Arc::new(Mutex::new(Some(Halves { r: BufReader::new(r), w }))))
+    let (closed, _) = watch::channel(false);
+    UnixConn(Arc::new(Connection {
+        reader: Mutex::new(Some(Reader { stream: BufReader::new(r), partial: Vec::new(), failed: false })),
+        writer: Mutex::new(Some(w)),
+        closed,
+    }))
 }
 
 /// A listening socket: accepted connections are handed to the Lua handler, each in its own
@@ -269,4 +315,81 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     net.set("unix", unix)?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lua_unbounded_read_can_be_cancelled_and_resumed() {
+        let (a, mut b) = tokio::net::UnixStream::pair().unwrap();
+        let lua = Lua::new();
+        lua.globals().set("conn", conn_of(a)).unwrap();
+        b.write_all(b"par").await.unwrap();
+        let read = lua.load("return conn:read_line({timeout_ms=false})").eval_async::<String>();
+        assert!(tokio::time::timeout(Duration::from_millis(5), read).await.is_err());
+        b.write_all(b"tial\n").await.unwrap();
+        let line: String = lua.load("return conn:read_line({timeout_ms=false})").eval_async().await.unwrap();
+        assert_eq!(line, "partial");
+        lua.load("conn:close(); conn:close()").exec_async().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn partial_frame_survives_timeout_and_cancel() {
+        let (a, mut b) = tokio::net::UnixStream::pair().unwrap();
+        let c = conn_of(a);
+        b.write_all(b"par").await.unwrap();
+        assert_eq!(c.read_line(Duration::from_millis(5)).await.unwrap_err(), "timeout");
+        b.write_all(b"ti").await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(5), c.read_line(Duration::from_secs(1))).await.is_err());
+        b.write_all(b"al\nnext\n").await.unwrap();
+        assert_eq!(c.read_line(Duration::from_secs(1)).await.unwrap(), "partial");
+        assert_eq!(c.read_line(Duration::from_secs(1)).await.unwrap(), "next");
+    }
+
+    #[tokio::test]
+    async fn read_does_not_block_write_or_close() {
+        let (a, b) = tokio::net::UnixStream::pair().unwrap();
+        let c = conn_of(a);
+        let pending = c.read_line_with_timeout(None);
+        let operation = async {
+            c.write_line("request", Duration::from_secs(1)).await.unwrap();
+            let mut b = BufReader::new(b);
+            let mut line = String::new();
+            b.read_line(&mut line).await.unwrap();
+            assert_eq!(line, "request\n");
+            c.close().await;
+        };
+        let (read, ()) = tokio::join!(pending, operation);
+        assert_eq!(read.unwrap_err(), "closed");
+        c.close().await;
+    }
+
+    #[tokio::test]
+    async fn invalid_utf8_is_not_replaced_and_overflow_ends_reads() {
+        let (a, mut b) = tokio::net::UnixStream::pair().unwrap();
+        let c = conn_of(a);
+        b.write_all(b"\xff\nvalid\n").await.unwrap();
+        assert_eq!(c.read_line(Duration::from_secs(1)).await.unwrap_err(), "invalid utf-8");
+        assert_eq!(c.read_line(Duration::from_secs(1)).await.unwrap(), "valid");
+        let oversized = vec![b'x'; MAX_LINE + 1];
+        let producer = async {
+            b.write_all(&oversized).await.unwrap();
+        };
+        let consumer = c.read_line(Duration::from_secs(1));
+        let ((), result) = tokio::join!(producer, consumer);
+        assert_eq!(result.unwrap_err(), "line too long");
+        assert_eq!(c.read_line(Duration::from_secs(1)).await.unwrap_err(), "closed");
+    }
+
+    #[tokio::test]
+    async fn eof_does_not_accept_partial_frame() {
+        let (a, mut b) = tokio::net::UnixStream::pair().unwrap();
+        let c = conn_of(a);
+        b.write_all(b"unfinished").await.unwrap();
+        drop(b);
+        assert_eq!(c.read_line(Duration::from_secs(1)).await.unwrap_err(), "incomplete frame");
+        assert_eq!(c.read_line(Duration::from_secs(1)).await.unwrap_err(), "closed");
+    }
 }

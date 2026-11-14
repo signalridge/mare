@@ -590,6 +590,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             Ok(ok())
         }
+        methods::PEER_CLIENT_LIST
+        | methods::PEER_CLIENT_CONNECT
+        | methods::PEER_CLIENT_INFO
+        | methods::PEER_CLIENT_STATUS
+        | methods::PEER_CLIENT_SEND
+        | methods::PEER_CLIENT_WAIT_MESSAGE
+        | methods::PEER_CLIENT_WAIT_IDLE
+        | methods::PEER_CLIENT_CLOSE => {
+            peer_client::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
+        }
         methods::PEER_INFO => {
             let me = mare_binding::peers::self_entry().unwrap_or(J::Null);
             let info = proto::PeerInfo {
@@ -598,6 +608,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 cwd: host.cwd.to_string_lossy().into_owned(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 allowed: ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect(),
+                delivery_modes: vec!["trigger_turn".into(), "queue_only".into()],
             };
             Ok(serde_json::to_value(info).unwrap_or(J::Null))
         }
@@ -613,11 +624,21 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::STATUS_GET => call_service(host, "status", "get", vec![]).await.map_err(internal),
         methods::PEER_MESSAGE => {
             let mp: proto::PeerMessageParams = params_req(p).map_err(invalid)?;
-            if mp.notify_when_idle {
-                conn.idle_waiters.set(conn.idle_waiters.get() + 1);
-            }
+            let notify_when_idle = mp.notify_when_idle;
             let status = inbound_message(conn, mp).await.map_err(|(code, message)| rpc_err(code, message))?;
+            // Invalid/refused messages must not leave an idle subscription behind.
+            if notify_when_idle {
+                conn.idle_waiters.set(conn.idle_waiters.get().saturating_add(1));
+            }
             Ok(serde_json::to_value(status).unwrap_or(J::Null))
+        }
+        methods::PEER_IDLE_SUBSCRIBE => {
+            let params: proto::PeerIdleSubscribeParams = params_req(p).map_err(invalid)?;
+            inbound::subscribe_idle(conn, params).await.map_err(|(code, message)| rpc_err(code, message))
+        }
+        methods::PEER_IDLE_UNSUBSCRIBE => {
+            let params: proto::PeerIdleUnsubscribeParams = params_req(p).map_err(invalid)?;
+            inbound::unsubscribe_idle(conn, params).map_err(|(code, message)| rpc_err(code, message))
         }
         methods::PEER_NOTIFY_WHEN_IDLE => {
             conn.idle_waiters.set(conn.idle_waiters.get() + 1);

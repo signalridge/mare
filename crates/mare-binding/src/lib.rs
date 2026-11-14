@@ -24,6 +24,7 @@ pub mod netauth;
 pub mod netproxy;
 pub mod ossandbox;
 pub mod outdecode;
+pub mod peer_client;
 pub mod peers;
 pub mod pgroups;
 pub mod platform;

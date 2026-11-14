@@ -779,3 +779,5 @@ fn peer_requires_successful_initialize_before_business_methods() {
     drop(c);
     s.shutdown();
 }
+
+mod client;

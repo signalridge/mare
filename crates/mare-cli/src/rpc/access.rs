@@ -11,6 +11,8 @@ const PEER_DEFAULT: &[&str] = &[
     methods::STATUS_GET,
     methods::PEER_MESSAGE,
     methods::PEER_NOTIFY_WHEN_IDLE,
+    methods::PEER_IDLE_SUBSCRIBE,
+    methods::PEER_IDLE_UNSUBSCRIBE,
     methods::SHUTDOWN,
 ];
 
@@ -22,6 +24,14 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::OUTPUT_READ_BYTES,
     methods::OUTPUT_READ,
     methods::OUTPUT_RELEASE,
+    methods::PEER_CLIENT_LIST,
+    methods::PEER_CLIENT_CONNECT,
+    methods::PEER_CLIENT_INFO,
+    methods::PEER_CLIENT_STATUS,
+    methods::PEER_CLIENT_SEND,
+    methods::PEER_CLIENT_WAIT_MESSAGE,
+    methods::PEER_CLIENT_WAIT_IDLE,
+    methods::PEER_CLIENT_CLOSE,
     methods::INITIALIZE,
     methods::SERVICES_LIST,
     methods::SERVICES_CALL,
@@ -105,6 +115,8 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::JOBS_READ,
     methods::JOBS_BACKGROUND,
     methods::JOBS_KILL,
+    methods::PEER_IDLE_SUBSCRIBE,
+    methods::PEER_IDLE_UNSUBSCRIBE,
 ];
 
 /// The session's `peer.allow` list, read live from the effective config (a change applies to the

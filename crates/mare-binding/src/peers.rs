@@ -240,6 +240,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+    crate::peer_client::install(lua, &t)?;
     mare.set("peers", t)?;
     Ok(())
 }

@@ -176,6 +176,9 @@ async fn serve_inner<R, W>(
         primary,
         peer_pid,
         idle_waiters: Cell::new(0),
+        idle_subscriptions: RefCell::new(std::collections::HashSet::new()),
+        idle_retired: RefCell::new(std::collections::HashSet::new()),
+        peer_clients: RefCell::new(HashMap::new()),
         seq: Cell::new(0),
         session_id: RefCell::new(None),
         turn_id: RefCell::new(None),
@@ -444,6 +447,9 @@ async fn serve_inner<R, W>(
     // No more replies can arrive after input EOF or connection loss.
     if conn.output_lost.get() || input_closed {
         conn.closed.set(true);
+    }
+    for token in conn.requests.borrow().values() {
+        token.cancel();
     }
     conn.cancel_pending(None, "disconnected");
     conn.closed.set(true);

@@ -67,6 +67,10 @@ pub use realtime::{
 /// History search, event reading, and lineage tracing wire contracts.
 pub mod history;
 pub mod services;
+/// Outbound peer-client resources and idle subscriptions.
+pub mod peer_client;
+
+pub use peer_client::*;
 
 pub use history::*;
 
@@ -272,6 +276,14 @@ pub mod methods {
     /// read a registered extension CLI flag value
     pub const FLAGS_GET: &str = "flags.get";
     /// peer socket (SPEC §5.11): who this session is
+    pub const PEER_CLIENT_LIST: &str = "peer.client_list";
+    pub const PEER_CLIENT_CONNECT: &str = "peer.client_connect";
+    pub const PEER_CLIENT_INFO: &str = "peer.client_info";
+    pub const PEER_CLIENT_STATUS: &str = "peer.client_status";
+    pub const PEER_CLIENT_SEND: &str = "peer.client_send";
+    pub const PEER_CLIENT_WAIT_MESSAGE: &str = "peer.client_wait_message";
+    pub const PEER_CLIENT_WAIT_IDLE: &str = "peer.client_wait_idle";
+    pub const PEER_CLIENT_CLOSE: &str = "peer.client_close";
     pub const PEER_INFO: &str = "peer.info";
     /// peer socket: the unified status (SPEC §5.10), read-only
     pub const OUTPUT_BACKENDS: &str = "output.backends";
@@ -284,6 +296,8 @@ pub mod methods {
     /// peer socket: the only entry point for messages from other sessions
     pub const PEER_MESSAGE: &str = "peer.message";
     /// peer socket: one `peer.idle` notification the next time this session goes idle (or exits)
+    pub const PEER_IDLE_SUBSCRIBE: &str = "peer.idle_subscribe";
+    pub const PEER_IDLE_UNSUBSCRIBE: &str = "peer.idle_unsubscribe";
     pub const PEER_NOTIFY_WHEN_IDLE: &str = "peer.notify_when_idle";
     /// realtime audio session lifecycle (explicitly returns unsupported when no backend exists)
     pub const REALTIME_START: &str = "realtime.start";
@@ -610,6 +624,9 @@ pub struct PeerInfo {
     pub version: String,
     /// methods this connection may call (default set + the session's `peer.allow`)
     pub allowed: Vec<String>,
+    /// supported inbound message delivery modes (e.g. `trigger_turn`, `queue_only`)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_modes: Vec<String>,
 }
 
 /// The sender of a `peer.message` as it describes itself — shown to the receiving user (with
@@ -642,6 +659,9 @@ pub struct PeerMessageParams {
     /// also send one `peer.idle` notification on this connection the next time the receiver goes idle
     #[serde(default)]
     pub notify_when_idle: bool,
+    /// enqueue the message without waking an idle receiver
+    #[serde(default)]
+    pub queue_only: bool,
     /// the sender's policy as it reports it (display only until identities can be verified)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<Value>,
@@ -666,12 +686,16 @@ pub struct PeerMessageStatus {
     pub id: String,
     /// "delivered" | "rejected"
     pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// `peer.idle` notification (mare → peer).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerIdleParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscription_id: Option<String>,
     pub pid: u32,
     #[serde(default)]
     pub name: Option<String>,

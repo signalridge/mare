@@ -55,6 +55,7 @@ mod proc_rpc;
 mod providers;
 mod query;
 mod records;
+mod peer_client;
 mod serve;
 mod services;
 
@@ -158,6 +159,9 @@ struct Conn {
     peer_pid: Option<u32>,
     /// pending `peer.notify_when_idle` requests: one `peer.idle` on the next idle (or exit)
     idle_waiters: Cell<u32>,
+    idle_subscriptions: RefCell<std::collections::HashSet<String>>,
+    idle_retired: RefCell<std::collections::HashSet<String>>,
+    peer_clients: RefCell<HashMap<String, mare_binding::peer_client::PeerClient>>,
     /// event notifications: per-connection sequence number, current session / turn ids
     seq: Cell<u64>,
     session_id: RefCell<Option<String>>,

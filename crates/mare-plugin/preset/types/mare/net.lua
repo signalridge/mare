@@ -29,11 +29,16 @@ local UnixConn = {}
 ---@param opts? {timeout_ms?: integer}
 ---@return true|nil ok, string? err
 function UnixConn:write_line(line, opts) end
---- Read one line (without the newline). err is "timeout", "eof" or an I/O error.
+--- Read one bounded UTF-8 line (without newline and optional preceding CR).
+--- Set timeout_ms=false to wait without a deadline (close or task cancellation still ends it).
+--- A timeout or cancelled Lua wait preserves consumed partial bytes for the next read.
+--- Errors include timeout, eof, incomplete frame (EOF before newline), invalid utf-8,
+--- and line too long (terminates further reads). Reads and writes may run concurrently.
 ---@async
----@param opts? {timeout_ms?: integer}
+---@param opts? {timeout_ms?: integer|false}
 ---@return string|nil line, string? err
 function UnixConn:read_line(opts) end
+--- Wake pending I/O with closed, then release both halves; safe to call repeatedly.
 ---@async
 function UnixConn:close() end
 
@@ -137,3 +142,56 @@ function mare.http.url_encode(s) end
 ---@param query? table<string,string>
 ---@return string
 function mare.http.build_url(base, query) end
+
+---@class mare.PeerClientError
+---@field code string invalid_target, ambiguous_target, self, target_changed, stale, permission_denied, unavailable, protocol_error, capacity, cancelled, timeout, closed, invalid_message, remote_error, or outcome_unknown
+---@field message string
+---@class mare.PeerWaitOptions
+---@field timeout_ms? integer|false Default 5000; false disables the response/wait deadline; maximum 3600000. Connect/write transport stays bounded to 5000 when false.
+---@field cancel? mare.Token Cancels only this local wait; accepted messages cannot be retracted.
+---@class mare.PeerMessageReceipt
+---@field id string Peer message identity.
+---@field status "held"|"handled"|"delivered"|"rejected"
+---@field reason? string Receiving decision/admission failure, not permission evidence.
+---@class mare.PeerClient
+local PeerClient = {}
+--- Cached self-reported identity and allowed RPC methods, not an authorization grant.
+---@return table
+function PeerClient:info() end
+---@async
+---@param opts? mare.PeerWaitOptions
+---@return table|nil status, mare.PeerClientError? error
+function PeerClient:status(opts) end
+--- Requires receiver confirmation. held/handled are not agent completion. An outcome_unknown
+--- result may already have been accepted: do not resend automatically.
+---@async
+---@param message {text: string, notify_when_idle?: boolean, queue_only?: boolean}
+---@param opts? mare.PeerWaitOptions
+---@return {id: string, status: "held"|"handled"}|nil receipt, mare.PeerClientError? error
+function PeerClient:send(message, opts) end
+--- Non-consuming wait for this client's message receipt (delivered, rejected, or handled).
+---@async
+---@param id string
+---@param opts? mare.PeerWaitOptions
+---@return mare.PeerMessageReceipt|nil receipt, mare.PeerClientError? error
+function PeerClient:wait_message(id, opts) end
+--- Wait for the next transition; current_or_next also accepts a currently idle snapshot.
+--- Requires named remote subscriptions. Cancellation/timeout confirms unsubscribe; a lost
+--- cleanup acknowledgement closes this client. Late IDs cannot satisfy a subsequent wait.
+--- A connection allows at most 128 lifetime subscription IDs (including completed waits).
+--- exited is distinct from idle. This is not an agent mailbox wait_agent operation.
+---@async
+---@param opts? mare.PeerWaitOptions|{current_or_next?: boolean}
+---@return table|nil state, mare.PeerClientError? error
+function PeerClient:wait_idle(opts) end
+--- Idempotently close and await the reader and pending-call cleanup.
+---@async
+function PeerClient:close() end
+--- Open a registered peer, owned by ctx. Disposal and session replacement close resources;
+--- default peer privileges never allow arbitrary control. No arbitrary socket path is accepted.
+---@async
+---@param ctx mare.Ctx
+---@param target string|{pid: integer, started: integer} Exact name or stable process instance.
+---@param opts? mare.PeerWaitOptions
+---@return mare.PeerClient|nil client, mare.PeerClientError? error
+function mare.peers.connect(ctx, target, opts) end

@@ -33,7 +33,7 @@ use crate::{
 use schemars::JsonSchema;
 use serde_json::Value;
 
-fn s<T: JsonSchema>() -> Value {
+pub(crate) fn s<T: JsonSchema>() -> Value {
     serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
 }
 
@@ -224,6 +224,7 @@ pub fn schema() -> Value {
             "serviceCancelled": codes::SERVICE_CANCELLED,
         },
     });
+    catalog["methods"].as_object_mut().unwrap().extend(crate::peer_client::schema_methods());
     catalog_references(&mut catalog, "", "");
     catalog
 }
