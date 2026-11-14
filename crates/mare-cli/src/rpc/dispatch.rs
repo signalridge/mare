@@ -284,7 +284,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if conn.output_lost.get() {
                 return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
             }
-            let video_supported = supports_video(host).await;
+            let video_supported = supports_video(host);
             let (extra, images) = attachments(&pp.attachments, &[], &host.cwd, video_supported)?;
             let mut options = serde_json::to_value(pp.options).map_err(|e| internal(e.into()))?;
             options["images"] = json!(images);
