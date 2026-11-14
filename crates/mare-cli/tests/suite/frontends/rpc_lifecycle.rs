@@ -1067,11 +1067,34 @@ fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
 #[test]
 fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_retry() {
     let home = tempfile::tempdir().unwrap();
-    let spawn = |resume: Option<&str>| {
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("latch.lua"),
+        r#"return {
+    name = "latch",
+    apply = function(ctx)
+        if mare.env("MARE_LATCH_ROLLBACK") ~= "1" then
+            return
+        end
+        local original = ctx.session.release_operation
+        ctx.session.release_operation = function(self, value, reason)
+            ctx:policy("test/latch-rollback", { reason = reason })
+            return original(self, value, reason)
+        end
+    end,
+}
+"#,
+    )
+    .unwrap();
+    let spawn = |resume: Option<&str>, latch: bool| {
         let mut command = Command::new(mare_bin());
         command.args(["--rpc", "--model", "faux/echo"]);
         if let Some(path) = resume {
             command.args(["--resume", path]);
+        }
+        if latch {
+            command.env("MARE_LATCH_ROLLBACK", "1");
         }
         command
             .env("MARE_HOME", home.path())
@@ -1083,14 +1106,15 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
             .unwrap()
     };
     let allow = |_: &Value| json!({"value":{"decision":"allow"}});
-    let mut child = spawn(None);
+    let mut child = spawn(None, true);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
     let sub = rpc.call(
         "hooks.subscribe",
         json!({"hooks":[
             {"event":"request/ready","mode":"policy"},
-            {"event":"session/commit-ready","mode":"policy"}
+            {"event":"session/commit-ready","mode":"policy"},
+            {"event":"test/latch-rollback","mode":"policy"}
         ]}),
         |_| json!(null),
     );
@@ -1108,12 +1132,13 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
     let abort_req = rpc.request("abort", json!({"requestId":"abort-rollback-1"}));
     let empty_table =
         |v: &Value| v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty());
-    let abort_reply = loop {
+    loop {
         let frame = rpc.read();
-        if frame["id"] == abort_req {
-            break frame;
-        }
+        assert!(frame["id"] != abort_req, "abort returned before rollback SIGKILL latch: {frame}");
         if frame["method"] == "hook.call" {
+            if frame["params"]["event"] == "test/latch-rollback" {
+                break;
+            }
             let is_abort_commit = frame["params"]["event"] == "session/commit-ready"
                 && empty_table(&frame["params"]["args"][0]["inbox"]["follow"])
                 && empty_table(&frame["params"]["args"][0]["messages"]);
@@ -1124,13 +1149,12 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
             };
             rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":reply}));
         }
-    };
-    assert!(abort_reply["error"].is_object(), "denied commit must roll back abort: {abort_reply}");
+    }
     child.kill().unwrap();
     let _ = child.wait();
     drop(rpc);
 
-    let mut child = spawn(Some(&path));
+    let mut child = spawn(Some(&path), false);
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({}), |_| json!(null));
     let state = rpc.call("state.get", json!({}), |_| json!(null));

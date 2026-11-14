@@ -215,4 +215,31 @@ mod tests {
             assert!(!PEER_DEFAULT.contains(&m), "{m} must not be in PEER_DEFAULT");
         }
     }
+
+    #[test]
+    fn all_methods_matches_protocol_schema_catalog() {
+        use std::collections::BTreeSet;
+
+        let all_set: BTreeSet<&str> = ALL_METHODS.iter().copied().collect();
+        assert_eq!(all_set.len(), ALL_METHODS.len(), "ALL_METHODS contains duplicate entries");
+
+        for &m in PEER_DEFAULT {
+            assert!(all_set.contains(m), "PEER_DEFAULT method {m} missing from ALL_METHODS");
+        }
+
+        let catalog = mare_protocol::schema();
+        let schema_methods: BTreeSet<&str> = catalog["methods"]
+            .as_object()
+            .expect("schema.methods must be an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+
+        let missing_from_schema: Vec<&str> = all_set.difference(&schema_methods).copied().collect();
+        let missing_from_all: Vec<&str> = schema_methods.difference(&all_set).copied().collect();
+        assert!(
+            missing_from_schema.is_empty() && missing_from_all.is_empty(),
+            "ALL_METHODS and mare_protocol::schema().methods drifted: missing_from_schema={missing_from_schema:?}, missing_from_all={missing_from_all:?}"
+        );
+    }
 }

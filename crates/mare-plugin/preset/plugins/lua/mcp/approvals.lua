@@ -65,6 +65,10 @@ return function(D)
 			oauth = r.oauth,
 			tls = r.tls,
 			type = r.type,
+			tier = r.tier,
+			tools = r.tools,
+			enabled_tools = r.enabled_tools,
+			disabled_tools = r.disabled_tools,
 		}
 		return e.name .. "|" .. mare.crypto.sha256(canon(identity)):sub(1, 16)
 	end
