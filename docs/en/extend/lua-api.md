@@ -49,6 +49,11 @@ Defined in `types/mare/agent.lua`.
 | | |
 |---|---|
 | `mare.agent.spawn(opts)` | Run an independent agent loop in a new VM + thread. Root config `agents.max_active` (default 16) bounds all live descendant threads, including startup/shutdown; `agents.max_depth` (default 4) bounds edges from the… |
+| `mare.agent.list()` | List all subagents spawned in this host. |
+| `mare.agent.get(id)` | Get a subagent by id ("agent-1"), numeric id ("1"), name, or child_session_id. |
+| `mare.agent.wait(id, opts)` | Wait for a subagent to finish (non-consuming; timeout/cancel does not cancel the child). |
+| `mare.agent.steer(id, text)` | Steer a running subagent. |
+| `mare.agent.cancel(id)` | Cancel a subagent by id or name. |
 | `mare.agent.identity(id)` | A host-owned binding, if the child has a transcript. For display association only. |
 | `mare.agent.uncarried(value)` | What of a config value would not reach a sub-agent's VM: "&lt;function site&gt;: &lt;reason&gt;" for each function inside it that can't be carried (it captures a userdata, a thread or a built-in the globals don't reach). `mare… |
 | `mare.agent.take_rule(token)` | The sub-agent rule the parent's approval dialog showed and the user chose to remember, once, by the `rule_token` of its `tool/approval-result` (the permissions plugin persists it). |
@@ -260,6 +265,7 @@ Defined in `types/mare/net.lua`.
 | `mare.peers.list()` | Registered sessions on this machine (this one included); dead ones are pruned. |
 | `mare.peers.self()` | This session's entry, or nil when it isn't registered (headless/--rpc without --peer, or `peer = false`). |
 | `mare.peers.dir()` | The registry directory. |
+| `mare.peers.connect(ctx, target, opts)` | Open a registered peer, owned by ctx. Disposal and session replacement close resources; default peer privileges never allow arbitrary control. No arbitrary socket path is accepted. |
 
 ## mare.pkg
 
@@ -360,6 +366,15 @@ Defined in `types/mare/agent.lua`.
 |---|---|
 | `mare.sandbox.new(opts)` | Whitelist VM for codemode: only table/string/math/utf8/coroutine + exposed functions. |
 
+## mare.schema
+
+Defined in `types/mare/text.lua`.
+
+| | |
+|---|---|
+| `mare.schema.compile(schema)` |  |
+| `mare.schema.compile_output(schema)` |  |
+
 ## mare.snapshot
 
 Defined in `types/mare/fs.lua`.
@@ -387,13 +402,15 @@ Defined in `types/mare/spill.lua`.
 
 ## mare.state
 
-Defined in `types/mare/store.lua`.
+Defined in `types/mare/state.lua`.
 
 | | |
 |---|---|
 | `mare.state.read()` | The whole state (`{}` when missing); nil + error when the file is corrupt. |
 | `mare.state.update(fn)` | `fn(state)` edits the table in place or returns a replacement; must not yield. |
 | `mare.state.set(key, value)` | Set (nil removes) one key. |
+| `mare.state.snapshot(request)` | Read one isolated private namespace under &lt;state&gt;/domains, without modifying legacy state.json. Namespace names are 1..128 ASCII letters/digits/._-, first character alphanumeric, never paths or authority. Null and… |
+| `mare.state.compare_exchange(request, options)` | Atomically replace a namespace at its exact revision, with temp fsync + rename + directory fsync. Conflict performs no write. Deletion requires value=mare.json.null and retains a revision tombstone. Values are strict… |
 
 ## mare.status
 

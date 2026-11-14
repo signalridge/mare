@@ -37,6 +37,7 @@
 | `perf` | table |  | cache sizes (entries, SPEC §6.7) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 } |
 | `permission` | string |  | permission preset: read-only\|auto\|full-access (default: the permissions plugin's `preset`) |
 | `pkg` | table | `{ allow_insecure = false, concurrency = 8, timeout = 120, url_format = "https://github.com/%s.git" }` | packages (SPEC §3.3): { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { "owner/repo", … } (more extras catalogs) } |
+| `policy_timeout_ms` | number | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
 | `prompt` | string | `"❯"` | input prompt symbol |
 | `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy } |
 | `public_events` | table |  | extra event names (or prefix*) added to the public headless/RPC event stream |

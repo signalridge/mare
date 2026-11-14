@@ -41,6 +41,8 @@ Options:
           Shorthand for --mode json
       --stream-deltas
           With --json: also emit the streaming deltas (`agent/stream`, `agent/tool-update`); without it the stream is item level (starts, messages, tool calls, usage)
+      --output-schema <FILE>
+          JSON Schema file that the final assistant output must conform to (headless runs: -p / --json)
       --rpc
           Bidirectional JSON-RPC 2.0 over stdin/stdout (same as --mode rpc; `mare rpc schema`)
   -m, --model <MODEL>
@@ -80,9 +82,9 @@ Options:
       --set <KEY=VALUE>
           Override config values: --set plugins.tools.edit_mode=replace
       --strict-config
-          Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+          In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
       --no-plugins
-          Skip packages, user and project plugins (builtins only)
+          Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve
           Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve
@@ -90,7 +92,7 @@ Options:
       --approve-mcps
           Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
       --clean
-          Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+          Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>
           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup
@@ -112,7 +114,7 @@ Usage: mare-main pkg [OPTIONS] <COMMAND>
 
 Commands:
   sync     Install packages declared in init.lua (respects mare-lock.json)
-  upgrade  Update packages to their latest revision and rewrite mare.lock
+  upgrade  Update packages to their latest revision and rewrite mare-lock.json
   restore  Check every package out at the commit recorded in mare-lock.json (the lock is unchanged)
   list     List declared packages
   clean    Remove checkouts no longer declared
@@ -125,12 +127,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -151,12 +153,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -166,7 +168,7 @@ Options:
 ### mare pkg upgrade
 
 ```text
-Update packages to their latest revision and rewrite mare.lock
+Update packages to their latest revision and rewrite mare-lock.json
 
 Usage: mare-main pkg upgrade [OPTIONS] [NAME]
 
@@ -179,12 +181,12 @@ Options:
       --tools <TOOLS>                Only enable these tools (comma separated), e.g. --tools read,bash
       --append-system-prompt <TEXT>  Append text to the system prompt
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -205,12 +207,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -231,12 +233,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -257,12 +259,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -283,12 +285,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -310,12 +312,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -340,12 +342,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -366,12 +368,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -392,12 +394,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -418,12 +420,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -446,12 +448,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -477,12 +479,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -506,12 +508,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -536,12 +538,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -562,12 +564,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -591,12 +593,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -625,12 +627,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -651,12 +653,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -680,12 +682,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -709,12 +711,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -738,12 +740,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -767,12 +769,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -797,12 +799,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -827,12 +829,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -857,12 +859,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -883,12 +885,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -914,12 +916,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -943,12 +945,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
@@ -970,12 +972,12 @@ Options:
       --append-system-prompt <TEXT>  Append text to the system prompt
       --name <NAME>                  Name the session (also `mare session new --name …`)
       --set <KEY=VALUE>              Override config values: --set plugins.tools.edit_mode=replace
-      --strict-config                Refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
-      --no-plugins                   Skip packages, user and project plugins (builtins only)
+      --strict-config                In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration has warnings (unknown options, type errors, unparseable MARE_* values) instead of printing them
+      --no-plugins                   Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
       --approve                      Trust this project for this run (load its plugins, skills, prompts, system prompt); overrides the saved decision, saves nothing (pi `--approve`)
       --no-approve                   Don't trust this project for this run, whatever was saved (pi `--no-approve`)
       --approve-mcps                 Approve the project's and $MARE_MCP_CONFIG's MCP servers (remembered by name and configuration hash) without asking — for headless runs (SPEC §5.2.1)
-      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+      --clean                        Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
       --startuptime <FILE>           Write startup timing to a file (like Neovim's --startuptime)
       --profile-startup              Start the TUI, quit once it is ready, and print how long each startup stage took (jcode startup_profile.rs)
   -C, --cwd <CWD>                    Working directory
