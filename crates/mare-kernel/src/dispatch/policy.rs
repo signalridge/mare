@@ -89,7 +89,7 @@ impl Kernel {
                 }
             };
             let (r, busy) = crate::dispatch::timing::timed(checked).await;
-            crate::dispatch::timing::slow_callback(event, &plugin, busy);
+            self.record_slow_callback(event, &plugin, busy);
             let vote = match r {
                 Ok(v) => {
                     let vote = parse_vote(&v)
@@ -303,7 +303,7 @@ impl Kernel {
                 }
             };
             let (r, busy) = crate::dispatch::timing::timed(checked).await;
-            crate::dispatch::timing::slow_callback(event, &plugin, busy);
+            self.record_slow_callback(event, &plugin, busy);
             match r {
                 Ok(Value::Nil) => {}
                 Ok(t @ Value::Table(_)) => args = t,

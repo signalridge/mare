@@ -252,7 +252,7 @@ impl UserData for Ctx {
             }
             Ok(t)
         });
-        // slow_callbacks() -> { {at_ms, ms, plugin, event}, ... } callbacks over 1s, newest last (128 kept)
+        // slow_callbacks() -> { {at_ms, ms, plugin, event}, ... } callbacks over slow_callback_record_ms, newest last (128 kept)
         m.add_method("slow_callbacks", |lua, _, ()| {
             let t = lua.create_table()?;
             for (i, cb) in mare_shared::profile::slow_callbacks().into_iter().enumerate() {
@@ -261,6 +261,21 @@ impl UserData for Ctx {
                 r.set("ms", cb.ms)?;
                 r.set("plugin", cb.plugin)?;
                 r.set("event", cb.event)?;
+                t.set(i + 1, r)?;
+            }
+            Ok(t)
+        });
+        // callback_timings(limit?) -> { {plugin, event, count, total_ms, max_ms}, ... }
+        m.add_method("callback_timings", |lua, this, limit: Option<usize>| {
+            let limit = limit.unwrap_or_else(|| this.k().ok().map(|k| k.slow_callback_table_rows()).unwrap_or(100));
+            let t = lua.create_table()?;
+            for (i, row) in mare_shared::profile::callback_timings(limit).into_iter().enumerate() {
+                let r = lua.create_table()?;
+                r.set("plugin", row.plugin)?;
+                r.set("event", row.event)?;
+                r.set("count", row.count)?;
+                r.set("total_ms", row.total_ms)?;
+                r.set("max_ms", row.max_ms)?;
                 t.set(i + 1, r)?;
             }
             Ok(t)

@@ -66,6 +66,9 @@ mare.options = mare.options or {
   watchdog_ms = { invocation_only = true, invocation_note = "the watchdog starts before init.lua", type = "number", luals_type = "integer", default = 10000, desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)" },
   lua_memory_mb = { type = "number", luals_type = "integer", default = 512, desc = "Lua VM memory limit in MiB (0 disables the limit)" },
   policy_timeout_ms = { type = "number", luals_type = "integer", default = 30000, desc = "default timeout for policy/rewrite listeners without explicit timeout_ms (ms)" },
+  slow_callback_ms = { type = "number", default = 2, desc = "Lua callback busy-time threshold in ms for slow-callback warnings and /profile callback timing aggregation" },
+  slow_callback_record_ms = { type = "number", default = 1000, desc = "Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile" },
+  slow_callback_table_rows = { type = "number", luals_type = "integer", default = 100, desc = "maximum number of (plugin, event) rows shown in the /profile callback timing table" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {

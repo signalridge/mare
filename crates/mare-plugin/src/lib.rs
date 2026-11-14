@@ -493,4 +493,81 @@ mod tests {
             "SetupOpts in preset/types/mare/config.lua drifted from config_api.lua; run `python3 scripts/gen_options.py`"
         );
     }
+
+    #[test]
+    fn profile_plugin_renders_callback_timing_table_sorted_and_capped() {
+        let lua = super::new_lua().unwrap();
+        let profile_src = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/plugins/profile.lua"),
+        )
+        .unwrap();
+        let rendered: String = lua
+            .load(format!(
+                r#"
+                mare = {{
+                    o = {{ slow_callback_ms = 5, slow_callback_record_ms = 500, slow_callback_table_rows = 2 }},
+                    task = {{ now = function() return 0 end }},
+                    date = function(fmt) return fmt end,
+                    crypto = {{ sha256 = function(s) return s end }},
+                    json = {{ encode = function() return "{{}}" end }},
+                }}
+                local overlay_title, overlay_lines
+                local function make_obj(text)
+                    local o = {{ text = text or "" }}
+                    function o:hl() return self end
+                    return o
+                end
+                ui = {{
+                    Span = function(s) return make_obj(s) end,
+                    Line = function(spans)
+                        local parts = {{}}
+                        for _, sp in ipairs(spans) do parts[#parts + 1] = sp.text end
+                        return table.concat(parts)
+                    end,
+                    Gap = function() return "" end,
+                    Lines = function(lines) return lines end,
+                    overlay = function(title, lines)
+                        overlay_title = title
+                        overlay_lines = lines
+                    end,
+                }}
+                local registered_run
+                local ctx = {{
+                    commands = {{
+                        register = function(_, name, def)
+                            if name == "profile" then registered_run = def.run end
+                        end,
+                    }},
+                    on = function() end,
+                    profile = function()
+                        return {{ {{ at = 1.0, took = 2.0, label = "plugin profile" }} }}
+                    end,
+                    slow_callbacks = function() return {{}} end,
+                    callback_timings = function(_, limit)
+                        assert(limit == 2, "expected table_rows limit 2, got " .. tostring(limit))
+                        return {{
+                            {{ plugin = "p_fast_many", event = "ev/a", count = 5, total_ms = 120.5, max_ms = 30.0 }},
+                            {{ plugin = "p_slow_one", event = "ev/b", count = 1, total_ms = 80.0, max_ms = 80.0 }},
+                        }}
+                    end,
+                    inject = function() error("no llm") end,
+                }}
+                local mod = (function() {profile_src} end)()
+                mod.apply(ctx)
+                registered_run()
+                assert(overlay_title == "Profile")
+                return table.concat(overlay_lines, "\n")
+                "#
+            ))
+            .eval()
+            .unwrap();
+
+        assert!(rendered.contains("callback timing (> 5ms): 2"), "{rendered}");
+        assert!(rendered.contains("count") && rendered.contains("total") && rendered.contains("max"), "{rendered}");
+        assert!(rendered.contains("5    120.5ms     30.0ms  [p_fast_many] ev/a"), "{rendered}");
+        assert!(rendered.contains("1     80.0ms     80.0ms  [p_slow_one] ev/b"), "{rendered}");
+        let pos_a = rendered.find("[p_fast_many] ev/a").unwrap();
+        let pos_b = rendered.find("[p_slow_one] ev/b").unwrap();
+        assert!(pos_a < pos_b, "expected higher total_ms row first:\n{rendered}");
+    }
 }

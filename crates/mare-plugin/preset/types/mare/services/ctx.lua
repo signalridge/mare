@@ -145,9 +145,13 @@ function Ctx:reload_barrier() end
 --- Add a point to the /profile timeline.
 ---@param label string
 function Ctx:profile_mark(label) end
---- Slow Lua callbacks (> 1000ms), newest last (128 kept).
+--- Slow Lua callbacks (> slow_callback_record_ms, default 1000ms), newest last (128 kept).
 ---@return {at_ms: integer, ms: number, plugin: string, event: string}[]
 function Ctx:slow_callbacks() end
+--- Aggregated Lua callback timings exceeding slow_callback_ms (default 2ms), by (plugin, event), sorted by total_ms descending.
+---@param limit? integer maximum rows to return (default slow_callback_table_rows, 100)
+---@return {plugin: string, event: string, count: integer, total_ms: number, max_ms: number}[]
+function Ctx:callback_timings(limit) end
 ---@async
 ---@param event string
 ---@param value any

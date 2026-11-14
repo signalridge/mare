@@ -218,4 +218,21 @@ mod tests {
         assert_eq!(parse_value(r#"{"highlight_cache":64}"#).unwrap()["highlight_cache"], 64);
         assert!(parse_value("{broken").is_err());
     }
+
+    #[test]
+    fn callback_timing_options_are_registered_with_expected_defaults() {
+        for (name, expected_default) in [
+            ("slow_callback_ms", "default = 2"),
+            ("slow_callback_record_ms", "default = 1000"),
+            ("slow_callback_table_rows", "default = 100"),
+        ] {
+            assert!(CORE_OPTIONS.contains(&name), "missing {name} in CORE_OPTIONS");
+            let line = CONFIG_API
+                .lines()
+                .find(|l| l.trim_start().starts_with(&format!("{name} = {{")))
+                .unwrap_or_else(|| panic!("missing {name} in CONFIG_API"));
+            assert!(line.contains("type = \"number\""), "{line}");
+            assert!(line.contains(expected_default), "{line}");
+        }
+    }
 }

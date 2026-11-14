@@ -94,12 +94,33 @@ return {
 						})
 					end
 				end
-				-- Lua callbacks over 1000ms, newest first
+				local o = mare and (mare.o or mare.config) or {}
+				local slow_ms = tonumber(o.slow_callback_ms) or 2
+				local record_ms = tonumber(o.slow_callback_record_ms) or 1000
+				local table_rows = tonumber(o.slow_callback_table_rows) or 100
+				-- Lua callbacks over slow_callback_ms, aggregated by (plugin, event), sorted by total_ms desc
+				local timings = ctx.callback_timings and ctx:callback_timings(table_rows) or {}
+				if #timings > 0 then
+					lines[#lines + 1] = ui.Gap()
+					lines[#lines + 1] = ui.Line({
+						ui.Span(("callback timing (> %gms): %d"):format(slow_ms, #timings)):hl("MareAccent"),
+					})
+					lines[#lines + 1] = ui.Line({
+						ui.Span(("%7s %10s %10s  %s"):format("count", "total", "max", "plugin / event")):hl("MareDim"),
+					})
+					for _, row in ipairs(timings) do
+						lines[#lines + 1] = ui.Line({
+							ui.Span(("%7d %8.1fms %8.1fms  "):format(row.count, row.total_ms, row.max_ms)):hl("MareMuted"),
+							ui.Span(("[%s] %s"):format(row.plugin, row.event)):hl("MareText"),
+						})
+					end
+				end
+				-- Lua callbacks over slow_callback_record_ms, newest first
 				local slow_cbs = ctx.slow_callbacks and ctx:slow_callbacks() or {}
 				if #slow_cbs > 0 then
 					lines[#lines + 1] = ui.Gap()
 					lines[#lines + 1] =
-						ui.Line({ ui.Span(("slow callbacks (> 1000ms): %d"):format(#slow_cbs)):hl("MareAccent") })
+						ui.Line({ ui.Span(("slow callbacks (> %gms): %d"):format(record_ms, #slow_cbs)):hl("MareAccent") })
 					for i = #slow_cbs, math.max(1, #slow_cbs - 19), -1 do
 						local cb = slow_cbs[i]
 						lines[#lines + 1] = ui.Line({

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use mlua::{Function, MultiValue, Table, Value};
 
-use crate::dispatch::timing::{slow_callback, timed};
+use crate::dispatch::timing::timed;
 use crate::{Kernel, Listener};
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
@@ -257,7 +257,7 @@ impl Kernel {
             if let Err(e) = r {
                 self.report(event, &plugin, &e);
             }
-            slow_callback(event, &plugin, busy);
+            self.record_slow_callback(event, &plugin, busy);
         }
     }
 
@@ -297,7 +297,7 @@ impl Kernel {
                 }
             };
             let (result, busy) = timed(checked).await;
-            slow_callback(event, &plugin, busy);
+            self.record_slow_callback(event, &plugin, busy);
             if let Err(error) = result {
                 self.report(event, &plugin, &error);
                 return Err(mlua::Error::runtime(format!("{event} listener {plugin} failed: {error}")));
@@ -343,7 +343,7 @@ impl Kernel {
             }
             self.consume(event, id);
             let (r, busy) = timed(f.call_async::<Value>(args.clone())).await;
-            slow_callback(event, &plugin, busy);
+            self.record_slow_callback(event, &plugin, busy);
             match r {
                 Ok(Value::Nil) => {}
                 Ok(v) => return v,
@@ -422,7 +422,7 @@ impl Kernel {
                 }
                 Err(error) => (Err(error), std::time::Duration::ZERO),
             };
-            slow_callback(event, &plugin, busy);
+            self.record_slow_callback(event, &plugin, busy);
             match r {
                 Ok(Value::Nil) => {}
                 Ok(v) => value = v,

@@ -42,6 +42,9 @@
 ---@field public_events? table extra event names (or prefix*) added to the public headless/RPC event stream
 ---@field reduce_motion? boolean no spinner animation or other motion: static status text instead (SPEC §6.5)
 ---@field scroll_lines? integer unused (deprecated)
+---@field slow_callback_ms? number Lua callback busy-time threshold in ms for slow-callback warnings and /profile callback timing aggregation
+---@field slow_callback_record_ms? number Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile
+---@field slow_callback_table_rows? integer maximum number of (plugin, event) rows shown in the /profile callback timing table
 ---@field spinner? table spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille
 ---@field terminal_caps? table terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them
 ---@field theme? table<mare.StyleName, string|mare.Style> named style overrides { MareX = spec }
