@@ -424,6 +424,8 @@ impl Drop for CrashSandboxCleanup {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn abandoned_target_is_protected_without_recovery_prompt() {
+    use std::os::unix::process::CommandExt;
+
     local(async {
         let mut env = TestEnv::new().await;
         let workspace = tempfile::Builder::new().prefix("mare-s7-orphan-test-").tempdir().unwrap();
@@ -448,13 +450,20 @@ async fn abandoned_target_is_protected_without_recovery_prompt() {
         if !usable {
             return;
         }
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        // The helper intentionally SIGKILLs itself, so its temporary home/work belong
+        // to this parent instead of relying on the killed process's destructors.
+        let temporary = env.home.path().join("tmp");
+        std::fs::create_dir(&temporary).unwrap();
+        let mut child = ChildGroup(std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "suite::sandbox::separate_hosts_keep_concurrent_sandboxes_protected", "--nocapture"])
             .env("MARE_S7_SHARED_WORKSPACE", &env.cwd)
             .env("MARE_S7_HOST_LABEL", "crash")
+            .env("TMPDIR", &temporary).env("TEMP", &temporary).env("TMP", &temporary)
+            .process_group(0)
             .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
+            .spawn()
+            .unwrap());
+        let status = child.0.wait().unwrap();
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(status.signal(), Some(libc::SIGKILL));
         assert!(env.cwd.join(".mare").is_dir());
