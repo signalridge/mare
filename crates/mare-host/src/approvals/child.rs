@@ -197,10 +197,13 @@ impl Host {
             let host = host.clone();
             let (c, i, v) = (c.clone(), i.clone(), v.clone());
             async move {
-                let vote = match shared_rule::resolve_request(&host, shares_rules, &c, &i).await {
-                    Some(vote) => vote,
-                    None => host.decide_child_approval(&c, &i, &v).await?.0,
+                let (mut vote, source) = match shared_rule::resolve_request(&host, shares_rules, &c, &i).await {
+                    Some(vote) => (vote, "rule"),
+                    None => host.decide_child_approval(&c, &i, &v).await?,
                 };
+                // The shared gate preserves the answerer's provenance unless it replaces
+                // that answer with a policy, cancellation or reviewer decision.
+                vote["source"] = source.into();
                 mare_shared::lua::json_to_lua(&lua, &vote)
             }
         })?;
@@ -227,11 +230,21 @@ impl Host {
             vote["decision"] = "deny".into();
             vote["unavailable"] = true.into();
         }
+        let source = match vote["source"].as_str() {
+            Some("rule") => "rule",
+            Some("user") => "user",
+            Some("policy") => "policy",
+            Some("none") => "none",
+            Some("error") => "error",
+            Some("reviewer") => "reviewer",
+            Some("cancelled") => "cancelled",
+            _ => "approval-policy",
+        };
         if let Some(object) = vote.as_object_mut() {
             object.remove("source");
             object.remove("outcome");
         }
-        Ok((vote, "approval-policy"))
+        Ok((vote, source))
     }
 
     /// -> (policy vote for the child, who answered: "policy" | "user" | "none")
