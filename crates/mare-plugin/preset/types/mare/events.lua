@@ -7,6 +7,10 @@
 -- including custom names. RPC listeners receive policy mode regardless of subscription mode;
 -- missing capability, timeout, disconnect or malformed answer denies. Ordinary observers
 -- retain their emit/bail/waterfall behavior.
+-- Process-local channels use ctx:on_local (mare.on_local in init.lua), with explicit
+-- emit_local/emit_checked_local/bail_local/waterfall_local dispatch. Provider raw wire
+-- hooks, jobs/internal-changed, llm/model-changing and llm/model-changed belong to these channels; ordinary
+-- listeners and frontend taps cannot receive their process values, even with the same name.
 -- Events (ctx:on): app/ready, app/shutdown (every clean exit: /quit, Ctrl+D, double Ctrl+C,
 --   headless end, SIGTERM/SIGHUP — listeners are awaited), session/start {id, path, resumed},
 -- session/new {id, path}, session/loaded, session/changed {id, path, reason =

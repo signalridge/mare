@@ -26,7 +26,15 @@ return function(D)
 
 	local function changed(job)
 		sync_exit_guard()
-		ctx:emit("jobs/changed", { job = job })
+		-- Local listeners retain the process handle; the public event is a separate JSON payload.
+		ctx:emit_local("jobs/internal-changed", { job = job })
+		local public_job = {}
+		for key, value in pairs(job) do
+			if key ~= "handle" then
+				public_job[key] = value
+			end
+		end
+		ctx:emit("jobs/changed", { job = public_job })
 	end
 
 	local function record(data)

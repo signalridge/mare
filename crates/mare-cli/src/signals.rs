@@ -3,6 +3,159 @@
 //! Unix: SIGTERM / SIGHUP. Windows: console close, Ctrl+Break, logoff and system shutdown.
 //! Interrupts (SIGINT / Ctrl+C) that cancel a turn come through [`Interrupts`].
 
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+/// dsh's process-shutdown.ts: a signal gets five seconds for normal teardown, then the process
+/// exits even if a synchronous write or a blocked runtime thread cannot make progress.
+const FORCE_AFTER: Duration = Duration::from_secs(5);
+
+static DRAINING: AtomicBool = AtomicBool::new(false);
+static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
+static NATIVE_SIGNALS: AtomicUsize = AtomicUsize::new(0);
+static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShutdownAction {
+    BeginDrain,
+    ForceExit,
+}
+
+fn on_signal(draining: &AtomicBool) -> ShutdownAction {
+    if draining.swap(true, Ordering::SeqCst) { ShutdownAction::ForceExit } else { ShutdownAction::BeginDrain }
+}
+
+#[derive(Clone, Copy)]
+struct ShutdownDeadline(Instant);
+
+impl ShutdownDeadline {
+    fn from(now: Instant) -> Self {
+        Self(now + FORCE_AFTER)
+    }
+
+    fn remaining(self, now: Instant) -> Duration {
+        self.0.saturating_duration_since(now)
+    }
+
+    #[cfg(test)]
+    fn expired(self, now: Instant) -> bool {
+        now >= self.0
+    }
+}
+
+/// Call after a frontend receives its first exit signal and before it starts cleanup. A second
+/// Ctrl+C/SIGTERM or five seconds elapsing terminates the process outside the async runtime, so a
+/// blocked terminal write cannot keep shutdown alive.
+pub fn begin_forceable_shutdown(code: i32) {
+    EXIT_CODE.store(code, Ordering::SeqCst);
+    match on_signal(&DRAINING) {
+        ShutdownAction::ForceExit => force_exit_now(code),
+        ShutdownAction::BeginDrain => {}
+    }
+}
+
+/// Install before the first frontend write. Native signal callbacks only touch atomics
+/// (or terminate on a second signal); a dedicated thread owns the shutdown deadline.
+/// This remains live when a synchronous pipe write blocks the async runtime.
+pub fn install_forceable_shutdown() -> std::io::Result<()> {
+    if INSTALLED.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    install_force_exit_handlers()?;
+    std::thread::Builder::new().name("mare-shutdown-deadline".into()).spawn(|| {
+        while !DRAINING.load(Ordering::SeqCst) && NATIVE_SIGNALS.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let deadline = ShutdownDeadline::from(Instant::now());
+        std::thread::sleep(deadline.remaining(Instant::now()));
+        force_exit_now(EXIT_CODE.load(Ordering::SeqCst));
+    })?;
+    Ok(())
+}
+
+// Called in a Unix signal handler or Windows console callback. No allocations, locks,
+// logging, runtime scheduling or stdio operations are permitted here.
+fn native_signal(code: i32) {
+    if NATIVE_SIGNALS.fetch_add(1, Ordering::SeqCst) > 0 || DRAINING.load(Ordering::SeqCst) {
+        force_exit_now(code);
+    }
+    EXIT_CODE.store(code, Ordering::SeqCst);
+}
+
+/// Force exit without flushing stdio or waiting for Tokio's blocking pool.
+pub fn force_exit_now(code: i32) -> ! {
+    #[cfg(unix)]
+    // SAFETY: _exit is async-signal-safe and deliberately skips destructors and stdio flushing.
+    unsafe {
+        libc::_exit(code)
+    }
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY: GetCurrentProcess returns the current process pseudo-handle.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: terminating the current process is the intended force-exit path.
+        if unsafe { TerminateProcess(process, code as u32) } == 0 {
+            std::process::exit(code);
+        }
+        // TerminateProcess initiates process-wide termination. Do not return to a blocked handler.
+        loop {
+            std::hint::spin_loop();
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    std::process::exit(code)
+}
+
+#[cfg(unix)]
+fn install_force_exit_handlers() -> std::io::Result<()> {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the callback performs only lock-free atomic operations and _exit.
+        // The registry chains handlers with Tokio instead of replacing its notification path.
+        unsafe {
+            signal_hook_registry::register(signal, move || native_signal(128 + signal))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn force_exit_console(ctrl_type: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+    };
+    match ctrl_type {
+        CTRL_C_EVENT => native_signal(130),
+        CTRL_BREAK_EVENT | CTRL_CLOSE_EVENT | CTRL_LOGOFF_EVENT | CTRL_SHUTDOWN_EVENT => native_signal(1),
+        _ => {}
+    }
+    0
+}
+
+#[cfg(windows)]
+fn install_force_exit_handlers() -> std::io::Result<()> {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    // Windows invokes handlers in reverse registration order. Initialize Tokio's process-wide
+    // handler first, then install ours so it observes every signal before Tokio handles it.
+    let _ = tokio::signal::windows::ctrl_c()?;
+    let _ = tokio::signal::windows::ctrl_break()?;
+    let _ = tokio::signal::windows::ctrl_close()?;
+    let _ = tokio::signal::windows::ctrl_logoff()?;
+    let _ = tokio::signal::windows::ctrl_shutdown()?;
+    // SAFETY: the callback has the required system ABI and process lifetime.
+    if unsafe { SetConsoleCtrlHandler(Some(force_exit_console), 1) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn install_force_exit_handlers() -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Resolves when the process is asked to terminate; never resolves otherwise.
 pub async fn terminate() {
     #[cfg(unix)]
@@ -29,6 +182,25 @@ pub async fn terminate() {
             _ = brk.recv() => {}
             _ = logoff.recv() => {}
             _ = shutdown.recv() => {}
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    std::future::pending::<()>().await
+}
+
+/// A process-level Ctrl+C/SIGINT, distinct from the Ctrl+C byte delivered by a raw terminal.
+pub async fn interrupt() {
+    #[cfg(unix)]
+    {
+        let Ok(mut sigint) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) else {
+            return std::future::pending().await;
+        };
+        let _ = sigint.recv().await;
+    }
+    #[cfg(windows)]
+    {
+        if tokio::signal::ctrl_c().await.is_err() {
+            return std::future::pending().await;
         }
     }
     #[cfg(not(any(unix, windows)))]
@@ -109,5 +281,26 @@ mod tests {
                 "the interrupt was lost"
             );
         });
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn first_forceable_signal_begins_drain_and_second_escalates() {
+        let draining = AtomicBool::new(false);
+        assert_eq!(on_signal(&draining), ShutdownAction::BeginDrain);
+        assert_eq!(on_signal(&draining), ShutdownAction::ForceExit);
+    }
+
+    #[test]
+    fn force_exit_deadline_is_five_seconds_from_drain_start() {
+        let start = Instant::now();
+        let deadline = ShutdownDeadline::from(start);
+        assert_eq!(deadline.remaining(start), Duration::from_secs(5));
+        assert!(!deadline.expired(start + Duration::from_millis(4_999)));
+        assert!(deadline.expired(start + Duration::from_secs(5)));
     }
 }

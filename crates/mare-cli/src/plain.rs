@@ -356,6 +356,8 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
     // one listener for the whole loop: a per-iteration `ctrl_c()` can lose an interrupt
     // (not interactive: none, SIGINT keeps its default action)
     let mut sigint = crate::signals::Interrupts::listen(interactive);
+    let terminate = crate::signals::terminate();
+    tokio::pin!(terminate);
     loop {
         if p.quit
             || (eof && p.working.is_none() && p.pending.is_none() && rx.is_empty() && quiet_since.elapsed() > quiet)
@@ -402,8 +404,13 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
                 if p.working.is_some() {
                     let _ = host.abort().await;
                 } else {
+                    crate::signals::begin_forceable_shutdown(0);
                     break;
                 }
+            }
+            _ = &mut terminate => {
+                crate::signals::begin_forceable_shutdown(0);
+                break;
             }
             // an idle tick so EOF with an idle host ends the loop
             _ = tokio::time::sleep(std::time::Duration::from_millis(50)), if eof => {}

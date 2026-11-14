@@ -254,7 +254,7 @@ return function(D)
 	end
 	-- every provider's wire request passes through `provider/request`: add the provider's
 	-- init.lua headers and query parameters, and its proxy / connect timeout for mare.http
-	ctx:on("provider/request", function(wire)
+	ctx:on_local("provider/request", function(wire)
 		if type(wire) ~= "table" or type(wire.provider) ~= "string" then
 			return wire
 		end

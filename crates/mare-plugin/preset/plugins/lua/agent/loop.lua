@@ -2,7 +2,8 @@
 return function(D)
 	local ctx, cfg, A = D.ctx, D.cfg, D.A
 	local model_snapshot = require("agent.model_snapshot")
-	local orphans, append, persist = D.persist.orphans, D.persist.append, D.persist.persist
+	local orphans, append, append_with_status, persist =
+		D.persist.orphans, D.persist.append, D.persist.append_with_status, D.persist.persist
 	local tool_calls, result_message = D.tool_exec.tool_calls, D.tool_exec.result_message
 	local tool_state, run_tool = D.tool_exec.tool_state, D.tool_exec.run_tool
 	local text_msg, drain, note_message = D.inputs.text_msg, D.inputs.drain, D.inputs.note_message
@@ -25,7 +26,7 @@ return function(D)
 		local usage = {}
 		local last_text, run_error = "", nil
 		local token = A.token
-		A.run_msgs = {}
+		A.run_msgs = mare.json.array()
 		A.halt = nil
 		-- a previous run that died mid-tool (crash, kill, dispose): record what is known
 		orphans().settle()
@@ -328,7 +329,7 @@ return function(D)
 				last_text = text
 			end
 			local calls = tool_calls(msg)
-			local results = {}
+			local results = mare.json.array()
 			local images = {}
 			-- Consecutive read-only calls run concurrently; anything with side effects runs alone,
 			-- in order (so writes — including to the same file — are serialized). Results keep the
@@ -350,9 +351,13 @@ return function(D)
 						is_error = true,
 					}
 				elseif token:is_cancelled() then
-					return { content = "Aborted by user.", is_error = true }
+					return { content = "Aborted by user.", is_error = true, cancelled = true }
 				elseif A.halt then
-					return { content = "Not run: " .. tostring(A.halt), is_error = true }
+					return {
+						content = "Not run: " .. tostring(A.halt),
+						is_error = true,
+						error_code = A.persist_error and "persist_failed" or nil,
+					}
 				elseif #A.steer > 0 then
 					return { content = "Skipped: the user sent a new message.", is_error = true }
 				end
@@ -371,13 +376,41 @@ return function(D)
 					end
 				end
 				rm.content = kept
-				append(rm)
+				local appended, append_error, message_persisted = append_with_status(rm)
+				if not appended then
+					error(append_error or "tool result could not be committed")
+				end
 				results[k] = rm
+				local status = res._mare_result_status
+				if not status then
+					if res.error_code == "persist_failed" then
+						status = "persist-failed"
+					elseif res.refused then
+						status = "denied"
+					elseif res.cancelled then
+						status = "cancelled"
+					else
+						status = res.is_error and "error" or "success"
+					end
+				end
 				-- one logical commit: the result, then the completion marker
 				local st = A.tool_states[calls[k].id]
+				local completion_persisted = false
 				if st and st.state == "started" then
-					tool_state(calls[k], "completed", st)
+					completion_persisted = tool_state(calls[k], "completed", st) == true
+					if not completion_persisted then
+						status = "persist-failed"
+					end
 				end
+				if not message_persisted and not completion_persisted then
+					status = "persist-failed"
+				end
+				ctx:emit("agent/tool-result", {
+					call = calls[k],
+					message = rm,
+					result_status = status,
+					execution_status = "unknown",
+				})
 			end
 			-- dsh tool-executor-native: consecutive concurrency-safe calls (decided per call from its
 			-- arguments) overlap, at most cfg.max_parallel at a time; anything else is an exclusive
@@ -492,7 +525,7 @@ return function(D)
 			m.turn_aborted = true
 			append(m)
 		end
-		new_msgs = A.run_msgs or {}
+		new_msgs = A.run_msgs or mare.json.array()
 		A.run_msgs = nil
 		-- `error_kind` lets frontends map the outcome (headless exit code 4 for the turn limit)
 		local error_kind = run_error == "max turns exceeded" and "max_turns"

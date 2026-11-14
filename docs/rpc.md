@@ -1,16 +1,32 @@
-# mare RPC (protocol 1.6)
+# mare RPC (protocol 2.0)
 
 `mare --rpc` is mare's only programming interface: any language that can spawn a process and
 read/write lines gets what an SDK would offer — custom tools, hooks, UI callbacks (SPEC §5.8).
 
 - **Transport**: JSON-RPC 2.0, one message per line on stdin/stdout. stdout carries protocol
   messages only (logs go to the log file). No ports, no auth: only the parent process talks to it.
-- **Schema**: `mare rpc schema` prints the JSON Schema of every type (generated from
-  `crates/mare-protocol`, snapshot-tested). Field names are camelCase.
+- **Schema**: `mare rpc schema` prints a catalog of JSON Schemas (generated from
+  `crates/mare-protocol`, snapshot-tested), not a schema for one whole wire message. For example,
+  `#/notifications/event` describes event notification parameters and `#/headless/line` describes
+  a headless line. Resolve each entry's `$ref` against the complete catalog, including when an
+  entry is extracted. RPC field names are camelCase; event payloads use their documented names.
 - **Versioning**: `major.minor`. New optional fields, methods and events bump the minor;
-  removals or renames bump the major. `initialize` rejects a different major.
+  removals or renames bump the major. `initialize` rejects a different explicit major; omitting
+  `protocolVersion` selects the server's current 2.0 contract and is not 1.x negotiation.
 - **Example client**: [`crates/mare-cli/tests/rpc_client.py`](../crates/mare-cli/tests/rpc_client.py)
   (stdlib only; also the integration test).
+
+Built-in events have discriminated Rust payload types and schemas; known names are checked before delivery even when selected as extensions. Public payloads must be losslessly JSON-encodable; an unencodable selected event fails that subscription. Unknown names and additional JSON fields remain open. The four known `agent/stream` variants have checked fields; provider-defined variants remain open.
+
+In headless JSON, `session`, `turn.failed`, `settled`, and `lagged` are reserved for frontend records. If a selected plugin event uses one of these names, the run reports a stream failure and exits nonzero; use another name for the extension.
+
+`jobs/changed` carries the JSON job record; the full job, including its handle, is available only through the process-local `jobs/internal-changed` event. Public `model/changed` carries `ref`, `provider`, and `id`; the full model and executable parameter mappings are available only through process-local `llm/model-changed`. Process-local producers explicitly call `emit_local`, `emit_checked_local`, `bail_local`, or `waterfall_local`; listeners register through `ctx:on_local` or `mare.on_local`. This channel is separate from ordinary event listeners, including RPC hooks with the same name. No process-local value reaches headless, RPC, or peer taps, including wildcard subscriptions. Other unencodable extension values fail the subscription.
+
+`agent/tool-result` reports the in-memory submitted model-visible tool result in model call order. Its `call.id` matches `message.tool_call_id`; `result_status` is `success`, `error`, `denied`, `cancelled`, or `persist-failed`, while `execution_status` remains `unknown`. `denied` means execution was refused before the tool ran; `cancelled` means cancellation stopped or interrupted the call; `persist-failed` means the result message or completion marker was not persisted. These statuses do not establish whether side effects occurred. If submission is interrupted, missing results are unconfirmed. Existing `agent/tool-end` remains an earlier, potentially truncated execution result and is absent on some paths.
+
+A connection admits at most 4096 selected/tracking events and 64 MiB of serialized event records; its output queue holds at most 4096 lines and 64 MiB, including the line currently being written. A single record or line exceeding its budget fails that connection. Selected events are fixed when admitted; a subscription change takes effect for subsequent events. A response is queued after already admitted events have been forwarded. If an event cannot be encoded or delivered, `stream.failed` reports an incomplete stream when output remains writable; if the output cannot accept the control record, EOF or a truncated line is the failure signal. A failed peer does not cancel the shared run. A failed primary output or primary stdin EOF/read error closes the main connection and cancels its active turn; peer disconnects only themselves. `seq` orders notifications only within one connection and is not a replay cursor. Completion means a line was accepted by the OS, not that the client processed or persisted it.
+
+Headless JSON uses a separate queue bounded by 4096 records, without a per-record byte cap. Selected `agent/stream`, `agent/message`, `agent/tool-result`, `agent/turn-end`, and `agent/end` records wait for room; selected best-effort records may be dropped, with a `lagged {skipped}` record sent before the next accepted event and any trailing count sent before the terminal record. Queue overflow alone does not abort the headless run. The count bound does not bound the size of an individual record or concurrent producers.
 
 ## Peer socket (SPEC §5.11)
 
@@ -95,9 +111,9 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-     "protocolVersion":"1.6","client":{"name":"my-host"},
+     "protocolVersion":"2.0","client":{"name":"my-host"},
      "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true},"callbackTimeoutMs":30000}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"1.6",
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2.0",
      "server":{"name":"mare","version":"…"},"capabilities":{"methods":[…],"callbacks":{…}}}}
 ```
 
@@ -132,7 +148,8 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
   (`mare_protocol::headless::PUBLIC_EVENTS`: turn start/end, text deltas, reasoning summaries, tool
   start/update/end, jobs, usage, errors), plus names listed in the `public_events` option (plugins
   and init.lua extend the public stream the same way for `--json` and RPC);
-  `events.subscribe { include = [...] }` can also opt into internal kernel events by name or `prefix*`.
+  `events.subscribe { include = [...] }` can also opt into additional JSON kernel events by name or `prefix*`;
+  process-local and provider-private event names are never available to frontend taps.
 - `ui.notify` notification `{text, …}`.
 - `$/cancelRequest` notification `{id}`: the corresponding mare-to-host callback is no longer
   active. Dismiss its UI and ignore any later answer; mare ignores a late response to that ID.
@@ -175,10 +192,11 @@ handled by the hook's class (SPEC §3.6 part three): host tools return an error;
 (`mode: "policy"` — `tool/before`, `tool/approval`, `net/approval` — and `approval.request`)
 count as **deny**; observation-class hooks (`emit`) are logged and ignored; other `bail` /
 `waterfall` hooks count as no intervention; UI calls as cancelled. Tools and hooks registered by a
-connection are removed when it disconnects. A clean stdin EOF is a half-close: mare lets active
-turns finish while stdout remains writable. A detected stdout write or flush failure cancels the
-host's active turn by its current ID, including a turn started by a command or peer; a peer
-disconnect does not cancel a shared session.
+connection are removed when it disconnects. Stdin EOF or a read error closes the primary
+connection, cancels its active turn, and shuts down the RPC service; one-shot prompts should use
+headless `-p`. A detected stdout write or flush failure cancels the host's active turn by its
+current ID, including a turn started by a command or peer. A peer disconnect does not cancel a
+shared session.
 
 ## Errors
 

@@ -17,12 +17,21 @@ impl UserData for Ctx {
         // (`policy_timeout_ms`, 30 s), `0` or `false` = none (a listener that waits for a person)
         m.add_method("on", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
             let k = this.k()?;
-            subscribe(lua, &k, this.id, &event, func, opts.as_ref(), false)
+            subscribe(lua, &k, this.id, &event, func, opts.as_ref(), false, false)
+        });
+        m.add_method("declare_local", |_, this, event: String| {
+            this.k()?.declare_local_event(this.id, &event);
+            Ok(())
+        });
+        m.add_method("on_local", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
+            let k = this.k()?;
+            let unsubscribe = subscribe(lua, &k, this.id, &event, func, opts.as_ref(), false, true)?;
+            Ok(unsubscribe)
         });
         // ctx:once(event, fn [, opts]) -> unsubscribe(): the listener is removed before its first call
         m.add_method("once", |lua, this, (event, func, opts): (String, Function, Option<Table>)| {
             let k = this.k()?;
-            subscribe(lua, &k, this.id, &event, func, opts.as_ref(), true)
+            subscribe(lua, &k, this.id, &event, func, opts.as_ref(), true, false)
         });
         // ctx:after(ms, fn) / ctx:every(ms, fn) -> task: timers owned by the plugin (cancelled on
         // dispose, Cordis `timer`); `every` stops when fn returns false; errors are shown in the UI
@@ -33,12 +42,24 @@ impl UserData for Ctx {
             k.emit(&event, args_from(&lua, rest)).await;
             Ok(())
         });
+        m.add_async_method("emit_local", |lua, this, (event, rest): (String, MultiValue)| async move {
+            let k = this.k()?;
+            k.emit_local(&event, args_from(&lua, rest)).await;
+            Ok(())
+        });
         m.add_async_method("emit_checked", |lua, this, (event, rest): (String, MultiValue)| async move {
             this.k()?.emit_checked(&event, args_from(&lua, rest)).await
+        });
+        m.add_async_method("emit_checked_local", |lua, this, (event, rest): (String, MultiValue)| async move {
+            this.k()?.emit_checked_local(&event, args_from(&lua, rest)).await
         });
         m.add_async_method("bail", |lua, this, (event, rest): (String, MultiValue)| async move {
             let k = this.k()?;
             Ok(k.bail(&event, args_from(&lua, rest)).await)
+        });
+        m.add_async_method("bail_local", |lua, this, (event, rest): (String, MultiValue)| async move {
+            let k = this.k()?;
+            Ok(k.bail_local(&event, args_from(&lua, rest)).await)
         });
         // ctx:reload_barrier(): wait until no plugin reload is in progress
         m.add_async_method("reload_barrier", |_, this, ()| async move {
@@ -46,6 +67,7 @@ impl UserData for Ctx {
             Ok(())
         });
         m.add_method("has_listeners", |_, this, event: String| Ok(this.k()?.listener_count(&event) > 0));
+        m.add_method("has_local_listeners", |_, this, event: String| Ok(this.k()?.local_listener_count(&event) > 0));
         // ctx:policy(event, ...) -> {decision, reason, reasons} (fail-closed security dispatch)
         m.add_async_method("policy", |lua, this, (event, rest): (String, MultiValue)| async move {
             let k = this.k()?;
@@ -63,6 +85,13 @@ impl UserData for Ctx {
             let k = this.k()?;
             Ok(k.waterfall(&event, value, rest).await)
         });
+        m.add_async_method(
+            "waterfall_local",
+            |_, this, (event, value, rest): (String, Value, MultiValue)| async move {
+                let k = this.k()?;
+                Ok(k.waterfall_local(&event, value, rest).await)
+            },
+        );
         m.add_method("provide", |_, this, (name, value): (String, Value)| this.k()?.provide(this.id, &name, value));
         // ctx:inject(name) -> proxy | nil  (also available as ctx.<name>)
         m.add_function("inject", |_, (ud, name): (AnyUserData, String)| {
@@ -204,6 +233,7 @@ fn subscribe(
     func: Function,
     opts: Option<&Table>,
     once: bool,
+    local_only: bool,
 ) -> mlua::Result<Function> {
     let prio = opts.and_then(|o| o.get::<Option<i64>>("priority").ok().flatten()).unwrap_or(0);
     let timeout = match opts.map(|o| o.get::<Value>("timeout_ms")).transpose()? {
@@ -229,6 +259,9 @@ fn subscribe(
     let id = k.on_with(ctx, event, func, prio, timeout)?;
     if let Some(slot) = opts.and_then(|o| o.get::<Option<String>>("slot").ok().flatten()) {
         k.set_listener_slot(id, &slot);
+    }
+    if local_only {
+        k.set_listener_local(id);
     }
     if once || opts.and_then(|o| o.get::<Option<bool>>("once").ok().flatten()).unwrap_or(false) {
         k.set_listener_once(id);

@@ -97,6 +97,7 @@ return function(D)
 					.. tostring(err)
 					.. "); no tool runs until session writes work again.",
 				is_error = true,
+				error_code = "persist_failed",
 			}
 		end
 		if A.persist_error and not flush_pending() then
@@ -123,15 +124,23 @@ return function(D)
 		end
 		if res.error_code == "persist_failed" then
 			A.halt = A.halt or "the session can't be saved"
+			res._mare_result_status = "persist-failed"
 			return res
 		end
 		if res.refused then
 			-- never started (denied, invalid, blocked): no tool/after, no truncation
 			res.refused = nil
+			res._mare_result_status = "denied"
 			return res
 		end
+		local cancelled = res.cancelled == true
 		res = ctx:waterfall("tool/after", res, call) or res
 		res = apply_truncation_policy(res)
+		if cancelled or res.cancelled then
+			res._mare_result_status = "cancelled"
+		else
+			res._mare_result_status = res.is_error and "error" or "success"
+		end
 		-- `completed` is written with the result (commit below): result first, then the
 		-- marker; recovery goes by whether the result exists (SPEC §3.6 part 4)
 		ctx:emit("agent/tool-end", { call = call, result = res })

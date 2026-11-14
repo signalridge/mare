@@ -161,6 +161,10 @@ impl Kernel {
         for v in st.services.values_mut() {
             v.retain(|s| s.ctx != id);
         }
+        st.local_events.retain(|_, owners| {
+            owners.remove(&id);
+            !owners.is_empty()
+        });
         st.ctxs.remove(&id);
         let unload = st.active.get(&plugin) == Some(&id);
         drop(st);

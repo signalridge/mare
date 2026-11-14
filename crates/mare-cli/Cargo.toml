@@ -75,6 +75,7 @@ mare-store.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_System_Console",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
@@ -92,3 +93,6 @@ mare-edit.workspace = true
 image.workspace = true
 # a local Responses WebSocket server for the WebSocket transport tests (already built by mare-binding)
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
+
+[target.'cfg(unix)'.dependencies]
+signal-hook-registry.workspace = true

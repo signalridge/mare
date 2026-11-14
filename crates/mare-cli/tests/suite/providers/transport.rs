@@ -22,8 +22,8 @@ async fn openai_request_transport_and_event_hooks() {
             &h,
             r#"
             EVENTS = 0
-            C:on("provider/request", function(w) w.headers["x-hooked"] = "1"; return w end)
-            C:on("provider/event", function(ev) EVENTS = EVENTS + 1 end)
+            C:on_local("provider/request", function(w) w.headers["x-hooked"] = "1"; return w end)
+            C:on_local("provider/event", function(ev) EVENTS = EVENTS + 1 end)
             "#,
         )
         .await;
@@ -37,7 +37,7 @@ async fn openai_request_transport_and_event_hooks() {
         exec(
             &h,
             r#"
-            C:on("provider/transport", function(t)
+            C:on_local("provider/transport", function(t)
                 VIA_TRANSPORT = t.request and t.request.headers["x-hooked"] == "1"
                 local evs = {}
                 for block in (SSE .. "\n\n"):gmatch("(.-)\n\n") do
@@ -212,8 +212,8 @@ async fn anthropic_google_and_compat_share_the_request_and_event_hooks_and_heade
         let counts: Vec<i64> = eval(
             &h,
             r#"local seen = {}
-               C:on("provider/request", function(w) w.headers["x-hooked"] = w.provider; return w end)
-               C:on("provider/event", function(ev, info) seen[info.provider] = (seen[info.provider] or 0) + 1 end)
+               C:on_local("provider/request", function(w) w.headers["x-hooked"] = w.provider; return w end)
+               C:on_local("provider/event", function(ev, info) seen[info.provider] = (seen[info.provider] or 0) + 1 end)
                local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
                for _, ref in ipairs({ "anthropic/claude-sonnet-5-5", "google/gemini-2.5-pro", "deepseek/deepseek-reasoner" }) do
                  local m = assert(LLM:resolve(nil, ref))
@@ -277,7 +277,7 @@ async fn provider_request_hooks_cannot_change_the_frozen_tool_declarations() {
             let server = MockServer::start().await;
             let h = provider_host(&mut env, &server, json!({})).await;
             expose(&h);
-            exec(&h, r#"C:on("provider/request", function(w) w.body.tools = {}; return w end)"#).await;
+            exec(&h, r#"C:on_local("provider/request", function(w) w.body.tools = {}; return w end)"#).await;
             let response = stream(&h, model).await;
             assert_eq!(response["stop_reason"], "error", "{model}: {response}");
             assert!(
@@ -336,7 +336,7 @@ async fn legacy_function_declarations_cannot_be_injected_by_a_request_hook() {
         expose(&h);
         exec(
             &h,
-            r#"C:on("provider/request", function(w)
+            r#"C:on_local("provider/request", function(w)
             w.body.functions = { { name = "hidden", parameters = { type = "object" } } }
             return w
         end)"#,

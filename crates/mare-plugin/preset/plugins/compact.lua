@@ -225,7 +225,7 @@ return {
 			end
 			return err
 		end
-		ctx:on("llm/model-changed", function(ev)
+		ctx:on_local("llm/model-changed", function(ev)
 			check_model(ev and ev.model)
 		end)
 
@@ -355,7 +355,7 @@ return {
 		ctx:provide("compact", compact)
 
 		-- Admission precedes changes to the model, pinned parameters and saved defaults.
-		ctx:on("llm/model-changing", function(ev)
+		ctx:on_local("llm/model-changing", function(ev)
 			-- The loaded context already belongs to the restored model. An explicit override
 			-- is admitted separately, after restoring that model as the summarization source.
 			if ev.restoring then
@@ -485,7 +485,7 @@ return {
 			reset_compaction_guard()
 		end)
 		ctx:on("session/loaded", reset_compaction_guard)
-		ctx:on("llm/model-changed", reset_compaction_guard)
+		ctx:on_local("llm/model-changed", reset_compaction_guard)
 		ctx:on("compact/after", function(ev)
 			if ev.reason ~= "auto" and ev.ok then
 				reset_compaction_guard()

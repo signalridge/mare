@@ -94,6 +94,8 @@ pub async fn run(
     let mut waiting_notice = true;
     let terminate = crate::signals::terminate();
     tokio::pin!(terminate);
+    let interrupt = crate::signals::interrupt();
+    tokio::pin!(interrupt);
     let host = loop {
         tokio::select! {
             result = &mut startup => {
@@ -154,7 +156,16 @@ pub async fn run(
                     Some(Err(_)) | None => { drop(guard); return Ok(0); }
                 }
             }
-            _ = &mut terminate => { drop(guard); return Ok(0); }
+            _ = &mut terminate => {
+                crate::signals::begin_forceable_shutdown(0);
+                drop(guard);
+                return Ok(0);
+            }
+            _ = &mut interrupt => {
+                crate::signals::begin_forceable_shutdown(130);
+                drop(guard);
+                return Ok(130);
+            }
         }
     };
     // a config file failed: its dialog comes before the main UI (SPEC §3.6 part five)
@@ -253,6 +264,7 @@ pub async fn run(
     while let Ok(c) = ui_rx.try_recv() {
         app.handle_cmd(c);
     }
+    let mut shutdown_code = None;
     loop {
         // frames wait while the startup probe is in flight: its cursor-position reply must match
         // the live-area row the cursor was on when the query was queued
@@ -362,6 +374,7 @@ pub async fn run(
             }
         }
         if app.quit {
+            crate::signals::begin_forceable_shutdown(shutdown_code.unwrap_or(0));
             break;
         }
         if app.suspend_requested {
@@ -439,6 +452,11 @@ pub async fn run(
                 dirty = true;
             }
             _ = &mut terminate => {
+                shutdown_code = Some(0);
+                app.quit = true;
+            }
+            _ = &mut interrupt => {
+                shutdown_code = Some(130);
                 app.quit = true;
             }
             res = async {
