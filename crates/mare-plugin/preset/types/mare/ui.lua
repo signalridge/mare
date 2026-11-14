@@ -400,7 +400,9 @@ function ui.transcript_title() end
 function ui.transcript_close(title) end
 --- `keep_draft = true`: leave a non-empty input alone (the user's draft wins; /tree, /fork, /undo).
 ---@param text string
----@param opts? {keep_draft?: boolean}
+--- `prepend = true` restores before any newer draft. `images` contains attachment blocks in
+--- marker order; colliding image markers are remapped while preserving the newer draft.
+---@param opts? {keep_draft?: boolean, prepend?: boolean, images?: table[]}
 function ui.set_editor(text, opts) end
 --- Frontend display switch: "show_thinking" (full thinking instead of "Thought for N s"),
 --- "expand_all" (the Ctrl+O compact/expanded view).
