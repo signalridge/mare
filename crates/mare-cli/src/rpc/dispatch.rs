@@ -804,6 +804,20 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         | methods::JOBS_READ
         | methods::JOBS_BACKGROUND
         | methods::JOBS_KILL => super::agent_jobs::handle(conn, method, p).await,
+        methods::UI_SELECT_HIGHLIGHT => {
+            let hp: proto::UiSelectHighlightParams = params_req(p).map_err(invalid)?;
+            let cb = conn.active_selects.borrow().get(&hp.select_id).cloned();
+            let Some(cb) = cb else {
+                return Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview: None }).unwrap_or(J::Null));
+            };
+            let v: Value = cb.call_async((hp.index + 1, hp.tab + 1)).await.map_err(|e| internal(e.into()))?;
+            let preview = if matches!(v, Value::Nil) {
+                None
+            } else {
+                Some(mare_binding::ui::render_node_text(&host.ui, v, 80).map_err(|e| internal(e.into()))?)
+            };
+            Ok(serde_json::to_value(proto::UiSelectHighlightResult { preview }).unwrap_or(J::Null))
+        }
         other => Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
     }
 }

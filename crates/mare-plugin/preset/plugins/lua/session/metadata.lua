@@ -42,7 +42,11 @@ return function(D)
 		if target.id and S.id and target.id == S.id then
 			return true
 		end
-		if target.path and S.path and (target.path == S.path or mare.fs.resolve(target.path) == mare.fs.resolve(S.path)) then
+		if
+			target.path
+			and S.path
+			and (target.path == S.path or mare.fs.resolve(target.path) == mare.fs.resolve(S.path))
+		then
 			return true
 		end
 		return false
@@ -144,7 +148,8 @@ return function(D)
 				return nil, rerr
 			end
 			if not is_current(target) then
-				local ok, err = annotate(target.path, { type = "archive", archived = true, timestamp = mare.task.now() })
+				local ok, err =
+					annotate(target.path, { type = "archive", archived = true, timestamp = mare.task.now() })
 				if not ok then
 					return nil, err
 				end

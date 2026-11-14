@@ -237,9 +237,7 @@ return function(D)
 		end
 		return D.store.run_host(function(active)
 			local function valid()
-				return (not active or active())
-					and owner_matches(target)
-					and (not cancel or not cancel:is_cancelled())
+				return (not active or active()) and owner_matches(target) and (not cancel or not cancel:is_cancelled())
 			end
 			local ok, err = D.store.add_batch(entries, valid, function()
 				if #messages > 0 then

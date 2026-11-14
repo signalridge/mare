@@ -6,6 +6,7 @@ pub(in crate::app) struct Block {
     pub(super) id: u64,
     pub(in crate::app) kind: String,
     pub(super) node: Option<Node>,
+    pub(super) title: Option<String>,
     pub(super) md: Option<StreamingMarkdown>,
     pub(super) expanded: Option<Node>,
     pub(in crate::app) finished: bool,
@@ -25,6 +26,9 @@ impl Block {
         }
         if let Some(n) = p.node {
             self.node = Some(n);
+        }
+        if let Some(t) = p.title {
+            self.title = Some(t);
         }
         if let Some(e) = p.expanded {
             self.expanded = Some(e);
@@ -78,7 +82,19 @@ impl Block {
             }
             _ => {
                 let inner = md.render(width.saturating_sub(2), theme);
-                prefix_lines(inner, Span::styled("● ", theme.fg("MareAssistantMarker")), Span::raw("  "))
+                if let Some(title) = &self.title {
+                    let mut lines = vec![
+                        Line::new(vec![
+                            Span::styled("• ", theme.fg("MareAssistantMarker")),
+                            Span::styled(title.clone(), theme.fg("text").bold()),
+                        ]),
+                        Line::default(),
+                    ];
+                    lines.extend(prefix_lines(inner, Span::raw("  "), Span::raw("  ")));
+                    lines
+                } else {
+                    prefix_lines(inner, Span::styled("● ", theme.fg("MareAssistantMarker")), Span::raw("  "))
+                }
             }
         }
     }

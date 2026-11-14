@@ -16,6 +16,20 @@ pub use mare_shared::ui::{BlockPatch, Node, SelectItem, SelectTab, UiCmd, UiHook
 pub(crate) use crate::ui_node::{line_value, spans_from};
 pub use crate::ui_node::{node_from, style_from};
 
+/// Render a Lua UI node (`ui.Line`, `ui.Markdown`, string, etc.) to plain text for RPC forwarding.
+pub fn render_node_text(shared: &UiShared, v: Value, width: usize) -> mlua::Result<String> {
+    let theme = shared.theme.read().unwrap().clone();
+    let node = node_from(&theme, v)?;
+    let lines = shared.render(&node, width);
+    Ok(lines.iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n"))
+}
+
+/// Render a Lua UI line (`ui.Line`, spans, or string) to plain text for RPC forwarding.
+pub fn render_line_text(shared: &UiShared, v: Value) -> mlua::Result<String> {
+    let theme = shared.theme.read().unwrap().clone();
+    Ok(line_value(&theme, v)?.plain())
+}
+
 fn patch_from(lua: &Lua, shared: &UiShared, t: &Table) -> mlua::Result<BlockPatch> {
     let _ = lua;
     let theme = shared.theme.read().unwrap().clone();
@@ -26,6 +40,7 @@ fn patch_from(lua: &Lua, shared: &UiShared, t: &Table) -> mlua::Result<BlockPatc
     if let Some(v) = t.get::<Option<Value>>("expanded")? {
         p.expanded = Some(node_from(&theme, v)?);
     }
+    p.title = t.get("title")?;
     p.markdown = t.get("markdown")?;
     p.append = t.get("append")?;
     p.kind = t.get("kind")?;
@@ -42,6 +57,8 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
 
     let s = sh!();
     ui.set("connected", lua.create_function(move |_, ()| Ok(s.connected()))?)?;
+    let s = sh!();
+    ui.set("can_respond", lua.create_function(move |_, ()| Ok(s.can_respond()))?)?;
     let s = sh!();
     ui.set("width", lua.create_function(move |_, ()| Ok(s.width.load(Ordering::Relaxed)))?)?;
     // display_path(path, max_width?) -> "~/…" with middle elision (mare_shared::style::display_path)
@@ -485,6 +502,41 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     return Ok(None);
                 }
                 Ok(rx.await.ok().flatten())
+            }
+        })?,
+    )?;
+    // editor{title, prefill} -> string | nil
+    let s = sh!();
+    ui.set(
+        "editor",
+        lua.create_async_function(move |_, t: Table| {
+            let s = s.clone();
+            async move {
+                let (tx, rx) = oneshot::channel();
+                let ok = s.send(UiCmd::Input {
+                    title: t.get::<Option<String>>("title")?.unwrap_or_default(),
+                    placeholder: t.get::<Option<String>>("prefill")?.unwrap_or_default(),
+                    secret: false,
+                    reply: tx,
+                });
+                if !ok {
+                    return Ok(None);
+                }
+                Ok(rx.await.ok().flatten())
+            }
+        })?,
+    )?;
+    // questions{title, questions} -> result | nil, err
+    let s = sh!();
+    ui.set(
+        "questions",
+        lua.create_async_function(move |_, _t: Table| {
+            let s = s.clone();
+            async move {
+                if !s.connected() {
+                    return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
+                }
+                Ok((Value::Nil, Some("ui.questions: structured questions require an RPC UI host".to_string())))
             }
         })?,
     )?;

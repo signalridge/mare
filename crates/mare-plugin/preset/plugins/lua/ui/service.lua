@@ -111,15 +111,91 @@ return function(D)
 		"select",
 		"input",
 		"confirm",
+		"editor",
+		"questions",
 		"overlay",
 		"print",
 		"set_editor",
+		"editor_hint",
+		"editor_config",
+		"transcript",
+		"transcript_title",
+		"transcript_close",
+		"flag",
+		"set_queued",
+		"set_queue_mode",
+		"keymap",
+		"theme",
+		"clear",
+		"exit",
+		"exit_guard",
+		"render_text",
 		"working",
 		"width",
 	}) do
 		service[k] = function(_, _, ...)
 			return U[k](...)
 		end
+	end
+
+	--- card(spec) — emit a durable, reflowable titled markdown card in the transcript.
+	---@param spec { title: string, markdown: string, kind?: string, id?: string, persist?: boolean, after_entry_id?: string, meta?: table }
+	function service.card(_, _, spec)
+		if type(spec) ~= "table" then
+			return nil, "ui.card: spec table required"
+		end
+		local title = type(spec.title) == "string" and spec.title or ""
+		local markdown = type(spec.markdown) == "string" and spec.markdown or ""
+		local kind = type(spec.kind) == "string" and spec.kind or "info"
+		local after_entry_id = spec.after_entry_id
+		if spec.persist then
+			local sess = ctx.session or (ctx.inject and ctx:inject("session"))
+			if not sess or type(sess.record) ~= "function" or type(sess.info) ~= "function" then
+				return nil, "ui.card: session service unavailable for persistent card"
+			end
+			local owner = sess:info()
+			if type(owner) ~= "table" or type(owner.id) ~= "string" or type(owner.generation) ~= "string" then
+				return nil, "ui.card: active session owner unavailable"
+			end
+			if after_entry_id == nil and sess.leaf then
+				after_entry_id = sess:leaf()
+			end
+			local ok, err = sess:record("ui/card", {
+				id = spec.id,
+				title = title,
+				markdown = markdown,
+				kind = kind,
+				after_entry_id = after_entry_id,
+				meta = spec.meta,
+			}, {
+				persist = true,
+				sync = true,
+				session_id = owner.id,
+				generation = owner.generation,
+			})
+			if not ok then
+				return nil, err or "ui.card: failed to persist card"
+			end
+			local after = sess:info()
+			if type(after) ~= "table" or after.id ~= owner.id or after.generation ~= owner.generation then
+				return nil, "ui.card: session owner changed before card publication"
+			end
+		end
+		local block_id
+		if U.connected and U.connected() then
+			block_id = U.push(kind, { title = title, markdown = markdown })
+			U.finish(block_id)
+		end
+		ctx:emit("ui/card", {
+			id = spec.id,
+			block_id = block_id,
+			title = title,
+			markdown = markdown,
+			kind = kind,
+			after_entry_id = after_entry_id,
+			meta = spec.meta,
+		})
+		return block_id or true
 	end
 
 	ctx:provide("ui", service)

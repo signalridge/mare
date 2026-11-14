@@ -130,6 +130,7 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::JOBS_KILL,
     methods::PEER_IDLE_SUBSCRIBE,
     methods::PEER_IDLE_UNSUBSCRIBE,
+    methods::UI_SELECT_HIGHLIGHT,
 ];
 
 /// The session's `peer.allow` list, read live from the effective config (a change applies to the

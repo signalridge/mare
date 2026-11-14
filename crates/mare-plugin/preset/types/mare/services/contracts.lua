@@ -222,7 +222,6 @@ return {
 			"transition",
 		},
 		optional = {
-			"rewind_conversation",
 			"set_default_sandbox_mode",
 			"live_snapshot",
 			"claim_operation",
@@ -257,7 +256,7 @@ return {
 		},
 		optional = {},
 	},
-	["ui"] = { required = { "widget", "status", "invalidate", "key", "action" }, optional = {} },
+	["ui"] = { required = { "widget", "status", "invalidate", "key", "action" }, optional = { "card" } },
 	["update-check"] = { required = { "check" }, optional = {} },
 	["usage"] = { required = { "totals", "context_tokens", "set_context", "cost_text", "rate_limits" }, optional = {} },
 }

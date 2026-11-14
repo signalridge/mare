@@ -140,6 +140,8 @@ struct Conn {
     initialized: Cell<bool>,
     shutdown_requested: Cell<bool>,
     elicitation_subscribed: Cell<bool>,
+    /// active `ui.select` `on_highlight` callbacks keyed by `selectId`
+    active_selects: RefCell<HashMap<String, Function>>,
     shutdown: Cell<bool>,
     shutdown_notify: tokio::sync::Notify,
     /// the host disconnected: new callbacks fail at once

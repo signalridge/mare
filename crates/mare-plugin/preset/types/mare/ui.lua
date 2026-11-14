@@ -281,6 +281,9 @@ function ui.Checklist(items) end
 
 ---@return boolean
 function ui.connected() end
+--- Whether this frontend currently has an interactive responder (including RPC UI hosts).
+---@return boolean
+function ui.can_respond() end
 --- A directory for display: home as `~`, longer than `max_width` cells → `…/last/components`
 --- (the rule the welcome line, the status bar and the trust question share). 0/nil = no limit.
 ---@param path string
@@ -377,6 +380,33 @@ function SelectHandle:is_open() end
 ---@param t {title?: string, placeholder?: string, secret?: boolean}
 ---@return string|nil
 function ui.input(t) end
+---@async
+---@param t {title?: string, prefill?: string}
+---@return string|nil
+function ui.editor(t) end
+---@class mare.UiQuestionOption
+---@field label string
+---@field description? string
+---@field recommended? boolean
+---@class mare.UiQuestionItem
+---@field id string
+---@field header? string
+---@field question string
+---@field options mare.UiQuestionOption[]
+---@field multi_select? boolean
+---@field preview? string
+---@class mare.UiQuestionAnswer
+---@field selected string[]
+---@field custom? string
+---@field skipped? boolean
+---@class mare.UiQuestionsResult
+---@field answers table<string, mare.UiQuestionAnswer>
+---@field dismissed? boolean
+---@field note? string
+---@async
+---@param t {title?: string, questions: mare.UiQuestionItem[]}
+---@return mare.UiQuestionsResult|nil, string? error
+function ui.questions(t) end
 ---@param title string
 ---@param node mare.Node
 function ui.overlay(title, node) end

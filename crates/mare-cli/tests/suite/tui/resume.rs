@@ -540,3 +540,105 @@ async fn resume_archives_another_session_and_it_leaves_the_list() {
     })
     .await
 }
+
+#[tokio::test]
+async fn durable_ui_card_rewraps_on_resize_and_replays_in_causal_order_on_resume() {
+    local(async {
+        let mut t = Term::build(
+            json!([{ "text": "alpha" }, { "text": "omega" }]),
+            json!({}),
+            json!({}),
+            90,
+            24,
+            |env| {
+                let state = env.home.path().join("state");
+                std::fs::create_dir_all(&state).unwrap();
+                std::fs::write(state.join("state.json"), r#"{"sandbox_setup_hint_shown":true}"#).unwrap();
+            },
+        )
+        .await;
+
+        global(&t.vt.host, "UI", t.vt.host.service_table("ui").unwrap());
+        global(&t.vt.host, "S", t.vt.host.service_table("session").unwrap());
+
+        t.submit("first").await;
+        t.idle().await;
+
+        exec(
+            &t.vt.host,
+            r#"UI:card(nil, {
+                title = "Proposed Plan",
+                persist = true,
+                markdown = "bravo charlie delta echo foxtrot golf hotel india juliett kilo lima mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu"
+            })"#,
+        )
+        .await;
+        t.until("card rendered", |s| s.contains("Proposed Plan") && s.contains("zulu")).await;
+
+        t.resize(40, 24).await;
+        let screen = t.screen();
+        assert!(
+            screen.contains("Proposed Plan")
+                && screen.contains("zulu")
+                && screen.lines().all(|l| l.trim_end().chars().count() <= 40),
+            "card must rewrap to 40 cols:\n{screen}"
+        );
+
+        t.submit("second").await;
+        t.idle().await;
+
+        let path: String = eval(&t.vt.host, "return S:info(nil).path").await;
+        let VtResources { mut vt, _env } = t.owned.0.take().unwrap();
+        vt.shutdown().await;
+        drop(vt);
+
+        let mut rt = Term::in_env(_env, json!([]), json!({}), json!({}), 90, 24).await;
+        global(&rt.vt.host, "S", rt.vt.host.service_table("session").unwrap());
+        exec(&rt.vt.host, &format!("S:load(nil, {path:?})")).await;
+        rt.until("resumed", |s| s.contains("omega")).await;
+
+        let hist = rt.history();
+        let pos_alpha = hist.find("alpha").expect("alpha in resumed history");
+        let pos_card = hist.find("Proposed Plan").expect("Proposed Plan card in resumed history");
+        let pos_omega = hist.find("omega").expect("omega in resumed history");
+        assert!(
+            pos_alpha < pos_card && pos_card < pos_omega,
+            "card must replay in causal order between alpha and omega:\n{hist}"
+        );
+    })
+    .await
+}
+
+#[tokio::test]
+async fn persistent_ui_card_record_failure_does_not_publish_or_succeed() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        global(&t.vt.host, "UI", t.vt.host.service_table("ui").unwrap());
+        global(&t.vt.host, "S", t.vt.host.service_table("session").unwrap());
+        let ok: bool = eval(
+            &t.vt.host,
+            r#"
+            CARD_EVENTS = 0
+            mare.on("ui/card", function() CARD_EVENTS = CARD_EVENTS + 1 end)
+            local orig_record = S.record
+            S.record = function() return nil, "ENOSPC" end
+            local res, err = UI:card(nil, {
+                title = "Should Not Appear",
+                persist = true,
+                markdown = "secret failure body",
+            })
+            S.record = orig_record
+            return res == nil and err == "ENOSPC" and CARD_EVENTS == 0
+            "#,
+        )
+        .await;
+        assert!(ok, "ui.card must return nil, err and emit no ui/card event when session:record fails");
+        let screen = t.screen();
+        let hist = t.history();
+        assert!(
+            !screen.contains("Should Not Appear") && !hist.contains("Should Not Appear"),
+            "failed card must not render"
+        );
+    })
+    .await
+}

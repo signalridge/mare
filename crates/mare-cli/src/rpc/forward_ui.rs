@@ -1,17 +1,176 @@
 //! `mare.ui.*` forwarded to the host while connected, restored on disconnect.
 
+use std::cell::Cell;
+
+use mare_shared::ui::UiShared;
+
 use super::*;
 
-/// Forward mare.ui.select / input / confirm / notify to the host (restored on disconnect).
+struct SelectGuard<'a> {
+    conn: &'a Conn,
+    select_id: Option<String>,
+    open: Rc<Cell<bool>>,
+}
+
+impl Drop for SelectGuard<'_> {
+    fn drop(&mut self) {
+        self.open.set(false);
+        if let Some(id) = self.select_id.take() {
+            self.conn.active_selects.borrow_mut().remove(&id);
+        }
+    }
+}
+
+fn parse_select_item(shared: &UiShared, v: Value) -> mlua::Result<Option<proto::UiSelectItem>> {
+    match v {
+        Value::String(s) => Ok(Some(proto::UiSelectItem { label: s.to_str()?.to_string(), ..Default::default() })),
+        Value::Table(it) => {
+            let id = match it.get::<Value>("id")? {
+                Value::String(s) => Some(s.to_str()?.to_string()),
+                Value::Integer(n) => Some(n.to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            };
+            let preview = match it.get::<Value>("preview")? {
+                Value::Nil => None,
+                pv => Some(mare_binding::ui::render_node_text(shared, pv, 80)?),
+            };
+            let mut lines = vec![];
+            if let Some(ls) = it.get::<Option<Table>>("lines")? {
+                for lv in ls.sequence_values::<Value>() {
+                    lines.push(mare_binding::ui::render_line_text(shared, lv?)?);
+                }
+            }
+            Ok(Some(proto::UiSelectItem {
+                id,
+                label: it.get::<Option<String>>("label")?.unwrap_or_default(),
+                detail: it.get("detail")?,
+                preview,
+                header: it.get("header")?,
+                disabled: it.get("disabled")?,
+                lines,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_select_items(shared: &UiShared, list: Option<Table>) -> mlua::Result<Vec<proto::UiSelectItem>> {
+    let mut items = vec![];
+    if let Some(list) = list {
+        for v in list.sequence_values::<Value>() {
+            if let Some(item) = parse_select_item(shared, v?)? {
+                items.push(item);
+            }
+        }
+    }
+    Ok(items)
+}
+
+fn parse_select_tabs(shared: &UiShared, list: Option<Table>) -> mlua::Result<Vec<proto::UiSelectTab>> {
+    let mut tabs = vec![];
+    if let Some(list) = list {
+        for v in list.sequence_values::<Value>() {
+            if let Value::Table(tt) = v? {
+                tabs.push(proto::UiSelectTab {
+                    name: tt.get::<Option<String>>("name")?.unwrap_or_default(),
+                    items: parse_select_items(shared, tt.get::<Option<Table>>("items")?)?,
+                    selected: tt.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1),
+                });
+            }
+        }
+    }
+    Ok(tabs)
+}
+
+fn make_select_handle(
+    lua: &mlua::Lua,
+    conn: &Rc<Conn>,
+    select_id: String,
+    open: Rc<Cell<bool>>,
+) -> mlua::Result<Table> {
+    let handle = lua.create_table()?;
+    let open_chk = open.clone();
+    handle.set("is_open", lua.create_function(move |_, _: Value| Ok(open_chk.get()))?)?;
+
+    let w = Rc::downgrade(conn);
+    let sid = select_id.clone();
+    let open_upd = open.clone();
+    handle.set(
+        "update",
+        lua.create_function(move |_, (_self, t): (Value, Table)| {
+            if !open_upd.get() {
+                return Ok(false);
+            }
+            let Some(conn) = w.upgrade() else {
+                open_upd.set(false);
+                return Ok(false);
+            };
+            if conn.closed.get() {
+                open_upd.set(false);
+                return Ok(false);
+            }
+            let tabs = parse_select_tabs(&conn.host.ui, t.get::<Option<Table>>("tabs")?)?;
+            let items = if tabs.is_empty() {
+                let items_tbl = match t.get::<Option<Table>>("items")? {
+                    Some(tbl) => Some(tbl),
+                    None => Some(t),
+                };
+                parse_select_items(&conn.host.ui, items_tbl)?
+            } else {
+                vec![]
+            };
+            let params = proto::UiSelectUpdateParams { select_id: sid.clone(), items, tabs };
+            conn.notify(methods::UI_SELECT_UPDATE, serde_json::to_value(params).unwrap_or(J::Null));
+            Ok(true)
+        })?,
+    )?;
+
+    let w = Rc::downgrade(conn);
+    handle.set(
+        "close",
+        lua.create_function(move |_, _: Value| {
+            if !open.get() {
+                return Ok(false);
+            }
+            open.set(false);
+            if let Some(conn) = w.upgrade()
+                && !conn.closed.get()
+            {
+                let params = proto::UiSelectCloseParams { select_id: select_id.clone() };
+                conn.notify(methods::UI_SELECT_CLOSE, serde_json::to_value(params).unwrap_or(J::Null));
+            }
+            Ok(true)
+        })?,
+    )?;
+    Ok(handle)
+}
+
+/// Forward mare.ui.* to the host (restored on disconnect).
 pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     if !conn.saved_ui.borrow().is_empty() {
         return Ok(());
     }
     let lua = conn.host.lua();
     let ui: Table = lua.globals().get::<Table>("mare")?.get("ui")?;
-    for k in ["select", "input", "confirm", "notify", "connected"] {
+    for k in [
+        "select",
+        "input",
+        "confirm",
+        "notify",
+        "connected",
+        "can_respond",
+        "editor",
+        "questions",
+        "set_editor",
+        "editor_hint",
+        "editor_config",
+        "set_widget",
+        "set_status",
+    ] {
         conn.saved_ui.borrow_mut().push((k, ui.get::<Value>(k)?));
     }
+
     let w = Rc::downgrade(conn);
     ui.set(
         "connected",
@@ -19,48 +178,109 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
             Ok(w.upgrade().is_some_and(|conn| !conn.closed.get() && conn.caps.borrow().ui))
         })?,
     )?;
+
+    let w = Rc::downgrade(conn);
+    ui.set(
+        "can_respond",
+        lua.create_function(move |_, ()| {
+            Ok(w.upgrade().is_some_and(|conn| !conn.closed.get() && conn.caps.borrow().ui))
+        })?,
+    )?;
+
     let w = Rc::downgrade(conn);
     ui.set(
         "select",
-        lua.create_async_function(move |_, t: Table| {
+        lua.create_async_function(move |lua, t: Table| {
             let w = w.clone();
             async move {
-                let Some(conn) = w.upgrade() else { return Ok(None) };
-                let mut items = vec![];
-                if let Some(list) = t.get::<Option<Table>>("items")? {
-                    for v in list.sequence_values::<Value>() {
-                        match v? {
-                            Value::String(s) => items.push(proto::UiSelectItem {
-                                label: s.to_str()?.to_string(),
-                                detail: None,
-                                disabled: None,
-                            }),
-                            Value::Table(it) => items.push(proto::UiSelectItem {
-                                label: it.get::<Option<String>>("label")?.unwrap_or_default(),
-                                detail: it.get("detail")?,
-                                disabled: it.get("disabled")?,
+                let Some(conn) = w.upgrade() else {
+                    return Ok((None, None, None, None));
+                };
+                let items = parse_select_items(&conn.host.ui, t.get::<Option<Table>>("items")?)?;
+                let tabs = parse_select_tabs(&conn.host.ui, t.get::<Option<Table>>("tabs")?)?;
+                let body = match t.get::<Value>("body")? {
+                    Value::String(b) => b.to_str()?.lines().map(str::to_string).collect(),
+                    Value::Table(lines) => {
+                        let mut out = vec![];
+                        for lv in lines.sequence_values::<Value>() {
+                            out.push(mare_binding::ui::render_line_text(&conn.host.ui, lv?)?);
+                        }
+                        out
+                    }
+                    _ => vec![],
+                };
+                let title_right = match t.get::<Value>("title_right")? {
+                    Value::Nil => None,
+                    v => Some(mare_binding::ui::render_line_text(&conn.host.ui, v)?),
+                };
+                let mut keys = vec![];
+                if let Some(ks) = t.get::<Option<Table>>("keys")? {
+                    for kv in ks.sequence_values::<Value>() {
+                        match kv? {
+                            Value::String(s) => {
+                                keys.push(proto::UiSelectKey { key: s.to_str()?.to_string(), label: None })
+                            }
+                            Value::Table(kt) => keys.push(proto::UiSelectKey {
+                                key: kt.get::<Option<String>>("key")?.unwrap_or_default(),
+                                label: kt.get("label")?,
                             }),
                             _ => {}
                         }
                     }
                 }
-                let body = match t.get::<Value>("body")? {
-                    Value::String(b) => b.to_str()?.lines().map(str::to_string).collect(),
-                    Value::Table(lines) => lines.sequence_values::<String>().collect::<mlua::Result<_>>()?,
-                    _ => vec![],
+                let on_highlight = t.get::<Option<Function>>("on_highlight")?;
+                let on_open = t.get::<Option<Function>>("on_open")?;
+                let select_id = if on_highlight.is_some() || on_open.is_some() {
+                    let n = conn.next_id.get();
+                    conn.next_id.set(n + 1);
+                    Some(format!("sel-{n}"))
+                } else {
+                    None
                 };
+                let open = Rc::new(Cell::new(true));
+                if let (Some(sid), Some(cb)) = (select_id.as_ref(), on_highlight.as_ref()) {
+                    conn.active_selects.borrow_mut().insert(sid.clone(), cb.clone());
+                }
+                let _guard = SelectGuard { conn: &conn, select_id: select_id.clone(), open: open.clone() };
+
                 let params = proto::UiSelectParams {
+                    select_id: select_id.clone(),
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
+                    title_right,
                     body,
                     items,
                     selected: t.get::<Option<usize>>("selected")?.unwrap_or(1).saturating_sub(1),
+                    filter: t.get("filter")?,
+                    tabs,
+                    tab: t.get::<Option<usize>>("tab")?.unwrap_or(1).saturating_sub(1),
+                    kind: t.get("kind")?,
+                    keys,
+                    vim: t.get("vim")?,
+                    has_highlight: on_highlight.as_ref().map(|_| true),
                 };
-                let r = conn.call(methods::UI_SELECT, serde_json::to_value(params).unwrap_or(J::Null)).await;
+                let payload = serde_json::to_value(params).unwrap_or(J::Null);
+                let r = if let (Some(f), Some(sid)) = (on_open, select_id) {
+                    let handle = make_select_handle(&lua, &conn, sid, open)?;
+                    let call_fut = conn.call_with_timeout(methods::UI_SELECT, payload, None);
+                    tokio::pin!(call_fut);
+                    let open_fut = f.call_async::<()>(handle);
+                    tokio::select! {
+                        biased;
+                        res = &mut call_fut => res,
+                        open_res = open_fut => {
+                            open_res?;
+                            call_fut.await
+                        }
+                    }
+                } else {
+                    conn.call_with_timeout(methods::UI_SELECT, payload, None).await
+                };
                 let r: proto::UiSelectResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-                Ok(r.index.map(|i| i + 1))
+                Ok((r.index.map(|i| i + 1), r.tab.map(|t| t + 1), r.key, r.filter))
             }
         })?,
     )?;
+
     let w = Rc::downgrade(conn);
     ui.set(
         "input",
@@ -73,12 +293,93 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     placeholder: t.get::<Option<String>>("placeholder")?.unwrap_or_default(),
                     secret: t.get::<Option<bool>>("secret")?.unwrap_or(false),
                 };
-                let r = conn.call(methods::UI_INPUT, serde_json::to_value(params).unwrap_or(J::Null)).await;
+                let r = conn
+                    .call_with_timeout(methods::UI_INPUT, serde_json::to_value(params).unwrap_or(J::Null), None)
+                    .await;
                 let r: proto::UiInputResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
                 Ok(r.text)
             }
         })?,
     )?;
+
+    let w = Rc::downgrade(conn);
+    ui.set(
+        "editor",
+        lua.create_async_function(move |_, t: Table| {
+            let w = w.clone();
+            async move {
+                let Some(conn) = w.upgrade() else { return Ok(None) };
+                let params = proto::UiEditorParams {
+                    title: t.get::<Option<String>>("title")?.unwrap_or_default(),
+                    prefill: t.get::<Option<String>>("prefill")?.unwrap_or_default(),
+                };
+                let r = conn
+                    .call_with_timeout(methods::UI_EDITOR, serde_json::to_value(params).unwrap_or(J::Null), None)
+                    .await;
+                let r: proto::UiEditorResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+                Ok(r.text)
+            }
+        })?,
+    )?;
+
+    let w = Rc::downgrade(conn);
+    ui.set(
+        "questions",
+        lua.create_async_function(move |lua, t: Table| {
+            let w = w.clone();
+            async move {
+                let Some(conn) = w.upgrade() else {
+                    return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
+                };
+                if conn.closed.get() || !conn.caps.borrow().ui {
+                    return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
+                }
+                let mut questions = vec![];
+                if let Some(list) = t.get::<Option<Table>>("questions")? {
+                    for qv in list.sequence_values::<Value>() {
+                        let Value::Table(qt) = qv? else { continue };
+                        let mut options = vec![];
+                        if let Some(opts) = qt.get::<Option<Table>>("options")? {
+                            for ov in opts.sequence_values::<Value>() {
+                                let Value::Table(ot) = ov? else { continue };
+                                options.push(proto::UiQuestionOption {
+                                    label: ot.get::<Option<String>>("label")?.unwrap_or_default(),
+                                    description: ot.get("description")?,
+                                    recommended: ot.get("recommended")?,
+                                });
+                            }
+                        }
+                        let preview = match qt.get::<Value>("preview")? {
+                            Value::Nil => None,
+                            Value::String(s) => Some(s.to_str()?.to_string()),
+                            pv => Some(mare_binding::ui::render_node_text(&conn.host.ui, pv, 80)?),
+                        };
+                        questions.push(proto::UiQuestionItem {
+                            id: qt.get::<Option<String>>("id")?.unwrap_or_default(),
+                            header: qt.get("header")?,
+                            question: qt.get::<Option<String>>("question")?.unwrap_or_default(),
+                            options,
+                            multi_select: qt.get("multi_select")?,
+                            preview,
+                        });
+                    }
+                }
+                let params = proto::UiQuestionsParams { title: t.get("title")?, questions };
+                let Some(r) = conn
+                    .call_with_timeout(methods::UI_QUESTIONS, serde_json::to_value(params).unwrap_or(J::Null), None)
+                    .await
+                else {
+                    return Ok((Value::Nil, Some("ui.questions: RPC UI request failed".to_string())));
+                };
+                let Ok(res) = serde_json::from_value::<proto::UiQuestionsResult>(r) else {
+                    return Ok((Value::Nil, Some("ui.questions: invalid RPC response".to_string())));
+                };
+                let v = json_to_lua(&lua, &serde_json::to_value(res).unwrap_or(J::Null))?;
+                Ok((v, None))
+            }
+        })?,
+    )?;
+
     let w = Rc::downgrade(conn);
     ui.set(
         "confirm",
@@ -87,12 +388,15 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
             async move {
                 let Some(conn) = w.upgrade() else { return Ok(false) };
                 let params = proto::UiConfirmParams { prompt, default };
-                let r = conn.call(methods::UI_CONFIRM, serde_json::to_value(params).unwrap_or(J::Null)).await;
+                let r = conn
+                    .call_with_timeout(methods::UI_CONFIRM, serde_json::to_value(params).unwrap_or(J::Null), None)
+                    .await;
                 let r: proto::UiConfirmResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
                 Ok(r.confirmed)
             }
         })?,
     )?;
+
     let w = Rc::downgrade(conn);
     ui.set(
         "notify",
@@ -106,10 +410,105 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
             Ok(())
         })?,
     )?;
+
+    let w = Rc::downgrade(conn);
+    ui.set(
+        "set_editor",
+        lua.create_function(move |_, (text, opts): (String, Option<Table>)| {
+            if let Some(conn) = w.upgrade() {
+                let (keep_draft, prepend) = match opts {
+                    Some(o) => (
+                        o.get::<Option<bool>>("keep_draft")?.unwrap_or(false),
+                        o.get::<Option<bool>>("prepend")?.unwrap_or(false),
+                    ),
+                    None => (false, false),
+                };
+                conn.notify(
+                    methods::UI_SET_EDITOR,
+                    serde_json::to_value(proto::UiSetEditorParams { text, keep_draft, prepend }).unwrap_or(J::Null),
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let w = Rc::downgrade(conn);
+    ui.set(
+        "editor_hint",
+        lua.create_function(move |_, text: String| {
+            if let Some(conn) = w.upgrade() {
+                conn.notify(
+                    methods::UI_EDITOR_HINT,
+                    serde_json::to_value(proto::UiEditorHintParams { text }).unwrap_or(J::Null),
+                );
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let w = Rc::downgrade(conn);
+    ui.set(
+        "editor_config",
+        lua.create_function(move |_, t: Table| {
+            if let Some(conn) = w.upgrade() {
+                let params = proto::UiEditorConfigParams {
+                    prompt: t.get("prompt")?,
+                    placeholder: t.get("placeholder")?,
+                    busy_placeholder: t.get("busy_placeholder")?,
+                    border: t.get("border")?,
+                };
+                conn.notify(methods::UI_EDITOR_CONFIG, serde_json::to_value(params).unwrap_or(J::Null));
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let w = Rc::downgrade(conn);
+    ui.set(
+        "set_widget",
+        lua.create_function(move |_, (id, slot, v, order): (String, Option<String>, Value, Option<i64>)| {
+            if let Some(conn) = w.upgrade() {
+                let text = match v {
+                    Value::Nil => None,
+                    v => Some(mare_binding::ui::render_node_text(&conn.host.ui, v, 80)?),
+                };
+                let params =
+                    proto::UiWidgetParams { id, slot: slot.unwrap_or_default(), order: order.unwrap_or(0), text };
+                conn.notify(methods::UI_WIDGET, serde_json::to_value(params).unwrap_or(J::Null));
+            }
+            Ok(())
+        })?,
+    )?;
+
+    let w = Rc::downgrade(conn);
+    ui.set(
+        "set_status",
+        lua.create_function(
+            move |_, (id, align, v, order, keep): (String, Option<String>, Value, Option<i64>, Option<bool>)| {
+                if let Some(conn) = w.upgrade() {
+                    let text = match v {
+                        Value::Nil => None,
+                        v => Some(mare_binding::ui::render_line_text(&conn.host.ui, v)?),
+                    };
+                    let params = proto::UiStatusParams {
+                        id,
+                        align: align.unwrap_or_default(),
+                        order: order.unwrap_or(0),
+                        keep: keep.unwrap_or(false),
+                        text,
+                    };
+                    conn.notify(methods::UI_STATUS, serde_json::to_value(params).unwrap_or(J::Null));
+                }
+                Ok(())
+            },
+        )?,
+    )?;
+
     Ok(())
 }
 
 pub(super) fn restore_ui(conn: &Conn) {
+    conn.active_selects.borrow_mut().clear();
     let saved = std::mem::take(&mut *conn.saved_ui.borrow_mut());
     if saved.is_empty() {
         return;

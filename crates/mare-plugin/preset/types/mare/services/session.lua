@@ -303,6 +303,27 @@ function UiService:key(key, fn, desc) end
 ---@param fn fun(ev: {key?: string, mode?: mare.KeyMode}): boolean?
 ---@param opts? {desc?: string}
 function UiService:action(name, fn, opts) end
+--- Emit a durable, reflowable titled markdown card in the transcript.
+--- When `spec.persist` is true, confirms owner-bound durable `session:record` persistence
+--- (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure.
+---@param spec {title: string, markdown: string, kind?: string, id?: string, persist?: boolean, after_entry_id?: string, meta?: table}
+---@return integer|boolean|nil, string? error
+function UiService:card(spec) end
+---@async
+---@param t {title?: string, prefill?: string}
+---@return string|nil
+function UiService:editor(t) end
+---@param text string
+---@param opts? {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
+function UiService:set_editor(text, opts) end
+---@param text string
+function UiService:editor_hint(text) end
+---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: string, shell?: table|false}
+function UiService:editor_config(t) end
+---@async
+---@param t {title?: string, questions: mare.UiQuestionItem[]}
+---@return mare.UiQuestionsResult|nil, string? error
+function UiService:questions(t) end
 -- context service: the system-prompt section registry (dsh-style, SPEC §5.5). Each plugin
 -- registers its own sections; they are withdrawn when it is disposed. Layers, farthest first:
 -- global (plugins), user (`scope = "user"`: mare.prompt.section), agent (a sub-agent's own,

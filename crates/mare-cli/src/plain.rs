@@ -223,6 +223,11 @@ impl<W: Write> Plain<'_, W> {
                         let n = choices.iter().position(|&choice| choice == i).unwrap_or_default();
                         let mark = if i == selected { "*" } else { " " };
                         self.say(&format!("{mark}{:>3}. {}{detail}", n + 1, it.label));
+                        if let Some(node) = &it.preview {
+                            for line in render_node(node, self.width().saturating_sub(6), &self.theme(), STATIC_FRAME) {
+                                self.say(&format!("      {}", line.plain()));
+                            }
+                        }
                     }
                     if choices.is_empty() {
                         self.say("(no selectable items)");
@@ -257,6 +262,7 @@ impl<W: Write> Plain<'_, W> {
 
     /// Nobody can answer once input has closed, including questions opened later.
     fn cancel_pending(&mut self) {
+        self.ui.responder.store(false, std::sync::atomic::Ordering::Relaxed);
         match self.pending.take() {
             Some(Pending::Input { reply }) => {
                 let _ = reply.send(None);

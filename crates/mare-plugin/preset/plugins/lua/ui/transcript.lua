@@ -408,6 +408,56 @@ return function(D)
 				}),
 			})
 		end
+		-- collect durable ui/card records and align them with message/compaction entries
+		local cards_after = {}
+		local tail_cards = {}
+		local anchor_ids = {}
+		if ctx.session and ctx.session.records then
+			local cards = ctx.session:records("ui/card") or {}
+			if #cards > 0 then
+				local entries = (ctx.session.entries and ctx.session:entries()) or {}
+				local start_idx = 1
+				for i, e in ipairs(entries) do
+					if e.type == "compaction" then
+						start_idx = i
+					end
+				end
+				local entry_anchor = {}
+				local last_anchor
+				for i = start_idx, #entries do
+					local e = entries[i]
+					if e.type == "message" or e.type == "compaction" then
+						last_anchor = e.id
+						anchor_ids[#anchor_ids + 1] = e.id
+					end
+					if e.id and last_anchor then
+						entry_anchor[e.id] = last_anchor
+					end
+				end
+				local aligned = (#anchor_ids == #all_msgs)
+				for _, card in ipairs(cards) do
+					local aid = aligned and card.after_entry_id and entry_anchor[card.after_entry_id] or nil
+					if aid then
+						cards_after[aid] = cards_after[aid] or {}
+						cards_after[aid][#cards_after[aid] + 1] = card
+					else
+						tail_cards[#tail_cards + 1] = card
+					end
+				end
+			end
+		end
+		local function emit_cards(list)
+			if not list then
+				return
+			end
+			close_group()
+			for _, card in ipairs(list) do
+				push_done(card.kind or "info", {
+					title = card.title or "",
+					markdown = card.markdown or "",
+				})
+			end
+		end
 		for idx, m in ipairs(all_msgs) do
 			if idx < first then
 				goto continue
@@ -460,9 +510,13 @@ return function(D)
 					push_done("tool", { node = tool_node(call, res, false), expanded = tool_node(call, res, true) })
 				end
 			end
+			if anchor_ids[idx] then
+				emit_cards(cards_after[anchor_ids[idx]])
+			end
 			::continue::
 		end
 		close_group()
+		emit_cards(tail_cards)
 	end)
 
 	ctx:on("session/new", function()

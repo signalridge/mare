@@ -1,7 +1,7 @@
 //! Protocol JSON Schema catalog generation, snapshot verification, and validation helpers.
 
 use crate::{
-    mutation, AbortParams, AbortResult, AgentCancelParams, AgentCancelResult, AgentGetParams, AgentInfo, AgentListResult,
+    AbortParams, AbortResult, AgentCancelParams, AgentCancelResult, AgentGetParams, AgentInfo, AgentListResult,
     AgentSpawnParams, AgentSteerParams, AgentSteerResult, AgentWaitParams, AgentWaitResult, ApprovalRequestParams,
     ApprovalRequestResult, CancelRequestParams, CommandCallParams, CommandInfo, CommandRegisterParams,
     CommandRegistration, CommandRunParams, CommandUnregisterParams, CommandUnregisterResult, CompactParams,
@@ -29,8 +29,10 @@ use crate::{
     SessionRecordParams, SessionRecordResult, SessionRecordsParams, SessionRenameParams, SessionResumeParams,
     SessionRewindParams, SessionUnarchiveParams, SessionUnarchiveResult, StatusParams, StreamFailedParams, TextParams,
     ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams, TryPromptParams, TryPromptResult,
-    UiConfirmParams, UiConfirmResult, UiInputParams, UiInputResult, UiNotifyParams, UiSelectParams, UiSelectResult,
-    codes, events, headless, methods, services,
+    UiConfirmParams, UiConfirmResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorResult,
+    UiInputParams, UiInputResult, UiNotifyParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams,
+    UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult, UiSelectUpdateParams,
+    UiSetEditorParams, UiStatusParams, UiWidgetParams, codes, events, headless, methods, mutation, services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -177,6 +179,7 @@ pub fn schema() -> Value {
             JOBS_READ: m(s::<JobsReadParams>(), s::<JobsReadResult>()),
             JOBS_BACKGROUND: m(s::<JobsBackgroundParams>(), s::<OkResult>()),
             JOBS_KILL: m(s::<JobsKillParams>(), s::<JobsKillResult>()),
+            UI_SELECT_HIGHLIGHT: m(s::<UiSelectHighlightParams>(), s::<UiSelectHighlightResult>()),
         },
         "clientNotifications": {
             TOOL_UPDATE: s::<ToolUpdateParams>(),
@@ -187,6 +190,13 @@ pub fn schema() -> Value {
             EVENT: rpc_event_schema(),
             STREAM_FAILED: s::<StreamFailedParams>(),
             UI_NOTIFY: s::<UiNotifyParams>(),
+            UI_SELECT_UPDATE: s::<UiSelectUpdateParams>(),
+            UI_SELECT_CLOSE: s::<UiSelectCloseParams>(),
+            UI_SET_EDITOR: s::<UiSetEditorParams>(),
+            UI_EDITOR_HINT: s::<UiEditorHintParams>(),
+            UI_EDITOR_CONFIG: s::<UiEditorConfigParams>(),
+            UI_WIDGET: s::<UiWidgetParams>(),
+            UI_STATUS: s::<UiStatusParams>(),
             STATUS_CHANGED: s::<StatusParams>(),
             PEER_IDLE: s::<PeerIdleParams>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
@@ -206,6 +216,8 @@ pub fn schema() -> Value {
             UI_SELECT: m(s::<UiSelectParams>(), s::<UiSelectResult>()),
             UI_INPUT: m(s::<UiInputParams>(), s::<UiInputResult>()),
             UI_CONFIRM: m(s::<UiConfirmParams>(), s::<UiConfirmResult>()),
+            UI_EDITOR: m(s::<UiEditorParams>(), s::<UiEditorResult>()),
+            UI_QUESTIONS: m(s::<UiQuestionsParams>(), s::<UiQuestionsResult>()),
         },
         "headless": {
             "$comment": "mare --json: first line session, public events, turn.failed on failure, settled last",

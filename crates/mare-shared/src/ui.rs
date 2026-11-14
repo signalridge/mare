@@ -127,6 +127,7 @@ pub enum Node {
 #[derive(Clone, Debug, Default)]
 pub struct BlockPatch {
     pub node: Option<Node>,
+    pub title: Option<String>,
     pub markdown: Option<String>,
     pub append: Option<String>,
     pub expanded: Option<Node>,
@@ -382,6 +383,7 @@ pub enum UiCmd {
 }
 
 pub struct UiShared {
+    pub responder: AtomicBool,
     pub theme: RwLock<Theme>,
     pub width: AtomicU16,
     pub height: AtomicU16,
@@ -429,6 +431,7 @@ pub struct UiHooks {
 impl UiShared {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
+            responder: AtomicBool::new(true),
             theme: RwLock::new(Theme::default()),
             width: AtomicU16::new(100),
             height: AtomicU16::new(40),
@@ -448,6 +451,10 @@ impl UiShared {
             Some(tx) => tx.send(cmd).is_ok(),
             None => false,
         }
+    }
+    pub fn can_respond(&self) -> bool {
+        self.tx.read().unwrap().as_ref().is_some_and(|tx| !tx.is_closed())
+            && self.responder.load(std::sync::atomic::Ordering::Relaxed)
     }
     pub fn connected(&self) -> bool {
         self.tx.read().unwrap().is_some()

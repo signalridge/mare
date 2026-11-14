@@ -345,6 +345,7 @@ pub mod methods {
     pub const JOBS_READ: &str = "jobs.read";
     pub const JOBS_BACKGROUND: &str = "jobs.background";
     pub const JOBS_KILL: &str = "jobs.kill";
+    pub const UI_SELECT_HIGHLIGHT: &str = "ui.select.highlight";
 
     /// host → mare notifications
     pub const TOOL_UPDATE: &str = "tool.update";
@@ -353,6 +354,13 @@ pub mod methods {
     pub const EVENT: &str = "event";
     pub const STREAM_FAILED: &str = "stream.failed";
     pub const UI_NOTIFY: &str = "ui.notify";
+    pub const UI_SELECT_UPDATE: &str = "ui.select.update";
+    pub const UI_SELECT_CLOSE: &str = "ui.select.close";
+    pub const UI_SET_EDITOR: &str = "ui.set_editor";
+    pub const UI_EDITOR_HINT: &str = "ui.editor_hint";
+    pub const UI_EDITOR_CONFIG: &str = "ui.editor_config";
+    pub const UI_WIDGET: &str = "ui.widget";
+    pub const UI_STATUS: &str = "ui.status";
     /// the unified agent state changed (sent to every connection, unaffected by events.subscribe)
     pub const STATUS_CHANGED: &str = "status/changed";
     /// peer socket: the session went idle (or exited) after `peer.notify_when_idle`
@@ -380,6 +388,8 @@ pub mod methods {
     pub const UI_SELECT: &str = "ui.select";
     pub const UI_INPUT: &str = "ui.input";
     pub const UI_CONFIRM: &str = "ui.confirm";
+    pub const UI_EDITOR: &str = "ui.editor";
+    pub const UI_QUESTIONS: &str = "ui.questions";
 }
 
 // ---------------------------------------------------------------------------
@@ -961,11 +971,15 @@ pub struct CancelRequestParams {
     pub id: RequestId,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select_id: Option<String>,
     #[serde(default)]
     pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_right: Option<String>,
     /// Explanatory lines shown above the options.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub body: Vec<String>,
@@ -973,25 +987,107 @@ pub struct UiSelectParams {
     /// 0-based preselected index
     #[serde(default)]
     pub selected: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<UiSelectTab>,
+    /// 0-based initial tab index
+    #[serde(default)]
+    pub tab: usize,
+    /// "list" | "confirm"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<UiSelectKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vim: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_highlight: Option<bool>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSelectTab {
+    pub name: String,
+    pub items: Vec<UiSelectItem>,
+    /// 0-based preselected index
+    #[serde(default)]
+    pub selected: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSelectKey {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectItem {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub label: String,
     #[serde(default)]
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<bool>,
     /// Visible and searchable, but a conforming UI must not select this item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<String>,
 }
 
-/// 0-based index, or null when cancelled
+/// 0-based index/tab, optional action key and filter text, or null index when cancelled
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UiSelectResult {
     #[serde(default)]
     pub index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSelectUpdateParams {
+    pub select_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<UiSelectItem>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<UiSelectTab>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSelectCloseParams {
+    pub select_id: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSelectHighlightParams {
+    pub select_id: String,
+    /// 0-based item index
+    pub index: usize,
+    /// 0-based tab index
+    #[serde(default)]
+    pub tab: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSelectHighlightResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -1034,6 +1130,130 @@ pub struct UiNotifyParams {
     /// info | success | warning | error
     #[serde(default)]
     pub level: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiEditorParams {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub prefill: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiEditorResult {
+    /// null when cancelled
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSetEditorParams {
+    pub text: String,
+    #[serde(default)]
+    pub keep_draft: bool,
+    #[serde(default)]
+    pub prepend: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiEditorHintParams {
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiEditorConfigParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy_placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiWidgetParams {
+    pub id: String,
+    pub slot: String,
+    #[serde(default)]
+    pub order: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiStatusParams {
+    pub id: String,
+    pub align: String,
+    #[serde(default)]
+    pub order: i64,
+    #[serde(default)]
+    pub keep: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiQuestionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiQuestionItem {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub question: String,
+    pub options: Vec<UiQuestionOption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_select: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiQuestionsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub questions: Vec<UiQuestionItem>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiQuestionAnswer {
+    #[serde(default)]
+    pub selected: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UiQuestionsResult {
+    #[serde(default)]
+    pub answers: std::collections::HashMap<String, UiQuestionAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dismissed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// `status/changed` (mare → host): the unified agent state of SPEC §5.10.

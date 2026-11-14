@@ -876,6 +876,12 @@
             ],
             "default": null
           },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "path": {
             "type": [
               "string",
@@ -890,13 +896,11 @@
             ],
             "default": null
           },
-          "generation": {
-            "description": "Monotonic session generation bumped on session create/resume/fork/new.",
+          "leaf": {
             "type": [
               "string",
               "null"
-            ],
-            "default": null
+            ]
           }
         }
       }
@@ -929,6 +933,12 @@
             ],
             "default": null
           },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "path": {
             "type": [
               "string",
@@ -943,13 +953,11 @@
             ],
             "default": null
           },
-          "generation": {
-            "description": "Monotonic session generation bumped on session create/resume/fork/new.",
+          "leaf": {
             "type": [
               "string",
               "null"
-            ],
-            "default": null
+            ]
           }
         }
       }
@@ -983,6 +991,12 @@
             ],
             "default": null
           },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "path": {
             "type": [
               "string",
@@ -997,13 +1011,11 @@
             ],
             "default": null
           },
-          "generation": {
-            "description": "Monotonic session generation bumped on session create/resume/fork/new.",
+          "leaf": {
             "type": [
               "string",
               "null"
-            ],
-            "default": null
+            ]
           }
         }
       }
@@ -2174,6 +2186,588 @@
           "availability",
           "incomplete"
         ]
+      }
+    },
+    "session.transition": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "TransitionParams",
+        "type": "object",
+        "properties": {
+          "spec": true,
+          "expected": {
+            "$ref": "#/methods/session.transition/params/$defs/TransitionSource"
+          },
+          "defer": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "spec",
+          "expected"
+        ],
+        "$defs": {
+          "TransitionSource": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": "string"
+              },
+              "generation": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "session_id",
+              "generation"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "TransitionReceipt",
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "applied"
+              },
+              "id": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
+              },
+              "target": {
+                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
+              },
+              "initial_status": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "turn_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "status",
+              "id",
+              "mode",
+              "source",
+              "target"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "deferred"
+              },
+              "id": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
+              }
+            },
+            "required": [
+              "status",
+              "id",
+              "mode",
+              "source"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "queued"
+              },
+              "id": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
+              }
+            },
+            "required": [
+              "status",
+              "id",
+              "mode",
+              "source"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "stale"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "rejected"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "error"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "const": "indeterminate"
+              },
+              "id": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string"
+              },
+              "source": {
+                "$ref": "#/methods/session.transition/result/$defs/TransitionSource"
+              },
+              "error": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "id",
+              "mode",
+              "source",
+              "error"
+            ]
+          }
+        ],
+        "$defs": {
+          "TransitionSource": {
+            "type": "object",
+            "properties": {
+              "session_id": {
+                "type": "string"
+              },
+              "generation": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "session_id",
+              "generation"
+            ]
+          }
+        }
+      }
+    },
+    "session.rename": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionRenameParams",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionInfo",
+        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "leaf": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "session.label": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionLabelParams",
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "label"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionLabelResult",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "leaf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      }
+    },
+    "session.archive": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionArchiveParams",
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionArchiveResult",
+        "type": "object",
+        "properties": {
+          "archived_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "archived_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "leaf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      }
+    },
+    "session.unarchive": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionUnarchiveParams",
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionUnarchiveResult",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "archived": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "archived"
+        ]
+      }
+    },
+    "session.delete": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionDeleteParams",
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionDeleteResult",
+        "type": "object",
+        "properties": {
+          "deleted_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "deleted_path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "leaf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      }
+    },
+    "session.rewind": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionRewindParams",
+        "type": "object",
+        "properties": {
+          "beforeEntry": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "summarize": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SessionInfo",
+        "description": "Session description (`session.new` / `resume` / `fork` results, `session.list` items carry\nwhatever the session index records).",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "leaf": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       }
     },
     "prompt": {
@@ -6576,6 +7170,48 @@
         ]
       }
     },
+    "ui.select.highlight": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiSelectHighlightParams",
+        "type": "object",
+        "properties": {
+          "selectId": {
+            "type": "string"
+          },
+          "index": {
+            "description": "0-based item index",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0
+          },
+          "tab": {
+            "description": "0-based tab index",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "default": 0
+          }
+        },
+        "required": [
+          "selectId",
+          "index"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiSelectHighlightResult",
+        "type": "object",
+        "properties": {
+          "preview": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    },
     "peer.idle_subscribe": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -9798,6 +10434,245 @@
         "text"
       ]
     },
+    "ui.select.update": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiSelectUpdateParams",
+      "type": "object",
+      "properties": {
+        "selectId": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/notifications/ui.select.update/$defs/UiSelectItem"
+          }
+        },
+        "tabs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/notifications/ui.select.update/$defs/UiSelectTab"
+          }
+        }
+      },
+      "required": [
+        "selectId"
+      ],
+      "$defs": {
+        "UiSelectItem": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "label": {
+              "type": "string"
+            },
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "default": null
+            },
+            "preview": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "header": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "disabled": {
+              "description": "Visible and searchable, but a conforming UI must not select this item.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "lines": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "label"
+          ]
+        },
+        "UiSelectTab": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/notifications/ui.select.update/$defs/UiSelectItem"
+              }
+            },
+            "selected": {
+              "description": "0-based preselected index",
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          "required": [
+            "name",
+            "items"
+          ]
+        }
+      }
+    },
+    "ui.select.close": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiSelectCloseParams",
+      "type": "object",
+      "properties": {
+        "selectId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "selectId"
+      ]
+    },
+    "ui.set_editor": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiSetEditorParams",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "keepDraft": {
+          "type": "boolean",
+          "default": false
+        },
+        "prepend": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "ui.editor_hint": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiEditorHintParams",
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ]
+    },
+    "ui.editor_config": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiEditorConfigParams",
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "placeholder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "busyPlaceholder": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "border": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ui.widget": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiWidgetParams",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "slot": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "slot"
+      ]
+    },
+    "ui.status": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "UiStatusParams",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "align": {
+          "type": "string"
+        },
+        "order": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "keep": {
+          "type": "boolean",
+          "default": false
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "align"
+      ]
+    },
     "status/changed": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "title": "StatusParams",
@@ -10680,9 +11555,21 @@
         "title": "UiSelectParams",
         "type": "object",
         "properties": {
+          "selectId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "title": {
             "type": "string",
             "default": ""
+          },
+          "titleRight": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "body": {
             "description": "Explanatory lines shown above the options.",
@@ -10703,6 +11590,50 @@
             "format": "uint",
             "minimum": 0,
             "default": 0
+          },
+          "filter": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/callbacks/ui.select/params/$defs/UiSelectTab"
+            }
+          },
+          "tab": {
+            "description": "0-based initial tab index",
+            "type": "integer",
+            "format": "uint",
+            "minimum": 0,
+            "default": 0
+          },
+          "kind": {
+            "description": "\"list\" | \"confirm\"",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/callbacks/ui.select/params/$defs/UiSelectKey"
+            }
+          },
+          "vim": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "hasHighlight": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         },
         "required": [
@@ -10712,6 +11643,12 @@
           "UiSelectItem": {
             "type": "object",
             "properties": {
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "label": {
                 "type": "string"
               },
@@ -10722,16 +11659,76 @@
                 ],
                 "default": null
               },
+              "preview": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "header": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "disabled": {
                 "description": "Visible and searchable, but a conforming UI must not select this item.",
                 "type": [
                   "boolean",
                   "null"
                 ]
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "required": [
               "label"
+            ]
+          },
+          "UiSelectTab": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "items": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/callbacks/ui.select/params/$defs/UiSelectItem"
+                }
+              },
+              "selected": {
+                "description": "0-based preselected index",
+                "type": "integer",
+                "format": "uint",
+                "minimum": 0,
+                "default": 0
+              }
+            },
+            "required": [
+              "name",
+              "items"
+            ]
+          },
+          "UiSelectKey": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "key"
             ]
           }
         }
@@ -10739,7 +11736,7 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "UiSelectResult",
-        "description": "0-based index, or null when cancelled",
+        "description": "0-based index/tab, optional action key and filter text, or null index when cancelled",
         "type": "object",
         "properties": {
           "index": {
@@ -10750,6 +11747,26 @@
             "format": "uint",
             "minimum": 0,
             "default": null
+          },
+          "tab": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint",
+            "minimum": 0
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "filter": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       }
@@ -10823,6 +11840,179 @@
         "required": [
           "confirmed"
         ]
+      }
+    },
+    "ui.editor": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiEditorParams",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "default": ""
+          },
+          "prefill": {
+            "type": "string",
+            "default": ""
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiEditorResult",
+        "type": "object",
+        "properties": {
+          "text": {
+            "description": "null when cancelled",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      }
+    },
+    "ui.questions": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiQuestionsParams",
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/callbacks/ui.questions/params/$defs/UiQuestionItem"
+            }
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "$defs": {
+          "UiQuestionItem": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "header": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "question": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/callbacks/ui.questions/params/$defs/UiQuestionOption"
+                }
+              },
+              "multiSelect": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "preview": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "question",
+              "options"
+            ]
+          },
+          "UiQuestionOption": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "recommended": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "label"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "UiQuestionsResult",
+        "type": "object",
+        "properties": {
+          "answers": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/callbacks/ui.questions/result/$defs/UiQuestionAnswer"
+            },
+            "default": {}
+          },
+          "dismissed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "$defs": {
+          "UiQuestionAnswer": {
+            "type": "object",
+            "properties": {
+              "selected": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "custom": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "skipped": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "web.call": {

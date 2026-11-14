@@ -164,6 +164,7 @@ async fn serve_inner<R, W>(
         initialized: Cell::new(false),
         shutdown_requested: Cell::new(false),
         elicitation_subscribed: Cell::new(false),
+        active_selects: RefCell::new(HashMap::new()),
         shutdown: Cell::new(false),
         shutdown_notify: tokio::sync::Notify::new(),
         closed: Cell::new(false),

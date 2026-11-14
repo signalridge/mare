@@ -276,14 +276,8 @@ return function(T)
 				if ctx.agent and ctx.agent:busy() then
 					return
 				end
-				local ok, err, failure_status, turn_id = settle(
-					rec.initial,
-					target,
-					rec.transition_id,
-					rec.mode or "new",
-					nil,
-					rec.turn_id
-				)
+				local ok, err, failure_status, turn_id =
+					settle(rec.initial, target, rec.transition_id, rec.mode or "new", nil, rec.turn_id)
 				if ok then
 					ctx:emit("session/transition-finished", {
 						status = "applied",
