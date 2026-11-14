@@ -22,6 +22,24 @@ return function(D)
 		end
 		return result
 	end
+	local function array_copy(value)
+		if value == nil then
+			return nil
+		end
+		return mare.json.array(copy(value))
+	end
+	local function normalize(q)
+		for _, kind in ipairs({ "steer", "follow" }) do
+			for _, entry in ipairs(q[kind] or {}) do
+				if entry.images then
+					mare.json.array(entry.images)
+				end
+				if entry.image_markers then
+					mare.json.array(entry.image_markers)
+				end
+			end
+		end
+	end
 	local function lock()
 		rx:recv()
 		A.persist_inflight = A.persist_inflight + 1
@@ -38,6 +56,7 @@ return function(D)
 	local function prepare(q, messages, turn_id)
 		require("mare_lib").validate_inbox(q)
 		q, messages = copy(q), copy(messages)
+		normalize(q)
 		local expected = revision
 		local used = false
 		local function valid()
@@ -125,8 +144,8 @@ return function(D)
 		return {
 			id = mare.crypto.random_hex(16),
 			text = text,
-			images = opts and opts.images or nil,
-			image_markers = opts and opts.image_markers or nil,
+			images = array_copy(opts and opts.images),
+			image_markers = array_copy(opts and opts.image_markers),
 		}
 	end
 
@@ -168,6 +187,7 @@ return function(D)
 		restore = function(q)
 			require("mare_lib").validate_inbox(q)
 			q = copy(q)
+			normalize(q)
 			A.steer, A.follow = {}, {}
 			for _, kind in ipairs({ "steer", "follow" }) do
 				for _, entry in ipairs(q[kind] or {}) do

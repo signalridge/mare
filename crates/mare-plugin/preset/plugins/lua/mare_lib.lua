@@ -235,27 +235,55 @@ M.READY_PRIORITY = { llm = 300, mcp = 200, context = 100 }
 -- The durable inbox uses complete identified entries; earlier text-only logs are unsupported.
 function M.validate_inbox(q)
 	assert(type(q) == "table", "invalid session queue")
+	local function dense(values)
+		assert(type(values) == "table", "invalid session queue array")
+		local count = 0
+		for key in pairs(values) do
+			count = count + 1
+			assert(
+				type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #values,
+				"invalid session queue array"
+			)
+		end
+		assert(count == #values, "invalid session queue array")
+	end
 	local seen = {}
 	for _, target in ipairs({ "steer", "follow" }) do
 		local entries = q[target]
 		if entries ~= nil then
-			assert(type(entries) == "table", "invalid session queue")
-			local count = 0
-			for key, e in pairs(entries) do
-				count = count + 1
+			dense(entries)
+			for _, entry in ipairs(entries) do
 				assert(
-					type(key) == "number" and key % 1 == 0 and key >= 1 and key <= #entries,
-					"invalid session queue array"
-				)
-				assert(
-					type(e) == "table" and type(e.id) == "string" and e.id ~= "" and type(e.text) == "string",
+					type(entry) == "table"
+						and type(entry.id) == "string"
+						and entry.id ~= ""
+						and type(entry.text) == "string",
 					"invalid session queue entry"
 				)
-				assert(not seen[e.id], "duplicate session queue identity")
-				seen[e.id] = true
-				assert(e.images == nil or type(e.images) == "table", "invalid session queue images")
+				assert(not seen[entry.id], "duplicate session queue identity")
+				seen[entry.id] = true
+				if entry.images ~= nil then
+					dense(entry.images)
+				end
+				if entry.image_markers ~= nil then
+					dense(entry.image_markers)
+					assert(#entry.image_markers == #(entry.images or {}), "invalid session queue marker count")
+					local cursor = 0
+					for _, marker in ipairs(entry.image_markers) do
+						assert(
+							type(marker) == "table"
+								and type(marker.text) == "string"
+								and marker.text ~= ""
+								and type(marker.offset) == "number"
+								and marker.offset % 1 == 0
+								and marker.offset >= cursor
+								and entry.text:sub(marker.offset + 1, marker.offset + #marker.text) == marker.text,
+							"invalid session queue marker"
+						)
+						cursor = marker.offset + #marker.text
+					end
+				end
 			end
-			assert(count == #entries, "invalid session queue array")
 		end
 	end
 	return true

@@ -1127,3 +1127,34 @@ async fn steering_waiting_at_commit_cannot_cross_into_a_new_turn() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn malformed_attachment_marker_identity_is_rejected_before_queue_acceptance() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().build().await;
+        expose(&h);
+        let rejected:i64=eval(&h,r#"
+            local rejected=0
+            for _,markers in ipairs({
+                {{text='[Image #1]'}},
+                {{text='[Image #1]',offset=-1}},
+                {{text='[Image #99]',offset=0}},
+                {},
+            }) do
+                local ok=pcall(A.follow_up,A,nil,'[Image #1]',{images={{type='image',mime='image/png',data='AQID'}},image_markers=markers})
+                assert(not ok,'malformed marker identity must not be accepted')
+                rejected=rejected+1
+            end
+            assert(#A:queued(nil).follow==0)
+            assert(S:info(nil).path==nil,'rejected queue data must not create a session file')
+            A:follow_up(nil,'empty image collection',{images={},image_markers={}})
+            return rejected
+        "#).await;
+        assert_eq!(rejected,4);
+        let reply=h.abort_with_inputs().await.unwrap();
+        assert_eq!(reply["cancelled"][0]["text"],"empty image collection");
+        assert_eq!(reply["cancelled"][0]["images"],json!([]),"known attachment arrays retain their array identity even when empty");
+        h.shutdown().await;
+    }).await
+}
