@@ -935,12 +935,30 @@ fn rpc_agent_spawn_list_wait_and_child_events() {
     let sub = rpc.call("events.subscribe", json!({ "include": ["agent/child-*"] }), |_| json!(null));
     assert!(sub.get("error").is_none(), "{sub}");
 
-    let spawned = rpc.call(
+    let mut events = Vec::new();
+    let spawn_req = rpc.request(
         "agent.spawn",
         json!({ "prompt": "do work", "name": "worker-1", "runId": "run-c12", "seq": 1 }),
-        |_| json!(null),
     );
+    let mut spawned = json!(null);
+    loop {
+        let m = rpc.read();
+        if m.get("method").and_then(|v| v.as_str()) == Some("event") {
+            events.push(m["params"].clone());
+            continue;
+        }
+        if m["id"] == spawn_req {
+            spawned = m;
+            break;
+        }
+    }
     assert!(spawned.get("error").is_none(), "{spawned}");
+    while !events.iter().any(|e| e["type"] == "agent/child-start") {
+        let m = rpc.read();
+        if m.get("method").and_then(|v| v.as_str()) == Some("event") {
+            events.push(m["params"].clone());
+        }
+    }
     let id = spawned["result"]["id"].as_str().unwrap().to_string();
     assert_eq!(spawned["result"]["name"], "worker-1");
     assert_eq!(spawned["result"]["runId"], "run-c12");
@@ -957,7 +975,6 @@ fn rpc_agent_spawn_list_wait_and_child_events() {
     let got = rpc.call("agent.get", json!({ "id": "worker-1" }), |_| json!(null));
     assert_eq!(got["result"]["id"], id, "{got}");
 
-    let mut events = Vec::new();
     let wait_req = rpc.request("agent.wait", json!({ "id": id }));
     let mut wait_res = json!(null);
     loop {

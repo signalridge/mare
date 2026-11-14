@@ -99,10 +99,10 @@ pub(crate) struct NameReservation {
 
 impl Drop for NameReservation {
     fn drop(&mut self) {
-        if let Some(name) = self.name.take() {
-            if let Ok(mut inner) = self.registry.inner.lock() {
-                inner.reserved_names.remove(&name);
-            }
+        if let Some(name) = self.name.take()
+            && let Ok(mut inner) = self.registry.inner.lock()
+        {
+            inner.reserved_names.remove(&name);
         }
     }
 }
@@ -316,10 +316,13 @@ impl AgentRegistry {
 mod tests {
     use super::*;
 
-    fn dummy_entry(
-        id_num: u64,
-        name: Option<&str>,
-    ) -> (AgentEntry, watch::Sender<Option<Result<serde_json::Value, String>>>, mpsc::UnboundedReceiver<String>) {
+    type DummyEntry = (
+        AgentEntry,
+        watch::Sender<Option<Result<serde_json::Value, String>>>,
+        mpsc::UnboundedReceiver<String>,
+    );
+
+    fn dummy_entry(id_num: u64, name: Option<&str>) -> DummyEntry {
         let (res_tx, res_rx) = watch::channel(None);
         let (steer_tx, steer_rx) = mpsc::unbounded_channel();
         let id = format!("agent-{id_num}");

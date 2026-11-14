@@ -52,6 +52,7 @@ macro_rules! builtins {
             "shell-mode",
             "status",
             "agents",
+            "subagent",
             "notify",
             "profile",
             "update-check",

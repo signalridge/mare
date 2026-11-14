@@ -39,7 +39,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
     match method {
         methods::AGENT_SPAWN => {
             let sp: proto::AgentSpawnParams = params_req(p).map_err(invalid)?;
-            let spec = serde_json::to_value(&sp).map_err(|e| internal(e.into()))?;
+            let mut spec = serde_json::to_value(&sp).map_err(|e| internal(e.into()))?;
+            if let (Some(run_id), Some(obj)) = (sp.run_id, spec.as_object_mut()) {
+                obj.insert("run_id".into(), J::String(run_id));
+            }
             let info = host.agent_spawn(spec).map_err(|e| invalid(e.to_string()))?;
             Ok(serde_json::to_value(info).unwrap_or(J::Null))
         }

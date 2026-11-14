@@ -22,6 +22,11 @@ You are a coding agent running in mare.
 - job_output: Read new output of a background job
 - job_list: List background jobs
 - job_kill: Stop a background job
+- subagent: Delegate a task to an independent subagent
+- subagent_wait: Wait for a subagent to finish
+- subagent_steer: Send steering input to a running subagent
+- subagent_cancel: Cancel a running subagent
+- subagent_list: List subagents
 
 Additional tools may be available.
 </tools>

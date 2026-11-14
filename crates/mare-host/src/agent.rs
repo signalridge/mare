@@ -615,6 +615,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
                 }
                 r
             });
+            let was_cancelled = cancel3.is_cancelled();
             local.block_on(&rt, cleanup_scope.drain());
             if let Some(t) = cleanup_transcript {
                 let ok = res.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
@@ -629,10 +630,10 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
                 Ok(v) => v.get("error").and_then(|e| e.as_str()).map(str::to_string),
                 Err(e) => Some(e.clone()),
             };
-            let (status, status_str) = if cancel3.is_cancelled() || error_msg.as_deref() == Some("cancelled") {
-                (AgentStatus::Cancelled, "cancelled")
-            } else if ok {
+            let (status, status_str) = if ok {
                 (AgentStatus::Completed, "completed")
+            } else if was_cancelled || error_msg.as_deref() == Some("cancelled") {
+                (AgentStatus::Cancelled, "cancelled")
             } else {
                 (AgentStatus::Failed, "failed")
             };

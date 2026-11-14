@@ -62,7 +62,7 @@ function mare.agent.get(id) end
 --- Wait for a subagent to finish (non-consuming; timeout/cancel does not cancel the child).
 ---@async
 ---@param id string
----@param opts? {timeout_ms?: integer, cancel?: mare.TaskToken}
+---@param opts? {timeout_ms?: integer, cancel?: mare.Token}
 ---@return mare.AgentWaitResult
 function mare.agent.wait(id, opts) end
 --- Steer a running subagent.

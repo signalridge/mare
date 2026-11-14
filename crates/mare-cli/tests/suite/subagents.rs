@@ -1975,3 +1975,68 @@ async fn cancelling_first_real_child_wait_preserves_later_and_repeated_results()
     })
     .await;
 }
+
+#[tokio::test]
+async fn model_subagent_tool_wait_round_trip() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": { "prompt": "child work", "name": "worker-1", "wait": true } }] },
+            { "text": "parent done" }
+        ]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(json!({ "agents": { "max_depth": 1 } }))
+            .no_session()
+            .build()
+            .await;
+        let res = h.prompt("delegate", json!({})).await.unwrap();
+        assert_eq!(res["text"], "parent done");
+        let summary: String = eval(
+            &h,
+            r#"
+            local items = mare.agent.list()
+            assert(#items == 1, "expected 1 spawned subagent, got " .. #items)
+            return items[1].name .. ":" .. items[1].status
+            "#,
+        )
+        .await;
+        assert_eq!(summary, "worker-1:completed");
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn model_subagent_tool_list_steer_and_cancel() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "subagent_list", "arguments": {} }] },
+            { "tool_calls": [{ "name": "subagent_steer", "arguments": { "id": "slow-worker", "text": "please wrap up" } }] },
+            { "tool_calls": [{ "name": "subagent_cancel", "arguments": { "id": "slow-worker" } }] },
+            { "tool_calls": [{ "name": "subagent_wait", "arguments": { "id": "slow-worker" } }] },
+            { "text": "controlled" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        exec(
+            &h,
+            r#"
+            SLOW = mare.agent.spawn({
+                prompt = "slow child",
+                name = "slow-worker",
+                no_session = true,
+                config = { plugins = { ["provider-faux"] = { script_json = '[{"text":"slow done","delay_ms":60000}]' } } }
+            })
+            "#,
+        )
+        .await;
+        let res = h.prompt("control subagent", json!({})).await.unwrap();
+        assert_eq!(res["text"], "controlled");
+        let status: String = eval(&h, "return mare.agent.wait('slow-worker').status").await;
+        assert_eq!(status, "cancelled");
+        h.shutdown().await;
+    })
+    .await;
+}
