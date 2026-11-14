@@ -15,13 +15,6 @@ fn rpc_python_client_end_to_end() {
 
 #[cfg(unix)]
 #[test]
-#[ignore = "pending generic service RPC routing; no theme-specific host bridge"]
-fn theme_rpc_lifecycle_and_faux_continuity() {
-    python_helper("themes_rpc.py");
-}
-
-#[cfg(unix)]
-#[test]
 fn theme_pty_preview_cancel_and_persistence() {
     python_helper("themes_pty.py");
 }

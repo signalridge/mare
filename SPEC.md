@@ -1679,7 +1679,7 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 
 - **能替换**：`theme-default` 是普通插件，主题包可以整体替换；`ui.Logo`（`bitmap`、`render`、`compact`、`lines`）和提示符都是可以覆盖的 Lua 组件和选项；
 - **能接入**：`theme/palette`（waterfall）在混色之后、生成命名样式之前改写调色板；背景变化发 `ui/background {dark, r, g, b}`；
-- **主题服务**：可替换 `theme` 契约提供 `list/get/inspect/register/unregister/select/preview/cancel_preview/override/reset`，通过调用者生命周期回收注册、覆盖层和未确认预览；变更发 `theme/changed`。快照和组件是 JSON 数据，Lua、子代理和 headless 复用同一公开服务。重复名、非法配色和未知选择在提交前拒绝；持久化失败保留原选择。
+- **主题服务**：可替换 `theme` 契约提供 `list/get/inspect/register/unregister/select/preview/cancel_preview/override/reset`，通过调用者生命周期回收注册、覆盖层和未确认预览；变更发 `theme/changed`。快照和组件是 JSON 数据，Lua、子代理和 headless 复用同一公开服务；本批尚未接线 RPC，RPC 映射须复用通用服务注册/调用机制，不增加主题专用宿主分发。重复名、非法配色和未知选择在提交前拒绝；持久化失败保留原选择。
 - **自动主题对**：`flavor="auto"` 按真实 OSC11 背景选择 `flavor_dark` 或 `flavor_light`，默认 dark/light；单主题支持双变体。预览不写选项或状态，Esc 撤回，确认保存；启动时允许同一初始化周期中稍后注册的持久化主题恢复。切换清除旧主题独有样式，显式 `ui.style` 保持最高优先级。
 - **语法与检查**：主题声明可提供 `syntax` tmTheme XML，包 `themes/*.tmTheme` 也可直接发现；公开 `ui.syntax_theme(document, validate_only?)` 验证后发布，限制 1 MiB。scope、diff scope、ANSI/base16 索引和终端默认色保留原义；缓存含实际主题身份，流式 checkpoint 重建，历史通过已有有界 reflow 重绘。palette-only 包使用语义 scope fallback，不冒充上游完整语法映射。`icons` 声明可打印 glyph 替换并随主题撤回；`inspect` 含内置、动态与 override-only token。
 
