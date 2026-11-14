@@ -35,6 +35,8 @@ pub mod enhanced;
 mod grants;
 mod runner;
 mod runner_args;
+#[cfg(any(windows, test))]
+mod runner_ipc;
 mod temp;
 #[cfg(windows)]
 #[path = "default_win.rs"]

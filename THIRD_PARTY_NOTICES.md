@@ -831,3 +831,12 @@ both pipe and ConPTY children, and retain mare's existing outer job ownership.
 Copyright 2025 OpenAI, Apache-2.0. See
 [the full license](licenses/Codex-Apache-2.0.txt) and
 [the upstream NOTICE](licenses/Codex-NOTICE.txt).
+## OpenAI Codex — enhanced account-runner IPC framing
+
+Upstream: https://github.com/openai/codex at
+`5548c95d66e29aeb994a982db8a378d9453694b0` (Apache-2.0).
+`crates/mare-binding/src/winsandbox/runner_ipc.rs` adapts
+`codex-rs/windows-sandbox-rs/src/elevated/ipc_framed.rs`.
+Modifications: mare RunnerArgs and lossless UTF-16 environment payload, bounded framing
+and mare stdio frame kinds. See [Apache-2.0](licenses/Codex-Apache-2.0.txt) and the
+[unchanged upstream NOTICE](licenses/Codex-NOTICE.txt), including OpenAI and Ratatui notices.
