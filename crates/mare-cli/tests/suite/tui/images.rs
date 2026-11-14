@@ -463,3 +463,39 @@ async fn restored_image_uses_a_fresh_marker_when_the_editor_counter_is_still_zer
         assert_eq!(count,0,"restored attachment identity must never bind either existing literal marker");
     }).await
 }
+
+#[tokio::test]
+async fn deleting_real_image_element_after_inserting_same_literal_sends_no_image() {
+    local(async {
+        let mut t=Term::new(json!([{"text":"text only after same-literal insertion"}]),100,30).await;
+        expose(&t.vt.host);
+        let image=t._env.cwd.join("same-literal.png");
+        std::fs::write(&image,TINY_PNG).unwrap();
+        t.vt.paste(&image.display().to_string());
+        assert_eq!(t.vt.editor_text(),"[Image #1]");
+        // Insert ordinary text containing the exact same literal "[Image #1]" before the real element.
+        t.key(KeyCode::Home,Modifiers::NONE);
+        t.vt.paste("literal [Image #1] ");
+        assert_eq!(t.vt.editor_text(),"literal [Image #1] [Image #1]");
+        // Delete the real attachment element at the end; the literal prose remains.
+        t.key(KeyCode::End,Modifiers::NONE);
+        t.key(KeyCode::Backspace,Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(),"literal [Image #1] ","deleting the real element leaves the lookalike prose untouched");
+        t.ended=t.vt.turns_ended();
+        t.key(KeyCode::Enter,Modifiers::NONE);
+        t.idle().await;
+        let (count,sent_text):(i64,String)=eval(&t.vt.host,r#"
+            local n=0
+            local txt=""
+            for _,m in ipairs(A:messages(nil)) do
+                for _,b in ipairs(m.content or {}) do
+                    if b.type=='image' then n=n+1 end
+                    if b.type=='text' and m.role=='user' then txt=b.text end
+                end
+            end
+            return n,txt
+        "#).await;
+        assert_eq!(count,0,"deleting the real image element must not bind to an earlier literal [Image #1]");
+        assert_eq!(sent_text,"literal [Image #1] ");
+    }).await
+}

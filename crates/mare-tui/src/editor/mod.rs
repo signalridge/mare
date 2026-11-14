@@ -62,9 +62,31 @@ pub struct EditorRender {
 
 #[derive(Clone, Debug)]
 struct Paste {
-    token: String,
     content: String,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Element {
+    id: u64,
+    paste_idx: usize,
+    row: usize,
+    range: Range<usize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextElementSnapshot {
+    pub id: u64,
+    pub range: Range<usize>,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+struct KillEntry {
+    text: String,
+    elements: Vec<(Range<usize>, usize)>,
+}
+
+type UndoSnapshot = (Vec<TextLine>, usize, usize, u8, Vec<Element>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LastOp {
@@ -104,12 +126,15 @@ pub struct Editor {
     row: usize,
     col: usize,
     pastes: Vec<Paste>,
+    elements: Vec<Element>,
+    next_element_id: u64,
+    last_submitted_elements: Vec<TextElementSnapshot>,
     paste_counter: usize,
     /// Kill ring after pi `packages/tui/src/kill-ring.ts` (MIT): newest entry last.
-    kill_ring: Vec<String>,
+    kill_ring: Vec<KillEntry>,
     /// Buffer state before the last yank, so Alt+Y can replace the yanked text.
-    yank_base: Option<(Vec<TextLine>, usize, usize)>,
-    undo: Vec<(Vec<TextLine>, usize, usize, u8)>,
+    yank_base: Option<(Vec<TextLine>, usize, usize, Vec<Element>)>,
+    undo: Vec<UndoSnapshot>,
     last_op: LastOp,
     /// `!` shell mode (SPEC §6.8): a `!` typed on an empty input enters it (a second one makes
     /// it `!!`, output kept out of the context); the marks are not in the buffer, the prompt
@@ -139,6 +164,9 @@ impl Editor {
             row: 0,
             col: 0,
             pastes: Vec::new(),
+            elements: Vec::new(),
+            next_element_id: 1,
+            last_submitted_elements: Vec::new(),
             paste_counter: 0,
             kill_ring: Vec::new(),
             yank_base: None,
@@ -185,23 +213,44 @@ impl Editor {
     /// placeholders' actual positions (Codex `expand_pending_pastes`), so pasted content that
     /// happens to contain another placeholder's text is never expanded a second time.
     pub fn text(&self) -> String {
-        if self.pastes.is_empty() {
+        if self.elements.is_empty() {
             return self.raw_text();
         }
+        self.text_with_elements().0
+    }
+
+    /// Buffer text paired with the surviving atomic elements and their byte ranges in the
+    /// expanded text (Codex `UserMessage` text elements).
+    pub fn text_with_elements(&self) -> (String, Vec<TextElementSnapshot>) {
+        if self.elements.is_empty() {
+            return (self.raw_text(), Vec::new());
+        }
         let mut out = "!".repeat(self.shell as usize);
+        let mut snapshots = Vec::new();
         for (r, line) in self.lines.iter().enumerate() {
             if r > 0 {
                 out.push('\n');
             }
             let mut pos = 0;
-            for (range, idx) in self.tokens(r) {
+            for (range, idx, id) in self.tokens(r) {
                 out.push_str(&line[pos..range.start]);
+                let start = out.len();
                 out.push_str(&self.pastes[idx].content);
+                let end = out.len();
+                snapshots.push(TextElementSnapshot { id, range: start..end, text: self.pastes[idx].content.clone() });
                 pos = range.end;
             }
             out.push_str(&line[pos..]);
         }
-        out
+        (out, snapshots)
+    }
+
+    pub fn take_submitted_elements(&mut self) -> Vec<TextElementSnapshot> {
+        std::mem::take(&mut self.last_submitted_elements)
+    }
+
+    pub fn set_submitted_elements(&mut self, elements: Vec<TextElementSnapshot>) {
+        self.last_submitted_elements = elements;
     }
 
     pub fn set_text(&mut self, text: &str) {
@@ -214,6 +263,32 @@ impl Editor {
             text = &text[1..];
         }
         self.lines = normalize_newlines(text).split('\n').map(|l| expand_tabs_from(l, 0).into()).collect();
+        self.elements.clear();
+        self.row = self.lines.len() - 1;
+        self.col = self.lines[self.row].len();
+        self.preferred_x = None;
+        self.last_op = LastOp::Other;
+        self.recalled = None;
+    }
+
+    /// Prepend `prefix` followed by a blank line in front of the current buffer, preserving
+    /// existing elements on the shifted rows.
+    pub fn prepend_text(&mut self, prefix: &str) {
+        if self.is_empty() {
+            self.set_text(prefix);
+            return;
+        }
+        self.snapshot();
+        let mut prefix = prefix;
+        if self.shell_enabled && self.shell == 0 {
+            while self.shell < 2 && prefix.starts_with('!') {
+                self.shell += 1;
+                prefix = &prefix[1..];
+            }
+        }
+        self.row = 0;
+        self.col = 0;
+        self.insert_str(&format!("{prefix}\n\n"));
         self.row = self.lines.len() - 1;
         self.col = self.lines[self.row].len();
         self.preferred_x = None;
@@ -251,6 +326,7 @@ impl Editor {
         self.row = 0;
         self.col = 0;
         self.pastes.clear();
+        self.elements.clear();
         self.preferred_x = None;
         self.last_op = LastOp::Other;
         self.recalled = None;
@@ -281,21 +357,54 @@ impl Editor {
 
     pub fn insert_str(&mut self, s: &str) {
         let s = normalize_newlines(s);
+        let old_row = self.row;
+        let old_col = self.col;
         let mut parts = s.split('\n');
         let first = parts.next().unwrap_or("");
         let start_col = str_width(&self.lines[self.row][..self.col]);
         let first = expand_tabs_from(first, start_col);
+        let first_len = first.len();
         let line = &mut self.lines[self.row];
         let tail = line.split_off(self.col);
         line.push_str(&first);
         self.col = line.len();
+        let mut extra_rows = 0usize;
+        let mut last_part_len = 0usize;
         for part in parts {
             let part = expand_tabs_from(part, 0);
-            self.col = part.len();
+            last_part_len = part.len();
+            self.col = last_part_len;
             self.lines.insert(self.row + 1, part.into());
             self.row += 1;
+            extra_rows += 1;
         }
         self.lines[self.row].push_str(&tail);
+        if !self.elements.is_empty() {
+            self.elements.retain_mut(|e| {
+                if e.row > old_row {
+                    e.row += extra_rows;
+                    true
+                } else if e.row == old_row {
+                    if e.range.end <= old_col {
+                        true
+                    } else if e.range.start >= old_col {
+                        if extra_rows == 0 {
+                            e.range.start += first_len;
+                            e.range.end += first_len;
+                        } else {
+                            e.row += extra_rows;
+                            e.range.start = e.range.start - old_col + last_part_len;
+                            e.range.end = e.range.end - old_col + last_part_len;
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    true
+                }
+            });
+        }
         self.preferred_x = None;
     }
 }

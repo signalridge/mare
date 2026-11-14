@@ -136,8 +136,8 @@ struct App {
     /// shell mode's look; set by the plugin that owns it, `None` = no shell mode
     shell_style: Option<mare_shared::ui::ShellStyle>,
     editor_border: Option<String>,
-    /// image attachments for the next message: (label, image block)
-    attachments: Vec<(String, serde_json::Value)>,
+    /// image attachments for the next message: (editor element id, label, image block)
+    attachments: Vec<(u64, String, serde_json::Value)>,
     image_counter: usize,
     app_tx: mpsc::UnboundedSender<AppMsg>,
     /// key-conflict table (built-in + `key_conflicts` from init.lua; SPEC §5.1)

@@ -4,7 +4,7 @@ use super::*;
 
 impl Editor {
     pub(super) fn snapshot(&mut self) {
-        self.undo.push((self.lines.clone(), self.row, self.col, self.shell));
+        self.undo.push((self.lines.clone(), self.row, self.col, self.shell, self.elements.clone()));
         if self.undo.len() > 200 {
             self.undo.remove(0);
         }
@@ -18,6 +18,22 @@ impl Editor {
     }
 
     pub(super) fn delete_range(&mut self, row: usize, range: Range<usize>) -> String {
+        let len = range.len();
+        if len > 0 && !self.elements.is_empty() {
+            self.elements.retain_mut(|e| {
+                if e.row != row {
+                    return true;
+                }
+                if e.range.start < range.end && range.start < e.range.end {
+                    return false;
+                }
+                if e.range.start >= range.end {
+                    e.range.start -= len;
+                    e.range.end -= len;
+                }
+                true
+            });
+        }
         let removed: String = self.lines[row].drain(range.clone()).collect();
         self.col = range.start;
         removed
@@ -29,10 +45,21 @@ impl Editor {
             self.delete_range(self.row, start..self.col);
             true
         } else if self.row > 0 {
-            let line = self.lines.remove(self.row);
+            let joined_row = self.row;
+            let line = self.lines.remove(joined_row);
             self.row -= 1;
-            self.col = self.lines[self.row].len();
+            let prefix_len = self.lines[self.row].len();
+            self.col = prefix_len;
             self.lines[self.row].push_str(&line);
+            for e in &mut self.elements {
+                if e.row == joined_row {
+                    e.row = self.row;
+                    e.range.start += prefix_len;
+                    e.range.end += prefix_len;
+                } else if e.row > joined_row {
+                    e.row -= 1;
+                }
+            }
             true
         } else {
             false
@@ -45,8 +72,19 @@ impl Editor {
             self.delete_range(self.row, self.col..end);
             true
         } else if self.row + 1 < self.lines.len() {
-            let next = self.lines.remove(self.row + 1);
+            let joined_row = self.row + 1;
+            let next = self.lines.remove(joined_row);
+            let prefix_len = self.lines[self.row].len();
             self.lines[self.row].push_str(&next);
+            for e in &mut self.elements {
+                if e.row == joined_row {
+                    e.row = self.row;
+                    e.range.start += prefix_len;
+                    e.range.end += prefix_len;
+                } else if e.row > joined_row {
+                    e.row -= 1;
+                }
+            }
             true
         } else {
             false
@@ -59,9 +97,10 @@ impl Editor {
     }
 
     pub(super) fn undo(&mut self) -> bool {
-        if let Some((lines, row, col, shell)) = self.undo.pop() {
+        if let Some((lines, row, col, shell, elements)) = self.undo.pop() {
             self.lines = lines;
             self.shell = shell;
+            self.elements = elements;
             self.row = row.min(self.lines.len() - 1);
             self.col = col.min(self.lines[self.row].len());
             self.last_op = LastOp::Other;
@@ -76,25 +115,49 @@ impl Editor {
     pub(super) fn kill_range(&mut self, range: Range<usize>, backward: bool) {
         let accumulate = self.last_op == LastOp::Kill;
         self.begin(LastOp::Other);
+        let killed_elements: Vec<_> = self
+            .elements
+            .iter()
+            .filter(|e| e.row == self.row && e.range.start >= range.start && e.range.end <= range.end)
+            .map(|e| ((e.range.start - range.start)..(e.range.end - range.start), e.paste_idx))
+            .collect();
         let text = self.delete_range(self.row, range);
-        self.push_kill(text, backward, accumulate);
+        self.push_kill_entry(KillEntry { text, elements: killed_elements }, backward, accumulate);
         self.last_op = LastOp::Kill;
     }
 
     pub(super) fn push_kill(&mut self, text: String, backward: bool, accumulate: bool) {
-        if text.is_empty() {
+        self.push_kill_entry(KillEntry { text, elements: Vec::new() }, backward, accumulate);
+    }
+
+    fn push_kill_entry(&mut self, entry: KillEntry, backward: bool, accumulate: bool) {
+        if entry.text.is_empty() {
             return;
         }
         match self.kill_ring.last_mut() {
             Some(last) if accumulate => {
                 if backward {
-                    last.insert_str(0, &text);
+                    let shift = entry.text.len();
+                    for (r, _) in &mut last.elements {
+                        r.start += shift;
+                        r.end += shift;
+                    }
+                    let mut combined = entry.elements;
+                    combined.append(&mut last.elements);
+                    last.elements = combined;
+                    last.text.insert_str(0, &entry.text);
                 } else {
-                    last.push_str(&text);
+                    let shift = last.text.len();
+                    for (mut r, paste_idx) in entry.elements {
+                        r.start += shift;
+                        r.end += shift;
+                        last.elements.push((r, paste_idx));
+                    }
+                    last.text.push_str(&entry.text);
                 }
             }
             _ => {
-                self.kill_ring.push(text);
+                self.kill_ring.push(entry);
                 if self.kill_ring.len() > 30 {
                     self.kill_ring.remove(0);
                 }
@@ -102,12 +165,27 @@ impl Editor {
         }
     }
 
+    fn insert_kill_entry(&mut self, entry: &KillEntry) {
+        let row = self.row;
+        let col = self.col;
+        self.insert_str(&entry.text);
+        for (rel, paste_idx) in &entry.elements {
+            let id = self.alloc_element_id();
+            self.elements.push(Element {
+                id,
+                paste_idx: *paste_idx,
+                row,
+                range: (col + rel.start)..(col + rel.end),
+            });
+        }
+    }
+
     /// Ctrl+Y: insert the newest kill.
     pub(super) fn yank(&mut self) -> EditorAction {
-        let Some(text) = self.kill_ring.last().cloned() else { return EditorAction::None };
+        let Some(entry) = self.kill_ring.last().cloned() else { return EditorAction::None };
         self.begin(LastOp::Other);
-        self.yank_base = Some((self.lines.clone(), self.row, self.col));
-        self.insert_str(&text);
+        self.yank_base = Some((self.lines.clone(), self.row, self.col, self.elements.clone()));
+        self.insert_kill_entry(&entry);
         self.last_op = LastOp::Yank;
         EditorAction::Changed
     }
@@ -117,14 +195,17 @@ impl Editor {
         if self.last_op != LastOp::Yank || self.kill_ring.len() < 2 {
             return EditorAction::None;
         }
-        let Some((lines, row, col)) = self.yank_base.clone() else { return EditorAction::None };
+        let Some((lines, row, col, elements)) = self.yank_base.clone() else { return EditorAction::None };
         let newest = self.kill_ring.pop().expect("len >= 2");
         self.kill_ring.insert(0, newest);
         self.lines = lines;
         self.row = row;
         self.col = col;
-        let text = self.kill_ring.last().cloned().unwrap_or_default();
-        self.insert_str(&text);
+        self.elements = elements;
+        let entry = self.kill_ring.last().cloned();
+        if let Some(entry) = entry {
+            self.insert_kill_entry(&entry);
+        }
         self.last_op = LastOp::Yank;
         EditorAction::Changed
     }

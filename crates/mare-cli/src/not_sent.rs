@@ -21,12 +21,7 @@ pub(crate) fn notice(theme: &Theme, reason: &str) -> Node {
 /// Put `text` back into the input box: as it is when the box is empty, else in front of the
 /// draft with a blank line between them.
 pub(crate) fn restore(editor: &mut Editor, text: &str) {
-    if editor.is_empty() {
-        editor.set_text(text);
-    } else {
-        let draft = editor.raw_text().clone();
-        editor.set_text(&format!("{text}\n\n{draft}"));
-    }
+    editor.prepend_text(text);
 }
 
 #[cfg(test)]

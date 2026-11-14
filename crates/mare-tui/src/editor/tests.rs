@@ -310,6 +310,20 @@ fn paste_placeholders_expand_by_position() {
     let raw = e.raw_text();
     e.set_text(&raw[..raw.len() - 1]);
     assert_eq!(e.text(), raw[..raw.len() - 1]);
+    // inserting a literal lookalike before a real token and deleting the real token leaves no element
+    let mut e = Editor::new();
+    let id = e.insert_token("[Image #1]", "[Image #1]");
+    e.handle_key(ctrl('a'));
+    e.insert_str("prose [Image #1] ");
+    let (txt, elems) = e.text_with_elements();
+    assert_eq!(txt, "prose [Image #1] [Image #1]");
+    assert_eq!(elems.len(), 1);
+    assert_eq!(elems[0].id, id);
+    assert_eq!(elems[0].range, "prose [Image #1] ".len()..txt.len());
+    e.handle_key(ctrl('e'));
+    e.handle_key(key(KeyCode::Backspace));
+    assert_eq!(e.raw_text(), "prose [Image #1] ");
+    assert!(e.text_with_elements().1.is_empty());
 }
 
 #[test]

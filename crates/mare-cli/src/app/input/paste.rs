@@ -11,7 +11,7 @@ impl App {
             let marker = format!("[Image #{}]", self.image_counter);
             if !reserved.contains(&marker)
                 && !self.editor.text().contains(&marker)
-                && !self.attachments.iter().any(|(existing, _)| existing == &marker)
+                && !self.attachments.iter().any(|(_, existing, _)| existing == &marker)
             {
                 return marker;
             }
@@ -21,16 +21,21 @@ impl App {
     pub(super) fn attach(&mut self, img: mare_binding::image::Encoded) {
         let token = self.fresh_image_marker("");
         let block = serde_json::json!({ "type": "image", "data": img.data, "mime": img.mime });
-        self.editor.insert_token(&token, &token);
-        self.attachments.push((token, block));
+        let id = self.editor.insert_token(&token, &token);
+        self.attachments.push((id, token, block));
     }
 
-    /// Attachments whose marker is still in `text` (the rest were deleted by the user).
-    pub(super) fn take_images(&mut self, text: &str) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    /// Attachments whose tracked editor element survived submission (deleted elements are dropped).
+    pub(super) fn take_images(
+        &mut self,
+        elements: &[mare_tui::editor::TextElementSnapshot],
+    ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
         let all = std::mem::take(&mut self.attachments);
         let mut selected: Vec<_> = all
             .into_iter()
-            .filter_map(|(token, image)| text.find(&token).map(|position| (position, token, image)))
+            .filter_map(|(id, token, image)| {
+                elements.iter().find(|elem| elem.id == id).map(|elem| (elem.range.start, token, image))
+            })
             .collect();
         selected.sort_by_key(|(position, _, _)| *position);
         let mut images = Vec::new();
@@ -42,15 +47,16 @@ impl App {
         (images, markers)
     }
 
-    /// Reclaim image ownership on a rejected submission. Marker IDs are never reused,
-    /// so attachments pasted during preparation remain distinct from the returned draft.
+    /// Reclaim image ownership on a rejected submission, returning the restored text and the
+    /// exact byte range of each restored marker so registration never binds to lookalike prose.
     pub(in crate::app) fn restore_images(
         &mut self,
         text: &str,
         images: Vec<serde_json::Value>,
         markers: Vec<serde_json::Value>,
-    ) -> String {
+    ) -> (String, Vec<(std::ops::Range<usize>, String, serde_json::Value)>) {
         let mut restored = String::new();
+        let mut ranges = Vec::new();
         let mut rest = text;
         let mut consumed = 0;
         for (index, image) in images.into_iter().enumerate() {
@@ -75,17 +81,20 @@ impl App {
                 restored.push(' ');
                 self.fresh_image_marker(text)
             };
-            let marker =
-                if self.attachments.iter().any(|(token, _)| token == &marker) || self.editor.text().contains(&marker) {
-                    self.fresh_image_marker(text)
-                } else {
-                    marker
-                };
+            let marker = if self.attachments.iter().any(|(_, token, _)| token == &marker)
+                || self.editor.text().contains(&marker)
+            {
+                self.fresh_image_marker(text)
+            } else {
+                marker
+            };
+            let start = restored.len();
             restored.push_str(&marker);
-            self.attachments.push((marker, image));
+            let end = restored.len();
+            ranges.push((start..end, marker, image));
         }
         restored.push_str(rest);
-        restored
+        (restored, ranges)
     }
 
     pub(in crate::app) fn handle_paste(&mut self, text: &str) {

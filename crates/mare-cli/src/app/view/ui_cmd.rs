@@ -165,13 +165,18 @@ impl App {
             UiCmd::TranscriptView { title, node, keys } => self.show_plugin_transcript(title, node, keys),
             UiCmd::TranscriptClose { title } => self.close_plugin_transcript(title),
             UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend } => {
-                let text = if prepend || !keep_draft || self.editor.is_empty() {
+                let (text, restored_elements) = if prepend || !keep_draft || self.editor.is_empty() {
                     self.restore_images(&text, images, image_markers)
                 } else {
-                    text
+                    (text, Vec::new())
                 };
                 if prepend {
                     crate::not_sent::restore(&mut self.editor, &text);
+                    for (range, marker, image) in restored_elements {
+                        if let Some(id) = self.editor.register_element_in_text(&text, range, &marker) {
+                            self.attachments.push((id, marker, image));
+                        }
+                    }
                 } else if keep_draft && !self.editor.is_empty() {
                     // the draft wins; say where the message text would have gone
                     if !text.is_empty() {
@@ -182,10 +187,13 @@ impl App {
                         ));
                     }
                 } else {
-                    self.editor.set_text(&text)
-                }
-                for (marker, _) in &self.attachments {
-                    self.editor.register_token(marker, marker);
+                    self.attachments.clear();
+                    self.editor.set_text(&text);
+                    for (range, marker, image) in restored_elements {
+                        if let Some(id) = self.editor.register_element_in_text(&text, range, &marker) {
+                            self.attachments.push((id, marker, image));
+                        }
+                    }
                 }
             }
             UiCmd::EditorConfig { prompt, placeholder, busy_placeholder, border, shell } => {

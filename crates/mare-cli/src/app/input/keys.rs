@@ -216,7 +216,8 @@ impl App {
                     self.accept_completion(c);
                     if auto && self.editor.raw_text().split_whitespace().count() == 1 {
                         // run a bare command immediately
-                        let text = self.editor.text();
+                        let (text, elements) = self.editor.text_with_elements();
+                        self.editor.set_submitted_elements(elements);
                         self.editor.clear();
                         self.submit(text.trim_end().to_string());
                     }

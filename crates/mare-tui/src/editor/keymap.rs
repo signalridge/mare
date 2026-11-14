@@ -34,7 +34,8 @@ impl Editor {
                     self.insert_str("\n");
                     EditorAction::Changed
                 } else {
-                    let text = self.text();
+                    let (text, elements) = self.text_with_elements();
+                    self.last_submitted_elements = elements;
                     self.snapshot();
                     self.clear();
                     EditorAction::Submit(text)

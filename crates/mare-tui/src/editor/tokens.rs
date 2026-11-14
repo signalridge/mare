@@ -3,36 +3,25 @@
 use super::*;
 
 impl Editor {
-    /// Placeholder occurrences on a row, in order, without overlaps: (byte range, paste index).
-    /// A placeholder that appears twice (yanked back after a kill) expands to the same content.
-    pub(super) fn tokens(&self, row: usize) -> Vec<(Range<usize>, usize)> {
-        let line = &self.lines[row];
-        let mut out = Vec::new();
-        if self.pastes.is_empty() {
-            return out;
+    pub(super) fn alloc_element_id(&mut self) -> u64 {
+        let id = self.next_element_id;
+        self.next_element_id += 1;
+        id
+    }
+
+    /// Tracked atomic elements on `row`, in byte order: `(byte range, paste index, element id)`.
+    pub(super) fn tokens(&self, row: usize) -> Vec<(Range<usize>, usize, u64)> {
+        if self.elements.is_empty() {
+            return Vec::new();
         }
-        for (idx, p) in self.pastes.iter().enumerate() {
-            let mut from = 0;
-            while let Some(i) = line[from..].find(&p.token) {
-                let s = from + i;
-                out.push((s..s + p.token.len(), idx));
-                from = s + p.token.len();
-            }
-        }
-        out.sort_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
-        let mut end = 0;
-        out.retain(|(r, _)| {
-            let keep = r.start >= end;
-            if keep {
-                end = r.end;
-            }
-            keep
-        });
+        let mut out: Vec<_> =
+            self.elements.iter().filter(|e| e.row == row).map(|e| (e.range.clone(), e.paste_idx, e.id)).collect();
+        out.sort_by_key(|(r, _, _)| r.start);
         out
     }
 
     pub(super) fn token_ranges(&self, row: usize) -> Vec<Range<usize>> {
-        self.tokens(row).into_iter().map(|(r, _)| r).collect()
+        self.tokens(row).into_iter().map(|(r, _, _)| r).collect()
     }
 
     /// Token that the cursor is strictly inside or immediately after (start < col <= end).
@@ -52,6 +41,17 @@ impl Editor {
         }
     }
 
+    fn push_element(&mut self, token: &str, content: &str) -> u64 {
+        let paste_idx = self.pastes.len();
+        self.pastes.push(Paste { content: content.to_string() });
+        let row = self.row;
+        let start = self.col;
+        self.insert_str(token);
+        let id = self.alloc_element_id();
+        self.elements.push(Element { id, paste_idx, row, range: start..self.col });
+        id
+    }
+
     /// Bracketed paste. Large pastes collapse into an atomic placeholder token. A pasted Tab
     /// becomes two spaces wherever it sits (SPEC §6.8), not a jump to the next tab stop.
     pub fn handle_paste(&mut self, text: &str) {
@@ -61,27 +61,44 @@ impl Editor {
         if nlines > 10 || norm.chars().count() > 800 {
             self.paste_counter += 1;
             let token = format!("[Pasted text #{} +{} lines]", self.paste_counter, nlines);
-            self.pastes.push(Paste { token: token.clone(), content: norm });
-            self.insert_str(&token);
+            self.push_element(&token, &norm);
         } else {
             self.insert_str(&norm);
         }
         self.last_op = LastOp::Other;
     }
 
-    /// Restore an existing atomic marker without inserting duplicate text.
-    pub fn register_token(&mut self, token: &str, content: &str) {
-        if !self.pastes.iter().any(|paste| paste.token == token) {
-            self.pastes.push(Paste { token: token.to_owned(), content: content.to_owned() });
+    /// Restore an existing atomic marker at its exact byte range in `text` without matching
+    /// lookalike prose elsewhere in the buffer.
+    pub fn register_element_in_text(&mut self, text: &str, byte_range: Range<usize>, token: &str) -> Option<u64> {
+        let shell_prefix = if self.shell > 0 && text.starts_with(&"!".repeat(self.shell as usize)) {
+            self.shell as usize
+        } else {
+            0
+        };
+        let adj_start = byte_range.start.checked_sub(shell_prefix)?;
+        let adj_end = byte_range.end.checked_sub(shell_prefix)?;
+        let prefix = normalize_newlines(&text[shell_prefix..shell_prefix + adj_start]);
+        let row = prefix.bytes().filter(|&b| b == b'\n').count();
+        let line_prefix = prefix.rsplit('\n').next().unwrap_or("");
+        let col_start = expand_tabs_from(line_prefix, 0).len();
+        let col_end = col_start + (adj_end - adj_start);
+        if self.lines.get(row).and_then(|l| l.get(col_start..col_end)) != Some(token) {
+            return None;
         }
+        let paste_idx = self.pastes.len();
+        self.pastes.push(Paste { content: token.to_owned() });
+        let id = self.alloc_element_id();
+        self.elements.push(Element { id, paste_idx, row, range: col_start..col_end });
+        Some(id)
     }
 
     /// Insert an atomic placeholder (deleted as a whole, expanded to `content` by `text()`).
     /// Used for `[Image #N]` attachment markers.
-    pub fn insert_token(&mut self, token: &str, content: &str) {
+    pub fn insert_token(&mut self, token: &str, content: &str) -> u64 {
         self.begin(LastOp::Other);
-        self.pastes.push(Paste { token: token.to_string(), content: content.to_string() });
-        self.insert_str(token);
+        let id = self.push_element(token, content);
         self.last_op = LastOp::Other;
+        id
     }
 }
