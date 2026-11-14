@@ -1,4 +1,4 @@
-//! Account-runner transport adapted from Codex elevated/runner_client.rs and ipc_framed.rs
+//! Account-runner transport adapted from Codex elevated/runner_client.rs, runner_pipe.rs and ipc_framed.rs
 //! @5548c95d66e29aeb994a982db8a378d9453694b0; modified for mare stdio and job ownership.
 //! Copyright 2025 OpenAI. Apache-2.0; see licenses/Codex-Apache-2.0.txt.
 
@@ -78,11 +78,10 @@ pub(super) struct Server {
 
 impl Server {
     pub fn new(account_sid: &str) -> Result<Self, String> {
-        let (user, _) = crate::winsandbox::win::current_sids()?;
-        let user = crate::winsandbox::win::sid_string(user.ptr())?;
         let names = pipe_names();
-        // Protected DACL: only the owning user, the chosen account, and SYSTEM. No remote peers.
-        let sddl = wide(format!("D:P(A;;GA;;;SY)(A;;GA;;;{user})(A;;GA;;;{account_sid})"));
+        // Codex runner_pipe.rs:55: only the chosen sandbox account may connect.
+        // The creating server retains its own handles; no extra user/SYSTEM ACE is needed.
+        let sddl = wide(format!("D:P(A;;GA;;;{account_sid})"));
         let mut descriptor = std::ptr::null_mut();
         if unsafe {
             ConvertStringSecurityDescriptorToSecurityDescriptorW(

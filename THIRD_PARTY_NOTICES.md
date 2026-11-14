@@ -847,10 +847,14 @@ Upstream: https://github.com/openai/codex at
 `5548c95d66e29aeb994a982db8a378d9453694b0` (Apache-2.0).
 `crates/mare-binding/src/winsandbox/enhanced_ipc_win.rs`, `runner_ipc.rs`,
 and the account launch in `enhanced_win.rs` adapt
-`codex-rs/windows-sandbox-rs/src/elevated/runner_client.rs` and `ipc_framed.rs`.
+`codex-rs/windows-sandbox-rs/src/elevated/runner_client.rs`, `runner_pipe.rs`, and `ipc_framed.rs`.
 Modifications: mare RunnerArgs and lossless UTF-16 environment payload, bounded framing,
 local nonce pipe pairs with process-ID authentication, existing stdio/ConPTY byte bridges,
 and suspended creation followed by job assignment before resume. The logon command line
 contains only transport names; request payload is sent over IPC. Error-mode flags and
 restoration follow upstream. See [Apache-2.0](licenses/Codex-Apache-2.0.txt) and the
 [unchanged upstream NOTICE](licenses/Codex-NOTICE.txt), including OpenAI and Ratatui notices.
+
+The WFP adaptation also resides in `crates/mare-binding/src/winsandbox/enhanced_wfp_win.rs`,
+from Codex `codex-rs/windows-sandbox-rs/src/wfp.rs` at the same commit. IPC pipe DACLs
+follow `elevated/runner_pipe.rs:55` (only the target sandbox account); no SYSTEM ACE is added.
