@@ -1938,9 +1938,11 @@ async fn cancelling_first_real_child_wait_preserves_later_and_repeated_results()
     local(async {
         let env = TestEnv::new().await;
         let h = env.host().faux(json!([{ "text": "child completed", "delay_ms": 200 }])).no_session().build().await;
-        let (text, repeated, cancelled): (String, String, bool) = eval(
-            &h,
-            r#"
+        let (text, repeated, cancelled): (String, String, bool) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            eval(
+                &h,
+                r#"
             local child = mare.agent.spawn({prompt="finish after waiter cancellation", no_session=true})
             local entered = false
             local closed_context
@@ -1962,8 +1964,10 @@ async fn cancelling_first_real_child_wait_preserves_later_and_repeated_results()
             local again = child:wait()
             return result.text, again.text, not first_ok and tostring(first_err):find("cancel",1,true) ~= nil
             "#,
+            ),
         )
-        .await;
+        .await
+        .expect("a cancelled first waiter must not block later waits");
         assert!(cancelled, "the original waiter was cancelled while the child remained live");
         assert_eq!(text, "child completed");
         assert_eq!(repeated, text);

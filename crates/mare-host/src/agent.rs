@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use mlua::{Function, Lua, MultiValue, ObjectLike, Table, UserData, UserDataMethods, Value};
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::child_params::{carry_param_rules, inherit_params};
@@ -22,8 +22,7 @@ static NEXT_CHILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 pub struct AgentHandle {
     events: AsyncMutex<mpsc::Receiver<TapEvent>>,
-    result: AsyncMutex<Option<oneshot::Receiver<Result<serde_json::Value, String>>>>,
-    done: std::sync::Mutex<Option<Result<serde_json::Value, String>>>,
+    result: watch::Receiver<Option<Result<serde_json::Value, String>>>,
     cancel: CancellationToken,
     steer: mpsc::UnboundedSender<String>,
 }
@@ -44,20 +43,18 @@ impl UserData for AgentHandle {
         });
         // wait() -> result {text, messages, usage} (raises on failure)
         m.add_async_method("wait", |lua, this, ()| async move {
-            {
-                let mut receiver = this.result.lock().await;
-                if let Some(rx) = receiver.as_mut() {
-                    // Keep the receiver in shared state while awaiting: dropping a waiter must
-                    // only release the lock, so another waiter can still receive the result.
-                    let r = rx.await.unwrap_or_else(|_| Err("agent task dropped".into()));
-                    *this.done.lock().unwrap() = Some(r);
-                    receiver.take();
-                }
-            }
-            match this.done.lock().unwrap().clone() {
-                Some(Ok(v)) => json_to_lua(&lua, &v),
-                Some(Err(e)) => Err(rt_err(e)),
-                None => Ok(Value::Nil),
+            // Completion belongs to the handle, never to an individual waiter. Each call
+            // owns its subscription, so cancellation cannot consume a receiver or retain
+            // an exclusive lock needed by a later Lua coroutine.
+            let mut receiver = this.result.clone();
+            let result = receiver
+                .wait_for(Option::is_some)
+                .await
+                .map(|value| value.clone().unwrap())
+                .unwrap_or_else(|_| Err("agent task dropped".into()));
+            match result {
+                Ok(v) => json_to_lua(&lua, &v),
+                Err(e) => Err(rt_err(e)),
             }
         });
         m.add_method("cancel", |_, this, ()| {
@@ -344,7 +341,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
     }
     inherit_params(lua, &mut spec, &config);
     let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
-    let (res_tx, res_rx) = oneshot::channel();
+    let (res_tx, res_rx) = watch::channel(None);
     let child_id = NEXT_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let lifecycle = lua.app_data_ref::<ChildEvents>().map(|c| c.0.clone());
     let parent_session = parent_session_identity(lua)?;
@@ -420,7 +417,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                             child_session_id: end_child.clone(),
                         });
                     }
-                    let _ = res_tx.send(Err(e.to_string()));
+                    let _ = res_tx.send(Some(Err(e.to_string())));
                     return;
                 }
             };
@@ -519,7 +516,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
                     child_session_id: end_child,
                 });
             }
-            let _ = res_tx.send(res);
+            let _ = res_tx.send(Some(res));
         })
         .map_err(|e| {
             if let Some(tx) = on_spawn_error {
@@ -532,13 +529,7 @@ fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
             }
             rt_err(e)
         })?;
-    Ok(AgentHandle {
-        events: AsyncMutex::new(ev_rx),
-        result: AsyncMutex::new(Some(res_rx)),
-        done: std::sync::Mutex::new(None),
-        cancel,
-        steer: steer_tx,
-    })
+    Ok(AgentHandle { events: AsyncMutex::new(ev_rx), result: res_rx, cancel, steer: steer_tx })
 }
 
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
@@ -580,18 +571,12 @@ mod tests {
 
     async fn cancelled_wait_preserves_result(outcome: Option<Result<serde_json::Value, String>>) {
         let lua = Lua::new();
-        let (tx, rx) = oneshot::channel();
+        let (tx, rx) = watch::channel(None);
         let (_events_tx, events) = mpsc::channel(1);
         let (steer, _steer_rx) = mpsc::unbounded_channel();
         let cancel = CancellationToken::new();
         let handle = lua
-            .create_userdata(AgentHandle {
-                events: AsyncMutex::new(events),
-                result: AsyncMutex::new(Some(rx)),
-                done: std::sync::Mutex::new(None),
-                cancel: cancel.clone(),
-                steer,
-            })
+            .create_userdata(AgentHandle { events: AsyncMutex::new(events), result: rx, cancel: cancel.clone(), steer })
             .unwrap();
         let mut first = Box::pin(handle.call_async_method::<Value>("wait", ()));
         let mut second = Box::pin(handle.call_async_method::<Value>("wait", ()));
@@ -604,7 +589,7 @@ mod tests {
         let expected = outcome.clone().unwrap_or_else(|| Err("agent task dropped".into()));
         match outcome {
             Some(result) => {
-                tx.send(result).unwrap();
+                tx.send(Some(result)).unwrap();
             }
             None => drop(tx),
         }
