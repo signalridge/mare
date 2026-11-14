@@ -1,44 +1,50 @@
-//! `options.get` / `options.set`: the effective config through `mare.o`.
+//! `options.get` / `options.set` / `config.describe`: the effective config through `mare.o`
+//! with shared sensitive-path redaction (matching `/config`).
+
+use std::collections::BTreeMap;
 
 use super::*;
 
-pub(super) async fn options_get(host: &Host, keys: Option<Vec<String>>) -> Result<J> {
+async fn read_options(host: &Host, keys: Option<Vec<String>>, describe: bool) -> Result<J> {
     let lua = host.lua();
     let f: Function = lua
         .load(
             r#"
-            local keys = ...
-            local out = {}
-            local o = rawget(mare, "o")
-            local function get(k)
-                if mare._rpc_approvals then
-                    if k == "approval_policy" then return mare._rpc_approvals.policy(mare._rpc_approvals, nil) end
-                    if k == "approval_constraints" then return {
-                        policies = mare._rpc_approvals.inheritance(mare._rpc_approvals, nil),
-                        review_all = mare._rpc_approvals.review_required(mare._rpc_approvals, nil),
-                    } end
-                end
-                if o then
-                    local ok, v = pcall(function() return o[k] end)
-                    if ok and v ~= nil then return v end
-                end
-                return mare.config[k]
+            local keys, describe, llm, approvals = ...
+            local overrides = {}
+            if approvals then
+                overrides.approval_policy = approvals.policy(approvals, nil)
+                overrides.approval_constraints = {
+                    policies = approvals.inheritance(approvals, nil),
+                    review_all = approvals.review_required(approvals, nil),
+                }
             end
-            if keys then
-                for _, k in ipairs(keys) do out[k] = get(k) end
+            if llm then
+                local m = llm.current(llm, nil)
+                if m and m.ref ~= nil then overrides.model = m.ref end
+                local eff = llm.raw_effort(llm, nil)
+                if eff ~= nil then overrides.effort = eff end
+            end
+            if describe then
+                return mare.config_describe(keys, { overrides = overrides })
+            end
+            local out = {}
+            local function put(k, v)
+                local def = mare.options and mare.options[k]
+                local safe = mare.config_redact(k, v, { sensitive = def and def.sensitive })
+                if safe ~= nil then out[k] = safe end
+            end
+            if type(keys) == "table" and #keys > 0 then
+                for _, k in ipairs(keys) do
+                    local v = mare._resolve_config_key(k, overrides)
+                    put(k, v)
+                end
             else
-                for k, v in pairs(mare.config) do
-                    if type(v) ~= "table" or k == "theme" or k == "keys" then out[k] = v end
+                for k, v in pairs(mare.config or {}) do
+                    put(k, v)
                 end
-                if mare._rpc_approvals then
-                    out.approval_policy = get("approval_policy")
-                    out.approval_constraints = get("approval_constraints")
-                end
-                local llm = mare._rpc_llm
-                if llm then
-                    local m = llm:current()
-                    out.model = m and m.ref or out.model
-                    out.effort = llm:raw_effort()
+                for k, v in pairs(overrides) do
+                    put(k, v)
                 end
             end
             return out
@@ -46,28 +52,42 @@ pub(super) async fn options_get(host: &Host, keys: Option<Vec<String>>) -> Resul
         )
         .set_name("=rpc/options.get")
         .into_function()?;
-    let llm = host.service_table("llm");
-    let mare: Table = lua.globals().get("mare")?;
-    if let Some(l) = &llm {
-        // a bound proxy-less helper: llm service methods take (impl, caller, ...)
-        let wrapper = lua
-            .load(
-                r#"local impl = ...
-                return { current = function() return impl.current(impl, nil) end,
-                         raw_effort = function() return impl.raw_effort(impl, nil) end }"#,
-            )
-            .call::<Table>(l.clone())?;
-        mare.raw_set("_rpc_llm", wrapper)?;
-    }
-    mare.raw_set("_rpc_approvals", host.service_table("approvals"))?;
-    let keys = match keys {
+    let keys_lua = match keys {
         Some(k) => json_to_lua(lua, &json!(k))?,
         None => Value::Nil,
     };
-    let v: Value = f.call_async(keys).await?;
-    mare.raw_set("_rpc_llm", Value::Nil)?;
-    mare.raw_set("_rpc_approvals", Value::Nil)?;
+    let llm_val = host.service_table("llm").map(Value::Table).unwrap_or(Value::Nil);
+    let approvals_val = host.service_table("approvals").map(Value::Table).unwrap_or(Value::Nil);
+    let v: Value = f.call_async((keys_lua, describe, llm_val, approvals_val)).await?;
     Ok(lua_to_json(lua, v)?)
+}
+
+pub(super) async fn options_get(host: &Host, keys: Option<Vec<String>>, describe: bool) -> Result<J> {
+    let raw = read_options(host, keys, describe).await?;
+    if !describe {
+        return Ok(raw);
+    }
+    let descriptors: BTreeMap<String, proto::OptionDescriptor> = serde_json::from_value(raw)?;
+    Ok(serde_json::to_value(descriptors)?)
+}
+
+pub(super) async fn config_describe(host: &Host, keys: Option<Vec<String>>) -> Result<J> {
+    let raw = read_options(host, keys, true).await?;
+    let options: BTreeMap<String, proto::OptionDescriptor> = serde_json::from_value(raw)?;
+    let lua = host.lua();
+    let warnings_fn: Function = lua
+        .load("return (mare.config_warnings and mare.config_warnings()) or {}")
+        .set_name("=rpc/config.describe.warnings")
+        .into_function()?;
+    let warnings_val: Value = warnings_fn.call_async(()).await?;
+    let warnings = match lua_to_json(lua, warnings_val)? {
+        J::Array(items) => items
+            .into_iter()
+            .filter_map(|v| v.as_str().map(mare_shared::redact::redact_str))
+            .collect(),
+        _ => vec![],
+    };
+    Ok(serde_json::to_value(proto::ConfigDescribeResult { options, warnings })?)
 }
 
 pub(super) async fn options_set(host: &Host, values: serde_json::Map<String, J>) -> Result<()> {

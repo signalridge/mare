@@ -38,6 +38,17 @@ function mare.plugin(name, overrides) end
 function mare.config_sensitive(path) end
 ---@return table<string, boolean>
 function mare.config_sensitive_paths() end
+--- Whether a dotted configuration path is sensitive (via `mare.config_sensitive`,
+--- `mare.options[k].sensitive`, or sensitive key/segment names such as `api_key`, `headers`, `query`).
+---@param path string
+---@return boolean
+function mare.config_is_sensitive(path) end
+--- Redact sensitive values in a configuration value at `path` (shared by `/config` and RPC `options.get`).
+---@param path string
+---@param value any
+---@param opts? {sensitive?: boolean}
+---@return any redacted, boolean was_redacted
+function mare.config_redact(path, value, opts) end
 
 ---@class mare.OptionInfo
 ---@field type string|string[]
@@ -228,9 +239,28 @@ function mare.provider(name, opts) end
 ---@return {layer: "user"|"project"|"runtime", file?: string}
 function mare.config_origin() end
 
---- Where each effective config value came from: `{ [key] = {layer, file?, line?} }`.
----@return table<string, {layer: string, file?: string, line?: integer}>
+---@class mare.OptionSource
+---@field layer string
+---@field where? string
+
+---@class mare.OptionDescriptor
+---@field effective any redacted effective value (`nil` when unset)
+---@field default? any redacted default value, when registered
+---@field source? mare.OptionSource
+---@field description? string
+---@field type? string
+---@field deprecated? boolean
+---@field sensitive boolean
+---@field redacted boolean
+
+--- Where each effective config value came from: `{ [key] = {layer, where?} }`.
+---@return table<string, mare.OptionSource>
 function mare.config_sources() end
+--- Describe configuration options and dotted paths with redacted effective/default values and provenance.
+---@param keys? string[]
+---@param opts? {overrides?: table<string, any>}
+---@return table<string, mare.OptionDescriptor>
+function mare.config_describe(keys, opts) end
 --- Config warnings (unknown names, wrong types) with file:line.
 ---@return string[]
 function mare.config_warnings() end

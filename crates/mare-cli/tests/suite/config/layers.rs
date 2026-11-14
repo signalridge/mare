@@ -356,3 +356,86 @@ async fn diagnostic_config_loader_checks_environment_values_too() {
     })
     .await
 }
+
+#[tokio::test]
+async fn config_describe_and_redact_share_slash_config_rules() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        global(&h, "RC", mare_kernel::root_ctx(&h.kernel).unwrap());
+        let (slash_view, described_json, still_raw): (String, String, bool) = eval(
+            &h,
+            r#"
+            mare.config.providers = { example = {
+              api_key = 'FAKE_KEY_SENTINEL',
+              headers = { ['X-Custom'] = 'FAKE_HEADER_SENTINEL' },
+              query_params = { routing = 'FAKE_QUERY_PARAMS_SENTINEL' },
+              query = { sig = 'FAKE_QUERY_SENTINEL' },
+              base_url = 'https://example.invalid/?routing=FAKE_URL_SENTINEL',
+              note = 'proxy: https://FAKE_USERINFO_SENTINEL@example.invalid/path',
+              retries = 3 } }
+            mare.config.plugins.probe.private_value = 'FAKE_PLUGIN_SENTINEL'
+            mare.config.plugins.probe.public_value = 'visible'
+            mare.config.plugins.probe.nested = {
+              headers = { Authorization = 'Bearer FAKE_NESTED_HDR_SENTINEL' },
+              query = { token = 'FAKE_NESTED_QUERY_SENTINEL' },
+              credentials = { secret = 'FAKE_NESTED_CRED_SENTINEL' },
+              max_tokens = 256,
+            }
+            mare.config_sensitive('plugins.probe.private_value')
+            mare._sources['plugins.probe.private_value'] = { layer = 'user', where = 'init.lua:10' }
+            local overlay, connected = ui.overlay, ui.connected
+            ui.connected = function() return false end
+            ui.overlay = function(_, node) mare._captured_overlay = mare.json.encode(node) end
+            CM:run(RC, '/config providers')
+            local slash_view = mare._captured_overlay
+            ui.overlay, ui.connected = overlay, connected
+            local desc = mare.config_describe({ 'providers', 'plugins.probe.private_value', 'plugins.probe.nested', 'border' })
+            local raw_ok = mare.config.providers.example.api_key == 'FAKE_KEY_SENTINEL'
+              and mare.config.plugins.probe.private_value == 'FAKE_PLUGIN_SENTINEL'
+            return slash_view, mare.json.encode(desc), raw_ok
+        "#,
+        )
+        .await;
+        assert!(still_raw);
+        for view in [&slash_view, &described_json] {
+            for sentinel in [
+                "FAKE_KEY_SENTINEL",
+                "FAKE_HEADER_SENTINEL",
+                "FAKE_QUERY_PARAMS_SENTINEL",
+                "FAKE_QUERY_SENTINEL",
+                "FAKE_URL_SENTINEL",
+                "FAKE_USERINFO_SENTINEL",
+                "FAKE_PLUGIN_SENTINEL",
+                "FAKE_NESTED_HDR_SENTINEL",
+                "FAKE_NESTED_QUERY_SENTINEL",
+                "FAKE_NESTED_CRED_SENTINEL",
+            ] {
+                assert!(!view.contains(sentinel), "{sentinel} leaked: {view}");
+            }
+        }
+        let desc: serde_json::Value = serde_json::from_str(&described_json).unwrap();
+        assert_eq!(desc["providers"]["redacted"], true);
+        assert_eq!(desc["providers"]["effective"]["example"]["api_key"], "[REDACTED]");
+        assert_eq!(desc["providers"]["effective"]["example"]["headers"], "[REDACTED]");
+        assert_eq!(desc["providers"]["effective"]["example"]["query_params"], "[REDACTED]");
+        assert_eq!(desc["providers"]["effective"]["example"]["query"], "[REDACTED]");
+        assert_eq!(desc["providers"]["effective"]["example"]["retries"], 3);
+        assert_eq!(desc["plugins.probe.private_value"]["effective"], "[REDACTED]");
+        assert_eq!(desc["plugins.probe.private_value"]["sensitive"], true);
+        assert_eq!(desc["plugins.probe.private_value"]["redacted"], true);
+        assert_eq!(desc["plugins.probe.private_value"]["source"]["layer"], "user");
+        assert_eq!(desc["plugins.probe.private_value"]["source"]["where"], "init.lua:10");
+        assert_eq!(desc["plugins.probe.nested"]["effective"]["headers"], "[REDACTED]");
+        assert_eq!(desc["plugins.probe.nested"]["effective"]["query"], "[REDACTED]");
+        assert_eq!(desc["plugins.probe.nested"]["effective"]["credentials"], "[REDACTED]");
+        assert_eq!(desc["plugins.probe.nested"]["effective"]["max_tokens"], 256);
+        assert_eq!(desc["plugins.probe.nested"]["redacted"], true);
+        assert_eq!(desc["border"]["default"], "rounded");
+        assert_eq!(desc["border"]["redacted"], false);
+        assert!(desc["border"]["description"].is_string());
+        h.shutdown().await;
+    })
+    .await
+}

@@ -627,7 +627,7 @@
         "type": "object",
         "properties": {
           "keys": {
-            "description": "option names (default: all)",
+            "description": "option names or dotted paths (default: all)",
             "type": [
               "array",
               "null"
@@ -636,6 +636,11 @@
               "type": "string"
             },
             "default": null
+          },
+          "describe": {
+            "description": "return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values",
+            "type": "boolean",
+            "default": false
           }
         }
       },
@@ -677,6 +682,112 @@
         "required": [
           "ok"
         ]
+      }
+    },
+    "config.describe": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ConfigDescribeParams",
+        "type": "object",
+        "properties": {
+          "keys": {
+            "description": "option names or dotted paths (default: all)",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ConfigDescribeResult",
+        "type": "object",
+        "properties": {
+          "options": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/methods/config.describe/result/$defs/OptionDescriptor"
+            }
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "$defs": {
+          "OptionDescriptor": {
+            "type": "object",
+            "properties": {
+              "effective": {
+                "description": "effective value (redacted for sensitive fields; `null` when unset)",
+                "default": null
+              },
+              "default": {
+                "description": "registered default value (redacted for sensitive fields), when defined"
+              },
+              "source": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/config.describe/result/$defs/OptionSource"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "deprecated": {
+                "type": "boolean"
+              },
+              "sensitive": {
+                "type": "boolean",
+                "default": false
+              },
+              "redacted": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "OptionSource": {
+            "type": "object",
+            "properties": {
+              "layer": {
+                "type": "string"
+              },
+              "where": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "layer"
+            ]
+          }
+        }
       }
     },
     "command.run": {

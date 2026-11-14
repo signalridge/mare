@@ -37,6 +37,10 @@ pub use tools::{
     ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams,
     ToolUpdatePartial, ToolsRegisterParams,
 };
+/// Typed option and config introspection payloads (`options.get`, `options.set`, `config.describe`).
+pub mod options;
+
+pub use options::*;
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.0";
@@ -147,6 +151,7 @@ pub mod methods {
     pub const ABORT: &str = "abort";
     pub const OPTIONS_GET: &str = "options.get";
     pub const OPTIONS_SET: &str = "options.set";
+    pub const CONFIG_DESCRIBE: &str = "config.describe";
     pub const COMMAND_RUN: &str = "command.run";
     pub const STATE_GET: &str = "state.get";
     pub const COMPACT: &str = "compact";
@@ -382,21 +387,6 @@ pub struct EmptyParams {}
 // ---------------------------------------------------------------------------
 // options / commands / state / compaction
 // ---------------------------------------------------------------------------
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct OptionsGetParams {
-    /// option names (default: all)
-    #[serde(default)]
-    pub keys: Option<Vec<String>>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct OptionsSetParams {
-    /// name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`)
-    pub values: serde_json::Map<String, Value>,
-}
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

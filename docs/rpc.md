@@ -135,7 +135,8 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `models.list` | `{}` | `{models: [{ref, …}], current?}` |
 | `steer` / `follow_up` | `{text}` | inject into the running turn / queue for after it |
 | `abort` | `{}` | interrupt; a pending `tool.call` is cancelled |
-| `options.get` / `options.set` | `{keys?}` / `{values: {model: "…", effort: "…"}}` | same as `mare.o.<name>` |
+| `options.get` / `options.set` | `{keys?, describe?}` / `{values: {model: "…", effort: "…"}}` | same as `mare.o.<name>`; `options.get` always redacts sensitive fields (`config_sensitive`, `providers` keys/headers/query, credentials) matching `/config`; `describe: true` returns `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}` per key |
+| `config.describe` | `{keys?}` | `{options: {<key>: OptionDescriptor}, warnings?}`: redacted config metadata, provenance, and redacted warnings |
 | `command.run` | `{text: "/compact"}` | slash commands |
 | `state.get` | `{}` | session, model, usage, busy, jobs |
 | `compact` | `{instructions?}` | |

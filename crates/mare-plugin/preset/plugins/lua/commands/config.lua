@@ -54,66 +54,14 @@ end
 return function(ctx, args)
 	local C = mare.config or {}
 	local sources = mare.config_sources()
-	-- Redact before encoding, truncating, filtering, or building a preview. Generic
-	-- headers and query parameters can contain credentials under arbitrary names.
-	local sensitive = mare.config_sensitive_paths()
-	local function hidden_key(key)
-		local k = tostring(key):lower():gsub("[^%w]", "")
-		return k:find("apikey", 1, true)
-			or (k:find("token", 1, true) and not k:find("tokens", 1, true))
-			or k:find("secret", 1, true)
-			or k:find("password", 1, true)
-			or k:find("credential", 1, true)
-			or k:find("privatekey", 1, true)
-			or k == "authorization"
-			or k == "cookie"
-			or k == "headers"
-			or k == "envhttpheaders"
-			or k == "queryparams"
-			or k == "queryparameters"
-			or k == "env"
-	end
-	local function marked(path)
-		for prefix in pairs(sensitive) do
-			if path == prefix or path:sub(1, #prefix + 1) == prefix .. "." then
-				return true
-			end
-		end
-		return false
-	end
-	local function clean(path, v, force, seen)
-		if force or marked(path) or hidden_key(path:match("[^.]+$") or path) then
-			return "[REDACTED]"
-		end
-		if type(v) == "string" then
-			-- URLs may carry credentials in arbitrary query keys or userinfo.
-			if
-				v:match("%a[%w+%.%-]*://")
-				and (v:find("?", 1, true) or v:find("#", 1, true) or v:match("%a[%w+%.%-]*://[^/%s]*@"))
-			then
-				return "[REDACTED]"
-			end
-			return mare.text.redact(v)
-		end
-		if type(v) ~= "table" then
-			return v
-		end
-		seen = seen or {}
-		if seen[v] then
-			return "[recursive]"
-		end
-		seen[v] = true
-		local out = {}
-		for key, value in pairs(v) do
-			out[key] = clean(path .. "." .. tostring(key), value, hidden_key(key), seen)
-		end
-		seen[v] = nil
-		return out
-	end
+	-- Redact via the shared config helper before encoding, truncating, filtering, or building a preview.
 	local function show(path, v, def, truncate)
-		local ok, safe = pcall(clean, path, v, def and def.sensitive)
+		local ok, safe = pcall(mare.config_redact, path, v, { sensitive = def and def.sensitive })
 		if not ok then
 			return "[REDACTED]"
+		end
+		if safe == nil and def and def.sensitive then
+			safe = "[REDACTED]"
 		end
 		if type(safe) == "table" then
 			ok, safe = pcall(mare.json.encode, safe)
@@ -228,7 +176,7 @@ return function(ctx, args)
 		if v == nil then
 			v = def.default
 		end
-		local editable = not (def.sensitive or marked(k) or hidden_key(k))
+		local editable = not (def.sensitive or mare.config_is_sensitive(k))
 			and (def.type == "string" or def.type == "number" or def.type == "boolean")
 		opt_items[#opt_items + 1] = {
 			label = ("%-14s"):format(k),
@@ -261,8 +209,7 @@ return function(ctx, args)
 	local def = mare.options[k] or {}
 	if
 		def.sensitive
-		or marked(k)
-		or hidden_key(k)
+		or mare.config_is_sensitive(k)
 		or (def.type ~= "string" and def.type ~= "number" and def.type ~= "boolean")
 	then
 		return

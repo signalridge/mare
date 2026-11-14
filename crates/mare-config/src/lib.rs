@@ -36,6 +36,10 @@ pub const PLUGIN_CONFIG_API: &str = include_str!("../preset/plugin_config_api.lu
 /// lazy.nvim-style deep merge for plugin opts, `mare.builtins` (§3.5.1) and `mare.on`.
 pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 
+/// Shared Lua helpers for config redaction (`mare.config_redact`, `mare.config_is_sensitive`)
+/// and metadata description (`mare.config_describe`), shared by `/config` and RPC `options.get`.
+pub const CONFIG_INTROSPECT: &str = include_str!("../preset/config_introspect.lua");
+
 /// Every registered core option (the `mare.options` registry in [`CONFIG_API`]; a test keeps the
 /// two in sync), for the `MARE_<NAME>` environment layer (SPEC §9.1 layer 5).
 pub const CORE_OPTIONS: &[&str] = &[

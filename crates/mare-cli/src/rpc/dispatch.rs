@@ -6,7 +6,7 @@ use super::forward_approvals::subscribe_approvals;
 use super::forward_ui::forward_ui;
 use super::host_tools::{is_policy_hook, register_tool, subscribe_hook};
 use super::inbound::inbound_message;
-use super::options::{options_get, options_set};
+use super::options::{config_describe, options_get, options_set};
 use super::*;
 
 /// Attachments → (extra prompt text for files, image blocks).
@@ -231,12 +231,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::OPTIONS_GET => {
             let gp: proto::OptionsGetParams = params(p).map_err(invalid)?;
-            options_get(host, gp.keys).await.map_err(internal)
+            options_get(host, gp.keys, gp.describe).await.map_err(internal)
         }
         methods::OPTIONS_SET => {
             let sp: proto::OptionsSetParams = params_req(p).map_err(invalid)?;
             options_set(host, sp.values).await.map_err(internal)?;
             Ok(ok())
+        }
+        methods::CONFIG_DESCRIBE => {
+            let dp: proto::ConfigDescribeParams = params(p).map_err(invalid)?;
+            config_describe(host, dp.keys).await.map_err(internal)
         }
         methods::COMMAND_RUN => {
             let cp: proto::CommandRunParams = params_req(p).map_err(invalid)?;

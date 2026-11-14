@@ -313,7 +313,16 @@ fn a_peer_never_takes_over_the_sessions_ui() {
 fn peer_gets_only_the_default_methods() {
     let s = session(json!([]), "");
     let mut c = s.peer();
-    for m in ["prompt", "tools.register", "options.set", "state.get", "hooks.subscribe", "session.new"] {
+    for m in [
+        "prompt",
+        "tools.register",
+        "options.get",
+        "options.set",
+        "config.describe",
+        "state.get",
+        "hooks.subscribe",
+        "session.new",
+    ] {
         assert_eq!(err_code(&c.call(m, json!({ "text": "x", "tools": [] }), |_| json!(null))), METHOD_NOT_FOUND, "{m}");
     }
     let info = c.call("peer.info", json!({}), |_| json!(null));
@@ -338,6 +347,8 @@ fn explicit_allow_opens_methods_and_disconnect_disposes_them() {
     assert!(reg.get("error").is_none(), "{reg}");
     // still not allowed: what the session didn't list
     assert_eq!(err_code(&a.call("prompt", json!({ "text": "x" }), |_| json!(null))), METHOD_NOT_FOUND);
+    assert_eq!(err_code(&a.call("options.get", json!({}), |_| json!(null))), METHOD_NOT_FOUND);
+    assert_eq!(err_code(&a.call("config.describe", json!({}), |_| json!(null))), METHOD_NOT_FOUND);
 
     // the primary's prompt calls A's tool; A answers the tool.call over its socket
     let a_thread = std::thread::spawn(move || {

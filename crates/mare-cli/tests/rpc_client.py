@@ -360,6 +360,80 @@ def empty_and_image_only_tool_results(mare, env, work):
                 for m in tr:
                     assert isinstance(m["content"], list) and m["content"] == [], m
 
+
+def options_redaction_and_describe(mare, work):
+    with tempfile.TemporaryDirectory() as home:
+        cfg_dir = os.path.join(home, "config")
+        os.makedirs(cfg_dir)
+        with open(os.path.join(cfg_dir, "init.lua"), "w") as f:
+            f.write(
+                """
+mare.setup({ border = "double", editor = "sk-PY_RAW_TOKEN_1234567890abcdef" })
+mare.provider("example", {
+  api_key = "PY_API_KEY_SENTINEL",
+  headers = { ["X-Secret"] = "PY_HDR_SENTINEL" },
+  query = { token = "PY_QUERY_SENTINEL" },
+  query_params = { sig = "PY_QP_SENTINEL" },
+  base_url = "https://example.invalid/?secret=PY_URL_SENTINEL",
+  retries = 4,
+})
+mare.plugin("probe", {
+  private_value = "PY_PLUGIN_SECRET",
+  public_value = "py-ok",
+  nested = { headers = { Authorization = "Bearer PY_NESTED_HDR" }, query = { auth = "PY_NESTED_Q" } },
+})
+mare.config_sensitive("plugins.probe.private_value")
+"""
+            )
+        env = dict(os.environ, MARE_HOME=home)
+        c = Client([mare, "--rpc", "--yolo", "--model", "faux/echo", "--no-session"], env, work)
+        try:
+            init = c.call("initialize", {"protocolVersion": "2.0"})
+            assert "config.describe" in init["capabilities"]["methods"], init
+            sentinels = (
+                "PY_RAW_TOKEN_1234567890abcdef",
+                "PY_API_KEY_SENTINEL",
+                "PY_HDR_SENTINEL",
+                "PY_QUERY_SENTINEL",
+                "PY_QP_SENTINEL",
+                "PY_URL_SENTINEL",
+                "PY_PLUGIN_SECRET",
+                "PY_NESTED_HDR",
+                "PY_NESTED_Q",
+            )
+            for req in ({}, {"keys": []}, {"keys": ["providers"]}):
+                res = c.call("options.get", req)
+                dumped = json.dumps(res)
+                for s in sentinels:
+                    assert s not in dumped, f"{s} leaked in {req}: {dumped}"
+                assert res["providers"]["example"]["api_key"] == "[REDACTED]", res
+                assert res["providers"]["example"]["headers"] == "[REDACTED]", res
+                assert res["providers"]["example"]["query"] == "[REDACTED]", res
+                assert res["providers"]["example"]["query_params"] == "[REDACTED]", res
+                assert res["providers"]["example"]["retries"] == 4, res
+                if "plugins" in res:
+                    assert res["plugins"]["probe"]["private_value"] == "[REDACTED]", res
+                    assert res["plugins"]["probe"]["public_value"] == "py-ok", res
+                    assert res["plugins"]["probe"]["nested"]["headers"] == "[REDACTED]", res
+                    assert res["plugins"]["probe"]["nested"]["query"] == "[REDACTED]", res
+            dotted = c.call("options.get", {"keys": ["plugins.probe.private_value", "plugins.probe.public_value"]})
+            assert dotted["plugins.probe.private_value"] == "[REDACTED]", dotted
+            assert dotted["plugins.probe.public_value"] == "py-ok", dotted
+            desc = c.call("options.get", {"keys": ["border", "providers", "plugins.probe.private_value"], "describe": True})
+            dumped_desc = json.dumps(desc)
+            for s in sentinels:
+                assert s not in dumped_desc, f"{s} leaked in describe: {dumped_desc}"
+            assert desc["border"]["effective"] == "double", desc
+            assert desc["border"]["default"] == "rounded", desc
+            assert desc["border"]["source"]["layer"] == "user", desc
+            assert desc["border"]["redacted"] is False, desc
+            assert desc["providers"]["redacted"] is True, desc
+            assert desc["plugins.probe.private_value"]["effective"] == "[REDACTED]", desc
+            assert desc["plugins.probe.private_value"]["sensitive"] is True, desc
+            assert desc["plugins.probe.private_value"]["redacted"] is True, desc
+            cfg = c.call("config.describe", {"keys": ["border", "providers"]})
+            assert cfg["options"]["border"]["effective"] == "double", cfg
+            assert cfg["options"]["providers"]["redacted"] is True, cfg
             assert c.call("shutdown")["ok"]
             c.p.stdin.close()
             assert c.p.wait(timeout=20) == 0
@@ -669,6 +743,8 @@ def main():
         with tempfile.TemporaryDirectory() as recovery_home:
             queued_image_prompt(mare, dict(env, MARE_HOME=recovery_home), work, crash=True)
         empty_and_image_only_tool_results(mare, env, work)
+
+        options_redaction_and_describe(mare, work)
     print("rpc_client: ok")
 
 

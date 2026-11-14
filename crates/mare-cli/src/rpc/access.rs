@@ -33,6 +33,7 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::ABORT,
     methods::OPTIONS_GET,
     methods::OPTIONS_SET,
+    methods::CONFIG_DESCRIBE,
     methods::COMMAND_RUN,
     methods::STATE_GET,
     methods::COMPACT,

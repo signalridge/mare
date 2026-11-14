@@ -1,0 +1,271 @@
+-- Shared configuration sensitive-path redaction and metadata description helpers.
+-- Installed on `mare` once at VM creation; reads live `mare.config`, `mare.o`, `mare.options`,
+-- `mare.config_sources`, and `mare.config_sensitive_paths` dynamically at call time so reload
+-- staging views and rollback stay consistent across coroutines.
+local mare = ...
+
+local function hidden_key(key)
+	local k = tostring(key):lower():gsub("[^%w]", "")
+	return k:find("apikey", 1, true) ~= nil
+		or (k:find("token", 1, true) ~= nil and k:find("tokens", 1, true) == nil)
+		or k:find("secret", 1, true) ~= nil
+		or k:find("password", 1, true) ~= nil
+		or k:find("passwd", 1, true) ~= nil
+		or k:find("credential", 1, true) ~= nil
+		or k:find("privatekey", 1, true) ~= nil
+		or k:find("authorization", 1, true) ~= nil
+		or k:find("cookie", 1, true) ~= nil
+		or k == "bearer"
+		or k == "headers"
+		or k == "envhttpheaders"
+		or k == "query"
+		or k == "queryparams"
+		or k == "queryparameters"
+		or k == "env"
+end
+
+local function is_marked(path, sensitive)
+	if type(path) ~= "string" or path == "" then
+		return false
+	end
+	for prefix in pairs(sensitive) do
+		if path == prefix or path:sub(1, #prefix + 1) == prefix .. "." then
+			return true
+		end
+	end
+	return false
+end
+
+local function is_sensitive_path(path, sensitive)
+	if type(path) ~= "string" or path == "" then
+		return false
+	end
+	sensitive = sensitive or (mare.config_sensitive_paths and mare.config_sensitive_paths()) or {}
+	if is_marked(path, sensitive) then
+		return true
+	end
+	local def = mare.options and mare.options[path]
+	if def and def.sensitive then
+		return true
+	end
+	for part in string.gmatch(path, "[^%.]+") do
+		if hidden_key(part) then
+			return true
+		end
+	end
+	return hidden_key(path)
+end
+
+local function redact_walk(path, v, force, sensitive, seen)
+	if v == nil then
+		return nil, false
+	end
+	if force or is_marked(path, sensitive) or hidden_key(path:match("[^%.]+$") or path) then
+		return "[REDACTED]", true
+	end
+	if type(v) == "string" then
+		-- URLs may carry credentials in arbitrary query keys or userinfo.
+		if
+			v:match("%a[%w+%.%-]*://")
+			and (v:find("?", 1, true) or v:find("#", 1, true) or v:match("%a[%w+%.%-]*://[^/%s]*@"))
+		then
+			return "[REDACTED]", true
+		end
+		local out = (mare.text and mare.text.redact) and mare.text.redact(v) or v
+		return out, out ~= v
+	end
+	if type(v) ~= "table" then
+		return v, false
+	end
+	if next(v) == nil then
+		local mt = getmetatable(v)
+		if mt and mt.__pairs then
+			return {}, false
+		end
+		return v, false
+	end
+	seen = seen or {}
+	if seen[v] then
+		return "[recursive]", false
+	end
+	seen[v] = true
+	local out, any_redacted = {}, false
+	local prefix = (type(path) == "string" and path ~= "") and (path .. ".") or ""
+	for key, value in pairs(v) do
+		local safe, child_redacted = redact_walk(prefix .. tostring(key), value, hidden_key(key), sensitive, seen)
+		out[key] = safe
+		if child_redacted then
+			any_redacted = true
+		end
+	end
+	seen[v] = nil
+	return out, any_redacted
+end
+
+function mare.config_is_sensitive(path)
+	return is_sensitive_path(path)
+end
+
+function mare.config_redact(path, value, opts)
+	local sensitive = (mare.config_sensitive_paths and mare.config_sensitive_paths()) or {}
+	local p = type(path) == "string" and path or tostring(path or "")
+	local force = (type(opts) == "table" and opts.sensitive == true) or is_sensitive_path(p, sensitive)
+	return redact_walk(p, value, force, sensitive)
+end
+
+local function split_dots(s)
+	local out = {}
+	for seg in string.gmatch(s, "[^%.]+") do
+		out[#out + 1] = seg
+	end
+	return out
+end
+
+local function walk_path(root, parts, start_idx)
+	local cur = root
+	for i = start_idx, #parts do
+		if type(cur) ~= "table" then
+			return nil
+		end
+		cur = cur[parts[i]]
+	end
+	return cur
+end
+
+local function resolve_value(k, overrides)
+	if overrides and overrides[k] ~= nil then
+		return overrides[k], true
+	end
+	local o = rawget(mare, "o")
+	local C = mare.config or {}
+	if o then
+		local ok, v = pcall(function()
+			return o[k]
+		end)
+		if ok and v ~= nil then
+			return v, false
+		end
+	end
+	if C[k] ~= nil then
+		return C[k], false
+	end
+	if type(k) == "string" and k:find(".", 1, true) then
+		local parts = split_dots(k)
+		if #parts >= 2 then
+			local root = nil
+			local overridden = false
+			if overrides and overrides[parts[1]] ~= nil then
+				root = overrides[parts[1]]
+				overridden = true
+			elseif o then
+				local ok, v = pcall(function()
+					return o[parts[1]]
+				end)
+				if ok and v ~= nil then
+					root = v
+				end
+			end
+			if root == nil then
+				root = C[parts[1]]
+			end
+			local v = walk_path(root, parts, 2)
+			if v ~= nil then
+				return v, overridden
+			end
+			if parts[1] == "plugins" and #parts >= 3 then
+				local pdef = mare._plugin_defaults and mare._plugin_defaults[parts[2]]
+				local dv = walk_path(pdef, parts, 3)
+				if dv ~= nil then
+					return dv, false
+				end
+			end
+		end
+	end
+	return nil, false
+end
+
+mare._resolve_config_key = resolve_value
+
+local function plugin_meta(k)
+	if type(k) ~= "string" then
+		return nil, nil
+	end
+	local name, rest = k:match("^plugins%.([^%.]+)%.(.+)$")
+	if not name then
+		return nil, nil
+	end
+	local parts = split_dots(rest)
+	local def = walk_path(mare._plugin_defaults and mare._plugin_defaults[name], parts, 1)
+	local ty = (#parts == 1) and mare._plugin_types and mare._plugin_types[name] and mare._plugin_types[name][parts[1]]
+		or nil
+	if ty == nil and def ~= nil then
+		ty = type(def)
+	end
+	return def, ty
+end
+
+function mare.config_describe(keys, opts)
+	local overrides = type(opts) == "table" and opts.overrides or nil
+	local sources = (mare.config_sources and mare.config_sources()) or rawget(mare, "_sources") or {}
+	local C = mare.config or {}
+	local target_keys
+	if type(keys) == "table" and #keys > 0 then
+		target_keys = keys
+	else
+		local seen = {}
+		target_keys = {}
+		local function add_keys(tbl)
+			if type(tbl) ~= "table" then
+				return
+			end
+			for k in pairs(tbl) do
+				if type(k) == "string" and not seen[k] then
+					seen[k] = true
+					target_keys[#target_keys + 1] = k
+				end
+			end
+		end
+		add_keys(mare.options)
+		add_keys(C)
+		add_keys(sources)
+		add_keys(overrides)
+		add_keys(mare.config_sensitive_paths and mare.config_sensitive_paths() or nil)
+		table.sort(target_keys)
+	end
+	local out = {}
+	for _, k in ipairs(target_keys) do
+		local def = mare.options and mare.options[k]
+		local pdef, ptype = plugin_meta(k)
+		local def_raw = (def and def.default ~= nil) and def.default or pdef
+		local eff_raw, overridden = resolve_value(k, overrides)
+		local sens_opt = { sensitive = def and def.sensitive }
+		local eff_safe, eff_redacted = mare.config_redact(k, eff_raw, sens_opt)
+		local def_safe, def_redacted = mare.config_redact(k, def_raw, sens_opt)
+		local s = sources[k]
+		local src = nil
+		if overridden and (not s or C[k] ~= overrides[k]) then
+			src = { layer = "runtime" }
+		elseif s then
+			src = { layer = s.layer, where = s.where }
+		elseif C[k] ~= nil then
+			src = { layer = "runtime" }
+		elseif def_raw ~= nil and eff_raw ~= nil then
+			src = { layer = "default" }
+		end
+		local ty = (def and def.type) or ptype
+		if type(ty) == "table" then
+			ty = table.concat(ty, "|")
+		end
+		out[k] = {
+			effective = eff_safe,
+			default = def_safe,
+			source = src,
+			description = def and def.desc or nil,
+			type = ty,
+			deprecated = (def and def.deprecated) and true or nil,
+			sensitive = (def and def.sensitive == true) or mare.config_is_sensitive(k),
+			redacted = eff_redacted or def_redacted,
+		}
+	end
+	return out
+end

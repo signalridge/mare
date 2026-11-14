@@ -2,7 +2,7 @@
 
 use crate::{
     AbortResult, ApprovalRequestParams, ApprovalRequestResult, CancelRequestParams, CompactParams,
-    CommandRunParams, EmptyParams, EventParams, EventsSubscribeParams, HookCallParams, HookCallResult,
+    CommandRunParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams, EventsSubscribeParams, HookCallParams, HookCallResult,
     HooksSubscribeParams, InitializeParams, InitializeResult, Message, ModelsListResult, OkResult,
     OptionsGetParams, OptionsSetParams, OutputBackendInfo, OutputReadBytesParams, OutputReadBytesResult,
     OutputReadParams, OutputReadResult, OutputReleaseParams, OutputSpillBytesParams, OutputSpillParams,
@@ -74,6 +74,7 @@ pub fn schema() -> Value {
             ABORT: m(s::<EmptyParams>(), s::<AbortResult>()),
             OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" })),
             OPTIONS_SET: m(s::<OptionsSetParams>(), s::<OkResult>()),
+            CONFIG_DESCRIBE: m(s::<ConfigDescribeParams>(), s::<ConfigDescribeResult>()),
             COMMAND_RUN: m(s::<CommandRunParams>(), s::<OkResult>()),
             STATE_GET: m(s::<EmptyParams>(), serde_json::json!({ "type": "object" })),
             COMPACT: m(s::<CompactParams>(), s::<OkResult>()),

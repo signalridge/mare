@@ -285,6 +285,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
         })?,
     )?;
     lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), config))?;
+    lua.load(mare_config::CONFIG_INTROSPECT).set_name("@core/config_introspect").call::<()>(mare.clone())?;
     lua.globals().set("mare", mare.clone())?;
     lua.globals().set("ui", mare.get::<Table>("ui")?)?;
     text_only_loaders(lua)?;
