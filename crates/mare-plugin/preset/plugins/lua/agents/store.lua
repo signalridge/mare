@@ -14,8 +14,10 @@
 return function(ctx)
 	local M = {}
 	-- a `running` marker older than this process (kept across /reload) never closed: crashed
-	local t0 = rawget(mare, "_agents_t0") or mare.task.now()
-	rawset(mare, "_agents_t0", t0)
+	local state = mare.g["agents"] or {}
+	local t0 = state.started_at or mare.task.now()
+	state.started_at = t0
+	mare.g["agents"] = state
 	local heads = {} -- path -> {head = header entry} (read once)
 	local tails = {} -- path -> {size, mtime, last = "running"|"closed"|nil, at}
 	local live, live_order = {}, {} -- child id -> {id, label, state}
