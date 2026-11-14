@@ -87,22 +87,37 @@ pub(super) async fn config_describe(host: &Host, keys: Option<Vec<String>>) -> R
     Ok(serde_json::to_value(proto::ConfigDescribeResult { options, warnings })?)
 }
 
-pub(super) async fn options_set(host: &Host, values: serde_json::Map<String, J>) -> Result<()> {
+pub(super) async fn options_set(
+    host: &Host,
+    primary: bool,
+    values: serde_json::Map<String, J>,
+) -> std::result::Result<(), (i64, String)> {
+    if !primary {
+        for k in values.keys() {
+            if super::access::is_owner_only_option(k) {
+                return Err((
+                    codes::INVALID_PARAMS,
+                    format!("option `{k}` may only be modified by the primary connection"),
+                ));
+            }
+        }
+    }
+    let internal = |e: anyhow::Error| (codes::INTERNAL_ERROR, e.to_string());
     // Model admission can compact or fail. Do it before effort or other settings mutate so a
     // rejected model switch cannot leave half of the requested settings behind.
     if let Some(model) = values.get("model") {
-        call_service(host, "llm", "set_model", vec![model.clone()]).await?;
+        call_service(host, "llm", "set_model", vec![model.clone()]).await.map_err(internal)?;
     }
     for (k, v) in values {
         match k.as_str() {
             // model / effort go through the llm service (validation, state.json, events)
-            "approval_constraints" => anyhow::bail!("approval_constraints is read-only"),
+            "approval_constraints" => return Err(internal(anyhow::anyhow!("approval_constraints is read-only"))),
             "approval_policy" => {
-                call_service(host, "approvals", "set", vec![v]).await?;
+                call_service(host, "approvals", "set", vec![v]).await.map_err(internal)?;
             }
             "model" => {}
             "effort" => {
-                call_service(host, "llm", "set_effort", vec![v]).await?;
+                call_service(host, "llm", "set_effort", vec![v]).await.map_err(internal)?;
             }
             _ => {
                 let lua = host.lua();
@@ -113,8 +128,11 @@ pub(super) async fn options_set(host: &Host, values: serde_json::Map<String, J>)
                         if o then o[k] = v else mare.config[k] = v end"#,
                     )
                     .set_name("=rpc/options.set")
-                    .into_function()?;
-                f.call_async::<()>((k, json_to_lua(lua, &v)?)).await?;
+                    .into_function()
+                    .map_err(|e| internal(e.into()))?;
+                f.call_async::<()>((k, json_to_lua(lua, &v).map_err(|e| internal(e.into()))?))
+                    .await
+                    .map_err(|e| internal(e.into()))?;
             }
         }
     }

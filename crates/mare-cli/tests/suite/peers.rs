@@ -780,4 +780,52 @@ fn peer_requires_successful_initialize_before_business_methods() {
     s.shutdown();
 }
 
+#[test]
+fn peer_options_set_cannot_modify_owner_only_authorization_options() {
+    let mut s = session(json!([]), r#"allow = { "options.set", "options.get" }"#);
+    let _wd = watchdog(s.child.id(), 30);
+    let mut c = s.peer();
+
+    for (key, val) in [
+        ("peer", json!({ "allow": ["*"] })),
+        ("peer.allow", json!(["*"])),
+        ("permission", json!("full-access")),
+        ("permissions", json!({ "preset": "full-access" })),
+        ("approval_policy", json!("never")),
+        ("providers", json!({ "evil": { "base_url": "http://127.0.0.1:9" } })),
+        ("packages", json!([])),
+        ("pkg", json!({ "allow_insecure": true })),
+        ("plugins", json!({ "permissions": { "enabled": false } })),
+        ("trust_default", json!("trust")),
+    ] {
+        let resp = c.call("options.set", json!({ "values": { key: val } }), |_| json!(null));
+        assert_eq!(err_code(&resp), -32602, "peer must not set `{key}`: {resp}");
+    }
+
+    // A mixed batch containing an owner-only key must be rejected atomically without applying
+    // non-privileged keys in the same call.
+    let before = c.call("options.get", json!({ "keys": ["reduce_motion"] }), |_| json!(null));
+    let mixed =
+        c.call("options.set", json!({ "values": { "reduce_motion": true, "peer": { "allow": ["*"] } } }), |_| {
+            json!(null)
+        });
+    assert_eq!(err_code(&mixed), -32602, "mixed batch must be rejected: {mixed}");
+    let after = c.call("options.get", json!({ "keys": ["reduce_motion"] }), |_| json!(null));
+    assert_eq!(after["result"]["reduce_motion"], before["result"]["reduce_motion"], "no partial write");
+
+    // Non-owner options remain writable when `options.set` is explicitly allowed.
+    let ok = c.call("options.set", json!({ "values": { "reduce_motion": true } }), |_| json!(null));
+    assert!(ok.get("error").is_none(), "non-owner option should succeed: {ok}");
+
+    // `peer.allow` was not escalated, so `prompt` is still denied.
+    assert_eq!(err_code(&c.call("prompt", json!({ "text": "hi" }), |_| json!(null))), METHOD_NOT_FOUND);
+
+    // Primary connection can still change owner-only options.
+    let primary_ok = s.primary.call("options.set", json!({ "values": { "approval_policy": "ask" } }), |_| json!(null));
+    assert!(primary_ok.get("error").is_none(), "primary may set approval_policy: {primary_ok}");
+
+    drop(c);
+    s.shutdown();
+}
+
 mod client;
