@@ -79,7 +79,7 @@ export default defineConfig({
 		starlight({
 			disable404Route: true,
 			title: 'mare',
-			tagline: 'A hyperextensible coding agent for the terminal',
+			tagline: 'A hyperextensible agent harness',
 			logo: {
 				dark: './src/assets/mare-wordmark-dark.svg',
 				light: './src/assets/mare-wordmark-light.svg',

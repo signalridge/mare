@@ -1,10 +1,10 @@
 # Overview
 
-mare is a terminal coding agent with a small Rust core and everything else written as Lua plugins you can read, change or replace.
+mare is an agent harness with a small Rust core and everything else written as Lua plugins you can read, change or replace.
 
 ## What mare is
 
-You run `mare` in a project directory and talk to a model. The model can read files, edit them and run commands, and you approve or deny what it does. That part is the same as other terminal coding agents. What is different is how mare is built.
+You run `mare` in a project directory and talk to a model. The model can read files, edit them and run commands, and you approve or deny what it does. The terminal interface is one way in; scripts, CI, editors and your own programs reach the same session through headless mode, JSON-RPC and ACP. What is different is how mare is built.
 
 The Rust core provides primitives and enforces safety. The agent loop, the tools, the model providers, compaction, the permission rules and the terminal UI are built-in Lua plugins that ship inside the binary.
 

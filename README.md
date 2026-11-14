@@ -2,7 +2,7 @@
   <img src="website/src/assets/mare-wordmark.svg" alt="mare" height="56">
 </p>
 
-<p align="center"><strong>A hyperextensible coding agent for the terminal.</strong></p>
+<p align="center"><strong>A hyperextensible agent harness.</strong></p>
 
 <p align="center">
   <a href="https://signalridge.github.io/mare/en/">Documentation</a> ·
@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/assets/screenshots/main-dark.svg" alt="mare fixing a failing test in the terminal" width="820">
+  <img src="docs/assets/screenshots/main-dark.svg" alt="mare's terminal interface fixing a failing test" width="820">
 </p>
 
 At its core, mare is a small kernel that confines processes, keeps sessions durable and runs
