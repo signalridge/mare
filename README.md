@@ -20,10 +20,9 @@ providers, compaction, the permission policy and the terminal interface are all 
 ship inside the binary, and you can read, wrap or replace any of them from your own
 configuration, the way you configure Neovim or Yazi.
 
-## Why another agent
+## Why mare
 
-Coding agents built on Node.js are easy to extend, and get slower as extensions pile up. Native
-agents are fast, and usually offer a handful of hooks. mare takes the plugin architecture of
+mare takes the plugin architecture of
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), where every part of the
 agent is a replaceable service, and puts it on a native core with Lua for everything else.
 
@@ -32,7 +31,7 @@ agent is a replaceable service, and puts it on a native core with Lua for everyt
 - **The core enforces what the policy decides.** The OS sandbox, crash-safe sessions and project
   trust live in Rust. Tool calls run under the active permission policy (the built-in
   `permissions` plugin, or one you replace it with); plugin code itself is trusted, like Neovim's.
-- **One native binary.** No Node.js and no runtime to install; macOS, Linux and Windows.
+- **One native binary** for macOS, Linux and Windows.
 - **Same power from outside.** JSON-RPC (`mare --rpc`), the Agent Client Protocol
   (`mare acp`) and a headless JSON stream (`mare --json`) reach the same session as the TUI.
 
