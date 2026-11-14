@@ -408,7 +408,7 @@ return {
 				end)
 			end, { desc = "select model (keeps the input)" })
 			ctx:on_dispose(function()
-				mare.keymap._remove(h)
+				mare.keymap.remove(h)
 			end)
 		end
 
@@ -440,7 +440,7 @@ return {
 				ctx:spawn(cycle)
 			end, { desc = "next favorite / recent model" })
 			ctx:on_dispose(function()
-				mare.keymap._remove(h)
+				mare.keymap.remove(h)
 			end)
 		end
 
@@ -531,7 +531,7 @@ return {
 						end)
 					end, { desc = k[3] .. " reasoning effort (the model's levels)" })
 					ctx:on_dispose(function()
-						mare.keymap._remove(h)
+						mare.keymap.remove(h)
 					end)
 				end
 			end
@@ -548,7 +548,7 @@ return {
 						end)
 					end, { desc = "cycle the model's " .. param .. " parameter" })
 					ctx:on_dispose(function()
-						mare.keymap._remove(h)
+						mare.keymap.remove(h)
 					end)
 				end
 			end

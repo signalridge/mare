@@ -263,8 +263,6 @@ function mare.keymap.remove(handle)
 	rebind(handle.key)
 end
 
-mare.keymap._remove = mare.keymap.remove
-
 -- Capture only entries owned by the previous config evaluation. They can be restored
 -- at their original stack positions if evaluating the replacement config fails.
 function mare.keymap._config_snapshot(handles)
