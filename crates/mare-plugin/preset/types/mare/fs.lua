@@ -16,8 +16,9 @@ function mare.fs.resolve(p) end
 ---@return string
 function mare.fs.relative(p) end
 ---@param p string
+---@param opts? {max_bytes?:integer} Reject oversized files before reading and bound concurrent growth
 ---@return string|nil content, string|nil err
-function mare.fs.read(p) end
+function mare.fs.read(p, opts) end
 ---@param p string
 ---@param data string
 --- `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`:

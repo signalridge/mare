@@ -1,0 +1,514 @@
+-- Declarative theme registry. Architecture: dsh ui-theme registry + owned layers;
+-- preview/commit separation: Codex theme_picker. No UI host or private state access.
+return function(ctx, cfg, defaults)
+	local registry, layers, applied = {}, {}, {}
+	local original_styles = {}
+	for _, name in ipairs(mare.ui.styles()) do
+		original_styles[name] = mare.ui.style(name)
+	end
+	local original_icons = {}
+	for set, icons in pairs(mare.ui.icons or {}) do
+		original_icons[set] = {}
+		for name, glyph in pairs(icons) do
+			original_icons[set][name] = glyph
+		end
+	end
+	local revision, seq = 0, 0
+	local valid_options = {}
+	local pending_preference
+	local pending_pairs = {}
+	local preview_owner, preview_owners = nil, setmetatable({}, { __mode = "k" })
+	local appearance, background, preview = "dark", nil, nil
+	local service = {}
+	local function copy(v)
+		if type(v) ~= "table" then
+			return v
+		end
+		local t = {}
+		for k, x in pairs(v) do
+			t[k] = copy(x)
+		end
+		return t
+	end
+	local function merge(a, b)
+		local t = copy(a or {})
+		for k, v in pairs(b or {}) do
+			t[k] = copy(v)
+		end
+		return t
+	end
+	local function valid_name(n)
+		assert(
+			type(n) == "string" and #n > 0 and #n <= 128 and not n:find("[%z\1-\31\127]"),
+			"theme name must be nonempty printable text (max 128 bytes)"
+		)
+	end
+
+	local function color(v)
+		return type(v) == "string" and v:match("^#%x%x%x%x%x%x$")
+	end
+	local style_keys = {
+		fg = true,
+		bg = true,
+		bold = true,
+		dim = true,
+		italic = true,
+		underline = true,
+		strike = true,
+		reverse = true,
+	}
+	local function styles(t)
+		assert(type(t) == "table", "theme styles must be a table")
+		for name, s in pairs(t) do
+			assert(type(name) == "string" and name ~= "", "style name must be nonempty")
+			assert(type(s) == "table", "style must be a table")
+			for k, v in pairs(s) do
+				assert(style_keys[k], "unknown style field: " .. tostring(k))
+				assert(
+					(k == "fg" or k == "bg") and color(v) or (k ~= "fg" and k ~= "bg" and type(v) == "boolean"),
+					"invalid style field: " .. k
+				)
+			end
+		end
+		return copy(t)
+	end
+	local function variant(t)
+		assert(type(t) == "table", "theme variant must be a table")
+		local base = t.base or "dark"
+		assert(base == "dark" or base == "light", "theme base must be dark or light")
+		local result = { base = base, syntax = t.syntax }
+		assert(t.syntax == nil or type(t.syntax) == "string", "syntax must be a tmTheme document")
+		if t.syntax then
+			mare.ui.syntax_theme(t.syntax, true)
+		end
+		if t.palette then
+			assert(type(t.palette) == "table", "theme palette must be a table")
+			for k, v in pairs(t.palette) do
+				assert(
+					(
+						defaults.colors[base][k] ~= nil
+						or (cfg.colors and cfg.colors[base] and cfg.colors[base][k] ~= nil)
+					) and color(v),
+					"invalid palette color: " .. tostring(k)
+				)
+			end
+			result.palette = merge(merge(defaults.colors[base], cfg.colors and cfg.colors[base]), t.palette)
+		else
+			result.styles = styles(t.styles or {})
+		end
+		return result
+	end
+	local function definition(def, owner, origin)
+		assert(type(def) == "table", "theme definition must be a table")
+		valid_name(def.name)
+		assert(def.label == nil or type(def.label) == "string", "theme label must be a string")
+		assert(def.name ~= "auto", "auto is a preference, not a theme name")
+		local icons = copy(def.icons or {})
+		assert(type(icons) == "table", "theme icons must be a table")
+		for name, glyph in pairs(icons) do
+			assert(type(name) == "string" and name:match("^[%w_.-]+$"), "invalid icon name")
+			assert(
+				type(glyph) == "string" and #glyph > 0 and #glyph <= 128 and not glyph:find("[%z\1-\31\127]"),
+				"icon must be a printable glyph"
+			)
+		end
+		local variants = {}
+		if def.variants then
+			assert(type(def.variants) == "table", "theme variants must be a table")
+			for mode, v in pairs(def.variants) do
+				assert(mode == "dark" or mode == "light", "variant must be dark or light")
+				v = copy(v)
+				v.base = mode
+				variants[mode] = variant(v)
+			end
+			assert(variants.dark and variants.light, "paired theme requires dark and light variants")
+		else
+			local v = variant(def)
+			variants[v.base] = v
+		end
+		return {
+			name = def.name,
+			label = def.label or def.name,
+			icons = icons,
+			variants = variants,
+			owner = owner,
+			origin = origin or "plugin",
+		}
+	end
+	for _, mode in ipairs({ "dark", "light" }) do
+		registry[mode] =
+			definition({ name = mode, base = mode, palette = cfg.colors and cfg.colors[mode] or {} }, ctx, "builtin")
+	end
+	local directories = mare.pkg.dirs("themes")
+	if not mare.no_user_plugins then
+		for _, dir in ipairs(cfg.dirs or { mare.paths.config .. "/themes" }) do
+			if mare.fs.exists(dir) then
+				directories[#directories + 1] = { dir = dir, name = "user" }
+			end
+		end
+	end
+	for _, d in ipairs(directories) do
+		local files = {}
+		for _, e in ipairs(mare.fs.list(d.dir)) do
+			if e.kind == "file" and (e.name:match("%.lua$") or e.name:match("%.tmTheme$")) then
+				files[#files + 1] = e.name
+			end
+		end
+		table.sort(files)
+		for _, file in ipairs(files) do
+			local name = file:gsub("%.lua$", ""):gsub("%.tmTheme$", "")
+			if name ~= "auto" and name ~= "dark" and name ~= "light" then
+				local ok, result = pcall(function()
+					local t
+					if file:match("%.tmTheme$") then
+						t = {
+							syntax = assert(mare.fs.read(d.dir .. "/" .. file, { max_bytes = 1024 * 1024 })),
+							palette = {},
+						}
+					else
+						t = assert(loadfile(d.dir .. "/" .. file))()
+					end
+					assert(type(t) == "table", "theme file must return a table")
+					-- Legacy direct named-style tables remain data, not a second implementation.
+					if not t.palette and not t.variants then
+						t = { styles = t }
+					end
+					t.name = name
+					return definition(t, ctx, d.name)
+				end)
+				if ok then
+					registry[name] = result
+				else
+					ctx:log("warn", "theme " .. name .. " not loaded: " .. tostring(result))
+				end
+			end
+		end
+	end
+	for name, value in pairs(cfg.flavors or {}) do
+		registry[name] = definition({ name = name, styles = value }, ctx, "config")
+	end
+	local function preference()
+		return mare.o.flavor or "auto"
+	end
+	local function resolved(name)
+		if name == "auto" then
+			name = mare.o["flavor_" .. appearance] or appearance
+		end
+		local def = registry[name]
+		if not def then
+			error("unknown theme: " .. tostring(name))
+		end
+		return def, def.variants[appearance] or def.variants.dark or def.variants.light
+	end
+	local function sample()
+		return {
+			type = "lines",
+			items = {
+				{ type = "code", lang = "rust", code = 'fn preview() { let value = "theme"; }' },
+				{ type = "code", lang = "diff", code = "+ added line\n- removed line" },
+				{
+					type = "line",
+					spans = {
+						{ type = "span", text = "Heading", style = "MareHeading" },
+						{ type = "span", text = "  muted", style = "MareMuted" },
+					},
+				},
+				{
+					type = "line",
+					spans = {
+						{ type = "span", text = "Success", style = "MareSuccess" },
+						{ type = "span", text = "  warning", style = "MareWarning" },
+						{ type = "span", text = "  error", style = "MareError" },
+					},
+				},
+			},
+		}
+	end
+	local function snapshot()
+		local def, v = resolved(preview or preference())
+		local current = {}
+		for name in pairs(applied) do
+			current[name] = mare.ui.style(name)
+		end
+		return {
+			preference = preference(),
+			active = def.name,
+			appearance = appearance,
+			dark = mare.o.flavor_dark or "dark",
+			light = mare.o.flavor_light or "light",
+			preview = preview,
+			revision = revision,
+			styles = current,
+			syntax = v.syntax or (v.palette and defaults.syntax(v.palette)),
+			component = sample(),
+			icons = copy(def.icons),
+		}
+	end
+	local function apply()
+		local def, v = resolved(preview or preference())
+		for set, icons in pairs(original_icons) do
+			mare.ui.icons[set] = copy(icons)
+			for name, glyph in pairs(def.icons) do
+				mare.ui.icons[set][name] = glyph
+			end
+		end
+		mare.ui.syntax_theme(v.syntax or (v.palette and defaults.syntax(v.palette)))
+		local combined = defaults.palette(defaults.colors[v.base])
+		if v.palette then
+			local p = copy(v.palette)
+			if background and cfg.blend_background then
+				p = defaults.blend(p, background, v.base, merge(defaults.ratios, cfg.ratios))
+			end
+			p = ctx:waterfall("theme/palette", p, { flavor = def.name, background = background }) or p
+			combined = merge(combined, defaults.palette(p))
+		else
+			combined = merge(combined, v.styles)
+		end
+		local ordered = {}
+		for _, layer in pairs(layers) do
+			ordered[#ordered + 1] = layer
+		end
+		table.sort(ordered, function(a, b)
+			return a.seq < b.seq
+		end)
+		for _, layer in ipairs(ordered) do
+			combined = merge(combined, layer.styles)
+		end
+		for name, vv in pairs(mare.config.theme or {}) do
+			combined[name] = type(vv) == "string" and { fg = vv } or copy(vv)
+		end
+		combined = merge(combined, mare.ui.style_overrides())
+		for name in pairs(applied) do
+			if not combined[name] then
+				mare.ui.theme_style(name, {})
+			end
+		end
+		applied = {}
+		for name, spec in pairs(combined) do
+			mare.ui.theme_style(name, spec)
+			applied[name] = true
+		end
+		for _, key in ipairs({ "flavor", "flavor_dark", "flavor_light" }) do
+			valid_options[key] = mare.o[key]
+		end
+		revision = revision + 1
+		ctx:emit("theme/changed", snapshot())
+	end
+	function service.list()
+		local out = {}
+		for name, d in pairs(registry) do
+			local modes = {}
+			for mode in pairs(d.variants) do
+				modes[#modes + 1] = mode
+			end
+			table.sort(modes)
+			out[#out + 1] = { name = name, label = d.label, variants = modes, origin = d.origin }
+		end
+		table.sort(out, function(a, b)
+			return a.name < b.name
+		end)
+		return out
+	end
+	function service.inspect()
+		local names = {}
+		for name in pairs(defaults.palette(defaults.colors.dark)) do
+			names[name] = true
+		end
+		for _, d in pairs(registry) do
+			for _, v in pairs(d.variants) do
+				for name in pairs(v.styles or defaults.palette(v.palette)) do
+					names[name] = true
+				end
+			end
+		end
+		for _, layer in pairs(layers) do
+			for name in pairs(layer.styles) do
+				names[name] = true
+			end
+		end
+		for name in pairs(applied) do
+			names[name] = true
+		end
+		local out = {}
+		for name in pairs(names) do
+			out[#out + 1] = { name = name, style = mare.ui.style(name) }
+		end
+		table.sort(out, function(a, b)
+			return a.name < b.name
+		end)
+		return out
+	end
+	function service.get()
+		return copy(snapshot())
+	end
+	function service.select(_, _, name, opts)
+		assert(name == "auto" or registry[name], "unknown theme: " .. tostring(name))
+		resolved(name)
+		if opts and opts.save then
+			mare.state.set("flavor", name)
+		end
+		pending_preference = nil
+		preview = nil
+		mare.o.flavor = name
+		apply()
+		return snapshot()
+	end
+	function service.preview(_, caller, name)
+		resolved(name)
+		preview_owner = caller
+		if not preview_owners[caller] then
+			preview_owners[caller] = true
+			caller:on_dispose(function()
+				preview_owners[caller] = nil
+				if preview_owner == caller then
+					preview_owner = nil
+					preview = nil
+					apply()
+				end
+			end)
+		end
+		preview = name
+		apply()
+		return snapshot()
+	end
+	function service.cancel_preview()
+		preview_owner = nil
+		preview = nil
+		apply()
+		return snapshot()
+	end
+	function service.register(_, caller, def)
+		local d = definition(def, caller)
+		assert(not registry[d.name], "theme already registered: " .. d.name)
+		registry[d.name] = d
+		for mode, name in pairs(pending_pairs) do
+			if name == d.name then
+				mare.o["flavor_" .. mode] = name
+				pending_pairs[mode] = nil
+			end
+		end
+		if pending_preference == d.name then
+			pending_preference = nil
+			mare.o.flavor = d.name
+		end
+		apply()
+		local function remove()
+			if registry[d.name] ~= d then
+				return
+			end
+			registry[d.name] = nil
+			if preview == d.name then
+				preview = nil
+			end
+			if preference() == d.name then
+				mare.o.flavor = "auto"
+			end
+			for _, mode in ipairs({ "dark", "light" }) do
+				if mare.o["flavor_" .. mode] == d.name then
+					mare.o["flavor_" .. mode] = mode
+				end
+			end
+			apply()
+		end
+		caller:on_dispose(remove)
+		return remove
+	end
+	function service.unregister(_, caller, name)
+		local d = registry[name]
+		assert(d and d.owner == caller and d.origin == "plugin", "theme is not owned by this caller")
+		registry[name] = nil
+		if preview == name then
+			preview = nil
+		end
+		if preference() == name then
+			mare.o.flavor = "auto"
+		end
+		for _, mode in ipairs({ "dark", "light" }) do
+			if mare.o["flavor_" .. mode] == name then
+				mare.o["flavor_" .. mode] = mode
+			end
+		end
+		apply()
+		return true
+	end
+	function service.override(_, caller, id, value)
+		valid_name(id)
+		local old = layers[id]
+		assert(not old or old.owner == caller, "override owned by another caller")
+		seq = seq + 1
+		local layer = { owner = caller, seq = seq, styles = styles(value) }
+		layers[id] = layer
+		apply()
+		local function remove()
+			if layers[id] == layer then
+				layers[id] = nil
+				apply()
+			end
+		end
+		caller:on_dispose(remove)
+		return remove
+	end
+	function service.reset(_, caller, id)
+		local l = layers[id]
+		assert(l and l.owner == caller, "override is not owned by caller")
+		layers[id] = nil
+		apply()
+		return true
+	end
+	ctx:on_dispose(function()
+		for set, icons in pairs(original_icons) do
+			mare.ui.icons[set] = copy(icons)
+		end
+		for name in pairs(applied) do
+			mare.ui.theme_style(name, original_styles[name] or {})
+		end
+		for name, style in pairs(mare.ui.style_overrides()) do
+			mare.ui.theme_style(name, style)
+		end
+		mare.ui.syntax_theme(nil)
+	end)
+	ctx:provide("theme", service)
+	-- Invalid startup config is reported, not silently represented as a successful choice.
+	local ok, err = pcall(resolved, preference())
+	if not ok then
+		pending_preference = preference()
+		mare.o.flavor = "auto"
+	end
+	for _, mode in ipairs({ "dark", "light" }) do
+		local n = mare.o["flavor_" .. mode]
+		if n and not registry[n] then
+			pending_pairs[mode] = n
+			mare.o["flavor_" .. mode] = mode
+		end
+	end
+	apply()
+	ctx:on("app/ready", function()
+		for mode, name in pairs(pending_pairs) do
+			ctx:log("warn", "unknown " .. mode .. " theme: " .. name)
+		end
+		pending_pairs = {}
+		if pending_preference then
+			ctx:log("warn", "unknown theme: " .. pending_preference .. "; using auto")
+			pending_preference = nil
+		end
+	end)
+	ctx:on("ui/background", function(ev)
+		appearance = ev and ev.dark == false and "light" or "dark"
+		if ev and ev.r and ev.g and ev.b then
+			background = { ev.r, ev.g, ev.b }
+		end
+		apply()
+	end)
+	ctx:on("option/changed", function(ev)
+		if ev.name == "flavor" or ev.name == "flavor_dark" or ev.name == "flavor_light" then
+			if not (ev.name == "flavor" and ev.value == "auto") and not registry[ev.value] then
+				ctx:log("warn", "unknown theme: " .. tostring(ev.value))
+				mare.o[ev.name] = valid_options[ev.name] or (ev.name == "flavor" and "auto" or ev.name:sub(8))
+				return
+			end
+			apply()
+		elseif ev.name == "theme" then
+			apply()
+		end
+	end)
+end

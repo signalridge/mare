@@ -5,6 +5,8 @@ use super::*;
 /// Semantic color slots. Plugins refer to colors by these names.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
+    /// Validated tmTheme document selected by the public UI theme API.
+    pub syntax: Option<String>,
     /// Named styles (Neovim highlight-group style): `MareAccent`, `MareToolName`, ...
     pub styles: HashMap<String, Style>,
     /// border charset for panels and popups: rounded | single | double | thick | hidden
@@ -175,6 +177,7 @@ impl Default for Theme {
         set("md.strike", fg(dim));
         set("md.image", fg(dim));
         Self {
+            syntax: None,
             styles,
             border: "rounded".into(),
             icons: "unicode".into(),

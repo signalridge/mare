@@ -1,6 +1,8 @@
 ---@meta _
 -- LuaLS definitions: kernel events and the unified status (entry: types/mare.lua)
 
+-- theme/changed(snapshot: mare.ThemeSnapshot): selection, preview, registry or override changed.
+-- ui/background {dark: boolean, r?: integer, g?: integer, b?: integer}: terminal background observation.
 -- Event category is declared by the producer: ctx:policy always dispatches policy votes,
 -- including custom names. RPC listeners receive policy mode regardless of subscription mode;
 -- missing capability, timeout, disconnect or malformed answer denies. Ordinary observers
