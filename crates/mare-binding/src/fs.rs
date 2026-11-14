@@ -100,7 +100,22 @@ fn anchor(roots: &[PathBuf], path: &Path) -> Option<(PathBuf, PathBuf)> {
         .map(|r| (r.clone(), real.strip_prefix(r).unwrap_or(Path::new("")).to_path_buf()))
 }
 
-/// Linux: perform the write relative to the writable root with `openat2(RESOLVE_BENEATH |
+#[cfg(target_os = "linux")]
+fn open_beneath_fd(dir: i32, p: &Path, flags: i32, mode: u32) -> std::io::Result<std::os::fd::OwnedFd> {
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = flags as u64;
+    how.mode = mode as u64;
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    let fd = unsafe {
+        libc::syscall(libc::SYS_openat2, dir, c.as_ptr(), &how as *const libc::open_how, size_of::<libc::open_how>())
+    };
+    if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) }) }
+}
+
+/// Linux: perform the write relative to the writable root with `open_beneath_fd(RESOLVE_BENEATH |
 /// RESOLVE_NO_SYMLINKS)` — a directory or symlink swapped in between the policy check and the
 /// write can't redirect it outside the root. `None` when openat2 is unavailable (kernel < 5.6,
 /// or filtered): the caller falls back to the check-time guarantee (documented in SPEC §3.6).
@@ -116,26 +131,10 @@ fn write_beneath(
 ) -> Option<std::io::Result<()>> {
     use std::ffi::CString;
     use std::io::Write;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     let cs = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
-    let openat2 = |dir: i32, p: &Path, flags: i32, mode: u32| -> std::io::Result<OwnedFd> {
-        let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-        how.flags = flags as u64;
-        how.mode = mode as u64;
-        how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
-        let c = cs(p)?;
-        let fd = unsafe {
-            libc::syscall(
-                libc::SYS_openat2,
-                dir,
-                c.as_ptr(),
-                &how as *const libc::open_how,
-                size_of::<libc::open_how>(),
-            )
-        };
-        if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) }) }
-    };
+
     let root_fd = match std::fs::File::open(root) {
         Ok(f) => OwnedFd::from(f),
         Err(e) => return Some(Err(e)),
@@ -147,7 +146,8 @@ fn write_beneath(
         let mut cur = root_fd;
         for comp in parent.components() {
             let c = Path::new(comp.as_os_str());
-            let next = match openat2(cur.as_raw_fd(), c, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0) {
+            let next = match open_beneath_fd(cur.as_raw_fd(), c, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+            {
                 Ok(fd) => fd,
                 Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => return None,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -161,7 +161,7 @@ fn write_beneath(
                             return Some(Err(e));
                         }
                     }
-                    match openat2(cur.as_raw_fd(), c, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0) {
+                    match open_beneath_fd(cur.as_raw_fd(), c, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0) {
                         Ok(fd) => fd,
                         Err(e) => return Some(Err(e)),
                     }
@@ -171,7 +171,8 @@ fn write_beneath(
             cur = next;
         }
         // O_PATH can't be used as an *at() base for creation everywhere: reopen as a directory
-        match openat2(cur.as_raw_fd(), Path::new("."), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC, 0) {
+        match open_beneath_fd(cur.as_raw_fd(), Path::new("."), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+        {
             Ok(fd) => fd,
             Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => return None,
             Err(e) => return Some(Err(e)),
@@ -191,7 +192,7 @@ fn write_beneath(
             let tmp_p = Path::new(&tmp);
             // private (0600) while being written; the final mode is applied before publishing
             // (dsh fs-local fsio.ts)
-            let fd = openat2(
+            let fd = open_beneath_fd(
                 dir.as_raw_fd(),
                 tmp_p,
                 libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
@@ -202,7 +203,7 @@ fn write_beneath(
                 f.write_all(data)?;
                 if let Some(m) = mode {
                     unsafe { libc::fchmod(f.as_raw_fd(), m as libc::mode_t) };
-                } else if openat2(dir.as_raw_fd(), name_p, libc::O_PATH | libc::O_CLOEXEC, 0).is_err() {
+                } else if open_beneath_fd(dir.as_raw_fd(), name_p, libc::O_PATH | libc::O_CLOEXEC, 0).is_err() {
                     // a new file: the usual default mode, not 0600
                     let umask = unsafe { libc::umask(0o022) };
                     unsafe { libc::umask(umask) };
@@ -210,7 +211,7 @@ fn write_beneath(
                 }
                 // replacing an existing file keeps its permissions (unless a mode was asked for)
                 if mode.is_none()
-                    && let Ok(existing) = openat2(dir.as_raw_fd(), name_p, libc::O_PATH | libc::O_CLOEXEC, 0)
+                    && let Ok(existing) = open_beneath_fd(dir.as_raw_fd(), name_p, libc::O_PATH | libc::O_CLOEXEC, 0)
                 {
                     let mut st: libc::stat = unsafe { std::mem::zeroed() };
                     if unsafe { libc::fstat(existing.as_raw_fd(), &mut st) } == 0 {
@@ -242,7 +243,7 @@ fn write_beneath(
         } else {
             libc::O_TRUNC
         };
-        let fd = openat2(dir.as_raw_fd(), name_p, flags, perm)?;
+        let fd = open_beneath_fd(dir.as_raw_fd(), name_p, flags, perm)?;
         let mut f = std::fs::File::from(fd);
         if let Some(m) = mode {
             unsafe { libc::fchmod(f.as_raw_fd(), m as libc::mode_t) };
@@ -256,22 +257,88 @@ fn write_beneath(
 /// file; an existing file keeps its permissions). `create_new`: fail with `AlreadyExists` if the
 /// path exists — with `atomic`, the temp file is hard-linked into place so a file someone else
 /// created meanwhile is never clobbered.
-fn sync_parent_dirs(path: &Path, boundary: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    for directory in path.ancestors().skip(1) {
-        if !directory.as_os_str().is_empty() {
-            let handle = std::fs::File::open(directory)?;
-            if !handle.metadata()?.is_dir() {
-                return Err(std::io::Error::other("sync parent is not a directory"));
-            }
-            handle.sync_all()?;
+#[cfg(unix)]
+fn open_sync_directory(path: &Path, root: Option<&Path>) -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    #[cfg(not(target_os = "linux"))]
+    use std::os::fd::FromRawFd;
+    #[cfg(not(target_os = "linux"))]
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(root) = root else {
+        return std::fs::File::open(path);
+    };
+    let directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root)?;
+    let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
+    #[cfg(target_os = "linux")]
+    {
+        let relative = if relative.as_os_str().is_empty() { Path::new(".") } else { relative };
+        return open_beneath_fd(
+            directory.as_raw_fd(),
+            relative,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            0,
+        )
+        .map(std::fs::File::from);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let mut directory = directory;
+    #[cfg(not(target_os = "linux"))]
+    for component in relative.components() {
+        let name = std::ffi::CString::new(component.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
         }
-        if directory == boundary {
-            break;
+        directory = unsafe { std::fs::File::from_raw_fd(fd) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    return Ok(directory);
+}
+
+fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let root = match beneath {
+            Some(roots) => Some(
+                roots
+                    .iter()
+                    .filter(|root| path.starts_with(root) && boundary.starts_with(root))
+                    .max_by_key(|root| root.components().count())
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "sync boundary is outside controlled roots",
+                        )
+                    })?
+                    .as_path(),
+            ),
+            None => None,
+        };
+        for directory in path.ancestors().skip(1) {
+            if !directory.as_os_str().is_empty() {
+                let handle = open_sync_directory(directory, root)?;
+                if !handle.metadata()?.is_dir() {
+                    return Err(std::io::Error::other("sync parent is not a directory"));
+                }
+                handle.sync_all()?;
+            }
+            if directory == boundary {
+                break;
+            }
         }
     }
     #[cfg(not(unix))]
-    let _ = (path, boundary);
+    let _ = (path, boundary, beneath);
     Ok(())
 }
 
@@ -311,7 +378,7 @@ fn write_file(
     };
     write_file_inner(path, data, append, atomic, create_new, mode, beneath)?;
     if atomic && !append {
-        sync_parent_dirs(&physical, &boundary)?;
+        sync_parent_dirs(&physical, &boundary, beneath)?;
     }
     Ok(())
 }
@@ -945,6 +1012,22 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"complete");
         write_file(&path, b"retry", false, true, false, None, &None, Some(&boundary)).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"retry");
+    }
+
+    #[test]
+    fn directory_sync_refuses_a_symlink_replaced_after_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(root.join("objects")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let physical = root.join("objects/image.bin");
+        std::fs::remove_dir(root.join("objects")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("objects")).unwrap();
+        assert!(
+            sync_parent_dirs(&physical, &root, &Some(vec![root.clone()])).is_err(),
+            "sync must open relative to the controlled root without following a swapped symlink"
+        );
     }
 
     /// the cap holds at the size check and again while reading: exactly at the cap is fine, a
