@@ -27,6 +27,7 @@ return {
 				local llm, model = resolve()
 				local message = llm:stream({
 					model = model,
+					no_fallback = true,
 					cancel = cancel,
 					tools = {},
 					system = "Review whether this exact proposed action is authorized by the user's request and safe within its stated scope. "

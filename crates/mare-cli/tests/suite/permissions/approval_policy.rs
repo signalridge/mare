@@ -561,3 +561,52 @@ async fn reviewer_uses_private_execution_declaration_after_listener_schema_mutat
     })
     .await
 }
+
+#[tokio::test]
+async fn selected_reviewer_never_uses_global_model_fallback_to_allow() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(json!({"fallback_models":["review-spare/m"],"plugins":{
+                "permissions":{"preset":"full-access"},"approvals":{"reviewer":"model","fallback":false},
+                "approval-review-model":{"model":"review-selected/m"},"llm":{"retries":0}
+            }}))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, SETUP).await;
+        exec(
+            &h,
+            r#"
+            primary,spare=0,0
+            L:register_provider(C,{name="review-selected",is_configured=function() return true end,
+                models={{id="m",context_window=100000,max_output=1024}},
+                stream=function()
+                    primary=primary+1
+                    error({message="selected reviewer failed",kind=FAILURE_KIND,retryable=false})
+                end})
+            L:register_provider(C,{name="review-spare",is_configured=function() return true end,
+                models={{id="m",context_window=100000,max_output=1024}},
+                stream=function()
+                    spare=spare+1
+                    return {role="assistant",stop_reason="stop",content={{type="text",text='{"decision":"allow"}'}}}
+                end})
+            L:set_model(nil,"review-spare/m",{save=false})
+            for _, kind in ipairs({"overloaded","model_not_found"}) do
+                FAILURE_KIND=kind
+                assert(RUN().refused)
+                assert(ran == 0 and answered == 0 and spare == 0)
+            end
+            assert(primary == 2)
+            -- Positive control: the configured fallback would return allow for an ordinary request.
+            local reply=L:stream(C,{model=L:resolve(nil,"review-selected/m"),messages={},tools={}},function() end)
+            assert(reply.stop_reason == "stop" and spare == 1)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
