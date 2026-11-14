@@ -1784,3 +1784,80 @@ async fn concurrent_queue_observer_notifications_arrive_in_commit_order() {
     })
     .await
 }
+
+#[tokio::test]
+async fn media_support_checks_all_fields_across_nil_holes_and_video_flag() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let (content_err, images_err, videos_err, audio_err, steer_err, follow_err, flagged_err): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            -- `attachments` is nil here; content/images/videos must still be inspected (no ipairs nil-hole skip).
+            local r_content = A:prompt(nil, 'watch', {
+                content = { { type = 'video', url = 'https://example.com/clip.mp4' } },
+            })
+            local r_images = A:prompt(nil, 'watch', {
+                images = { { kind = 'video', mime = 'video/mp4', data = 'AAAA' } },
+            })
+            local r_videos = A:prompt(nil, 'watch', {
+                videos = { { path = 'clip.mp4' } },
+            })
+            local r_audio = A:prompt(nil, 'listen', {
+                content = { { type = 'audio', mime = 'audio/pcm', data = 'AAAA' } },
+            })
+            local ok_steer, r_steer = pcall(A.steer, A, nil, 'watch', {
+                content = { { type = 'video', url = 'https://example.com/clip.mp4' } },
+            })
+            assert(not ok_steer, 'steer with video must fail')
+            local ok_follow, r_follow = pcall(A.follow_up, A, nil, 'watch', {
+                images = { { mime = 'video/webm', data = 'AAAA' } },
+            })
+            assert(not ok_follow, 'follow_up with video must fail')
+
+            -- Even when model.video == true, agent has no video transport and must reject explicitly.
+            local llm = C:inject('llm')
+            local orig_current = llm.current
+            llm.current = function(self)
+                local m = orig_current(self) or {}
+                m.video = true
+                return m
+            end
+            local r_flagged = A:prompt(nil, 'watch', {
+                content = { { type = 'video', url = 'https://example.com/clip.mp4' } },
+            })
+            llm.current = orig_current
+
+            return tostring(r_content.error),
+                tostring(r_images.error),
+                tostring(r_videos.error),
+                tostring(r_audio.error),
+                tostring(r_steer),
+                tostring(r_follow),
+                tostring(r_flagged.error)
+            "#,
+        )
+        .await;
+        assert!(content_err.contains("unsupported"), "content video must be rejected: {content_err}");
+        assert!(images_err.contains("unsupported"), "images video must be rejected: {images_err}");
+        assert!(videos_err.contains("unsupported"), "videos field must be rejected: {videos_err}");
+        assert!(audio_err.contains("unsupported"), "content audio must be rejected: {audio_err}");
+        assert!(steer_err.contains("unsupported"), "steer video must be rejected: {steer_err}");
+        assert!(follow_err.contains("unsupported"), "follow_up video must be rejected: {follow_err}");
+        assert!(
+            flagged_err.contains("not implemented") || flagged_err.contains("unsupported"),
+            "model.video=true without transport must still be rejected: {flagged_err}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

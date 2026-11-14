@@ -21,12 +21,10 @@ fn unsupported(capability: &str, message: impl Into<String>) -> proto::RpcError 
     }
 }
 
-async fn supports_video(host: &Host) -> bool {
-    call_service(host, "llm", "current", vec![])
-        .await
-        .ok()
-        .and_then(|cur| cur.get("video").and_then(J::as_bool))
-        .unwrap_or(false)
+fn supports_video(_host: &Host) -> bool {
+    // End-to-end video attachment/content transport is not implemented in RPC prompt yet,
+    // so capability negotiation must report false even if a model flag reports `video = true`.
+    false
 }
 
 fn supports_realtime(host: &Host) -> bool {
@@ -230,7 +228,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 super::services::withdraw_all(conn).await;
             }
             let methods: Vec<String> = ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
-            let video = supports_video(host).await;
+            let video = supports_video(host);
             let realtime = supports_realtime(host);
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),
@@ -386,7 +384,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     });
                 }
             };
-            let video_supported = supports_video(host).await;
+            let video_supported = supports_video(host);
             let (extra, images) = attachments(&pp.attachments, &pp.content, &host.cwd, video_supported)?;
             let text = format!("{}{extra}", pp.text);
             let busy = tokio::select! {

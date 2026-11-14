@@ -303,3 +303,65 @@ fn rpc_realtime_and_video_report_unsupported_capabilities_and_errors() {
     rpc.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
 }
+
+#[test]
+fn rpc_video_capability_stays_false_when_model_flag_is_true_without_transport() {
+    let home = tempfile::tempdir().unwrap();
+    let plugin_dir = home.path().join("plugins").join("video-flag");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(
+        plugin_dir.join("init.lua"),
+        r#"
+return {
+    name = "video-flag",
+    apply = function(ctx)
+        local llm = ctx:inject("llm")
+        if llm and llm.register_provider then
+            llm:register_provider({
+                name = "vid",
+                api = "openai-responses",
+                base_url = "http://127.0.0.1:1",
+                auth = "none",
+                models = {
+                    { id = "v1", name = "v1", video = true },
+                },
+            })
+        end
+    end,
+}
+"#,
+    )
+    .unwrap();
+
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "vid/v1", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+
+    let init = rpc.call("initialize", json!({ "protocolVersion": "2.0" }), |_| json!(null));
+    let caps = &init["result"]["capabilities"];
+    assert_eq!(caps["video"], false, "capability negotiation must reflect actual transport: {init}");
+    assert_eq!(
+        caps["media"],
+        json!({ "video": false, "realtimeAudio": false, "voices": [] }),
+        "media.video must stay false without end-to-end video transport: {init}"
+    );
+
+    let res = rpc.call(
+        "prompt",
+        json!({ "text": "watch", "content": [{ "type": "video", "url": "https://example.com/clip.mp4" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(res["error"]["code"], -32004, "{res}");
+    assert_eq!(res["error"]["data"]["kind"], "unsupported", "{res}");
+    assert_eq!(res["error"]["data"]["capability"], "video", "{res}");
+
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
