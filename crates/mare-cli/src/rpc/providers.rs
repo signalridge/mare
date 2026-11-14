@@ -104,11 +104,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             let registration = conn.provider_registrations.borrow_mut().remove(&req.id);
             let removed = if let Some(registration) = registration {
                 registration.cancel.cancel();
-                registration
-                    .remove
-                    .call_async::<bool>(())
-                    .await
-                    .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
+                registration.remove.call_async::<bool>(()).await.map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
             } else {
                 false
             };
@@ -217,10 +213,7 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     if conn.provider_registrations.borrow().len() >= 64 {
         return Err(mlua::Error::runtime("provider registration limit exceeded"));
     }
-    let llm = conn
-        .host
-        .service_table("llm")
-        .ok_or_else(|| mlua::Error::runtime("llm service is not available"))?;
+    let llm = conn.host.service_table("llm").ok_or_else(|| mlua::Error::runtime("llm service is not available"))?;
     if !def.replace {
         let get_fn: Function = llm.get("provider")?;
         let existing: Value = get_fn.call_async((llm.clone(), conn.ctx.clone(), def.name.clone())).await?;
@@ -232,10 +225,7 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
     let lua = conn.host.lua();
     let provider_table = lua.create_table()?;
     provider_table.set("name", def.name.as_str())?;
-    let default_model = def
-        .default_model
-        .clone()
-        .unwrap_or_else(|| def.models[0].id.clone());
+    let default_model = def.default_model.clone().unwrap_or_else(|| def.models[0].id.clone());
     provider_table.set("default_model", default_model)?;
     provider_table.set("is_configured", lua.create_function(|_, ()| Ok(true))?)?;
 
@@ -327,10 +317,9 @@ async fn register(conn: &Rc<Conn>, def: proto::ProviderRegisterParams) -> mlua::
                     reg_cancel.clone(),
                     rx,
                 );
-                conn.active_provider_streams.borrow_mut().insert(
-                    stream_id.clone(),
-                    ActiveStream { id: sn, tx: tx.clone(), cancel: req_cancel.clone() },
-                );
+                conn.active_provider_streams
+                    .borrow_mut()
+                    .insert(stream_id.clone(), ActiveStream { id: sn, tx: tx.clone(), cancel: req_cancel.clone() });
                 ActiveStreamGuard {
                     conn: &conn,
                     stream_id: stream_id.clone(),

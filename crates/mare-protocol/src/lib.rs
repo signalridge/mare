@@ -39,9 +39,9 @@ mod schema;
 mod tests;
 
 pub use schema::{schema, schema_text, validate_schema_at};
+mod registrations;
 /// Host tool registration, invocation, and incremental progress wire types.
 pub mod tools;
-mod registrations;
 pub use registrations::*;
 
 pub use tools::{

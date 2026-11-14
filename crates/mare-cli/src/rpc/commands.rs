@@ -10,9 +10,7 @@ pub(super) struct Registration {
 }
 
 fn valid_command_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 128
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-:".contains(&b))
+    !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-:".contains(&b))
 }
 
 pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
@@ -43,11 +41,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             let registration = conn.command_registrations.borrow_mut().remove(&req.id);
             let removed = if let Some(registration) = registration {
                 registration.cancel.cancel();
-                registration
-                    .remove
-                    .call_async::<bool>(())
-                    .await
-                    .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
+                registration.remove.call_async::<bool>(()).await.map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
             } else {
                 false
             };
@@ -58,10 +52,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
 }
 
 async fn list(conn: &Rc<Conn>) -> mlua::Result<J> {
-    let svc = conn
-        .host
-        .service_table("commands")
-        .ok_or_else(|| mlua::Error::runtime("commands service is not available"))?;
+    let svc =
+        conn.host.service_table("commands").ok_or_else(|| mlua::Error::runtime("commands service is not available"))?;
     let list_fn: Function = svc.get("list")?;
     let entries: Table = list_fn.call_async(svc).await?;
     let mut out = Vec::new();
@@ -99,10 +91,8 @@ async fn register(conn: &Rc<Conn>, def: proto::CommandRegisterParams) -> mlua::R
     if conn.command_registrations.borrow().len() >= 64 {
         return Err(mlua::Error::runtime("command registration limit exceeded"));
     }
-    let svc = conn
-        .host
-        .service_table("commands")
-        .ok_or_else(|| mlua::Error::runtime("commands service is not available"))?;
+    let svc =
+        conn.host.service_table("commands").ok_or_else(|| mlua::Error::runtime("commands service is not available"))?;
     if !def.replace {
         let get_fn: Function = svc.get("get")?;
         let existing: Value = get_fn.call_async((svc.clone(), conn.ctx.clone(), def.name.clone())).await?;

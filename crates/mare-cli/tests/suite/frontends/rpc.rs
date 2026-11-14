@@ -673,19 +673,15 @@ fn rpc_commands_register_list_invoke_cancel_and_unregister() {
     // Without capabilities.commands, commands.register must be rejected.
     let init_no_cap = rpc.call("initialize", json!({ "protocolVersion": "2.0" }), |_| json!(null));
     assert!(init_no_cap.get("error").is_none(), "{init_no_cap}");
-    let denied = rpc.call(
-        "commands.register",
-        json!({ "name": "hostcmd", "description": "host command" }),
-        |_| json!(null),
-    );
+    let denied =
+        rpc.call("commands.register", json!({ "name": "hostcmd", "description": "host command" }), |_| json!(null));
     assert!(denied.get("error").is_some(), "expected capability error: {denied}");
 
     // Re-initialize with capabilities.commands = true.
-    let init = rpc.call(
-        "initialize",
-        json!({ "protocolVersion": "2.0", "capabilities": { "commands": true } }),
-        |_| json!(null),
-    );
+    let init =
+        rpc.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "commands": true } }), |_| {
+            json!(null)
+        });
     assert!(init.get("error").is_none(), "{init}");
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in ["commands.register", "commands.list", "commands.unregister"] {
@@ -759,11 +755,10 @@ fn rpc_commands_register_list_invoke_cancel_and_unregister() {
     // Re-register and verify withdrawing capability via re-initialize cleans it up.
     let reg2 = rpc.call("commands.register", json!({ "name": "hostcmd2" }), |_| json!(null));
     assert!(reg2.get("error").is_none(), "{reg2}");
-    let reinit = rpc.call(
-        "initialize",
-        json!({ "protocolVersion": "2.0", "capabilities": { "commands": false } }),
-        |_| json!(null),
-    );
+    let reinit =
+        rpc.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "commands": false } }), |_| {
+            json!(null)
+        });
     assert!(reinit.get("error").is_none(), "{reinit}");
     let list3 = rpc.call("commands.list", json!({}), |_| json!(null));
     assert!(
@@ -795,11 +790,10 @@ fn rpc_providers_register_stream_cancel_and_unregister() {
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-    let init = rpc.call(
-        "initialize",
-        json!({ "protocolVersion": "2.0", "capabilities": { "providers": true } }),
-        |_| json!(null),
-    );
+    let init =
+        rpc.call("initialize", json!({ "protocolVersion": "2.0", "capabilities": { "providers": true } }), |_| {
+            json!(null)
+        });
     assert!(init.get("error").is_none(), "{init}");
     let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
     for m in ["providers.register", "providers.unregister"] {
@@ -824,11 +818,7 @@ fn rpc_providers_register_stream_cancel_and_unregister() {
         "models.list missing hostprov/m1: {models}"
     );
 
-    let set_model = rpc.call(
-        "options.set",
-        json!({ "values": { "model": "hostprov/m1" } }),
-        |_| json!(null),
-    );
+    let set_model = rpc.call("options.set", json!({ "values": { "model": "hostprov/m1" } }), |_| json!(null));
     assert!(set_model.get("error").is_none(), "{set_model}");
 
     let sub = rpc.call("events.subscribe", json!({}), |_| json!(null));
