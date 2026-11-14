@@ -232,11 +232,19 @@ return function(D)
 	local function blocked(e)
 		if e.rejected then
 			return "error", e.rejected
-		elseif not enabled(e) then
+		end
+		local is_enabled, enabled_err = enabled(e)
+		if enabled_err then
+			return "error", enabled_err
+		elseif not is_enabled then
 			return "disabled", "disabled"
 		elseif e.tier == "hidden" then
 			return "disabled", "tier hidden"
-		elseif not approved(e) then
+		end
+		local is_approved, approved_err = approved(e)
+		if approved_err then
+			return "error", approved_err
+		elseif not is_approved then
 			return "needs_approval",
 				("%s server from %s — approve it with /mcp approve %s (headless: --approve-mcps)"):format(
 					e.source,

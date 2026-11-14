@@ -97,18 +97,34 @@ return {
 		local startup_cap = 300000
 
 		local function read_json(path)
-			local ok, text = pcall(mare.fs.read, path)
-			if not ok or type(text) ~= "string" then
+			if not mare.fs.exists(path) then
 				return nil
 			end
-			local dok, j = pcall(mare.json.decode, text)
+			local ok, text, rerr = pcall(mare.fs.read, path)
+			if not ok then
+				return nil, ("%s: %s"):format(path, tostring(text))
+			end
+			if type(text) ~= "string" then
+				return nil, ("%s: %s"):format(path, tostring(rerr or "read failed"))
+			end
+			local dok, j, derr = pcall(mare.json.decode, text)
 			if not dok then
 				return nil, ("%s: invalid JSON (%s)"):format(path, tostring(j))
+			end
+			if j == nil then
+				return nil, ("%s: invalid JSON (%s)"):format(path, tostring(derr or "null"))
 			end
 			return j
 		end
 		local function write_json(path, v)
-			pcall(mare.fs.write, path, mare.json.encode(v), { atomic = true })
+			local ok, w, err = pcall(mare.fs.write, path, mare.json.encode(v), { atomic = true, mode = 384 })
+			if not ok then
+				return nil, ("%s: %s"):format(path, tostring(w))
+			end
+			if not w then
+				return nil, ("%s: %s"):format(path, tostring(err or "write failed"))
+			end
+			return true
 		end
 
 		local function agent_notify(text)
@@ -342,7 +358,7 @@ return {
 							connect(e.name, true)
 						end
 						local st = state_of(e)
-						if enabled(e) and st ~= "connected" and st ~= "disabled" then
+						if (enabled(e) or st == "error") and st ~= "connected" and st ~= "disabled" then
 							req.code = 1
 						end
 						say(summary_line(e))

@@ -37,14 +37,42 @@ return function(D)
 	end
 	-- ---- persistent state: approvals and per-project enabled/disabled ------------------
 
+	local function with_lock(path, fn)
+		local okg, guard = pcall(mare.lock.file, path .. ".lock", { timeout_ms = 5000 })
+		if not okg then
+			error(tostring(guard), 0)
+		end
+		local ok, err = pcall(fn)
+		guard:release()
+		if not ok then
+			error(tostring(err), 0)
+		end
+	end
 	local function approvals()
-		local j = read_json(approvals_path)
-		return type(j) == "table" and type(j.approved) == "table" and j or { approved = {} }
+		local j, err = read_json(approvals_path)
+		if err then
+			return nil, err
+		end
+		if j == nil then
+			return { approved = {} }
+		end
+		if type(j) ~= "table" or #j > 0 or (j.approved ~= nil and type(j.approved) ~= "table") then
+			return nil, approvals_path .. ": corrupt (expected JSON object)"
+		end
+		j.approved = j.approved or {}
+		return j
 	end
 	local function disabled_map()
-		local j = read_json(disabled_path)
-		j = type(j) == "table" and j or {}
-		j[mare.cwd] = type(j[mare.cwd]) == "table" and j[mare.cwd] or {}
+		local j, err = read_json(disabled_path)
+		if err then
+			return nil, err
+		end
+		if j == nil then
+			return {}
+		end
+		if type(j) ~= "table" or #j > 0 then
+			return nil, disabled_path .. ": corrupt (expected JSON object)"
+		end
 		return j
 	end
 	local function approval_key(e)
@@ -76,24 +104,59 @@ return function(D)
 		return e.source == "project" or e.source == "env"
 	end
 	local function approved(e)
-		return not needs_approval(e) or approvals().approved[approval_key(e)] ~= nil
+		if not needs_approval(e) then
+			return true
+		end
+		local a, err = approvals()
+		if not a then
+			return false, err
+		end
+		return a.approved[approval_key(e)] ~= nil
 	end
 	local function approve(e)
-		local a = approvals()
-		a.approved[approval_key(e)] = mare.task.now and mare.task.now() or true
-		write_json(approvals_path, a)
+		with_lock(approvals_path, function()
+			local a, err = approvals()
+			if not a then
+				error(err, 0)
+			end
+			a.approved[approval_key(e)] = mare.task.now and mare.task.now() or true
+			local ok, werr = write_json(approvals_path, a)
+			if not ok then
+				error(werr, 0)
+			end
+		end)
 	end
 	local function enabled(e)
-		local d = disabled_map()[mare.cwd][e.name]
+		local m, err = disabled_map()
+		if not m then
+			return false, err
+		end
+		local proj = m[mare.cwd]
+		if proj ~= nil and type(proj) ~= "table" then
+			return false, disabled_path .. ": corrupt project entry"
+		end
+		local d = proj and proj[e.name]
 		if d ~= nil then
 			return d == false
 		end
 		return e.raw.enabled ~= false
 	end
 	local function set_enabled(e, on)
-		local m = disabled_map()
-		m[mare.cwd][e.name] = not on
-		write_json(disabled_path, m)
+		with_lock(disabled_path, function()
+			local m, err = disabled_map()
+			if not m then
+				error(err, 0)
+			end
+			if m[mare.cwd] ~= nil and type(m[mare.cwd]) ~= "table" then
+				error(disabled_path .. ": corrupt project entry", 0)
+			end
+			m[mare.cwd] = m[mare.cwd] or {}
+			m[mare.cwd][e.name] = not on
+			local ok, werr = write_json(disabled_path, m)
+			if not ok then
+				error(werr, 0)
+			end
+		end)
 	end
 
 	return { approved = approved, approve = approve, enabled = enabled, set_enabled = set_enabled }

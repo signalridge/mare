@@ -291,3 +291,136 @@ async fn mcp_changing_tool_exposure_fields_invalidates_approval() {
     })
     .await
 }
+
+/// Corrupt `mcp-disabled.json` or `mcp-approvals.json` must fail closed (never silently fall back
+/// to `{}` and allow all servers) and must not be overwritten by subsequent state writes.
+#[tokio::test]
+async fn mcp_corrupt_disabled_and_approval_files_fail_closed() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "corrupt-state");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let usr_cfg = json!({ "mcpServers": { "usr": with(fake.entry(json!({})), json!({ "tier": "direct" })) } });
+        std::fs::write(env.config_dir().join("mcp.json"), usr_cfg.to_string()).unwrap();
+
+        let state_dir = env.home.path().join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let disabled_path = state_dir.join("mcp-disabled.json");
+        std::fs::write(&disabled_path, "{corrupt").unwrap();
+
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let out: String = eval(
+            &h,
+            r#"local req = { action = "list", lines = {}, code = 0 }
+               C:emit("mcp/cli", req)
+               return req.code .. "\n" .. table.concat(req.lines, "\n")"#,
+        )
+        .await;
+        assert!(out.starts_with("1\n"), "corrupt mcp-disabled.json must fail list: {out}");
+        assert!(out.contains("invalid JSON") || out.contains("error"), "{out}");
+        assert_eq!(fake.count("start"), 0, "corrupt mcp-disabled.json must not start servers");
+        assert!(eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') == nil").await);
+
+        let dout: String = eval(
+            &h,
+            r#"local req = { action = "disable", server = "usr", lines = {}, code = 0 }
+               C:emit("mcp/cli", req)
+               return req.code .. "\n" .. table.concat(req.lines, "\n")"#,
+        )
+        .await;
+        assert!(dout.starts_with("1\n"), "disable on corrupt mcp-disabled.json must fail: {dout}");
+        assert_eq!(std::fs::read_to_string(&disabled_path).unwrap(), "{corrupt");
+        h.shutdown().await;
+
+        std::fs::remove_file(&disabled_path).unwrap();
+        let approvals_path = state_dir.join("mcp-approvals.json");
+        std::fs::write(&approvals_path, "{corrupt").unwrap();
+        let proj_cfg = json!({ "mcpServers": { "proj": with(fake.entry(json!({})), json!({ "tier": "direct" })) } });
+        std::fs::write(env.cwd.join(".mcp.json"), proj_cfg.to_string()).unwrap();
+
+        let h = project_trusted(env.host().no_session()).build().await;
+        expose(&h);
+        let aout: String = eval(
+            &h,
+            r#"local req = { action = "list", lines = {}, code = 0 }
+               C:emit("mcp/cli", req)
+               return req.code .. "\n" .. table.concat(req.lines, "\n")"#,
+        )
+        .await;
+        assert!(aout.starts_with("1\n"), "list on corrupt mcp-approvals.json must fail: {aout}");
+        assert!(aout.contains("invalid JSON") || aout.contains("error"), "{aout}");
+        let _: () = eval(&h, r#"C:inject("commands"):run("/mcp approve proj")"#).await;
+        assert_eq!(std::fs::read_to_string(&approvals_path).unwrap(), "{corrupt");
+        assert!(eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') == nil").await);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Concurrent `disable` and `approve` writes across hosts sharing `<state>` must not lose updates.
+#[tokio::test]
+async fn mcp_concurrent_disable_and_approve_writes_preserve_all_entries() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "concurrent-state");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let usr_cfg = json!({
+            "mcpServers": {
+                "s1": with(fake.entry(json!({})), json!({ "tier": "deferred" })),
+                "s2": with(fake.entry(json!({})), json!({ "tier": "deferred" })),
+            }
+        });
+        std::fs::write(env.config_dir().join("mcp.json"), usr_cfg.to_string()).unwrap();
+        let proj_cfg = json!({
+            "mcpServers": {
+                "p1": with(fake.entry(json!({})), json!({ "tier": "deferred" })),
+                "p2": with(fake.entry(json!({})), json!({ "tier": "deferred" })),
+            }
+        });
+        std::fs::write(env.cwd.join(".mcp.json"), proj_cfg.to_string()).unwrap();
+
+        let h1 = project_trusted(env.host().no_session()).build().await;
+        let h2 = project_trusted(env.host().no_session()).build().await;
+        expose(&h1);
+        expose(&h2);
+
+        let run_cli = |h: std::sync::Arc<mare_host::Host>, action: &'static str, server: &'static str| async move {
+            eval::<i64>(
+                &h,
+                &format!(
+                    r#"local req = {{ action = "{action}", server = "{server}", lines = {{}}, code = 0 }}
+                       C:emit("mcp/cli", req)
+                       return req.code"#
+                ),
+            )
+            .await
+        };
+        let run_approve = |h: std::sync::Arc<mare_host::Host>, server: &'static str| async move {
+            eval::<bool>(&h, &format!(r#"return C:inject("commands"):run("/mcp approve {server}") ~= nil"#)).await
+        };
+
+        let (c1, c2, a1, a2) = tokio::join!(
+            run_cli(h1.clone(), "disable", "s1"),
+            run_cli(h2.clone(), "disable", "s2"),
+            run_approve(h1.clone(), "p1"),
+            run_approve(h2.clone(), "p2"),
+        );
+        assert_eq!((c1, c2, a1, a2), (0, 0, true, true));
+
+        h1.shutdown().await;
+        h2.shutdown().await;
+
+        let disabled: Value =
+            serde_json::from_str(&std::fs::read_to_string(env.home.path().join("state/mcp-disabled.json")).unwrap())
+                .unwrap();
+        let cwd_key = env.cwd.to_string_lossy().to_string();
+        assert_eq!(disabled[&cwd_key]["s1"], true, "{disabled}");
+        assert_eq!(disabled[&cwd_key]["s2"], true, "{disabled}");
+
+        let approvals = std::fs::read_to_string(env.home.path().join("state/mcp-approvals.json")).unwrap();
+        assert!(approvals.contains("p1|"), "{approvals}");
+        assert!(approvals.contains("p2|"), "{approvals}");
+    })
+    .await
+}
