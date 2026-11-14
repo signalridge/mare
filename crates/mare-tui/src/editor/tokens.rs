@@ -73,11 +73,8 @@ impl Editor {
     /// Restore an existing atomic marker at its exact byte range in `text` without matching
     /// lookalike prose elsewhere in the buffer.
     pub fn register_element_in_text(&mut self, text: &str, byte_range: Range<usize>, token: &str) -> Option<u64> {
-        let shell_prefix = if self.shell > 0 && text.starts_with(&"!".repeat(self.shell as usize)) {
-            self.shell as usize
-        } else {
-            0
-        };
+        let shell_prefix =
+            if self.shell > 0 && text.starts_with(&"!".repeat(self.shell as usize)) { self.shell as usize } else { 0 };
         let adj_start = byte_range.start.checked_sub(shell_prefix)?;
         let adj_end = byte_range.end.checked_sub(shell_prefix)?;
         let prefix = normalize_newlines(&text[shell_prefix..shell_prefix + adj_start]);

@@ -1070,13 +1070,13 @@ mod tests {
                 let mut line = String::new();
                 loop {
                     line.clear();
-                    let n = tokio::time::timeout(Duration::from_secs(5), cr.read_line(&mut line)).await.unwrap().unwrap();
+                    let n =
+                        tokio::time::timeout(Duration::from_secs(5), cr.read_line(&mut line)).await.unwrap().unwrap();
                     if n == 0 {
                         break;
                     }
                     let msg: J = serde_json::from_str(&line).unwrap();
-                    if msg.get("method").and_then(J::as_str) == Some("event")
-                        && msg["params"]["type"] == "agent/notice"
+                    if msg.get("method").and_then(J::as_str) == Some("event") && msg["params"]["type"] == "agent/notice"
                     {
                         assert!(replies.is_empty(), "notice arrived after shutdown reply: {msg}");
                         notices.push(msg["params"]["data"]["text"].as_str().unwrap().to_string());

@@ -280,9 +280,7 @@ return function(D)
 						and not cached.attachment
 					then
 						local bytes = mare.crypto.base64_decode(cached.data)
-						local name = mare.crypto.sha256(bytes)
-							.. "."
-							.. (image_extension[cached.mime or ""] or "bin")
+						local name = mare.crypto.sha256(bytes) .. "." .. (image_extension[cached.mime or ""] or "bin")
 						if name ~= block.attachment then
 							error("Cannot fork safely: the in-memory image no longer matches its source attachment", 0)
 						end

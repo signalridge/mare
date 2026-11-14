@@ -328,15 +328,18 @@ mod tests {
     fn video_attachment_detection_covers_kind_mime_data_uri_and_extensions() {
         assert!(Attachment { kind: Some(AttachmentKind::Video), ..Default::default() }.is_video());
         assert!(Attachment { mime: Some("video/mp4".into()), ..Default::default() }.is_video());
-        assert!(
-            Attachment { url: Some("data:video/webm;base64,AAAA".into()), ..Default::default() }.is_video()
-        );
+        assert!(Attachment { url: Some("data:video/webm;base64,AAAA".into()), ..Default::default() }.is_video());
         assert!(Attachment { path: Some("clip.MP4".into()), ..Default::default() }.is_video());
         assert!(Attachment { path: Some("demo.webm".into()), ..Default::default() }.is_video());
 
-        assert!(!Attachment { mime: Some("image/png".into()), data: Some("AA==".into()), ..Default::default() }.is_video());
+        assert!(
+            !Attachment { mime: Some("image/png".into()), data: Some("AA==".into()), ..Default::default() }.is_video()
+        );
         assert!(!Attachment { path: Some("notes.txt".into()), ..Default::default() }.is_video());
-        assert!(!Attachment { kind: Some(AttachmentKind::File), path: Some("clip.mp4".into()), ..Default::default() }.is_video());
+        assert!(
+            !Attachment { kind: Some(AttachmentKind::File), path: Some("clip.mp4".into()), ..Default::default() }
+                .is_video()
+        );
     }
 
     #[test]

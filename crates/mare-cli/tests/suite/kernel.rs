@@ -154,7 +154,11 @@ async fn waterfall_checked_stops_on_listener_error() {
             k.start().await.unwrap();
             let lua = k.lua().clone();
             let ok = k
-                .waterfall_checked("ok_wf", mlua::Value::String(lua.create_string("x").unwrap()), mlua::MultiValue::new())
+                .waterfall_checked(
+                    "ok_wf",
+                    mlua::Value::String(lua.create_string("x").unwrap()),
+                    mlua::MultiValue::new(),
+                )
                 .await
                 .unwrap();
             assert_eq!(ok.as_string().unwrap().to_str().unwrap(), "x+ok");

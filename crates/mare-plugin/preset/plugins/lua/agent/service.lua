@@ -347,7 +347,8 @@ return function(D)
 	end
 	--- Abort returns the complete queued inputs; the editor receives the same attachments.
 	function agent.abort(_, _, opts)
-		local request_id = opts and type(opts.request_id) == "string" and opts.request_id ~= "" and opts.request_id or nil
+		local request_id = opts and type(opts.request_id) == "string" and opts.request_id ~= "" and opts.request_id
+			or nil
 		local claim, identity
 		local committed = false
 		if request_id and ctx.session and ctx.session.claim_operation then

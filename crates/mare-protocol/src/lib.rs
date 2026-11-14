@@ -37,8 +37,8 @@ pub use schema::{schema, schema_text, validate_schema_at};
 pub mod tools;
 
 pub use tools::{
-    ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams,
-    ToolUpdatePartial, ToolsRegisterParams,
+    ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams, ToolUpdatePartial,
+    ToolsRegisterParams,
 };
 /// Typed option and config introspection payloads (`options.get`, `options.set`, `config.describe`).
 pub mod options;
@@ -48,14 +48,14 @@ pub use options::*;
 pub mod realtime;
 
 pub use realtime::{
-    Attachment, AttachmentKind, AudioChunk, ContentPart, MediaCapabilities, RealtimeAppendParams,
-    RealtimeAppendResult, RealtimeAudioDelta, RealtimeClosed, RealtimeError, RealtimeOutputModality,
-    RealtimeStartParams, RealtimeStartResult, RealtimeStarted, RealtimeStopParams, RealtimeStopResult,
-    RealtimeTranscriptDelta, RealtimeTransport, RealtimeVoice,
+    Attachment, AttachmentKind, AudioChunk, ContentPart, MediaCapabilities, RealtimeAppendParams, RealtimeAppendResult,
+    RealtimeAudioDelta, RealtimeClosed, RealtimeError, RealtimeOutputModality, RealtimeStartParams,
+    RealtimeStartResult, RealtimeStarted, RealtimeStopParams, RealtimeStopResult, RealtimeTranscriptDelta,
+    RealtimeTransport, RealtimeVoice,
 };
-pub mod services;
 /// History search, event reading, and lineage tracing wire contracts.
 pub mod history;
+pub mod services;
 
 pub use history::*;
 

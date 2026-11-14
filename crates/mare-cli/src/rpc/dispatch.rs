@@ -73,10 +73,7 @@ fn attachments(
                     "video attachment is unsupported: no video-capable backend or model is available",
                 ));
             }
-            return Err(unsupported(
-                "video",
-                "video attachment transport is not implemented for the active model",
-            ));
+            return Err(unsupported("video", "video attachment transport is not implemented for the active model"));
         }
         if a.is_audio() {
             return Err(unsupported(
@@ -125,10 +122,7 @@ fn attachments(
                         "video content part is unsupported: no video-capable backend or model is available",
                     ));
                 }
-                return Err(unsupported(
-                    "video",
-                    "video content transport is not implemented for the active model",
-                ));
+                return Err(unsupported("video", "video content transport is not implemented for the active model"));
             }
             proto::ContentPart::Audio { .. } => {
                 return Err(unsupported(
@@ -437,17 +431,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::ABORT => {
             let ap: proto::AbortParams = params(p).map_err(invalid)?;
-            let mut reply = host
-                .abort_with_inputs_for(ap.request_id.as_deref())
-                .await
-                .map_err(|e| {
-                    let msg = e.to_string();
-                    if let Some(rest) = msg.strip_prefix("REQUEST_ID_CONFLICT: ") {
-                        rpc_err(codes::REQUEST_ID_CONFLICT, rest.to_string())
-                    } else {
-                        internal(e)
-                    }
-                })?;
+            let mut reply = host.abort_with_inputs_for(ap.request_id.as_deref()).await.map_err(|e| {
+                let msg = e.to_string();
+                if let Some(rest) = msg.strip_prefix("REQUEST_ID_CONFLICT: ") {
+                    rpc_err(codes::REQUEST_ID_CONFLICT, rest.to_string())
+                } else {
+                    internal(e)
+                }
+            })?;
             let replayed = reply.get("replayed").and_then(J::as_bool) == Some(true);
             if let Some(obj) = reply.as_object_mut() {
                 obj.remove("replayed");

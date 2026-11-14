@@ -12,9 +12,7 @@ async fn fork_installs_and_syncs_attachments_before_writing_journal_references()
         let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
         let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
         expose(&h);
-        h.prompt("IMAGE", json!({ "images": [{ "type": "image", "mime": "image/png", "data": data }] }))
-            .await
-            .unwrap();
+        h.prompt("IMAGE", json!({ "images": [{ "type": "image", "mime": "image/png", "data": data }] })).await.unwrap();
 
         let probed = Arc::new(AtomicBool::new(false));
         let probed_clone = probed.clone();
@@ -68,9 +66,7 @@ async fn fork_aborts_cleanly_when_attachment_directory_sync_fails() {
         let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
         let h = env.host().faux(json!([{ "text": "SEED" }, { "text": "AFTER" }])).build().await;
         expose(&h);
-        h.prompt("IMAGE", json!({ "images": [{ "type": "image", "mime": "image/png", "data": data }] }))
-            .await
-            .unwrap();
+        h.prompt("IMAGE", json!({ "images": [{ "type": "image", "mime": "image/png", "data": data }] })).await.unwrap();
         let (old_id, old_path): (String, String) = eval(&h, "return S:info(nil).id, S:info(nil).path").await;
         let old_body = std::fs::read_to_string(&old_path).unwrap();
         assert!(old_body.contains("attachment"), "{old_body}");

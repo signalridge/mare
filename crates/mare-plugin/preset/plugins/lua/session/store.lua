@@ -847,20 +847,15 @@ return function(D)
 		local function current()
 			return (not validate or validate()) and (entry.type ~= "message" or S.leaf == parent)
 		end
-		return write_batch(
-			{ entry },
-			{
-				persist = persist,
-				allow_readonly = true,
-				sync = sync == true
-					or entry.type == "message"
-					or entry.type == "compaction"
-					or (entry.type == "tool_state" and entry.state == "started"),
-				ack = entry.type == "tool_state" and entry.state == "started" and entry.call_id or nil,
-			},
-			current,
-			publication
-		)
+		return write_batch({ entry }, {
+			persist = persist,
+			allow_readonly = true,
+			sync = sync == true
+				or entry.type == "message"
+				or entry.type == "compaction"
+				or (entry.type == "tool_state" and entry.state == "started"),
+			ack = entry.type == "tool_state" and entry.state == "started" and entry.call_id or nil,
+		}, current, publication)
 	end
 
 	local function add_batch(entries, validate, publication)

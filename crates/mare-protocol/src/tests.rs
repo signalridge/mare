@@ -8,10 +8,8 @@ fn explicit_null_callback_result_is_present() {
     let missing: Message = serde_json::from_value(serde_json::json!({"jsonrpc":"2.0","id":"call"})).unwrap();
     assert_eq!(missing.result, None);
     assert!(
-        serde_json::from_value::<Message>(
-            serde_json::json!({"jsonrpc":"2.0","id":"call","result":null,"error":null})
-        )
-        .is_err()
+        serde_json::from_value::<Message>(serde_json::json!({"jsonrpc":"2.0","id":"call","result":null,"error":null}))
+            .is_err()
     );
 }
 

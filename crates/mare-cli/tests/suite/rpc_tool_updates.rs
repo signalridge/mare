@@ -1,7 +1,7 @@
 //! End-to-end RPC tests for host tool incremental progress (`tool.update` -> `agent/tool-update`).
 
 use std::io::{BufRead, BufReader};
-use std::process::{Child, ChildStdout, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use crate::common::*;
 use serde_json::{Value, json};

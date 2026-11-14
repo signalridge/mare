@@ -526,20 +526,15 @@ fn rpc_options_set_obeys_soft_registry_and_rejects_invalid_approval_policy() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
-    let soft = rpc.call(
-        "options.set",
-        json!({"values": {"reduce_motion": "oops", "modle": "x"}}),
-        |_| panic!("unexpected callback"),
-    );
+    let soft = rpc.call("options.set", json!({"values": {"reduce_motion": "oops", "modle": "x"}}), |_| {
+        panic!("unexpected callback")
+    });
     assert!(soft.get("error").is_none(), "soft warnings should not fail options.set: {soft}");
     let got = rpc.call("options.get", json!({"keys": ["reduce_motion", "modle"]}), |_| panic!("unexpected callback"));
     assert_eq!(got["result"]["reduce_motion"], "oops", "{got}");
     assert_eq!(got["result"]["modle"], "x", "{got}");
-    let bad_policy = rpc.call(
-        "options.set",
-        json!({"values": {"approval_policy": 42}}),
-        |_| panic!("unexpected callback"),
-    );
+    let bad_policy =
+        rpc.call("options.set", json!({"values": {"approval_policy": 42}}), |_| panic!("unexpected callback"));
     assert!(bad_policy.get("error").is_some(), "{bad_policy}");
     let policy = rpc.call("options.get", json!({"keys": ["approval_policy"]}), |_| panic!("unexpected callback"));
     assert_eq!(policy["result"]["approval_policy"], "ask", "{policy}");
@@ -576,11 +571,10 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         .spawn()
         .unwrap();
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
-    let init = rpc.call(
-        "initialize",
-        json!({"capabilities": {"tools": true, "approvals": true, "hooks": true}}),
-        |_| panic!("unexpected callback"),
-    );
+    let init =
+        rpc.call("initialize", json!({"capabilities": {"tools": true, "approvals": true, "hooks": true}}), |_| {
+            panic!("unexpected callback")
+        });
     assert!(init.get("error").is_none(), "{init}");
     let reg = rpc.call(
         "tools.register",
@@ -588,11 +582,9 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         |_| panic!("unexpected callback"),
     );
     assert!(reg.get("error").is_none(), "{reg}");
-    let sub = rpc.call(
-        "hooks.subscribe",
-        json!({"hooks": [{"event": "tool/before", "mode": "policy"}]}),
-        |_| panic!("unexpected callback"),
-    );
+    let sub = rpc.call("hooks.subscribe", json!({"hooks": [{"event": "tool/before", "mode": "policy"}]}), |_| {
+        panic!("unexpected callback")
+    });
     assert!(sub.get("error").is_none(), "{sub}");
     let rid = rpc.request("prompt", json!({"text":"go","wait":true}));
     let mut approval_call_id = None;

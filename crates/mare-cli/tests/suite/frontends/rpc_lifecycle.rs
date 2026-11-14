@@ -857,9 +857,8 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
         let frame = rpc.read();
         assert!(frame["id"] != abort_req, "abort returned unexpectedly early: {frame}");
         if frame["method"] == "hook.call" {
-            let empty_table = |v: &Value| {
-                v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty())
-            };
+            let empty_table =
+                |v: &Value| v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty());
             let is_abort_commit = frame["params"]["event"] == "session/commit-ready"
                 && empty_table(&frame["params"]["args"][0]["inbox"]["follow"])
                 && empty_table(&frame["params"]["args"][0]["messages"]);
@@ -1107,9 +1106,8 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
     let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
 
     let abort_req = rpc.request("abort", json!({"requestId":"abort-rollback-1"}));
-    let empty_table = |v: &Value| {
-        v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty())
-    };
+    let empty_table =
+        |v: &Value| v.as_array().is_some_and(|a| a.is_empty()) || v.as_object().is_some_and(|o| o.is_empty());
     let abort_reply = loop {
         let frame = rpc.read();
         if frame["id"] == abort_req {

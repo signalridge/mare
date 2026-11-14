@@ -379,10 +379,7 @@ pub(crate) mod test_fixtures {
         let mut cases: Vec<(String, Value)> = ["success", "error", "denied", "cancelled", "persist-failed"]
             .into_iter()
             .map(|status| {
-                (
-                    format!("status_{status}"),
-                    valid_tool_result_with(status, json!([{ "type": "text", "text": "ok" }])),
-                )
+                (format!("status_{status}"), valid_tool_result_with(status, json!([{ "type": "text", "text": "ok" }])))
             })
             .collect();
         cases.push(("empty_content_array".into(), valid_tool_result_with("success", json!([]))));
@@ -588,10 +585,9 @@ mod tests {
     #[test]
     fn tool_result_enforces_nested_contract_and_id_correspondence() {
         for (label, payload) in valid_tool_result_cases() {
-            validate_builtin("agent/tool-result", &payload)
-                .unwrap_or_else(|e| panic!("{label} must validate: {e}"));
-            let parsed: ToolResult = serde_json::from_value(payload.clone())
-                .unwrap_or_else(|e| panic!("{label} must deserialize: {e}"));
+            validate_builtin("agent/tool-result", &payload).unwrap_or_else(|e| panic!("{label} must validate: {e}"));
+            let parsed: ToolResult =
+                serde_json::from_value(payload.clone()).unwrap_or_else(|e| panic!("{label} must deserialize: {e}"));
             assert_eq!(parsed.call.id, parsed.message.tool_call_id, "{label}");
             assert_eq!(serde_json::to_value(&parsed).unwrap(), payload, "{label} roundtrip");
         }

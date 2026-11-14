@@ -129,16 +129,13 @@ mod tests {
 
     #[test]
     fn tool_update_params_require_call_id_and_object_partial() {
-        let valid: ToolUpdateParams = serde_json::from_str(
-            r#"{"callId":"call-1","partial":{"output":"chunk 1","step":1}}"#,
-        )
-        .unwrap();
+        let valid: ToolUpdateParams =
+            serde_json::from_str(r#"{"callId":"call-1","partial":{"output":"chunk 1","step":1}}"#).unwrap();
         assert_eq!(valid.call_id, "call-1");
         assert_eq!(valid.partial.output.as_deref(), Some("chunk 1"));
         assert_eq!(valid.partial.extra.get("step"), Some(&serde_json::json!(1)));
 
-        let empty_partial: ToolUpdateParams =
-            serde_json::from_str(r#"{"callId":"call-2","partial":{}}"#).unwrap();
+        let empty_partial: ToolUpdateParams = serde_json::from_str(r#"{"callId":"call-2","partial":{}}"#).unwrap();
         assert_eq!(empty_partial.call_id, "call-2");
         assert!(empty_partial.partial.output.is_none());
 

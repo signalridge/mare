@@ -322,9 +322,7 @@ impl Conn {
         self.next_id.set(n + 1);
         let id = format!("mare-{n}");
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .borrow_mut()
-            .insert(id.clone(), PendingRequest { method: method.into(), tool_call_id, reply: tx });
+        self.pending.borrow_mut().insert(id.clone(), PendingRequest { method: method.into(), tool_call_id, reply: tx });
         let _guard = PendingGuard { conn: self, id: id.clone() };
         self.send(&Message::request(RequestId::String(id), method, params));
         if self.closed.get() {

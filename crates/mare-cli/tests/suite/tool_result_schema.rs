@@ -190,11 +190,8 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
             .output()
             .unwrap();
         assert!(!out.status.success(), "{label}: headless unexpectedly succeeded");
-        let lines: Vec<Value> = String::from_utf8(out.stdout)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let lines: Vec<Value> =
+            String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         assert!(lines.iter().any(|line| line["type"] == "turn.failed"), "{label}: {lines:?}");
         assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0, "{label}: {lines:?}");
 

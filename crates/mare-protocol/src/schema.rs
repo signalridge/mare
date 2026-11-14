@@ -1,27 +1,24 @@
 //! Protocol JSON Schema catalog generation, snapshot verification, and validation helpers.
 
 use crate::{
-    services, AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, CancelRequestParams,
-    CompactParams, CommandRunParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams,
-    EventsSubscribeParams, HistoryEvent, HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams,
-    HistorySessionTrace, HistoryTraceEventParams, HistoryTraceSessionParams, HookCallParams, HookCallResult,
-    HooksSubscribeParams, InitializeParams, InitializeResult, Message, ModelsListResult, OkResult,
-    OptionsGetParams, OptionsSetParams, OutputBackendInfo, OutputReadBytesParams, OutputReadBytesResult,
-    OutputReadParams, OutputReadResult, OutputReleaseParams, OutputSpillBytesParams, OutputSpillParams,
-    OutputSpillResult, PeerIdleParams, PeerInfo, PeerMessageParams, PeerMessageResult,
-    PeerMessageStatus, PromptParams, PromptResult, QueryCallParams, PROTOCOL_VERSION, RealtimeAppendParams, RealtimeAppendResult,
-    RealtimeAudioDelta, RealtimeStartParams, RealtimeStartResult, RealtimeStopParams, RealtimeStopResult,
+    AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, CancelRequestParams, CommandRunParams,
+    CompactParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams, EventsSubscribeParams,
     FsChangedNotification, FsListParams, FsListResult, FsReadParams, FsReadResult, FsStatParams, FsStatResult,
-    FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, FsWriteParams, FsWriteResult,
-    ProcessExitedNotification, ProcessKillParams, ProcessKillResult, ProcessOutputDeltaNotification,
-    ProcessResizeParams, ProcessResizeResult, ProcessSpawnParams, ProcessSpawnResult, ProcessWriteParams,
-    ProcessWriteResult,
-    SessionEntriesResult, SessionForkParams,
-    SessionInfo, SessionListParams, SessionMessagesResult, SessionNewParams, SessionResumeParams, StatusParams,
-    StreamFailedParams, TextParams, ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams,
-    TryPromptParams, TryPromptResult, UiConfirmParams,
-    UiConfirmResult, UiInputParams, UiInputResult, UiNotifyParams, UiSelectParams, UiSelectResult, codes, events,
-    headless, methods,
+    FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, FsWriteParams, FsWriteResult, HistoryEvent,
+    HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams, HistorySessionTrace,
+    HistoryTraceEventParams, HistoryTraceSessionParams, HookCallParams, HookCallResult, HooksSubscribeParams,
+    InitializeParams, InitializeResult, Message, ModelsListResult, OkResult, OptionsGetParams, OptionsSetParams,
+    OutputBackendInfo, OutputReadBytesParams, OutputReadBytesResult, OutputReadParams, OutputReadResult,
+    OutputReleaseParams, OutputSpillBytesParams, OutputSpillParams, OutputSpillResult, PROTOCOL_VERSION,
+    PeerIdleParams, PeerInfo, PeerMessageParams, PeerMessageResult, PeerMessageStatus, ProcessExitedNotification,
+    ProcessKillParams, ProcessKillResult, ProcessOutputDeltaNotification, ProcessResizeParams, ProcessResizeResult,
+    ProcessSpawnParams, ProcessSpawnResult, ProcessWriteParams, ProcessWriteResult, PromptParams, PromptResult,
+    QueryCallParams, RealtimeAppendParams, RealtimeAppendResult, RealtimeAudioDelta, RealtimeStartParams,
+    RealtimeStartResult, RealtimeStopParams, RealtimeStopResult, SessionEntriesResult, SessionForkParams, SessionInfo,
+    SessionListParams, SessionMessagesResult, SessionNewParams, SessionResumeParams, StatusParams, StreamFailedParams,
+    TextParams, ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams, TryPromptParams,
+    TryPromptResult, UiConfirmParams, UiConfirmResult, UiInputParams, UiInputResult, UiNotifyParams, UiSelectParams,
+    UiSelectResult, codes, events, headless, methods, services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -255,9 +252,7 @@ fn validate_node(catalog: &Value, schema: &Value, value: &Value, path: &str, dep
             "string" => value.is_string(),
             "number" => value.is_number(),
             "integer" => {
-                value.as_i64().is_some()
-                    || value.as_u64().is_some()
-                    || value.as_f64().is_some_and(|n| n.fract() == 0.0)
+                value.as_i64().is_some() || value.as_u64().is_some() || value.as_f64().is_some_and(|n| n.fract() == 0.0)
             }
             "boolean" => value.is_boolean(),
             "null" => value.is_null(),

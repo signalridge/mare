@@ -84,11 +84,7 @@ pub(super) fn validate(entry: &DenyReadPath) -> Result<(), String> {
 /// Resolve an access target, allowing missing trailing components above a resolved ancestor.
 /// This is a policy-layer check, not a race-free open.
 pub(super) fn access_path(path: &Path) -> Option<PathBuf> {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().ok()?.join(path)
-    };
+    let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().ok()?.join(path) };
     let mut cur = abs.as_path();
     let mut suffix = Vec::new();
     loop {

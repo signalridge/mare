@@ -216,11 +216,10 @@ mare.config_sensitive("plugins.probe.private_value")
     assert_eq!(dr["plugins.probe.public_value"]["redacted"], false);
 
     // 5. Dedicated config.describe returns options + warnings with the same redaction.
-    let cfg_desc = rpc.call(
-        "config.describe",
-        json!({ "keys": ["border", "providers", "plugins.probe.private_value"] }),
-        |_| panic!("unexpected callback"),
-    );
+    let cfg_desc =
+        rpc.call("config.describe", json!({ "keys": ["border", "providers", "plugins.probe.private_value"] }), |_| {
+            panic!("unexpected callback")
+        });
     assert_no_leaks("config.describe", &cfg_desc);
     assert_eq!(cfg_desc["result"]["options"]["border"]["effective"], "single");
     assert_eq!(cfg_desc["result"]["options"]["providers"]["redacted"], true);
@@ -238,11 +237,7 @@ fn rpc_realtime_and_video_report_unsupported_capabilities_and_errors() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "still alive" }]).to_string()).unwrap();
 
-    let schema_out = Command::new(mare_bin())
-        .args(["rpc", "schema"])
-        .env("MARE_HOME", home.path())
-        .output()
-        .unwrap();
+    let schema_out = Command::new(mare_bin()).args(["rpc", "schema"]).env("MARE_HOME", home.path()).output().unwrap();
     assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
     let schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
     for m in ["realtime.start", "realtime.append", "realtime.stop"] {
@@ -275,7 +270,10 @@ fn rpc_realtime_and_video_report_unsupported_capabilities_and_errors() {
 
     for (method, params) in [
         ("realtime.start", json!({ "outputModality": "audio", "voice": "alloy" })),
-        ("realtime.append", json!({ "sessionId": "rt-1", "audio": { "data": "AAAA", "sampleRate": 24000, "numChannels": 1 } })),
+        (
+            "realtime.append",
+            json!({ "sessionId": "rt-1", "audio": { "data": "AAAA", "sampleRate": 24000, "numChannels": 1 } }),
+        ),
         ("realtime.stop", json!({ "sessionId": "rt-1" })),
     ] {
         let res = rpc.call(method, params, |_| json!(null));

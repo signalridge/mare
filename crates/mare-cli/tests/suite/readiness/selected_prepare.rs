@@ -142,7 +142,9 @@ async fn builtin_reviewer_fixture(env: &TestEnv, timeout_ms: u64) -> std::sync::
         .await;
     expose(&h);
     global(&h, "L", h.service_table("llm").unwrap());
-    exec(&h, r#"
+    exec(
+        &h,
+        r#"
         MODE='normal'; PREPARES=0; MAIN_SENT=0; REVIEW_SENT=0; BUILDS=0; CLOSED=0
         ENTER_TX,ENTER_RX=mare.task.channel(); HOLD_TX,HOLD_RX=mare.task.channel()
         L:register_provider(C, {name='prepare-primary', login={}, is_configured=function() return true end,
@@ -169,7 +171,9 @@ async fn builtin_reviewer_fixture(env: &TestEnv, timeout_ms: u64) -> std::sync::
             stream=function() REVIEW_SENT=REVIEW_SENT+1; error('admission must not send reviewer requests') end})
         L:set_model(nil,'prepare-primary/main',{save=false})
         C:on('request/build',function(req) BUILDS=BUILDS+1; return req end)
-    "#).await;
+    "#,
+    )
+    .await;
     h
 }
 
@@ -181,10 +185,7 @@ async fn builtin_model_reviewer_prepares_selected_provider_and_blocks_permanent_
         exec(&h, "MODE='permanent'").await;
         let failed = h.prompt("must not send", json!({})).await.unwrap();
         assert_eq!(failed["not_sent"], true, "{failed}");
-        assert!(
-            failed["error"].as_str().unwrap().contains("builtin review credential revoked"),
-            "{failed}"
-        );
+        assert!(failed["error"].as_str().unwrap().contains("builtin review credential revoked"), "{failed}");
         let counters: (i64, i64, i64, i64) = eval(&h, "return PREPARES, MAIN_SENT, REVIEW_SENT, BUILDS").await;
         assert_eq!(counters, (1, 0, 0, 0));
 
@@ -208,21 +209,14 @@ async fn builtin_model_reviewer_cancel_and_deadline_close_provider_prepare() {
         let prompt = tokio::task::spawn_local(async move { host.prompt("cancel builtin admission", json!({})).await });
         exec(&h, "ENTER_RX:recv()").await;
         h.abort().await.unwrap();
-        let aborted = tokio::time::timeout(std::time::Duration::from_secs(5), prompt)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        let aborted = tokio::time::timeout(std::time::Duration::from_secs(5), prompt).await.unwrap().unwrap().unwrap();
         assert!(aborted["error"].as_str().is_some_and(|e| e.contains("abort")), "{aborted}");
         assert_eq!(eval::<i64>(&h, "return MAIN_SENT+REVIEW_SENT+BUILDS").await, 0);
         assert_eq!(eval::<i64>(&h, "return CLOSED").await, 1);
 
         let timed_out = h.prompt("builtin admission deadline", json!({})).await.unwrap();
         assert_eq!(timed_out["not_sent"], true, "{timed_out}");
-        assert!(
-            timed_out["error"].as_str().is_some_and(|e| e.contains("admission timeout")),
-            "{timed_out}"
-        );
+        assert!(timed_out["error"].as_str().is_some_and(|e| e.contains("admission timeout")), "{timed_out}");
         assert_eq!(eval::<i64>(&h, "return MAIN_SENT+REVIEW_SENT+BUILDS").await, 0);
         exec(&h, "ENTER_RX:recv(); assert(CLOSED==2 and not RESUMED)").await;
         exec(&h, "HOLD_TX:send(true); HOLD_TX:send(true); assert(not RESUMED)").await;
@@ -238,7 +232,9 @@ async fn side_model_prepare_success_does_not_clear_primary_model_prepare_failure
         let h = env.host().no_session().build().await;
         expose(&h);
         global(&h, "L", h.service_table("llm").unwrap());
-        exec(&h, r#"
+        exec(
+            &h,
+            r#"
             PRIMARY_FAIL = true; SIDE_PREPARED = 0; MAIN_SENT = 0; BUILDS = 0
             L:register_provider(C, {name='primary-auth', login={}, is_configured=function() return true end,
                 models={{id='main',context_window=100000,max_output=1024}},
@@ -259,14 +255,13 @@ async fn side_model_prepare_success_does_not_clear_primary_model_prepare_failure
                 local ok, reason = L:prepare(nil, L:resolve(nil, 'side-auth/side'))
                 assert(ok, tostring(reason))
             end)
-        "#).await;
+        "#,
+        )
+        .await;
 
         let refused = h.prompt("primary failed", json!({})).await.unwrap();
         assert_eq!(refused["not_sent"], true, "{refused}");
-        assert!(
-            refused["error"].as_str().unwrap().contains("primary credential revoked"),
-            "{refused}"
-        );
+        assert!(refused["error"].as_str().unwrap().contains("primary credential revoked"), "{refused}");
         let counters: (i64, i64, i64) = eval(&h, "return SIDE_PREPARED, MAIN_SENT, BUILDS").await;
         assert_eq!(counters, (1, 0, 0));
 

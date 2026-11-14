@@ -110,9 +110,7 @@ fn admit_into<T>(
 }
 
 #[cfg(unix)]
-fn with_spawn_admission<T>(
-    spawn: impl FnOnce() -> std::io::Result<(T, Option<u32>)>,
-) -> std::io::Result<T> {
+fn with_spawn_admission<T>(spawn: impl FnOnce() -> std::io::Result<(T, Option<u32>)>) -> std::io::Result<T> {
     ATEXIT.call_once(|| <platform::Process as ProcessBackend>::at_exit(end_live_trees));
     admit_into(&LIVE, &STOPPING, spawn)
 }

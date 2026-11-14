@@ -167,15 +167,10 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
     assert!(has_image_user_msg, "missing follow-up user message with extracted image");
 
     // Durable session JSONL entries must also record `message.content` as `[]`.
-    let session_lines: Vec<Value> = std::fs::read_to_string(&session_path)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    let persisted_tool_results: Vec<&Value> = session_lines
-        .iter()
-        .filter(|e| e["type"] == "message" && e["message"]["role"] == "tool_result")
-        .collect();
+    let session_lines: Vec<Value> =
+        std::fs::read_to_string(&session_path).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let persisted_tool_results: Vec<&Value> =
+        session_lines.iter().filter(|e| e["type"] == "message" && e["message"]["role"] == "tool_result").collect();
     assert_eq!(persisted_tool_results.len(), 3, "{persisted_tool_results:?}");
     for entry in persisted_tool_results {
         assert_eq!(entry["message"]["content"], json!([]), "{entry}");

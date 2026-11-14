@@ -205,8 +205,11 @@ fn rpc_rejects_malformed_oversized_and_unknown_requests_and_keeps_going() {
     let v = next();
     assert_eq!((v["id"].as_i64(), v["error"]["code"].as_i64()), (Some(8), Some(-32600)), "{v}");
     w.write_all(
-        format!("{}\n", json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "2.0" } }))
-            .as_bytes(),
+        format!(
+            "{}\n",
+            json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "2.0" } })
+        )
+        .as_bytes(),
     )
     .unwrap();
     let v = next();
@@ -301,12 +304,7 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
     assert!(!err.contains("config warning"), "{err}");
     let (code, out, err) = headless(
         home.path(),
-        &[
-            "--strict-config",
-            "--set",
-            r#"approval_policy={"mode":"granular","categories":{"tool":true}}"#,
-            "hi",
-        ],
+        &["--strict-config", "--set", r#"approval_policy={"mode":"granular","categories":{"tool":true}}"#, "hi"],
         None,
     );
     assert_eq!(code, Some(0), "{err}");

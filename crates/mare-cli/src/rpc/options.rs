@@ -81,10 +81,7 @@ pub(super) async fn config_describe(host: &Host, keys: Option<Vec<String>>) -> R
         .into_function()?;
     let warnings_val: Value = warnings_fn.call_async(()).await?;
     let warnings = match lua_to_json(lua, warnings_val)? {
-        J::Array(items) => items
-            .into_iter()
-            .filter_map(|v| v.as_str().map(mare_shared::redact::redact_str))
-            .collect(),
+        J::Array(items) => items.into_iter().filter_map(|v| v.as_str().map(mare_shared::redact::redact_str)).collect(),
         _ => vec![],
     };
     Ok(serde_json::to_value(proto::ConfigDescribeResult { options, warnings })?)
