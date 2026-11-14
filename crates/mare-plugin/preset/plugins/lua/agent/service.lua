@@ -149,7 +149,7 @@ return function(D)
 			if opts.queued then
 				return run(nil, opts)
 			end
-			local user = build_user(text, opts.images)
+			local user = build_user(text, opts.images, opts.content)
 			if opts.transition_id then
 				user._transition_id = opts.transition_id
 			end
@@ -231,6 +231,7 @@ return function(D)
 		A = A,
 		switching = switching,
 		poison_reason = poison_reason,
+		check_media_support = check_media_support,
 		claim = claim_prompt,
 		finish = finish_prompt,
 	})

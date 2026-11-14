@@ -150,10 +150,19 @@ return function(D)
 		return out
 	end
 
-	local function build_user(text, images)
-		local msg = text_msg("user", text)
-		for _, img in ipairs(images or {}) do
-			table.insert(msg.content, img)
+	local function build_user(text, images, content)
+		local msg
+		if type(content) == "table" and #content > 0 then
+			msg = {
+				role = "user",
+				content = array_copy(content),
+				timestamp = os.time(),
+			}
+		else
+			msg = text_msg("user", text)
+			for _, img in ipairs(images or {}) do
+				table.insert(msg.content, img)
+			end
 		end
 		return ctx:waterfall("input/transform", msg) or msg
 	end
@@ -166,7 +175,7 @@ return function(D)
 			msg._queue_id = e.id
 			return msg
 		end
-		local msg = build_user(e.text, e.images)
+		local msg = build_user(e.text, e.images, e.content)
 		msg._queue_id = e.id
 		return msg
 	end
@@ -184,6 +193,7 @@ return function(D)
 			id = mare.crypto.random_hex(16),
 			text = text,
 			images = array_copy(opts and opts.images),
+			content = array_copy(opts and opts.content),
 			image_markers = array_copy(opts and opts.image_markers),
 			custom_message = opts and opts.custom_message and copy(opts.custom_message) or nil,
 		}

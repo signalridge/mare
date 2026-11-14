@@ -918,3 +918,182 @@ async fn rpc_process_write_pty_close_stdin_writes_zero_bytes_on_error() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_prompt_and_try_enforce_read_policy_and_emit_ordered_mention_blocks() {
+    // 1x1 transparent PNG
+    const PNG_1X1: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21,
+        196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69,
+        78, 68, 174, 66, 96, 130,
+    ];
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let outside_img = outside.path().join("outside.png");
+            std::fs::write(&outside_img, PNG_1X1).unwrap();
+            std::fs::write(ws.path().join("secret.png"), PNG_1X1).unwrap();
+            std::fs::write(ws.path().join("allowed.png"), PNG_1X1).unwrap();
+            std::fs::write(ws.path().join("secret.txt"), "top-secret-body").unwrap();
+
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "peer": {"allow": ["prompt", "prompt.try"]},
+                    "plugins": {"permissions": {"enabled": false}}
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            set_lua_sandbox(
+                &host,
+                r#"{ level = "workspace-write", exclude_slash_tmp = true, exclude_tmpdir_env_var = true, restrict_read = true, deny_read = { "secret.png", "secret.txt" } }"#,
+            );
+
+            let owner = super::call_service(&host, "session", "info", vec![]).await.unwrap();
+            let sid = owner["id"].as_str().unwrap().to_string();
+            let generation = owner["generation"].as_str().unwrap().to_string();
+
+            // Peer connection cannot attach image paths on `prompt` or `prompt.try`
+            let (p_client, p_server) = tokio::io::duplex(65536);
+            let (psr, psw) = tokio::io::split(p_server);
+            let peer_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, false, std::future::pending()));
+            let (pcr, mut pcw) = tokio::io::split(p_client);
+            let mut pcr = BufReader::new(pcr);
+            let _ = call_rpc(&mut pcw, &mut pcr, 0, "initialize", json!({"capabilities": {}})).await;
+
+            let peer_prompt = call_rpc(
+                &mut pcw,
+                &mut pcr,
+                1,
+                "prompt",
+                json!({"text": "hi", "content": [{"type": "image", "path": "allowed.png"}]}),
+            )
+            .await;
+            assert_eq!(peer_prompt["error"]["code"], codes::INVALID_PARAMS, "{peer_prompt}");
+            assert!(
+                peer_prompt["error"]["message"].as_str().unwrap_or("").contains("peer connections cannot attach image paths"),
+                "{peer_prompt}"
+            );
+
+            let peer_try = call_rpc(
+                &mut pcw,
+                &mut pcr,
+                2,
+                "prompt.try",
+                json!({
+                    "text": "hi",
+                    "sessionId": sid,
+                    "generation": generation,
+                    "attachments": [{"path": "allowed.png"}]
+                }),
+            )
+            .await;
+            assert_eq!(peer_try["error"]["code"], codes::INVALID_PARAMS, "{peer_try}");
+
+            // Peer file attachment does not read secret.txt and emits a typed mention block
+            let peer_file = call_rpc(
+                &mut pcw,
+                &mut pcr,
+                3,
+                "prompt",
+                json!({
+                    "text": "inspect",
+                    "attachments": [{"path": "secret.txt", "name": "Secret", "mime": "text/plain"}],
+                    "wait": true
+                }),
+            )
+            .await;
+            assert!(peer_file.get("error").is_none(), "{peer_file}");
+            assert!(!peer_file.to_string().contains("top-secret-body"), "{peer_file}");
+            let user_content = &peer_file["result"]["result"]["messages"][0]["content"];
+            assert_eq!(user_content[0], json!({"type": "text", "text": "inspect"}), "{user_content}");
+            assert_eq!(
+                user_content[1],
+                json!({"type": "mention", "path": "secret.txt", "name": "Secret", "mime": "text/plain"}),
+                "{user_content}"
+            );
+
+            drop(pcr);
+            drop(pcw);
+            peer_task.await.unwrap();
+
+            // Primary connection under sandbox policy is denied reading secret.png and outside_img
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+
+            let deny_secret = call_rpc(
+                &mut cw,
+                &mut cr,
+                1,
+                "prompt",
+                json!({"text": "hi", "attachments": [{"path": "secret.png"}]}),
+            )
+            .await;
+            assert_eq!(deny_secret["error"]["code"], codes::INVALID_PARAMS, "{deny_secret}");
+
+            let deny_outside = call_rpc(
+                &mut cw,
+                &mut cr,
+                2,
+                "prompt.try",
+                json!({
+                    "text": "hi",
+                    "sessionId": sid,
+                    "generation": generation,
+                    "attachments": [{"path": outside_img}]
+                }),
+            )
+            .await;
+            assert_eq!(deny_outside["error"]["code"], codes::INVALID_PARAMS, "{deny_outside}");
+
+            // Ordered content parts: text -> mention (path, name, mime) -> text
+            let ordered = call_rpc(
+                &mut cw,
+                &mut cr,
+                3,
+                "prompt",
+                json!({
+                    "text": "",
+                    "content": [
+                        {"type": "text", "text": "before"},
+                        {"type": "file", "path": "secret.txt", "name": "Notes", "mime": "text/markdown"},
+                        {"type": "text", "text": "after"}
+                    ],
+                    "wait": true
+                }),
+            )
+            .await;
+            assert!(ordered.get("error").is_none(), "{ordered}");
+            assert!(!ordered.to_string().contains("top-secret-body"), "{ordered}");
+            let msgs = ordered["result"]["result"]["messages"].as_array().unwrap();
+            let last_user = msgs.iter().rev().find(|m| m["role"] == "user").unwrap();
+            assert_eq!(
+                last_user["content"],
+                json!([
+                    {"type": "text", "text": "before"},
+                    {"type": "mention", "path": "secret.txt", "name": "Notes", "mime": "text/markdown"},
+                    {"type": "text", "text": "after"}
+                ]),
+                "{last_user}"
+            );
+
+            drop(cr);
+            drop(cw);
+            server_task.await.unwrap();
+            host.shutdown().await;
+        })
+        .await;
+}

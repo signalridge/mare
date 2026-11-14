@@ -69,6 +69,9 @@ function M.convert_messages(messages, no_cache, opts)
 			for _, b in ipairs(m.content) do
 				if b.type == "text" and b.text ~= "" then
 					blocks[#blocks + 1] = { type = "text", text = b.text }
+				elseif b.type == "mention" then
+					local label = b.name and ("@" .. b.path .. " (" .. b.name .. ")") or ("@" .. b.path)
+					blocks[#blocks + 1] = { type = "text", text = label }
 				elseif b.type == "image" then
 					blocks[#blocks + 1] = {
 						type = "image",

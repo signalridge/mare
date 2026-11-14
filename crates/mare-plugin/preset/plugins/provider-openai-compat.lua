@@ -87,6 +87,9 @@ function M.convert_messages(system, messages, endpoint)
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
 					parts[#parts + 1] = { type = "text", text = b.text }
+				elseif b.type == "mention" then
+					local label = b.name and ("@" .. b.path .. " (" .. b.name .. ")") or ("@" .. b.path)
+					parts[#parts + 1] = { type = "text", text = label }
 				elseif b.type == "image" then
 					has_image = true
 					parts[#parts + 1] = {

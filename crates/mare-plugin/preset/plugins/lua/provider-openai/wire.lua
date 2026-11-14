@@ -117,6 +117,9 @@ function M.convert_messages(messages, model_id, provider)
 			for _, b in ipairs(m.content) do
 				if b.type == "text" then
 					content[#content + 1] = { type = "input_text", text = b.text }
+				elseif b.type == "mention" then
+					local label = b.name and ("@" .. b.path .. " (" .. b.name .. ")") or ("@" .. b.path)
+					content[#content + 1] = { type = "input_text", text = label }
 				elseif b.type == "image" then
 					content[#content + 1] = {
 						type = "input_image",

@@ -47,6 +47,9 @@ function M.convert_messages(messages)
 			for _, b in ipairs(m.content) do
 				if b.type == "text" and b.text ~= "" then
 					parts[#parts + 1] = { text = b.text }
+				elseif b.type == "mention" then
+					local label = b.name and ("@" .. b.path .. " (" .. b.name .. ")") or ("@" .. b.path)
+					parts[#parts + 1] = { text = label }
 				elseif b.type == "image" then
 					parts[#parts + 1] = { inlineData = { mimeType = b.mime or "image/png", data = b.data } }
 				end

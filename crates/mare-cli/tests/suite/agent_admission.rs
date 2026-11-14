@@ -282,3 +282,39 @@ async fn idle_admission_refuses_readonly_and_poisoned_sessions() {
     })
     .await
 }
+
+#[tokio::test]
+async fn idle_admission_rejects_unsupported_media_in_images_and_content() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "unused" }])).no_session().build().await;
+        expose(&h);
+        let reply_json: String = eval(
+            &h,
+            r#"
+            local i = S:info()
+            local owner = { session_id = i.id, generation = i.generation }
+            local vid_img = A:try_prompt(nil, "watch", owner, {
+                images = { { type = "video", mime = "video/mp4", data = "AAAA" } },
+            })
+            local vid_content = A:try_prompt(nil, "watch", owner, {
+                content = { { type = "video", mime = "video/mp4", data = "AAAA" } },
+            })
+            local aud_img = A:try_prompt(nil, "listen", owner, {
+                images = { { type = "audio", mime = "audio/wav", data = "AAAA" } },
+            })
+            return mare.json.encode({ vid_img = vid_img, vid_content = vid_content, aud_img = aud_img })
+        "#,
+        )
+        .await;
+        let reply: serde_json::Value = serde_json::from_str(&reply_json).unwrap();
+        assert_eq!(reply["vid_img"]["status"], "rejected", "{reply}");
+        assert!(reply["vid_img"]["error"].as_str().unwrap_or("").contains("video"), "{reply}");
+        assert_eq!(reply["vid_content"]["status"], "rejected", "{reply}");
+        assert!(reply["vid_content"]["error"].as_str().unwrap_or("").contains("video"), "{reply}");
+        assert_eq!(reply["aud_img"]["status"], "rejected", "{reply}");
+        assert!(reply["aud_img"]["error"].as_str().unwrap_or("").contains("audio"), "{reply}");
+        h.shutdown().await;
+    })
+    .await
+}

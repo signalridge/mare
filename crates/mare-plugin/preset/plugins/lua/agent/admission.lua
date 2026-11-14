@@ -22,7 +22,7 @@ return function(D)
 				if type(value) ~= "string" then
 					return rejected(key .. " must be a string")
 				end
-			elseif key == "tools" or key == "images" then
+			elseif key == "tools" or key == "images" or key == "content" then
 				if type(value) ~= "table" then
 					return rejected(key .. " must be an array")
 				end
@@ -41,9 +41,15 @@ return function(D)
 				return rejected("unsupported option: " .. tostring(key))
 			end
 		end
-		local has_payload = text:find("%S") ~= nil or (type(opts.images) == "table" and #opts.images > 0)
+		local has_payload = text:find("%S") ~= nil
+			or (type(opts.images) == "table" and #opts.images > 0)
+			or (type(opts.content) == "table" and #opts.content > 0)
 		if not has_payload then
 			return rejected("nonempty text and session identity are required")
+		end
+		local media_err = D.check_media_support(opts)
+		if media_err then
+			return rejected(media_err)
 		end
 		local session = D.ctx:inject("session")
 		local info = session and session:info()

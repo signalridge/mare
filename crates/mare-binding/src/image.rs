@@ -40,6 +40,10 @@ pub fn encode(img: DynamicImage, max_dim: u32) -> anyhow::Result<Encoded> {
     Ok(Encoded { data: STANDARD.encode(&buf), mime, width, height })
 }
 
+pub fn load_bytes(bytes: &[u8], max_dim: u32) -> anyhow::Result<Encoded> {
+    encode(image::load_from_memory(bytes)?, max_dim)
+}
+
 pub fn load_path(p: &Path, max_dim: u32) -> anyhow::Result<Encoded> {
     encode(image::open(p)?, max_dim)
 }

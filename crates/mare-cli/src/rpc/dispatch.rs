@@ -32,13 +32,36 @@ fn supports_realtime(host: &Host) -> bool {
     host.service_table("realtime").is_some()
 }
 
-fn push_image_from_url(images: &mut Vec<J>, url: &str) -> Result<(), proto::RpcError> {
+const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
+
+fn check_read_policy(host: &Host, raw_path: &str) -> Result<std::path::PathBuf, proto::RpcError> {
+    let path = mare_binding::fs::resolve_path(&host.cwd, raw_path);
+    let policy = super::fs_rpc::active_policy(host);
+    super::fs_rpc::check_policy(policy.as_ref(), "read", &path, &host.cwd).map_err(|(c, m)| rpc_err(c, m))?;
+    let physical = mare_binding::ossandbox::resolve(&path);
+    super::fs_rpc::check_policy(policy.as_ref(), "read", &physical, &host.cwd).map_err(|(c, m)| rpc_err(c, m))?;
+    Ok(physical)
+}
+
+fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::image::Encoded, proto::RpcError> {
+    if !conn.primary {
+        return Err(rpc_err(
+            codes::INVALID_PARAMS,
+            "peer connections cannot attach image paths; pass inline base64 `data` instead",
+        ));
+    }
+    let physical = check_read_policy(&conn.host, raw_path)?;
+    let bytes = mare_binding::fs::read_capped(&physical, Some(MAX_ATTACHMENT_BYTES), raw_path)
+        .map_err(|e| rpc_err(codes::INVALID_PARAMS, e.to_string()))?;
+    mare_binding::image::load_bytes(&bytes, 2000).map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))
+}
+
+fn image_block_from_url(url: &str) -> Result<J, proto::RpcError> {
     if let Some(rest) = url.strip_prefix("data:")
         && let Some((meta, b64)) = rest.split_once(";base64,")
         && meta.to_ascii_lowercase().starts_with("image/")
     {
-        images.push(json!({ "type": "image", "data": b64, "mime": meta }));
-        return Ok(());
+        return Ok(json!({ "type": "image", "data": b64, "mime": meta }));
     }
     Err(rpc_err(
         codes::INVALID_PARAMS,
@@ -46,24 +69,33 @@ fn push_image_from_url(images: &mut Vec<J>, url: &str) -> Result<(), proto::RpcE
     ))
 }
 
-fn read_text_attachment(p: &str, cwd: &std::path::Path, text: &mut String) -> Result<(), proto::RpcError> {
-    let path = if std::path::Path::new(p).is_absolute() { p.into() } else { cwd.join(p) };
-    let body = std::fs::read_to_string(&path).map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
-    let _ = write!(text, "\n\n<file path=\"{p}\">\n{body}\n</file>");
-    Ok(())
+fn mention_block(path: &str, name: Option<&str>, mime: Option<&str>) -> J {
+    let mut block = json!({ "type": "mention", "path": path });
+    if let Some(name) = name.filter(|s| !s.is_empty()) {
+        block["name"] = J::String(name.to_string());
+    }
+    if let Some(mime) = mime.filter(|s| !s.is_empty()) {
+        block["mime"] = J::String(mime.to_string());
+    }
+    block
 }
 
-/// Attachments & content parts → (extra prompt text for files/text, image blocks).
-/// Video or audio inputs are rejected with a structured unsupported error when no capable
-/// backend/model exists.
-fn attachments(
+/// Ordered text, attachments & content parts → (ordered content blocks, image blocks).
+/// File paths become typed `mention` reference blocks (path, name, mime) without reading disk
+/// contents; image paths are policy-checked and size-capped; video/audio inputs are rejected
+/// with a structured unsupported error when no capable backend/model exists.
+fn build_ordered_input(
+    conn: &Conn,
+    text: &str,
     list: &[proto::Attachment],
     content: &[proto::ContentPart],
-    cwd: &std::path::Path,
     video_supported: bool,
-) -> Result<(String, Vec<J>), proto::RpcError> {
-    let mut text = String::new();
+) -> Result<(Vec<J>, Vec<J>), proto::RpcError> {
+    let mut blocks = vec![];
     let mut images = vec![];
+    if !text.is_empty() {
+        blocks.push(json!({ "type": "text", "text": text }));
+    }
     for a in list {
         if a.is_video() {
             if !video_supported {
@@ -84,34 +116,40 @@ fn attachments(
             if a.kind == Some(proto::AttachmentKind::File) {
                 return Err(rpc_err(codes::INVALID_PARAMS, "file attachment requires `path`"));
             }
-            images.push(
-                json!({ "type": "image", "data": data, "mime": a.mime.clone().unwrap_or_else(|| "image/png".into()) }),
-            );
+            let img = json!({
+                "type": "image",
+                "data": data,
+                "mime": a.mime.clone().unwrap_or_else(|| "image/png".into()),
+            });
+            images.push(img.clone());
+            blocks.push(img);
             continue;
         }
         if let Some(url) = &a.url
             && a.path.is_none()
         {
-            push_image_from_url(&mut images, url)?;
+            let img = image_block_from_url(url)?;
+            images.push(img.clone());
+            blocks.push(img);
             continue;
         }
         let Some(p) = &a.path else {
             return Err(rpc_err(codes::INVALID_PARAMS, "attachment requires `path`, `data`, or `url`"));
         };
-        let path = if std::path::Path::new(p).is_absolute() { p.into() } else { cwd.join(p) };
-        if a.kind != Some(proto::AttachmentKind::File) && mare_binding::image::is_image_path(&path) {
-            let img = mare_binding::image::load_path(&path, 2000)
-                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
-            images.push(json!({ "type": "image", "data": img.data, "mime": img.mime }));
+        if a.kind != Some(proto::AttachmentKind::File) && mare_binding::image::is_image_path(std::path::Path::new(p)) {
+            let img = read_policy_image(conn, p)?;
+            let block = json!({ "type": "image", "data": img.data, "mime": img.mime });
+            images.push(block.clone());
+            blocks.push(block);
         } else {
-            read_text_attachment(p, cwd, &mut text)?;
+            blocks.push(mention_block(p, a.name.as_deref(), a.mime.as_deref()));
         }
     }
     for part in content {
         match part {
             proto::ContentPart::Text { text: t } => {
                 if !t.is_empty() {
-                    let _ = write!(text, "\n\n{t}");
+                    blocks.push(json!({ "type": "text", "text": t }));
                 }
             }
             proto::ContentPart::Video { .. } => {
@@ -130,27 +168,29 @@ fn attachments(
                 ));
             }
             proto::ContentPart::Image { data, mime, url, path } => {
-                if let Some(d) = data {
-                    images.push(
-                        json!({ "type": "image", "data": d, "mime": mime.clone().unwrap_or_else(|| "image/png".into()) }),
-                    );
+                let block = if let Some(d) = data {
+                    json!({
+                        "type": "image",
+                        "data": d,
+                        "mime": mime.clone().unwrap_or_else(|| "image/png".into()),
+                    })
                 } else if let Some(p) = path {
-                    let full = if std::path::Path::new(p).is_absolute() { p.into() } else { cwd.join(p) };
-                    let img = mare_binding::image::load_path(&full, 2000)
-                        .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
-                    images.push(json!({ "type": "image", "data": img.data, "mime": img.mime }));
+                    let img = read_policy_image(conn, p)?;
+                    json!({ "type": "image", "data": img.data, "mime": img.mime })
                 } else if let Some(u) = url {
-                    push_image_from_url(&mut images, u)?;
+                    image_block_from_url(u)?
                 } else {
                     return Err(rpc_err(codes::INVALID_PARAMS, "image content part requires `data`, `path`, or `url`"));
-                }
+                };
+                images.push(block.clone());
+                blocks.push(block);
             }
-            proto::ContentPart::File { path, .. } => {
-                read_text_attachment(path, cwd, &mut text)?;
+            proto::ContentPart::File { path, mime, name } => {
+                blocks.push(mention_block(path, name.as_deref(), mime.as_deref()));
             }
         }
     }
-    Ok((text, images))
+    Ok((blocks, images))
 }
 
 /// `prompt` requests seen per (session id, request id): the content (to detect a conflicting
@@ -305,8 +345,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
             }
             let video_supported = supports_video(host);
-            let (extra, images) = attachments(&pp.attachments, &[], &host.cwd, video_supported)?;
+            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &[], video_supported)?;
             let mut options = serde_json::to_value(pp.options).map_err(|e| internal(e.into()))?;
+            if !blocks.is_empty() {
+                options["content"] = json!(blocks);
+            }
             options["images"] = json!(images);
             if options.get("source").is_none() {
                 options["source"] = json!("rpc");
@@ -315,11 +358,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 host,
                 "agent",
                 "try_prompt",
-                vec![
-                    J::String(format!("{}{extra}", pp.text)),
-                    json!({"session_id": pp.session_id, "generation": pp.generation}),
-                    options,
-                ],
+                vec![J::String(pp.text), json!({"session_id": pp.session_id, "generation": pp.generation}), options],
             )
             .await
             .map_err(internal)
@@ -460,8 +499,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 }
             };
             let video_supported = supports_video(host);
-            let (extra, images) = attachments(&pp.attachments, &pp.content, &host.cwd, video_supported)?;
-            let text = format!("{}{extra}", pp.text);
+            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &pp.content, video_supported)?;
+            let text = pp.text;
             let busy = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
@@ -474,7 +513,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         "outputSchema is not supported when queueing a follow-up on a busy agent".to_string(),
                     ));
                 }
-                host.follow_up_with(&text, json!({ "images": images })).await.map_err(internal)?;
+                let mut follow_opts = json!({ "images": images });
+                if !blocks.is_empty() {
+                    follow_opts["content"] = json!(blocks);
+                }
+                host.follow_up_with(&text, follow_opts).await.map_err(internal)?;
                 let v =
                     serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null);
                 remember(&v);
@@ -483,6 +526,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // the agent tags every event of this run with the turn id (`agent/start`)
             let turn_id = new_turn_id();
             let mut opts = json!({ "images": images, "turn_id": turn_id });
+            if !blocks.is_empty() {
+                opts["content"] = json!(blocks);
+            }
             if let Some(schema) = validated_schema {
                 opts["output_schema"] = schema;
             }

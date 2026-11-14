@@ -135,7 +135,7 @@ function AgentService:prompt(text, opts) end
 --- Automatic admission is rejected while a cancelled run is settling; a later explicit resume may try again.
 ---@param text string
 ---@param expected {session_id: string, generation: string}
----@param opts? {images?: table[], system?: string, tools?: string[], source?: string}
+---@param opts? {images?: table[], content?: table[], system?: string, tools?: string[], source?: string}
 ---@return {status: "started"|"busy"|"stale"|"rejected", turn_id?: string, error?: string}
 function AgentService:try_prompt(text, expected, opts) end
 ---@param text string

@@ -7,7 +7,7 @@ Every `mare` command and flag, as printed by `--help`.
 ## mare
 
 ```text
-Terminal coding agent harness (Rust core, Lua plugins)
+Agent harness (Rust core, Lua plugins)
 
 Usage: mare-main [OPTIONS] [PROMPT]... [COMMAND]
 

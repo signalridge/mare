@@ -13,7 +13,7 @@ use mare_shared::flags::{FlagSpec, FlagType, FlagValue};
     name = "mare",
     version,
     long_version = LONG_VERSION,
-    about = "Terminal coding agent harness (Rust core, Lua plugins)"
+    about = "Agent harness (Rust core, Lua plugins)"
 )]
 pub(crate) struct Cli {
     /// Initial prompt (interactive) or the prompt to run (with -p)
