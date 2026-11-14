@@ -440,6 +440,27 @@ fn invalid_set_values_are_usage_errors() {
     assert!(last["data"]["error"].as_str().unwrap().contains("invalid JSON"), "{last}");
 }
 
+/// An absent setup is informational by default, but cannot satisfy the enhanced CI gate.
+#[test]
+fn sandbox_status_requires_a_self_test_only_when_requested() {
+    let home = tempfile::tempdir().unwrap();
+    for (extra, expected) in [(None, 0), (Some("--require-full"), 1)] {
+        let out = Command::new(mare_bin())
+            .args(["sandbox", "status"])
+            .args(extra)
+            .env("MARE_HOME", home.path())
+            .env("MARE_SANDBOX_DIR", home.path().join("not-installed"))
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(expected), "{text}; stderr={:?}", out.stderr);
+        assert!(text.contains("setup: not installed"), "{text}");
+        assert!(text.contains("self-test: skipped"), "{text}");
+    }
+}
+
 /// `mare doctor`: no ANSI colours when stdout isn't a terminal or NO_COLOR is set; `--json`.
 #[test]
 fn doctor_has_no_colour_off_a_terminal_and_a_json_mode() {

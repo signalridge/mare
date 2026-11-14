@@ -59,27 +59,12 @@ jobs:
       - name: Windows sandbox (default tier)
         if: runner.os == 'Windows'
         run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::/)'
-      # Enhanced self-test success selects the account-backed tier; enforcement remains
-      # partial because proxy ports are shared. Real pipe/ConPTY coverage needs WinSta0.
-      - name: Windows sandbox (enhanced tier, interactive WinSta0 required)
+      # Probe the actual runner station. Only WinSta0 exercises enhanced confinement;
+      # service/SSH stations instead verify the explicit unavailable diagnostic.
+      - name: Windows sandbox (enhanced tier or unsupported-station diagnosis)
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          MARE_REQUIRE_ENHANCED_SANDBOX: '1'
-        run: |
-          cargo build -p mare-cli
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          try {
-            ./target/debug/mare.exe sandbox setup
-            if ($LASTEXITCODE -ne 0) { throw "enhanced sandbox setup failed ($LASTEXITCODE)" }
-            ./target/debug/mare.exe sandbox status --require-full
-            if ($LASTEXITCODE -ne 0) { throw "enhanced sandbox self-test failed ($LASTEXITCODE); an interactive WinSta0 session is required" }
-            cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::enhanced_/)'
-            if ($LASTEXITCODE -ne 0) { throw "enhanced sandbox tests failed ($LASTEXITCODE)" }
-          } finally {
-            ./target/debug/mare.exe sandbox setup --remove
-            if ($LASTEXITCODE -ne 0) { throw "enhanced sandbox cleanup failed ($LASTEXITCODE)" }
-          }
+        run: ./scripts/windows_sandbox_ci.ps1
 
   deny:
     name: cargo-deny

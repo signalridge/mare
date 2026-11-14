@@ -360,8 +360,8 @@ async fn git_bash_under_the_sandbox_works_or_reports_msys_unsupported() {
     .await
 }
 
-/// SPEC §2.2, enhanced tier (needs `mare sandbox setup`; the dedicated CI step sets
-/// MARE_REQUIRE_ENHANCED_SANDBOX=1 so missing setup or an unavailable tier fails): the inner runner adds the sandbox account's own SID to the restricting
+/// SPEC §2.2, enhanced tier (needs `mare sandbox setup`; CI measures its station and
+/// requires either genuine enhanced execution or the explicit unsupported-station diagnosis): the inner runner adds the sandbox account's own SID to the restricting
 /// SIDs, so Git Bash starts — and the account still can't write `%ProgramData%\mare\sandbox`, its
 /// `bin`, the helper, or the user's profile.
 #[test]
@@ -369,11 +369,15 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     use mare_binding::{winsandbox, winsandbox_user as wsu};
     use std::process::{Command, Stdio};
     let required = std::env::var_os("MARE_REQUIRE_ENHANCED_SANDBOX").is_some();
+    let unavailable_station = std::env::var("MARE_EXPECT_ENHANCED_UNAVAILABLE").ok();
     let dir = wsu::sandbox_dir();
     let state = match wsu::SetupState::load(&dir) {
         Ok(Some(s)) if s.version == wsu::SETUP_VERSION => s,
         _ => {
-            assert!(!required, "enhanced CI requires current setup; run `mare sandbox setup` first");
+            assert!(
+                !required && unavailable_station.is_none(),
+                "enhanced CI requires current setup; run `mare sandbox setup` first"
+            );
             eprintln!("skipped: the enhanced tier is not set up (`mare sandbox setup`)");
             return;
         }
@@ -417,8 +421,11 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     let status_text = format!("{}{}", String::from_utf8_lossy(&status.stdout), String::from_utf8_lossy(&status.stderr));
     match wsu::gate() {
         wsu::Gate::Fallback(why) if why.contains("enhanced sandbox requires WinSta0; parent window station is ") => {
+            if let Some(station) = &unavailable_station {
+                assert!(why.contains(&format!("parent window station is {station};")), "{why}");
+            }
             assert!(!status.status.success(), "unavailable enhanced tier reported success: {status_text}");
-            assert!(status_text.contains(&why), "{status_text}");
+            assert!(status_text.contains(why.as_str()), "{status_text}");
             let marker = ws.join("enhanced-must-not-run.txt");
             for pty in [None, Some((120, 40))] {
                 let (code, out) = run_with_pty(&["cmd.exe", "/c", "echo ran> enhanced-must-not-run.txt"], pty);
@@ -433,6 +440,7 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
             return;
         }
         wsu::Gate::Full(_) => {
+            assert!(unavailable_station.is_none(), "expected unavailable tier on {unavailable_station:?}");
             assert!(status.status.success(), "enhanced self-test passed but --require-full failed: {status_text}");
             assert!(status_text.contains("self-test: passed"), "{status_text}");
         }
