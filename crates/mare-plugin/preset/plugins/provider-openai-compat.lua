@@ -181,7 +181,7 @@ end
 --- error raised at the end (the provider passes llm:stream_error so code / type / status count).
 function M.new_parser(sink, on_error)
 	local stream = require("mare_lib")
-	local P = stream._stream_record(
+	local P = stream.stream_record(
 		{ text = "", thinking = "", calls = {}, by_index = {}, by_id = {}, usage = nil, finish = nil },
 		{ "text", "thinking" }
 	)
@@ -203,7 +203,7 @@ function M.new_parser(sink, on_error)
 			end
 		end
 		if not cur then
-			cur = stream._stream_record({ name = "", args = "" }, { "args" })
+			cur = stream.stream_record({ name = "", args = "" }, { "args" })
 			P.calls[#P.calls + 1] = cur
 		end
 		if tc.index ~= nil and not P.by_index[tc.index] then
@@ -243,11 +243,11 @@ function M.new_parser(sink, on_error)
 		local delta = c.delta or {}
 		local r = delta.reasoning_content or delta.reasoning
 		if type(r) == "string" and r ~= "" then
-			stream._stream_append(P, "thinking", r)
+			stream.stream_append(P, "thinking", r)
 			sink({ type = "thinking_delta", delta = r })
 		end
 		if type(delta.content) == "string" and delta.content ~= "" then
-			stream._stream_append(P, "text", delta.content)
+			stream.stream_append(P, "text", delta.content)
 			sink({ type = "text_delta", delta = delta.content })
 		end
 		-- real servers send arguments before the name, or no id at all (Kimi
@@ -273,7 +273,7 @@ function M.new_parser(sink, on_error)
 				end
 			end
 			if type(fn.arguments) == "string" and fn.arguments ~= "" then
-				stream._stream_append(cur, "args", fn.arguments)
+				stream.stream_append(cur, "args", fn.arguments)
 				if cur.name ~= "" then
 					sink({ type = "tool_call_delta", id = cur.id, delta = fn.arguments })
 				end

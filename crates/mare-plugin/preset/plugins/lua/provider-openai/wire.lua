@@ -423,7 +423,7 @@ function M.new_parser(sink)
 		if t == "response.output_item.added" then
 			local item = d.item or {}
 			if item.type == "function_call" or item.type == "custom_tool_call" then
-				P.tools[item.id or item.call_id] = stream._stream_record(
+				P.tools[item.id or item.call_id] = stream.stream_record(
 					{ id = item.call_id, name = item.name, args = "" },
 					{ "args" }
 				)
@@ -440,7 +440,7 @@ function M.new_parser(sink)
 		elseif t == "response.function_call_arguments.delta" or t == "response.custom_tool_call_input.delta" then
 			local tc = P.tools[d.item_id]
 			if tc then
-				stream._stream_append(tc, "args", d.delta or "")
+				stream.stream_append(tc, "args", d.delta or "")
 				sink({ type = "tool_call_delta", id = tc.id, delta = d.delta })
 			end
 		elseif t == "response.output_item.done" then

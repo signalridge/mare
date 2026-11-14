@@ -123,7 +123,7 @@ function M.new_parser(sink, on_error)
 		if b and b.type == kind then
 			return b
 		end
-		b = stream._stream_record({ type = kind, text = "" }, { "text" })
+		b = stream.stream_record({ type = kind, text = "" }, { "text" })
 		P.content[#P.content + 1] = b
 		return b
 	end
@@ -178,7 +178,7 @@ function M.new_parser(sink, on_error)
 				elseif part.text ~= nil then
 					local kind = part.thought and "thinking" or "text"
 					local b = last_of(kind)
-					stream._stream_append(b, "text", part.text)
+					stream.stream_append(b, "text", part.text)
 					if part.thoughtSignature then
 						b.signature = part.thoughtSignature
 					end
@@ -224,7 +224,7 @@ function M.new_parser(sink, on_error)
 		local has_tool = false
 		local content = {}
 		for _, b in ipairs(P.content) do
-			content[#content + 1] = stream._stream_materialize(b)
+			content[#content + 1] = stream.stream_materialize(b)
 			if b.type == "tool_call" then
 				has_tool = true
 			end

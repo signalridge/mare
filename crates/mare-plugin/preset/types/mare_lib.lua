@@ -7,6 +7,39 @@
 ---@class mare_lib
 local M = {}
 
+--- Track selected fields of a streaming record without copying each string fragment.
+--- The selected values remain available through ordinary field reads/writes. Tracking is
+--- local to this Lua module; use stream_materialize before passing a final record across
+--- a service boundary or serializing it. Existing metatables are replaced.
+---@generic T: table
+---@param record T
+---@param keys string[] selected string fields
+---@return T
+function M.stream_record(record, keys) end
+
+--- Append to a field previously selected by stream_record. String fragments accumulate in
+--- the public byte buffer; other values preserve Lua concatenation/coercion errors.
+--- With empty_if_nil, an absent initial field behaves as an empty string.
+---@param record table
+---@param key string
+---@param delta any
+---@param empty_if_nil? boolean
+function M.stream_append(record, key, delta, empty_if_nil) end
+
+--- Copy a tracked record to an ordinary table, including all selected fields. Nested values
+--- remain shared. An untracked record is returned unchanged.
+---@generic T: table
+---@param record T
+---@return T
+function M.stream_materialize(record) end
+
+--- Capture provider-specific tool/function declarations before request hooks. The returned
+--- guard rejects changes to either the captured values or wire.body and restores the original
+--- declaration objects after validating them, preserving schema property-order metadata.
+---@param body table
+---@return fun(wire: {body: table})
+function M.guard_tool_declarations(body) end
+
 --- Tool-call arguments as a table. A parse failure is never silently `{}`: the second value is
 --- the error (SPEC §3.6).
 ---@param raw string|nil JSON text

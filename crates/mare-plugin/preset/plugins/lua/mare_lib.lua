@@ -12,7 +12,7 @@ local M = {}
 -- final provider messages must be materialized before returning them to callers.
 local stream_fields = setmetatable({}, { __mode = "k" })
 
-function M._stream_record(record, keys)
+function M.stream_record(record, keys)
 	local fields = {}
 	for _, key in ipairs(keys) do
 		fields[key] = { value = record[key] }
@@ -40,7 +40,7 @@ function M._stream_record(record, keys)
 	})
 end
 
-function M._stream_append(record, key, delta, empty_if_nil)
+function M.stream_append(record, key, delta, empty_if_nil)
 	local field = stream_fields[record][key]
 	local value = field.value
 	if field.buffer then
@@ -65,7 +65,7 @@ function M._stream_append(record, key, delta, empty_if_nil)
 	end
 end
 
-function M._stream_materialize(record)
+function M.stream_materialize(record)
 	local fields = stream_fields[record]
 	if not fields then
 		return record
