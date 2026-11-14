@@ -92,7 +92,7 @@ How is the configuration loaded? Point me at the files.
 
 ## ツール呼び出しを承認する
 
-既定の権限プリセットは `auto` です。エージェントはワークスペースと一時ディレクトリには確認なしで書き込めますが、呼び出しがサンドボックスの外に出る場合は mare が確認します。承認の流れをすぐに見るには、ファイルの書き込みやオンライン接続に承認が必要な `read-only` プリセットで起動します。
+既定の権限プリセットは `auto` です。エージェントはワークスペースと一時ディレクトリには確認なしで書き込めますが、呼び出しがサンドボックスの外に出る場合は mare が確認します。承認の流れをすぐに見るには、ファイルの書き込みに承認が必要な `read-only` プリセットで起動します。オンライン接続はブロックされます (ネットワークを制御できない Windows の既定の層を除く。そこでは代わりにシェルコマンドの前に確認します。許可ルールがあれば省略され、その他のコマンドツールは対象外です)。
 
 ```sh
 mare --permission read-only "add a one-line comment to the top of README.md"
@@ -175,7 +175,7 @@ mare.command.alias("m", "model")
 mare.tool.command {
   name = "grep",
   description = "Search file contents with ripgrep.",
-  command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "{pattern}", "{path}" },
+  command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "--regexp={pattern}", "--", "{path}" },
   params = {
     pattern = { type = "string", required = true },
     path = { type = "string", default = "." },

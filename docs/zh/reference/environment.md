@@ -52,7 +52,7 @@ provider 按以下顺序读取密钥：`init.lua` 中的 `api_key` 选项、`mar
 
 | 变量 | 效果 |
 |---|---|
-| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`（大小写均可） | mare 自身请求使用的 HTTP 和 HTTPS 代理。mare 启动的命令原样继承它们。不支持 SOCKS 代理和 PAC 文件，会报错失败，而不是直接连接。 |
+| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`（大小写均可） | mare 自身请求使用的 HTTP 和 HTTPS 代理。mare 启动的命令原样继承它们，但在限制网络的沙箱中例外：那里 mare 会把代理变量设为自己的本地过滤代理，并清空 `NO_PROXY`。不支持 SOCKS 代理和 PAC 文件，会报错失败，而不是直接连接。 |
 | `NO_PROXY`（大小写均可） | 绕过代理的主机。设置了代理而没有设置 `NO_PROXY` 时，mare 启动的命令会得到 `NO_PROXY=localhost,127.0.0.1,::1`。 |
 | `MARE_CA_CERTIFICATE` | 额外受信任 CA 证书的 PEM 包。设置后，它是唯一的自定义来源。 |
 | `SSL_CERT_FILE` | PEM 包，在未设置 `MARE_CA_CERTIFICATE` 时使用。 |
@@ -103,21 +103,21 @@ mare 还会根据终端设置的变量识别终端，以选择按键、图像和
 
 ## mare 启动的命令
 
-由工具、钩子和任务运行的命令从你的环境启动，并有两处改动。
+由 `bash` 工具和其他工具运行的命令从你的环境启动，并有两处改动。`notify.cmd` 这类钩子命令只得到第一处改动（凭据清理），得不到下面新增的变量。
 
-形似凭据的名称会被移除。名称中包含 `KEY`、`PASSWORD`、`SECRET` 或 `TOKEN`（不区分大小写）的变量会被丢弃，所有 `MARE_*` 变量也一样。可以用 `tools` 插件的 `env` 选项调整：
+形似凭据的名称会被移除。名称中包含 `KEY`、`PASSWORD`、`SECRET` 或 `TOKEN`（不区分大小写）的变量会被丢弃，所有 `MARE_*` 变量也一样。可以用 `tools` 插件的 `env` 选项为 `bash` 工具调整。`include` 和 `exclude` 作用于 `bash` 工具；用 `mare.tool.command` 声明的命令始终使用默认清理，不受它们影响。`set` 对两者都生效：
 
 ```lua
 mare.plugin("tools", {
   env = {
     include = { "GH_TOKEN" },   -- keep a name the scrub would drop
     exclude = { "AWS_PROFILE" }, -- drop a name it would keep
-    set = { PAGER = "less" },    -- set a value for every command
+    set = { PAGER = "less" },    -- set a value for every tool command
   },
 })
 ```
 
-然后 mare 添加这些变量：
+然后 mare 为工具命令添加这些变量：
 
 | 变量 | 值 |
 |---|---|

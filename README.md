@@ -27,10 +27,11 @@ agents are fast, and usually offer a handful of hooks. mare takes the plugin arc
 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), where every part of the
 agent is a replaceable service, and puts it on a native core with Lua for everything else.
 
-- **Every part is a plugin.** Built-in plugins use only the public API, and a lint enforces it.
+- **Every part is a plugin.** Built-in plugins use only the public API.
   Whatever they do, yours can do.
-- **The core keeps you safe.** Sandboxing, permission checks, crash-safe sessions and project
-  trust live in Rust, so a replaced plugin cannot switch them off.
+- **The core enforces what the policy decides.** The OS sandbox, crash-safe sessions and project
+  trust live in Rust. Tool calls run under the active permission policy (the built-in
+  `permissions` plugin, or one you replace it with); plugin code itself is trusted, like Neovim's.
 - **One native binary.** No Node.js and no runtime to install; macOS, Linux and Windows.
 - **Same power from outside.** JSON-RPC (`mare --rpc`), the Agent Client Protocol
   (`mare acp`) and a headless JSON stream (`mare --json`) reach the same session as the TUI.

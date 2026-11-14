@@ -76,10 +76,10 @@ mare.plugin("mcp", {
 
 ## プロジェクトのサーバーを承認する
 
-`$MARE_MCP_CONFIG`、`.mcp.json`、`.mare/mcp.json` のサーバーは、承認するまで起動しません。リポジトリを開いただけで、そのコマンドが実行されてはならないためです。承認は、サーバー名とその設定のハッシュの組で `~/.local/state/mare/mcp-approvals.json` に記憶されるため、コマンドを変更すると再度確認されます。プロジェクトの stdio サーバーには、プロジェクトが [信頼](permissions.md) されていることも必要です。
+`$MARE_MCP_CONFIG`、`.mcp.json`、`.mare/mcp.json` のサーバーは、承認するまで起動しません。リポジトリを開いただけで、そのコマンドが実行されてはならないためです。承認は、サーバー名とハッシュの組で `~/.local/state/mare/mcp-approvals.json` に記憶されます。ハッシュの対象は `command`、`args`、`env`、`env_file`、`cwd`、`url`、`headers`、`type` だけなので、これらを変更すると再度確認されます。それ以外のフィールド (たとえば `env_include`) を変更しても再確認されません。プロジェクトの stdio サーバーには、プロジェクトが [信頼](permissions.md) されていることも必要です。
 
 - 対話型: `/mcp approve <server>`、または `/mcp` でサーバーを選んで Approve を選びます。
-- ヘッドレス: `--approve-mcps` を渡すと、今回の実行に限りすべてを承認します。
+- ヘッドレス: `--approve-mcps` を渡すとすべてを承認します。同じ記憶された承認が `mcp-approvals.json` に書き込まれるため、以降の実行 (ヘッドレスでも対話型でも) では、ハッシュが変わるまで再確認なしでそれらのサーバーが起動します。
 
 ```sh
 mare -p --approve --approve-mcps "list my open issues"

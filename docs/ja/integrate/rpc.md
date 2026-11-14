@@ -188,7 +188,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 
 ### フックの応答
 
-`bail` では、最初の null でない `value` が採用されます (たとえば `tool/before` に `{"block": "reason"}`)。`waterfall` では、その値が引数を置き換えます。`policy` では、`{"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}` で応答します。ポリシーの応答は厳格です。未知の判断やフィールド、タイムアウト、切断、不正な応答は `deny` と数えられ、最初の deny でディスパッチが停止します。`capabilities.hooks` を外すと、ポリシーフックは deny になります。
+`bail` では、最初の null でない `value` が採用されます (たとえば `agent/turn-stopping` へのメッセージによる応答)。`waterfall` では、その値が引数を置き換えます。`tool/before` などの `policy` イベントでは、判断を `value` に入れて `{"value": {"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}}` で応答します。`value` のない結果は判断ではなく棄権として扱われます。ポリシーの応答は厳格です。未知の判断やフィールド、タイムアウト、切断、不正な応答は `deny` と数えられ、最初の deny でディスパッチが停止します。`capabilities.hooks` を外すと、ポリシーフックは deny になります。
 
 ### 取り消しとタイムアウト
 

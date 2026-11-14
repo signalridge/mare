@@ -4,7 +4,7 @@ Short recipes for common tasks: exploring code, fixing a bug, reviewing changes,
 
 ## Explore a codebase read-only
 
-Start with the `read-only` preset so nothing can be written and going online needs your approval:
+Start with the `read-only` preset so nothing can be written and the network is blocked (on the default Windows tier, which cannot block it, mare asks before shell commands instead; an allow rule skips that question, and other command tools are not covered):
 
 ```sh
 mare --permission read-only "Give me a map of this repository: the main modules, the entry points and how they connect."
@@ -80,7 +80,7 @@ mare -p --permission read-only --max-turns 20 --timeout 10m "Find unused exporte
 | `0` | Completed |
 | `1` | Error |
 | `2` | Bad arguments or configuration |
-| `3` | An approval was needed and nobody could answer |
+| `3` | An approval was answered with "deny and stop" and the turn was stopped |
 | `4` | `--max-turns` or `--timeout` reached |
 | `130` | Interrupted |
 
@@ -90,7 +90,7 @@ For machine-readable output use `--json`, which prints one JSON object per line.
 mare --json "Run the tests and report failures" | tail -n 1 | jq '.data | {exit_code, reason}'
 ```
 
-Add `--stream-deltas` for token-level events. Headless runs never ask about project trust: a saved decision applies, and otherwise a project's `.mare/` files stay unloaded unless you pass `--approve`. MCP servers declared by the project need `--approve-mcps`. In CI, make runs reproducible with `--no-session` (nothing saved) and `--strict-config` (refuse to start on configuration warnings). See [Headless mode](../use/headless.md) and [JSON stream](../integrate/json-stream.md).
+Add `--stream-deltas` for token-level events. Headless runs never ask about project trust: a saved decision applies, and otherwise a project's `.mare/` files stay unloaded unless you pass `--approve`. MCP servers declared by the project need `--approve-mcps`. In CI, make runs reproducible with `--no-session` (the session is not saved or resumable; runtime files and tool writes still happen) and `--strict-config` (refuse to start on configuration warnings). See [Headless mode](../use/headless.md) and [JSON stream](../integrate/json-stream.md).
 
 To run several prompts in one session from a script, create the session first:
 

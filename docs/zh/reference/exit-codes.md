@@ -11,7 +11,7 @@
 | 0 | `completed` | 这一轮没有出错地完成。 |
 | 1 | `error` | provider、工具或运行时错误。也包括 `-c` 或 `--resume` 找不到的会话，以及 SIGTERM 或 SIGHUP。 |
 | 2 | `usage` | 参数或配置有误：未知的标志、没有提示词、无法读取的标准输入、失败的 `init.lua`、`--strict-config` 下的配置警告，或信任问题。运行从未开始。 |
-| 3 | `approval_unavailable` | 工具调用需要审批，但无人可以回答，这一轮被停止。 |
+| 3 | `approval_unavailable` | 一次审批被回答为“拒绝并停止”（`abort`），这一轮被停止。 |
 | 4 | `max_turns` | 达到 `--max-turns`。 |
 | 4 | `timeout` | 达到 `--timeout`。 |
 | 130 | `interrupted` | SIGINT（Ctrl+C）。 |
@@ -19,8 +19,8 @@
 
 关于这些代码如何选取的几点说明：
 
-- 代码 3 仅用于因审批而停止的运行。被拒绝的调用如果被模型绕过，并不会改变已完成的这一轮的退出码。无论退出码是什么，每一次拒绝都会列在标准错误上。
-- `--timeout` 约束整个运行，包括输出的送达。触发时，mare 取消这一轮，写入 `turn.failed` 和 `settled`（reason 为 `timeout`），并以 4 退出。
+- 代码 3 仅用于因一次被回答为 `abort` 的审批而停止的运行。无人回答的审批只是一次被拒绝的调用，而不是停止：模型得到拒绝，若它绕过该拒绝，这一轮仍以 0 完成。无论退出码是什么，每一次拒绝都会列在标准错误上。
+- `--timeout` 约束整个运行，包括输出的送达。触发时，mare 取消这一轮，尝试写入 `turn.failed` 和 `settled`（reason 为 `timeout`），并以 4 退出。如果标准输出的读取方被阻塞，流可能在没有它们的情况下结束，因此请将缺失的 `settled` 视为失败。
 - 第一次 SIGINT 取消这一轮并正常结束，退出码为 130。第二次 SIGINT 会立即以 130 退出，且不写入 `settled` 记录。
 - `--json` 下的用法错误仍会打印 `session`、`turn.failed` 和 `settled` 行，这样读取流的脚本总能得到结果。
 - 在无界面运行（`-p` 和 `--json`）之外使用 `--timeout` 会以 2 被拒绝。
@@ -29,7 +29,7 @@
 mare -p --timeout 5m --max-turns 30 "Fix the failing tests"
 case $? in
   0) echo done ;;
-  3) echo "needs approval: rerun with a permission preset that allows it" ;;
+  3) echo "stopped by an approval abort: rerun with a permission preset that allows it" ;;
   4) echo "ran out of turns or time" ;;
   *) echo "failed" ;;
 esac

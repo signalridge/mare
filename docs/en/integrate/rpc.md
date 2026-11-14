@@ -188,7 +188,7 @@ No answer, an invalid answer, a timeout or a disconnect counts as `deny`. A deci
 
 ### Hook answers
 
-For `bail`, the first non-null `value` wins (for example `tool/before` with `{"block": "reason"}`). For `waterfall`, the value replaces the argument. For `policy`, answer `{"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}`. Policy answers are strict: an unknown decision or field, a timeout, a disconnect or an invalid answer counts as `deny`, and the first deny stops the dispatch. If you drop `capabilities.hooks`, policy hooks deny.
+For `bail`, the first non-null `value` wins (for example `agent/turn-stopping`, answered with a message). For `waterfall`, the value replaces the argument. For `policy` events such as `tool/before`, put the decision in `value`: `{"value": {"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}}`. A result without `value` counts as abstaining, not as a decision. Policy answers are strict: an unknown decision or field, a timeout, a disconnect or an invalid answer counts as `deny`, and the first deny stops the dispatch. If you drop `capabilities.hooks`, policy hooks deny.
 
 ### Cancellation and timeouts
 

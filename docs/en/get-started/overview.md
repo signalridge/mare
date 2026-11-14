@@ -24,7 +24,7 @@ Because the built-ins are ordinary plugins, you change behavior at the same leve
 - Add a tool, a slash command, a key binding or a style from `init.lua`.
 - Replace a built-in plugin with one of your own that has the same name and `override = true`. `/plugins` then lists it as overriding the built-in.
 
-The core decides what plugins are allowed to do. Sandboxing, permission checks on file and process access, crash-safe session writes, project trust and the plugin watchdog live in Rust, so a replaced agent loop does not weaken them. A plugin that fails to load is recorded and skipped; `/plugins` shows its traceback.
+The core decides what plugins are allowed to do. Sandboxing, permission checks on file and process access, crash-safe session writes, project trust and the plugin watchdog live in Rust, so a replaced agent loop does not weaken them for tool calls that go through the permissions plugin and the guarded tool pipeline. Plugins are trusted code: a plugin that disables or replaces the permissions plugin, or that calls primitives outside a tool call, is not confined by these checks. A plugin that fails to load is recorded and skipped; `/plugins` shows its traceback.
 
 ## One set of capabilities, four ways in
 

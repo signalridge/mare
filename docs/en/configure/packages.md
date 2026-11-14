@@ -117,7 +117,7 @@ mare.setup {
 
 ## Startup and reload
 
-At startup, before plugins load, mare installs declared packages that are missing, at the locked commit, and shows progress in the TUI. Then it loads plugins from each installed package in dependency order, then runs `init` and `config` hooks.
+At startup, before plugins load, mare installs declared packages that are missing, at the locked commit, and shows progress in the TUI. Then it runs each package's `init` hook, loads plugins from each installed package in dependency order, and runs each package's `config` hook last.
 
 If an enabled package is still unavailable (not installed because you are offline or the address is wrong, or its `mare-pkg.toml` needs a newer mare) or one of its `init` or `config` hooks fails, mare starts anyway so you can repair it, but model requests are refused with the reason, for example `required packages unavailable: ... run /pkg to install them, then /reload`. The block lifts when a full `/reload` succeeds. A checkout whose content no longer matches the hash in the lock is reported as a startup problem and fixed with `mare pkg restore`. Failed plugins from packages block requests in the same way, while a failing plugin from your own `plugins/` directory only warns unless it declares `required = true`.
 

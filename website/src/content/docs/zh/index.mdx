@@ -98,7 +98,7 @@ mare.plugin("tools", { bash_timeout_ms = 120000 })
 mare.tool.command {
   name = "grep",
   description = "Search file contents with ripgrep.",
-  command = { "rg", "--line-number", "{pattern}", "{path}" },
+  command = { "rg", "--line-number", "--regexp={pattern}", "--", "{path}" },
   params = {
     pattern = { type = "string", required = true },
     path = { type = "string", default = "." },
@@ -113,7 +113,7 @@ mare.keymap.set("editor", "<C-o>", "transcript")
 </div>
 
 <div class="details">
-  <div><h3>和内置插件同一套 API</h3><p>内置插件只能使用公开 API，并由 lint 强制检查。它们能做的，你的插件都能做。</p></div>
+  <div><h3>和内置插件同一套 API</h3><p>内置插件只使用公开 API。它们能做的，你的插件都能做。</p></div>
   <div><h3>出错不扩散</h3><p>出错的插件会带着名字和位置报告出来并被跳过；失控的 Lua 循环由看门狗中止。</p></div>
   <div><h3>包</h3><p>在 <code>init.lua</code> 里声明包，<code>mare pkg sync</code> 负责安装，并把确切的提交记进锁文件。</p></div>
 </div>
@@ -133,7 +133,7 @@ mare.keymap.set("editor", "<C-o>", "transcript")
 
 三个预设：`read-only`、`auto`（默认：可以在工作区内写入，越出工作区前先询问）和 `full-access`。不受信任的项目以只读方式启动，它的配置不会执行。
 
-命令在操作系统的沙箱里运行：Linux 用 bubblewrap 或 Landlock，macOS 用 Seatbelt，Windows 用受限令牌，并可选装更强的一档。沙箱由核心强制执行，替换插件也关不掉它。
+命令在操作系统的沙箱里运行：Linux 用 bubblewrap 或 Landlock，macOS 用 Seatbelt，Windows 用受限令牌，并可选装更强的一档。每次工具调用都在当前权限策略下由核心强制执行沙箱。
 
 [权限与沙箱](/mare/zh/use/permissions/)
 
@@ -185,7 +185,7 @@ mare --rpc
 <div class="details">
   <div><h3>没有 JavaScript 运行时</h3><p>基于 Node.js 的 agent 扩展越装越慢。mare 是单个原生二进制，Lua 插件预编译成字节码。</p></div>
   <div><h3>从里到外都是插件</h3><p>原生的 agent 往往只开放几个钩子。mare 沿用 DeepSeek Harness 的插件架构：连 agent 循环本身都是可以替换的服务。</p></div>
-  <div><h3>配置归你所有</h3><p>借鉴 Neovim、Yazi 和 WezTerm：一个 Lua 文件、模块、带类型的补全、改完即重载，以及用 <code>--clean</code> 干净启动。</p></div>
+  <div><h3>配置归你所有</h3><p>借鉴 Neovim、Yazi 和 WezTerm：一个 Lua 文件、模块、带类型的补全、用 <code>/reload</code> 免重启载入修改，以及用 <code>--clean</code> 干净启动。</p></div>
 </div>
 </section>
 

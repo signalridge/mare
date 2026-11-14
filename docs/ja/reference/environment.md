@@ -52,7 +52,7 @@ mare は、Windows と macOS を含むすべてのプラットフォームで XD
 
 | 変数 | 効果 |
 |---|---|
-| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` (大文字小文字どちらでも) | mare 自身のリクエスト用の HTTP と HTTPS のプロキシ。mare が起動するコマンドは、これらをそのまま継承します。SOCKS プロキシと PAC ファイルには対応しておらず、直接接続せずにエラーで失敗します。 |
+| `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY` (大文字小文字どちらでも) | mare 自身のリクエスト用の HTTP と HTTPS のプロキシ。mare が起動するコマンドは、これらをそのまま継承します。ただしネットワークを制限するサンドボックスでは、mare が自前のローカルフィルタリングプロキシをプロキシ変数に設定し、`NO_PROXY` を空にします。SOCKS プロキシと PAC ファイルには対応しておらず、直接接続せずにエラーで失敗します。 |
 | `NO_PROXY` (大文字小文字どちらでも) | プロキシを経由しないホスト。プロキシが設定されていて `NO_PROXY` がない場合、mare が起動するコマンドには `NO_PROXY=localhost,127.0.0.1,::1` が設定されます。 |
 | `MARE_CA_CERTIFICATE` | 追加で信頼する CA 証明書の PEM バンドル。設定した場合、これが唯一のカスタムの取得元になります。 |
 | `SSL_CERT_FILE` | PEM バンドル。`MARE_CA_CERTIFICATE` が設定されていない場合に使われます。 |
@@ -103,21 +103,21 @@ mare は、キー、画像、クリップボードの動作を選ぶために、
 
 ## mare が起動するコマンド
 
-ツール、フック、ジョブが実行するコマンドは、あなたの環境から始まり、2 点だけ変更されます。
+`bash` ツールなどのツールが実行するコマンドは、あなたの環境から始まり、2 点だけ変更されます。`notify.cmd` のようなフックのコマンドには 1 点目 (認証情報の除去) だけが適用され、以下の追加は適用されません。
 
-認証情報らしい名前は削除されます。名前に `KEY`、`PASSWORD`、`SECRET`、`TOKEN` (大文字小文字を問わない) を含む変数と、すべての `MARE_*` 変数は取り除かれます。`tools` プラグインの `env` オプションで調整できます。
+認証情報らしい名前は削除されます。名前に `KEY`、`PASSWORD`、`SECRET`、`TOKEN` (大文字小文字を問わない) を含む変数と、すべての `MARE_*` 変数は取り除かれます。`bash` ツールについては `tools` プラグインの `env` オプションで調整できます。`include` と `exclude` は `bash` ツールに適用されます。`mare.tool.command` で宣言したコマンドには常に既定の除去が適用され、これらの影響を受けません。`set` は両方に適用されます。
 
 ```lua
 mare.plugin("tools", {
   env = {
     include = { "GH_TOKEN" },   -- keep a name the scrub would drop
     exclude = { "AWS_PROFILE" }, -- drop a name it would keep
-    set = { PAGER = "less" },    -- set a value for every command
+    set = { PAGER = "less" },    -- set a value for every tool command
   },
 })
 ```
 
-その後、mare は次の変数を追加します。
+その後、mare はツールのコマンドに次の変数を追加します。
 
 | 変数 | 値 |
 |---|---|

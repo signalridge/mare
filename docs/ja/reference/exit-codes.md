@@ -11,7 +11,7 @@
 | 0 | `completed` | ターンがエラーなく完了した。 |
 | 1 | `error` | プロバイダー、ツール、ランタイムのエラー。`-c` または `--resume` が見つけられなかったセッション、SIGTERM、SIGHUP も含む。 |
 | 2 | `usage` | 引数または設定が不正: 未知のフラグ、プロンプトがない、stdin を読み取れない、`init.lua` の失敗、`--strict-config` での設定の警告、信頼の問題。実行は開始されなかった。 |
-| 3 | `approval_unavailable` | ツール呼び出しに承認が必要だったが、誰も答えられず、ターンが停止された。 |
+| 3 | `approval_unavailable` | 承認が「拒否して中止」(`abort`) で答えられ、ターンが停止された。 |
 | 4 | `max_turns` | `--max-turns` に達した。 |
 | 4 | `timeout` | `--timeout` に達した。 |
 | 130 | `interrupted` | SIGINT (Ctrl+C)。 |
@@ -19,8 +19,8 @@
 
 これらの選び方について、いくつか補足します。
 
-- コード 3 は、承認が原因で停止した実行にのみ使われます。拒否された呼び出しをモデルが回避して完了したターンは、終了コードを変えません。終了コードにかかわらず、すべての拒否は stderr に一覧表示されます。
-- `--timeout` は、出力の配信を含め、実行全体に上限を設けます。発動すると、mare はターンを取り消し、`turn.failed` と (`timeout` を持つ) `settled` を書き、4 で終了します。
+- コード 3 は、承認が `abort` で答えられて停止した実行にのみ使われます。誰も答えられなかった承認は拒否された呼び出しであって停止ではありません。モデルには拒否が返り、モデルがそれを回避すればターンは 0 で完了します。終了コードにかかわらず、すべての拒否は stderr に一覧表示されます。
+- `--timeout` は、出力の配信を含め、実行全体に上限を設けます。発動すると、mare はターンを取り消し、`turn.failed` と (`timeout` を持つ) `settled` を書こうとし、4 で終了します。stdout の読み手がブロックしている場合、これらなしでストリームが終わることがあるため、`settled` がなければ失敗として扱ってください。
 - 最初の SIGINT はターンを取り消し、130 で正常に終了します。2 回目の SIGINT は `settled` レコードを書かずに、ただちに 130 で終了します。
 - `--json` での使い方の誤りでも、`session`、`turn.failed`、`settled` の行が出力されるため、ストリームを読むスクリプトは常に結果を得られます。
 - `--timeout` は、ヘッドレス実行 (`-p` と `--json`) 以外では 2 で拒否されます。
@@ -29,7 +29,7 @@
 mare -p --timeout 5m --max-turns 30 "Fix the failing tests"
 case $? in
   0) echo done ;;
-  3) echo "needs approval: rerun with a permission preset that allows it" ;;
+  3) echo "stopped by an approval abort: rerun with a permission preset that allows it" ;;
   4) echo "ran out of turns or time" ;;
   *) echo "failed" ;;
 esac

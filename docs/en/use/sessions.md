@@ -42,7 +42,7 @@ mare -r ./some/session.jsonl # by file path
 | `--fork-session` | With `-c` or `-r`, continue in a copy and leave the original untouched. |
 | `--session-id ID` | Use this id for a new session: 8 to 64 letters, digits, `-` or `_`. Fails if the id exists. |
 | `--name NAME` | Name the new or resumed session. |
-| `--no-session` | Do not write anything. The session cannot be resumed, and `-c` or `-r` together with it is an error. |
+| `--no-session` | Do not save the session. mare may still write runtime files and per-run snapshots, and tools can write files. The session cannot be resumed, and `-c` or `-r` together with it is an error. |
 
 In the interactive UI, `-r <text>` that is not a full id, a `-N` or a file path opens the picker with the text as the search. In headless runs a name or prefix that matches several sessions is an error that lists the candidates; mare never picks "the newest" for you. A session that cannot be found is an error (exit code 1), never a silent new session.
 

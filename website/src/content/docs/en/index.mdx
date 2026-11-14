@@ -98,7 +98,7 @@ mare.plugin("tools", { bash_timeout_ms = 120000 })
 mare.tool.command {
   name = "grep",
   description = "Search file contents with ripgrep.",
-  command = { "rg", "--line-number", "{pattern}", "{path}" },
+  command = { "rg", "--line-number", "--regexp={pattern}", "--", "{path}" },
   params = {
     pattern = { type = "string", required = true },
     path = { type = "string", default = "." },
@@ -113,7 +113,7 @@ mare.keymap.set("editor", "<C-o>", "transcript")
 </div>
 
 <div class="details">
-  <div><h3>The same API as the built-ins</h3><p>Built-in plugins may only use the public API, and a lint enforces it. Whatever they do, your plugin can do.</p></div>
+  <div><h3>The same API as the built-ins</h3><p>Built-in plugins use only the public API. Whatever they do, your plugin can do.</p></div>
   <div><h3>Failures stay contained</h3><p>A plugin that errors is reported with its name and location and skipped. A runaway Lua loop is stopped by the watchdog.</p></div>
   <div><h3>Packages</h3><p>Declare packages in <code>init.lua</code>; <code>mare pkg sync</code> installs them and records exact commits in a lock file.</p></div>
 </div>
@@ -133,7 +133,7 @@ mare.keymap.set("editor", "<C-o>", "transcript")
 
 Three presets: `read-only`, `auto` (the default: write inside the workspace, ask before leaving it) and `full-access`. An untrusted project starts read-only and its configuration does not run.
 
-Commands run inside the operating system's sandbox: bubblewrap or Landlock on Linux, Seatbelt on macOS, and a restricted token on Windows with an optional stronger tier. The core enforces it, so a replaced plugin cannot switch it off.
+Commands run inside the operating system's sandbox: bubblewrap or Landlock on Linux, Seatbelt on macOS, and a restricted token on Windows with an optional stronger tier. The core enforces it for every tool call, under the active permission policy.
 
 [Permissions and sandbox](/mare/en/use/permissions/)
 
@@ -185,7 +185,7 @@ mare --rpc
 <div class="details">
   <div><h3>No JavaScript runtime</h3><p>Agents built on Node.js tend to slow down as extensions pile up. mare is one native binary, and its Lua plugins are precompiled to bytecode.</p></div>
   <div><h3>Plugins all the way down</h3><p>Fast native agents tend to offer a few hooks. mare follows the plugin architecture of DeepSeek Harness: the loop itself is a service you can replace.</p></div>
-  <div><h3>A configuration you own</h3><p>Borrowed from Neovim, Yazi and WezTerm: one Lua file, modules, typed completion, reload on save, and a clean start with <code>--clean</code>.</p></div>
+  <div><h3>A configuration you own</h3><p>Borrowed from Neovim, Yazi and WezTerm: one Lua file, modules, typed completion, <code>/reload</code> without restarting, and a clean start with <code>--clean</code>.</p></div>
 </div>
 </section>
 

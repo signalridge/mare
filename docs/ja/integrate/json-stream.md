@@ -36,11 +36,11 @@ mare --json "Run the tests and fix any failures"
 | フィールド | 意味 |
 |---|---|
 | `protocol_version` | プロトコルのバージョン (`major.minor`)。 |
-| `id` | セッション ID。`--no-session` ではありません。 |
+| `id` | セッション ID。`--no-session` では再開できない一時的な ID です。 |
 | `path` | セッションファイル。`--no-session` ではありません。 |
 | `cwd` | 実行の作業ディレクトリ。 |
 | `model` | モデルの参照 (分かっている場合)。 |
-| `ephemeral` | `--no-session` では `true`。何も保存されず、実行を再開できず、クラッシュからの復旧もありません。 |
+| `ephemeral` | `--no-session` では `true`。セッションの記録は保存されず、実行を再開できず、クラッシュからの復旧もありません。それ以外の書き込み (ランタイムファイル、スナップショット、ツールの出力) は行われることがあります。 |
 
 あとから `mare -p --resume <id> "..."` で会話を続けるには、`id` を使います ([セッション](../use/sessions.md) を参照)。
 
@@ -107,7 +107,7 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="agent/
 | `completed` | 0 | ターンが完了した。 |
 | `error` | 1 | プロバイダー、ツール、ランタイムのエラー、またはプロセスが SIGTERM か SIGHUP を受け取った。 |
 | `usage` | 2 | 引数または設定が不正。実行は開始されなかった。 |
-| `approval_unavailable` | 3 | 承認が必要だったが誰も答えられず、ターンが停止された。 |
+| `approval_unavailable` | 3 | 承認が「拒否して中止」(`abort`) で答えられ、ターンが停止された。誰も答えられなかった承認は拒否されるだけで、実行は `0` で完了することもある。 |
 | `max_turns` | 4 | `--max-turns` に達した。 |
 | `timeout` | 4 | `--timeout` に達した。 |
 | `interrupted` | 130 | SIGINT。 |
@@ -124,13 +124,14 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="agent/
 
 ## jq
 
-最終テキストを出力し、その後で実行のコードで終了します。
+最終テキストを出力し、その後で mare のコードで終了します (Bash)。
 
 ```sh
 mare --json "List the TODOs in src/" \
   | tee run.jsonl \
   | jq -r 'select(.type == "settled") | .data.text'
-jq -e 'select(.type == "settled") | .data.exit_code == 0' run.jsonl > /dev/null
+code=${PIPESTATUS[0]}
+exit "$code"
 ```
 
 ツール呼び出しが完了するたびに追跡します。

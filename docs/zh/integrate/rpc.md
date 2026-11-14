@@ -188,7 +188,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 ### 钩子的回答
 
-对于 `bail`，第一个非空的 `value` 生效（例如 `tool/before` 搭配 `{"block": "reason"}`）。对于 `waterfall`，该值替换参数。对于 `policy`，回答 `{"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}`。策略回答是严格的：未知的决定或字段、超时、断开或无效的回答都计为 `deny`，第一个 deny 会停止分发。如果你放弃 `capabilities.hooks`，策略钩子会拒绝。
+对于 `bail`，第一个非空的 `value` 生效（例如 `agent/turn-stopping`，用一条消息回答）。对于 `waterfall`，该值替换参数。对于 `tool/before` 这类 `policy` 事件，把决定放在 `value` 中：`{"value": {"decision": "allow"|"ask"|"deny", "reason"?, "grant"?, "abort"?, "amendment"?, "sandbox"?}}`。没有 `value` 的结果视为弃权，而不是一个决定。策略回答是严格的：未知的决定或字段、超时、断开或无效的回答都计为 `deny`，第一个 deny 会停止分发。如果你放弃 `capabilities.hooks`，策略钩子会拒绝。
 
 ### 取消与超时
 

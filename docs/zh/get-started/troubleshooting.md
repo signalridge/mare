@@ -8,13 +8,13 @@
 mare doctor
 ```
 
-`mare doctor` 运行时不会调用模型。它每项检查输出一行，任何检查失败就以 `1` 退出（否则为 `0`）。对勾表示通过，`!` 是不导致失败的警告，叉号表示失败。`mare doctor --json` 把同样的检查结果作为一个 JSON 文档输出，`mare doctor --fix` 会创建缺失的目录并收紧权限（不会改动其他内容）。
+`mare doctor` 运行时不会调用模型。它每项检查输出一行，任何检查失败就以 `1` 退出（否则为 `0`）。对勾表示通过，`!` 是不导致失败的警告，叉号表示失败。`mare doctor --json` 把同样的检查结果作为一个 JSON 文档输出，`mare doctor --fix` 会创建缺失的目录并收紧权限（这些是仅有的修复；运行本身仍会做正常的启动工作，例如准备会话索引和运行时文件）。
 
 在会话内，`/doctor` 会以浮层形式显示正在运行的会话所知道的检查项。
 
 | 检查 | 它告诉你什么 |
 | --- | --- |
-| `directories`、`permissions` | 配置、状态、数据、会话和日志目录是否存在；`auth.json`、状态目录和会话文件是否为私有权限（`0600` / `0700`）。`--fix` 可修复这两项 |
+| `directories`、`permissions` | 配置、状态、数据、会话和日志目录是否存在；`auth.json`、状态目录和会话目录是否为私有权限（`0600` / `0700`），会话目录下直接存放的 `.jsonl` 文件也一样；子目录中按项目存放的会话文件不会被检查。`--fix` 可修复这两项 |
 | `terminal capabilities` | mare 检测到的终端，以及它是否支持 truecolor、宽 emoji、kitty 键盘协议和括号粘贴，另有该终端的已知问题 |
 | `config`、`model`、`config options` | `init.lua` 能否加载、设置了哪个模型，以及 `mare.setup`、`mare.o` 和 `mare.plugin` 中未知的选项名或类型错误 |
 | `auth.json`、`auth.json mode` | 无法解析的凭据文件会被报告，而不会被当作“没有凭据”；mare 会保留一份副本 `auth.json.bak` |
@@ -122,6 +122,6 @@ MARE_LOG=info,mare_binding=trace mare
 
 ## 沙箱与权限
 
-`mare doctor` 会打印沙箱后端，以及它能和不能强制执行的内容。`sandbox deny-read` 上的 `!` 表示本机无法限制读取，因此经批准的提权会按批准的内容离开沙箱。在会话内，`/permission caps` 显示同样的能力摘要，`/permission log` 显示本会话的权限决定，`/permission` 切换预设。`--permission full-access`（`--yolo`）会移除沙箱且从不询问。
+`mare doctor` 会打印沙箱后端，以及它能和不能强制执行的内容。`sandbox deny-read` 上的 `!` 表示本机无法限制读取，因此经批准的提权会按批准的内容离开沙箱。在会话内，`/permission caps` 显示同样的能力摘要，`/permission log` 显示本会话的权限决定，`/permission` 切换预设。`--permission full-access`（`--yolo`）会移除沙箱且不再询问，危险命令除外：它们在所有预设下仍会询问（在无界面运行中会被拒绝）。
 
-如果无界面运行以 `3` 退出，说明需要审批但无人可以回答：请选择不需要审批的预设（`--permission`），或设置 `--approval-policy never`，这样请求会被直接拒绝而不再提示。
+如果无界面运行以 `3` 退出，说明有一次审批被回答为“拒绝并停止”（`abort`）并因此停止了这一轮。无人回答的审批只会被拒绝：模型得到一次拒绝，运行仍可能以 `0` 退出，被拒绝的调用会列在标准错误上。要避免拒绝，请选择不需要该审批的预设（`--permission`），或设置 `--approval-policy never`，这样请求会被直接拒绝而不再提示。

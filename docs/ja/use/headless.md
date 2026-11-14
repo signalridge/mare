@@ -27,7 +27,7 @@ mare -p explain @src/main.rs                     # a separate @path argument att
 ```sh
 mare -p -c "now add tests"                         # continue the last session here
 mare -p --resume 3f9a1c2e "and update the docs"    # by id; see `mare session new`
-mare -p --no-session "one-off question"            # write nothing to disk
+mare -p --no-session "one-off question"            # do not save this session
 ```
 
 ## 機械可読な出力
@@ -82,7 +82,7 @@ mare -p --tools read,ls --max-turns 8 --timeout 5m \
 ```sh
 mare -p --permission read-only "audit this repo for hard-coded secrets"   # no writes at all
 mare -p "fix the typo in README.md"                                       # auto: writes in the workspace
-mare -p --yolo "run the full migration"                                   # full-access: no sandbox, never asks
+mare -p --yolo "run the full migration"                                   # full-access: no sandbox, no questions except dangerous commands
 mare -p --approval-policy never "..."                                     # reject anything that would ask
 ```
 
@@ -99,7 +99,7 @@ mare -p --approval-policy never "..."                                     # reje
 | 0 | 完了。 |
 | 1 | 実行が失敗した (プロバイダーのエラー、使えるモデルがない、セッションが見つからないなど)。 |
 | 2 | 引数または設定が不正。実行は開始されなかった。 |
-| 3 | 誰も答えられない承認が原因で、実行が停止した。 |
+| 3 | 承認が「拒否して中止」(`abort`) で答えられたため、実行が停止した。誰も答えられなかった承認は拒否されるだけで、このコードにはなりません。 |
 | 4 | `--max-turns` または `--timeout` に達した。 |
 | 130 | 中断された (SIGINT)。 |
 | 141 | 読み手によって stdout が閉じられた。 |

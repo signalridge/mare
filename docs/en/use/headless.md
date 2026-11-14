@@ -27,7 +27,7 @@ Continue earlier work with the session options from [Sessions](sessions.md):
 ```sh
 mare -p -c "now add tests"                         # continue the last session here
 mare -p --resume 3f9a1c2e "and update the docs"    # by id; see `mare session new`
-mare -p --no-session "one-off question"            # write nothing to disk
+mare -p --no-session "one-off question"            # do not save this session
 ```
 
 ## Machine-readable output
@@ -82,7 +82,7 @@ Choose the preset that matches the job:
 ```sh
 mare -p --permission read-only "audit this repo for hard-coded secrets"   # no writes at all
 mare -p "fix the typo in README.md"                                       # auto: writes in the workspace
-mare -p --yolo "run the full migration"                                   # full-access: no sandbox, never asks
+mare -p --yolo "run the full migration"                                   # full-access: no sandbox, no questions except dangerous commands
 mare -p --approval-policy never "..."                                     # reject anything that would ask
 ```
 
@@ -99,7 +99,7 @@ Run `--yolo` only in a throwaway container or VM.
 | 0 | Completed. |
 | 1 | The run failed (provider error, no usable model, session not found, and so on). |
 | 2 | Bad arguments or configuration; the run never started. |
-| 3 | The run stopped because of an approval that nobody could answer. |
+| 3 | The run stopped because an approval was answered with "deny and stop" (`abort`). An approval nobody could answer is only denied and does not set this code. |
 | 4 | `--max-turns` or `--timeout` was reached. |
 | 130 | Interrupted (SIGINT). |
 | 141 | stdout was closed by the reader. |

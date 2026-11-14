@@ -52,7 +52,7 @@ An OpenAI-compatible provider you define can name its own variable with `api_key
 
 | Variable | Effect |
 |---|---|
-| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (either case) | HTTP and HTTPS proxy for mare's own requests. Commands started by mare inherit them unchanged. SOCKS proxies and PAC files are not supported and fail with an error instead of connecting directly. |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` (either case) | HTTP and HTTPS proxy for mare's own requests. Commands started by mare inherit them unchanged, except in a sandbox that restricts the network: there mare sets the proxy variables to its own local filtering proxy and clears `NO_PROXY`. SOCKS proxies and PAC files are not supported and fail with an error instead of connecting directly. |
 | `NO_PROXY` (either case) | Hosts that bypass the proxy. When a proxy is set and `NO_PROXY` is not, commands mare starts get `NO_PROXY=localhost,127.0.0.1,::1`. |
 | `MARE_CA_CERTIFICATE` | A PEM bundle of extra trusted CA certificates. When set it is the only custom source. |
 | `SSL_CERT_FILE` | A PEM bundle, used when `MARE_CA_CERTIFICATE` is not set. |
@@ -103,21 +103,21 @@ mare also recognizes a terminal from variables it sets, to pick key, image and c
 
 ## Commands started by mare
 
-Commands run by tools, hooks and jobs start from your environment with two changes.
+Commands run by the `bash` tool and other tools start from your environment with two changes. A hook command such as `notify.cmd` gets only the first change (the credential scrub), not the additions below.
 
-Credential-shaped names are removed. Any variable whose name contains `KEY`, `PASSWORD`, `SECRET` or `TOKEN` (any case) is dropped, and so is every `MARE_*` variable. Adjust this with the `env` option of the `tools` plugin:
+Credential-shaped names are removed. Any variable whose name contains `KEY`, `PASSWORD`, `SECRET` or `TOKEN` (any case) is dropped, and so is every `MARE_*` variable. Adjust this for the `bash` tool with the `env` option of the `tools` plugin. `include` and `exclude` apply to the `bash` tool; commands declared with `mare.tool.command` always get the default scrub and are not affected by them. `set` applies to both:
 
 ```lua
 mare.plugin("tools", {
   env = {
     include = { "GH_TOKEN" },   -- keep a name the scrub would drop
     exclude = { "AWS_PROFILE" }, -- drop a name it would keep
-    set = { PAGER = "less" },    -- set a value for every command
+    set = { PAGER = "less" },    -- set a value for every tool command
   },
 })
 ```
 
-Then mare adds these:
+Then mare adds these for tool commands:
 
 | Variable | Value |
 |---|---|

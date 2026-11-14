@@ -121,11 +121,11 @@ argument-hint: "[focus]"
 Review the output of `git diff --staged`. Focus on: ${@:-correctness and tests}.
 ```
 
-保存为 `~/.config/mare/prompts/review.md` 后，可以这样运行：`/review security`。参数：`$1`、`$2` 等，`$@` 或 `$ARGUMENTS` 表示全部，`${1:-default}` 和 `${@:-default}` 表示默认值，`${@:N}` 或 `${@:N:L}` 表示切片。带引号的词保持在一起。设置 `prompt_dirs` 可以改变读取模板的位置。
+保存为 `~/.config/mare/prompts/review-staged.md` 后，可以这样运行：`/review-staged security`。（已是命令的名称，例如内置的 `/review`，会被跳过。）参数：`$1`、`$2` 等，`$@` 或 `$ARGUMENTS` 表示全部，`${1:-default}` 和 `${@:-default}` 表示默认值，`${@:N}` 或 `${@:N:L}` 表示切片。带引号的词保持在一起。设置 `prompt_dirs` 可以改变读取模板的位置。
 
 ## 文件提及
 
-消息中的 `@path` 会把文件内容附加到该消息，`@"path with spaces"` 用引号包住路径，目录则附加其列表。限制是每个文件 100 KiB、每条消息 256 KiB。见[交互界面](tui.md)。在命令行上，单独一个以 `@` 开头的参数在第一个提示词中起同样作用：`mare "review" @src/lib.rs`。
+消息中的 `@path` 会把文件内容附加到该消息，`@"path with spaces"` 用引号包住路径，目录则附加其列表。限制是每个文件 100 KiB、每条消息 256 KiB。见[交互界面](tui.md)。在命令行上，单独一个以 `@` 开头的参数会把文本文件附加到第一个提示词：`mare "review" @src/lib.rs`。命令行会读取整个文件，不受上述限制；图片或无法读取的路径则保持原样。
 
 ## 压缩如何处理上下文
 

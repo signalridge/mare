@@ -26,10 +26,10 @@ mare looks for a key in this order: the `api_key` set with `mare.provider` in `i
 ```sh
 mare login                              # ChatGPT subscription (openai)
 mare login --device-auth                # ChatGPT with a device code, for SSH or no browser
-mare login anthropic                    # prompts for an API key
+printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key
 printenv OPENAI_API_KEY | mare login openai --with-api-key
 mare login status                       # every provider and whether it has credentials
-mare logout openai                      # remove stored credentials (tokens are revoked first)
+mare logout openai                      # remove stored credentials (mare tries to revoke tokens first)
 ```
 
 `--with-api-key` reads the key from stdin only; it refuses to run if stdin is a terminal, so a key never ends up in your shell history. Inside a session, `/login [provider]` and `/logout [provider]` do the same. On a machine with no display (SSH, Linux without `DISPLAY` or `WAYLAND_DISPLAY`), the ChatGPT login offers a device code first.

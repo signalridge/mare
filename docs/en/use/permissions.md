@@ -10,7 +10,7 @@ A preset sets the sandbox level and the approval behaviour together. Choose one 
 
 | Preset | Status bar | Sandbox | Asks |
 | --- | --- | --- | --- |
-| `read-only` | `READ` | Read everywhere. No writes. Network blocked. | Before a file write, and before anything that needs more than the sandbox gives. |
+| `read-only` | `READ` | Read everywhere. No writes. Network blocked (not on the default Windows tier, which cannot block it; see the sandbox section below). | Before a file write, and before anything that needs more than the sandbox gives. |
 | `auto` (default) | `AUTO` | Write in the workspace and temporary directories. Network open unless you turn it off. | When the model asks to leave the sandbox, and for tools that are not confined by it. |
 | `full-access` | `FULL` | None. | Never, except for dangerous commands (below). |
 
@@ -30,18 +30,20 @@ A project that is not trusted (see below) starts in the preset `untrusted_preset
 
 In `auto` and `read-only`, shell commands run inside the sandbox without asking. If a command fails because the sandbox denied something, the model can retry it with a request for the narrowest extra right that the denial names: network access (to a host), write access to a path, or everything. That retry asks you. An approval applies to that one call and is never retried automatically.
 
+The default Windows tier cannot control the network, and mare accepts that gap without refusing. To keep the `read-only` promise as far as it can, mare asks before every shell command there. That question applies to the `bash` tool and the other shell tools only: an allow rule or a remembered grant for a command is checked first and skips it, and other command tools are not covered. For strict refusal instead, set `accept_partial` explicitly (see below).
+
 ### Customizing `auto`
 
 ```lua
 mare.plugin("permissions", {
   preset = "auto",
-  writable = { "~/.cache/pip", "/data/scratch" },   -- extra writable directories (absolute, must exist)
+  writable = { "~/.cache/pip", "/data/scratch" },   -- extra writable directories (must exist; use physical paths, not symlinks)
   deny_read = { "/home/alice/.ssh" },               -- literal absolute paths the sandbox hides from reads
   network = { default = "deny", allow = { "github.com", "*.npmjs.org" } },
 })
 ```
 
-Extra writable directories must exist, be absolute and not go through a symlink; others are skipped with a notice and flagged by `mare doctor`. `network` is `true` (open), `false` (blocked) or a table with `allow`, `deny`, `default` and `allow_local`. A table is enforced through a local filtering proxy; see network policy below.
+Relative extra writable directories are resolved against the working directory. A directory that does not exist, or is not a directory, is skipped with a notice and flagged by `mare doctor`. A directory that exists but is a symlink, or lies behind one, is refused by the sandbox policy instead of being skipped; use its physical path. `network` is `true` (open), `false` (blocked) or a table with `allow`, `deny`, `default` and `allow_local`. A table is enforced through a local filtering proxy; see network policy below.
 
 ## Approvals
 
@@ -118,16 +120,16 @@ Trust only covers loading project files. MCP servers from the project have their
 
 ## The operating-system sandbox
 
-The sandbox confines the processes mare starts for tools (the `bash` tool, other command tools) and file access made by mare's own file primitives, using the session's current preset. There are three levels: `read-only`, `workspace-write` and `danger-full-access`. Inside `workspace-write` the writable roots are the working directory, directories added with `/add-dir`, the platform temp areas and `writable`. Inside the workspace, `.git` and `.mare` stay read-only for confined processes.
+The sandbox confines the processes mare starts for tools (the `bash` tool, other command tools) and file access made by mare's own file primitives, using the session's current preset. There are three levels: `read-only`, `workspace-write` and `danger-full-access`. Inside `workspace-write` the writable roots are the working directory, directories added with `/add-dir`, the platform temp areas and `writable`. Inside the workspace, `.git` and `.mare` stay read-only for confined processes when the backend reports `fs_protect`; Landlock and the Windows tiers do not.
 
 | Platform | Backend | Notes |
 | --- | --- | --- |
 | Linux | bubblewrap (`bwrap`), then Landlock | `bwrap` must be installed and able to create namespaces. It mounts the host root read-only, with a private `/proc`, `/dev` and PID namespace, and binds the writable roots. Network is blocked with a network namespace; filtered networking uses a loopback-only namespace bridged to the proxy. If `bwrap` is unusable, Landlock is used: file writes and reads are restricted, and sockets are blocked with seccomp, but it cannot protect `.git` and `.mare` or provide domain filtering. |
 | macOS | Seatbelt (`/usr/bin/sandbox-exec`) | A profile that denies file writes except the writable roots and can restrict reads, outbound network and Unix sockets. |
-| Windows, default tier | Restricted token, Low integrity, ACL grants | Writes are confined. Reads and the network are not controlled, and mare reports this as partial. |
-| Windows, enhanced tier | Dedicated sandbox accounts, deny-read ACLs, firewall filters | Install once with `mare sandbox setup` (asks for elevation). Reads are limited by the account plus deny-read ACLs of credential and browser paths, and network is filtered. `mare sandbox status` runs a self-test; `--require-full` exits non-zero unless everything is enforced. `mare sandbox setup --remove` undoes the setup. If the self-test fails, mare falls back to the default tier and reports why. |
+| Windows, default tier | Restricted token, Low integrity, ACL grants | Writes are confined. Reads and the network are not controlled, and mare reports this as partial. mare accepts the missing network control by default (see the paragraph on approvals above). |
+| Windows, enhanced tier | Dedicated sandbox accounts, deny-read ACLs, firewall filters | Install once with `mare sandbox setup` (asks for elevation). Reads are limited by the account plus deny-read ACLs of credential and browser paths, and network is filtered. The filter's proxy ports are shared by all sandboxed calls, so per-call network isolation is not enforced and the sandbox does not report `net_block` or `net_proxy`. `mare sandbox status` runs a self-test; `--require-full` exits non-zero unless everything is enforced; because per-call network isolation is not, it currently exits non-zero even when the self-test passes. `mare sandbox setup --remove` undoes the setup. If the self-test fails, mare falls back to the default tier and reports why. |
 
-mare probes each backend once at startup and records which capabilities actually work (`fs_read`, `fs_deny_read`, `fs_write`, `fs_protect`, `net_block`, `net_proxy`, `unix_socket`). A preset that needs a capability the backend lacks is refused with `SANDBOX_INSUFFICIENT`, naming it, instead of running weaker. If no backend works, commands are refused with `SANDBOX_UNAVAILABLE`; mare never runs them unconfined silently. The one default exception is a missing `fs_protect`, which is accepted and reported as partial. To accept other gaps explicitly:
+mare probes each backend once at startup and records which capabilities actually work (`fs_read`, `fs_deny_read`, `fs_write`, `fs_protect`, `net_block`, `net_proxy`, `unix_socket`). A preset that needs a capability the backend lacks is refused with `SANDBOX_INSUFFICIENT`, naming it, instead of running weaker. If no backend works, commands are refused with `SANDBOX_UNAVAILABLE`; mare never runs them unconfined silently. The default exceptions are a missing `fs_protect`, which is accepted and reported as partial on every platform, and a missing network control on the default Windows tier. To accept other gaps explicitly:
 
 ```lua
 mare.plugin("permissions", { accept_partial = { "network" } })

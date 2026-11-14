@@ -76,10 +76,10 @@ mare.plugin("mcp", {
 
 ## 批准项目服务器
 
-来自 `$MARE_MCP_CONFIG`、`.mcp.json` 或 `.mare/mcp.json` 的服务器在你批准之前不会启动，因为打开一个仓库不应该运行其中的命令。批准结果按服务器名称加其配置的哈希记录在 `~/.local/state/mare/mcp-approvals.json` 中，所以更改命令会再次询问。来自项目的 stdio 服务器还要求该项目已被[信任](permissions.md)。
+来自 `$MARE_MCP_CONFIG`、`.mcp.json` 或 `.mare/mcp.json` 的服务器在你批准之前不会启动，因为打开一个仓库不应该运行其中的命令。批准结果按服务器名称加一个哈希记录在 `~/.local/state/mare/mcp-approvals.json` 中。该哈希只覆盖 `command`、`args`、`env`、`env_file`、`cwd`、`url`、`headers` 和 `type`，所以更改其中之一会再次询问；更改其他字段（例如 `env_include`）则不会。来自项目的 stdio 服务器还要求该项目已被[信任](permissions.md)。
 
 - 交互式：`/mcp approve <server>`，或在 `/mcp` 中选择该服务器并选择 Approve。
-- 无界面：传入 `--approve-mcps` 可在本次运行中批准全部：
+- 无界面：传入 `--approve-mcps` 可批准全部。这会把同样的批准结果写入 `mcp-approvals.json`，所以之后的运行（无界面或交互式）会直接启动这些服务器而不再询问，直到哈希改变：
 
 ```sh
 mare -p --approve --approve-mcps "list my open issues"

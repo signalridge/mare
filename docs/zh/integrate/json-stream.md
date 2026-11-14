@@ -36,11 +36,11 @@ mare --json "Run the tests and fix any failures"
 | 字段 | 含义 |
 |---|---|
 | `protocol_version` | 协议版本，`major.minor`。 |
-| `id` | 会话 id。使用 `--no-session` 时不存在。 |
+| `id` | 会话 id。使用 `--no-session` 时它是一个无法恢复的临时 id。 |
 | `path` | 会话文件。使用 `--no-session` 时不存在。 |
 | `cwd` | 本次运行的工作目录。 |
 | `model` | 模型引用（已知时）。 |
-| `ephemeral` | 使用 `--no-session` 时为 `true`：不保存任何内容，无法恢复运行，也没有崩溃恢复。 |
+| `ephemeral` | 使用 `--no-session` 时为 `true`：不保存会话记录，无法恢复运行，也没有崩溃恢复。其他写入（运行时文件、快照、工具输出）仍可能发生。 |
 
 之后可以用 `id` 通过 `mare -p --resume <id> "..."` 继续对话（见[会话](../use/sessions.md)）。
 
@@ -107,7 +107,7 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="agent/
 | `completed` | 0 | 这一轮已完成。 |
 | `error` | 1 | provider、工具或运行时错误，或进程收到 SIGTERM 或 SIGHUP。 |
 | `usage` | 2 | 参数或配置有误；运行从未开始。 |
-| `approval_unavailable` | 3 | 需要审批，但无人可以回答，这一轮被停止。 |
+| `approval_unavailable` | 3 | 一次审批被回答为“拒绝并停止”（`abort`），这一轮被停止。无人回答的审批只会被拒绝，运行仍可能以 `0` 完成。 |
 | `max_turns` | 4 | 达到 `--max-turns`。 |
 | `timeout` | 4 | 达到 `--timeout`。 |
 | `interrupted` | 130 | SIGINT。 |
@@ -124,13 +124,14 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="agent/
 
 ## jq
 
-打印最终文本，然后以运行的退出码退出：
+打印最终文本，然后以 mare 的退出码退出（Bash）：
 
 ```sh
 mare --json "List the TODOs in src/" \
   | tee run.jsonl \
   | jq -r 'select(.type == "settled") | .data.text'
-jq -e 'select(.type == "settled") | .data.exit_code == 0' run.jsonl > /dev/null
+code=${PIPESTATUS[0]}
+exit "$code"
 ```
 
 在工具调用结束时跟踪它们：

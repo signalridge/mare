@@ -107,7 +107,7 @@ mare doctor
 mare doctor --fix
 ```
 
-`--fix` only creates missing directories and sets modes (`0700` for directories, `0600` for credential and session files). It changes nothing else. Add `--json` to get the checks as one JSON document. [Troubleshooting](troubleshooting.md) lists what each check covers.
+`--fix` only creates missing directories and sets modes (`0700` for directories, `0600` for `auth.json` and `.jsonl` files directly inside the sessions directory). Those are the only repairs it makes; the doctor run itself still does its normal start-up work (such as preparing the session index and runtime files). Add `--json` to get the checks as one JSON document. [Troubleshooting](troubleshooting.md) lists what each check covers.
 
 Next, log in to a provider as described in the [Quickstart](quickstart.md).
 

@@ -11,7 +11,7 @@ The process exit codes of `mare` for headless runs, RPC and ACP servers, the int
 | 0 | `completed` | The turn finished without an error. |
 | 1 | `error` | A provider, tool or runtime error. Also a session that `-c` or `--resume` could not find, and SIGTERM or SIGHUP. |
 | 2 | `usage` | Bad arguments or configuration: an unknown flag, no prompt, an unreadable stdin, a failing `init.lua`, a config warning under `--strict-config`, or a trust problem. The run never started. |
-| 3 | `approval_unavailable` | A tool call needed an approval, nobody could answer, and the turn was stopped. |
+| 3 | `approval_unavailable` | An approval was answered with "deny and stop" (`abort`) and the turn was stopped. |
 | 4 | `max_turns` | `--max-turns` was reached. |
 | 4 | `timeout` | `--timeout` was reached. |
 | 130 | `interrupted` | SIGINT (Ctrl+C). |
@@ -19,8 +19,8 @@ The process exit codes of `mare` for headless runs, RPC and ACP servers, the int
 
 Some notes on how these are chosen:
 
-- Code 3 is only for runs that stopped because of an approval. A denied call that the model then worked around does not change the exit code of a turn that completed. Every denial is listed on stderr, whatever the exit code.
-- `--timeout` bounds the whole run, including delivering output. When it fires, mare cancels the turn, writes `turn.failed` and `settled` (with `timeout`) and exits 4.
+- Code 3 is only for runs that stopped because an approval was answered `abort`. An approval nobody could answer is a denied call, not a stop: the model gets the denial, and if it works around it the turn completes with 0. Every denial is listed on stderr, whatever the exit code.
+- `--timeout` bounds the whole run, including delivering output. When it fires, mare cancels the turn, tries to write `turn.failed` and `settled` (with `timeout`) and exits 4. If the reader of stdout is blocked, the stream can end without them, so treat a missing `settled` as a failure.
 - The first SIGINT cancels the turn and finishes normally with 130. A second SIGINT exits at once with 130 and writes no `settled` record.
 - A usage error under `--json` still prints `session`, `turn.failed` and `settled` lines so a script reading the stream always gets an outcome.
 - `--timeout` is refused with 2 outside headless runs (`-p` and `--json`).
@@ -29,7 +29,7 @@ Some notes on how these are chosen:
 mare -p --timeout 5m --max-turns 30 "Fix the failing tests"
 case $? in
   0) echo done ;;
-  3) echo "needs approval: rerun with a permission preset that allows it" ;;
+  3) echo "stopped by an approval abort: rerun with a permission preset that allows it" ;;
   4) echo "ran out of turns or time" ;;
   *) echo "failed" ;;
 esac

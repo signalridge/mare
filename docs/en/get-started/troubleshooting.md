@@ -8,13 +8,13 @@ How to find out why mare does not start, cannot reach a model, behaves different
 mare doctor
 ```
 
-`mare doctor` runs without calling a model. It prints one line per check and exits `1` if any check fails (`0` otherwise). A check mark means pass, `!` is a warning that does not fail the run and a cross is a failure. `mare doctor --json` prints the same checks as one JSON document, and `mare doctor --fix` creates missing directories and tightens permissions (it changes nothing else).
+`mare doctor` runs without calling a model. It prints one line per check and exits `1` if any check fails (`0` otherwise). A check mark means pass, `!` is a warning that does not fail the run and a cross is a failure. `mare doctor --json` prints the same checks as one JSON document, and `mare doctor --fix` creates missing directories and tightens permissions (these are the only repairs; the run itself still does its normal start-up work, such as preparing the session index and runtime files).
 
 Inside a session, `/doctor` shows the checks the running session knows about, as an overlay.
 
 | Check | What it tells you |
 | --- | --- |
-| `directories`, `permissions` | The config, state, data, sessions and log directories exist; `auth.json`, the state directory and session files are private (`0600` / `0700`). `--fix` repairs both |
+| `directories`, `permissions` | The config, state, data, sessions and log directories exist; `auth.json`, the state directory and the sessions directory are private (`0600` / `0700`), as are `.jsonl` files directly inside it. Per-project session files in subdirectories are not checked. `--fix` repairs both |
 | `terminal capabilities` | Which terminal mare detected and whether it has truecolor, wide emoji, the kitty keyboard protocol and bracketed paste, plus known quirks of that terminal |
 | `config`, `model`, `config options` | Whether `init.lua` loads, which model is set, and any unknown option names or type errors in `mare.setup`, `mare.o` and `mare.plugin` |
 | `auth.json`, `auth.json mode` | A credentials file that does not parse is reported, never treated as "no credentials"; mare keeps a copy as `auth.json.bak` |
@@ -122,6 +122,6 @@ Inside a session, `/debug` shows the most recent log lines and the latest crash 
 
 ## Sandbox and permissions
 
-`mare doctor` prints the sandbox backend and what it can and cannot enforce. A `!` on `sandbox deny-read` means that restricting reads is not available on this machine, so approved escalations leave the sandbox as approved. Inside a session, `/permission caps` shows the same capability summary, `/permission log` the permission decisions of the session, and `/permission` changes the preset. `--permission full-access` (`--yolo`) removes the sandbox and never asks.
+`mare doctor` prints the sandbox backend and what it can and cannot enforce. A `!` on `sandbox deny-read` means that restricting reads is not available on this machine, so approved escalations leave the sandbox as approved. Inside a session, `/permission caps` shows the same capability summary, `/permission log` the permission decisions of the session, and `/permission` changes the preset. `--permission full-access` (`--yolo`) removes the sandbox and does not ask, except for dangerous commands, which still ask in every preset (and are denied in a headless run).
 
-If a headless run exits with `3`, an approval was needed and nobody could answer: choose a preset that does not need it (`--permission`) or set `--approval-policy never` so requests are rejected without prompting.
+If a headless run exits with `3`, an approval was answered with "deny and stop" (`abort`) and that stopped the turn. An approval nobody could answer is only denied: the model gets a denial and the run can still exit `0`, with the denied calls listed on stderr. To avoid denials, choose a preset that does not need the approval (`--permission`) or set `--approval-policy never` so requests are rejected without prompting.

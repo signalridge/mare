@@ -108,7 +108,7 @@ Type `!` on an empty input to enter shell mode, then a command:
 !!cat .env.example    runs the command; the output is shown but not added to the context
 ```
 
-The command runs in the same shell and environment as the agent's `bash` tool. `Esc` or `Ctrl+C` aborts it. Backspace on an empty shell prompt leaves shell mode. If the agent is busy, the output is delivered after the current tool results, like a steering message. The model sees at most 2000 lines or 50 KiB of the output (the middle is cut).
+The command uses the same configured shell program and prelude as the agent's `bash` tool, but it is a separate process: it does not share the agent shell's state (working directory, exported variables) and does not get the `bash` tool's `env_include` and `env_exclude` policy. `Esc` or `Ctrl+C` aborts it. Backspace on an empty shell prompt leaves shell mode. If the agent is busy, the output is delivered after the current tool results, like a steering message. The model sees at most 2000 lines or 50 KiB of the output (the middle is cut).
 
 Shell commands you type do not go through the approval prompt; they are your commands. See [Permissions](permissions.md) for what the policy covers.
 

@@ -197,7 +197,7 @@ Payloads are Lua tables. This is not the full list; the comments in the runtime 
 | `context/system` | waterfall | Change the system prompt. |
 | `tool/rewrite` | rewrite | Change a call's arguments before voting. |
 | `tool/before` | policy | `(call, { side_effect, idempotent, unconfined })` |
-| `tool/approval` | policy | Answers an `ask` with `allow`, `allow_session`, `allow_amend`, `deny` or `abort`. |
+| `tool/approval` | policy | Answers an `ask` with `{ decision = "allow" }`, `{ decision = "allow", grant = "allow_session" }` (or `"allow_amend"` with `amendment`), `{ decision = "deny" }` or `{ decision = "deny", abort = true }`. |
 | `tool/result` | waterfall | Change a result before default truncation. |
 | `tool/after` | waterfall | Change a result after the tool ran. `result.sandbox_denials` lists refusals. |
 | `provider/request` | waterfall | `{ provider, url, headers, body, model }` before it is sent. |

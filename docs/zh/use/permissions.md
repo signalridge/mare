@@ -10,7 +10,7 @@ mare 如何决定智能体可以做什么：权限预设、审批、规则、项
 
 | 预设 | 状态栏 | 沙箱 | 询问 |
 | --- | --- | --- | --- |
-| `read-only` | `READ` | 任意位置可读。不可写。网络被阻止。 | 写文件之前，以及任何需要超出沙箱所给权限的操作之前。 |
+| `read-only` | `READ` | 任意位置可读。不可写。网络被阻止（默认 Windows 层级除外，它无法阻止网络；见下文沙箱一节）。 | 写文件之前，以及任何需要超出沙箱所给权限的操作之前。 |
 | `auto`（默认） | `AUTO` | 可写入工作区和临时目录。网络开放，除非你关闭。 | 模型请求离开沙箱时，以及不受沙箱约束的工具。 |
 | `full-access` | `FULL` | 无。 | 从不询问，危险命令除外（见下文）。 |
 
@@ -30,18 +30,20 @@ mare.setup { permission = "auto" }
 
 在 `auto` 和 `read-only` 下，shell 命令在沙箱内运行而无需询问。如果命令因为沙箱拒绝了某些操作而失败，模型可以重试，并请求拒绝信息中指出的最小额外权限：网络访问（对某个主机）、对某个路径的写权限，或全部权限。这次重试会询问你。审批只适用于那一次调用，绝不会自动重试。
 
+默认 Windows 层级无法控制网络，mare 会接受这一缺口而不拒绝运行。为尽量兑现 `read-only` 的承诺，mare 在那里会在每条 shell 命令之前询问。这一询问只适用于 `bash` 工具和其他 shell 工具：命令的允许规则或已记住的授权会先被检查并跳过它，其他命令工具不在其覆盖范围内。若要严格拒绝，请显式设置 `accept_partial`（见下文）。
+
 ### 自定义 `auto`
 
 ```lua
 mare.plugin("permissions", {
   preset = "auto",
-  writable = { "~/.cache/pip", "/data/scratch" },   -- extra writable directories (absolute, must exist)
+  writable = { "~/.cache/pip", "/data/scratch" },   -- extra writable directories (must exist; use physical paths, not symlinks)
   deny_read = { "/home/alice/.ssh" },               -- literal absolute paths the sandbox hides from reads
   network = { default = "deny", allow = { "github.com", "*.npmjs.org" } },
 })
 ```
 
-额外的可写目录必须存在、是绝对路径，且不能经过符号链接；其他的会被跳过并给出提示，`mare doctor` 会标出。`network` 可以是 `true`（开放）、`false`（阻止），或包含 `allow`、`deny`、`default` 和 `allow_local` 的表。表会通过本地过滤代理强制执行；见下文的网络策略。
+相对路径的额外可写目录会按工作目录解析。不存在或不是目录的会被跳过并给出提示，`mare doctor` 会标出。已存在但本身是符号链接、或位于符号链接之后的目录，会被沙箱策略拒绝而不是跳过；请使用它的物理路径。`network` 可以是 `true`（开放）、`false`（阻止），或包含 `allow`、`deny`、`default` 和 `allow_local` 的表。表会通过本地过滤代理强制执行；见下文的网络策略。
 
 ## 审批
 
@@ -118,16 +120,16 @@ mare --no-approve       # distrust it for this run, whatever was saved
 
 ## 操作系统沙箱
 
-沙箱使用会话当前的预设，限制 mare 为工具启动的进程（`bash` 工具、其他命令工具），以及 mare 自身文件原语发起的文件访问。有三个级别：`read-only`、`workspace-write` 和 `danger-full-access`。在 `workspace-write` 中，可写根目录是工作目录、用 `/add-dir` 添加的目录、平台的临时区域以及 `writable`。在工作区内，`.git` 和 `.mare` 对受限制的进程保持只读。
+沙箱使用会话当前的预设，限制 mare 为工具启动的进程（`bash` 工具、其他命令工具），以及 mare 自身文件原语发起的文件访问。有三个级别：`read-only`、`workspace-write` 和 `danger-full-access`。在 `workspace-write` 中，可写根目录是工作目录、用 `/add-dir` 添加的目录、平台的临时区域以及 `writable`。在工作区内，当后端报告 `fs_protect` 时，`.git` 和 `.mare` 对受限制的进程保持只读；Landlock 和 Windows 层级没有这项能力。
 
 | 平台 | 后端 | 说明 |
 | --- | --- | --- |
 | Linux | bubblewrap（`bwrap`），然后是 Landlock | 必须安装 `bwrap` 并且它能够创建命名空间。它以只读方式挂载主机根目录，带有私有的 `/proc`、`/dev` 和 PID 命名空间，并绑定可写根目录。网络通过网络命名空间阻止；过滤式联网使用仅含回环的命名空间，桥接到代理。如果 `bwrap` 不可用，则使用 Landlock：限制文件的写入和读取，并用 seccomp 阻止套接字，但它无法保护 `.git` 和 `.mare`，也无法提供域名过滤。 |
 | macOS | Seatbelt（`/usr/bin/sandbox-exec`） | 一份配置文件，拒绝除可写根目录外的文件写入，并可限制读取、出站网络和 Unix 套接字。 |
-| Windows，默认层级 | 受限令牌、低完整性级别、ACL 授权 | 写入受限。读取和网络不受控制，mare 会将其报告为部分生效。 |
-| Windows，增强层级 | 专用沙箱账户、拒绝读取的 ACL、防火墙过滤器 | 用 `mare sandbox setup` 安装一次（会请求提权）。读取受账户以及凭据和浏览器路径的拒绝读取 ACL 限制，网络经过过滤。`mare sandbox status` 运行自检；`--require-full` 在并非全部强制执行时以非零状态退出。`mare sandbox setup --remove` 撤销设置。如果自检失败，mare 会回退到默认层级并报告原因。 |
+| Windows，默认层级 | 受限令牌、低完整性级别、ACL 授权 | 写入受限。读取和网络不受控制，mare 会将其报告为部分生效。mare 默认接受缺少的网络控制（见上文关于审批的段落）。 |
+| Windows，增强层级 | 专用沙箱账户、拒绝读取的 ACL、防火墙过滤器 | 用 `mare sandbox setup` 安装一次（会请求提权）。读取受账户以及凭据和浏览器路径的拒绝读取 ACL 限制，网络经过过滤，但过滤器的代理端口由沙箱账户在所有被沙箱化的调用之间共享，因此不强制每次调用的网络隔离，沙箱也不会报告 `net_block` 或 `net_proxy`。`mare sandbox status` 运行自检；`--require-full` 在并非全部强制执行时以非零状态退出；由于每次调用的网络隔离并未强制执行，它目前即使自检通过也会以非零状态退出。`mare sandbox setup --remove` 撤销设置。如果自检失败，mare 会回退到默认层级并报告原因。 |
 
-mare 在启动时对每个后端探测一次，并记录实际可用的能力（`fs_read`、`fs_deny_read`、`fs_write`、`fs_protect`、`net_block`、`net_proxy`、`unix_socket`）。如果预设需要后端不具备的能力，会被以 `SANDBOX_INSUFFICIENT` 拒绝并指明该能力，而不是以较弱的方式运行。如果没有任何后端可用，命令会被以 `SANDBOX_UNAVAILABLE` 拒绝；mare 绝不会悄悄地不加限制地运行它们。唯一的默认例外是缺少 `fs_protect`，它会被接受并报告为部分生效。要明确接受其他缺口：
+mare 在启动时对每个后端探测一次，并记录实际可用的能力（`fs_read`、`fs_deny_read`、`fs_write`、`fs_protect`、`net_block`、`net_proxy`、`unix_socket`）。如果预设需要后端不具备的能力，会被以 `SANDBOX_INSUFFICIENT` 拒绝并指明该能力，而不是以较弱的方式运行。如果没有任何后端可用，命令会被以 `SANDBOX_UNAVAILABLE` 拒绝；mare 绝不会悄悄地不加限制地运行它们。默认的例外有两个：缺少 `fs_protect`（在所有平台上都会被接受并报告为部分生效），以及默认 Windows 层级上缺少网络控制。要明确接受其他缺口：
 
 ```lua
 mare.plugin("permissions", { accept_partial = { "network" } })

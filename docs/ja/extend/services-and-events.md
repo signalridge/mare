@@ -197,7 +197,7 @@ end)
 | `context/system` | waterfall | システムプロンプトを変更します。 |
 | `tool/rewrite` | rewrite | 投票の前に、呼び出しの引数を変更します。 |
 | `tool/before` | policy | `(call, { side_effect, idempotent, unconfined })` |
-| `tool/approval` | policy | `ask` に対して `allow`、`allow_session`、`allow_amend`、`deny`、`abort` で答えます。 |
+| `tool/approval` | policy | `ask` に対して `{ decision = "allow" }`、`{ decision = "allow", grant = "allow_session" }` (`amendment` を伴う `"allow_amend"` も同様)、`{ decision = "deny" }`、`{ decision = "deny", abort = true }` で答えます。 |
 | `tool/result` | waterfall | 既定の切り詰めの前に、結果を変更します。 |
 | `tool/after` | waterfall | ツールの実行後に、結果を変更します。`result.sandbox_denials` は拒否の一覧です。 |
 | `provider/request` | waterfall | 送信前の `{ provider, url, headers, body, model }`。 |

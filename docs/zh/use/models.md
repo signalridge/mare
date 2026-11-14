@@ -26,10 +26,10 @@ mare 按以下顺序查找密钥：`init.lua` 中用 `mare.provider` 设置的 `
 ```sh
 mare login                              # ChatGPT subscription (openai)
 mare login --device-auth                # ChatGPT with a device code, for SSH or no browser
-mare login anthropic                    # prompts for an API key
+printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key
 printenv OPENAI_API_KEY | mare login openai --with-api-key
 mare login status                       # every provider and whether it has credentials
-mare logout openai                      # remove stored credentials (tokens are revoked first)
+mare logout openai                      # remove stored credentials (mare tries to revoke tokens first)
 ```
 
 `--with-api-key` 只从标准输入读取密钥；如果标准输入是终端，它会拒绝运行，这样密钥就不会出现在你的 shell 历史里。在会话内，`/login [provider]` 和 `/logout [provider]` 做同样的事。在没有显示器的机器上（SSH，或没有 `DISPLAY` 或 `WAYLAND_DISPLAY` 的 Linux），ChatGPT 登录会优先提供设备码。

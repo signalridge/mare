@@ -117,7 +117,7 @@ mare.setup {
 
 ## 启动与重新加载
 
-启动时，在插件加载之前，mare 会在锁定的提交上安装缺失的已声明包，并在 TUI 中显示进度。然后按依赖顺序加载每个已安装包的插件，再运行 `init` 和 `config` 钩子。
+启动时，在插件加载之前，mare 会在锁定的提交上安装缺失的已声明包，并在 TUI 中显示进度。然后运行每个包的 `init` 钩子，按依赖顺序加载每个已安装包的插件，最后运行每个包的 `config` 钩子。
 
 如果某个已启用的包仍不可用（因为离线或地址错误而未安装，或它的 `mare-pkg.toml` 需要更新的 mare），或者它的某个 `init` 或 `config` 钩子失败，mare 仍会启动，以便你修复，但模型请求会被拒绝并附上原因，例如 `required packages unavailable: ... run /pkg to install them, then /reload`。完整的 `/reload` 成功后，阻止状态解除。内容与锁定文件中哈希不再匹配的检出内容会被报告为启动问题，用 `mare pkg restore` 修复。来自包的插件加载失败会以同样的方式阻止请求，而来自你自己 `plugins/` 目录的插件失败只会给出警告，除非它声明了 `required = true`。
 

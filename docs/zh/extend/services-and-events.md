@@ -197,7 +197,7 @@ end)
 | `context/system` | waterfall | 修改系统提示词。 |
 | `tool/rewrite` | 重写 | 在投票之前修改调用的参数。 |
 | `tool/before` | 策略 | `(call, { side_effect, idempotent, unconfined })` |
-| `tool/approval` | 策略 | 用 `allow`、`allow_session`、`allow_amend`、`deny` 或 `abort` 回答一次 `ask`。 |
+| `tool/approval` | 策略 | 用 `{ decision = "allow" }`、`{ decision = "allow", grant = "allow_session" }`（或带 `amendment` 的 `"allow_amend"`）、`{ decision = "deny" }` 或 `{ decision = "deny", abort = true }` 回答一次 `ask`。 |
 | `tool/result` | waterfall | 在默认截断之前修改结果。 |
 | `tool/after` | waterfall | 在工具运行之后修改结果。`result.sandbox_denials` 列出被拒绝的操作。 |
 | `provider/request` | waterfall | 发送之前的 `{ provider, url, headers, body, model }`。 |

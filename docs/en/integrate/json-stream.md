@@ -36,11 +36,11 @@ Always the first line.
 | Field | Meaning |
 |---|---|
 | `protocol_version` | The protocol version, `major.minor`. |
-| `id` | Session id. Absent with `--no-session`. |
+| `id` | Session id. With `--no-session` it is a temporary id that cannot be resumed. |
 | `path` | Session file. Absent with `--no-session`. |
 | `cwd` | Working directory of the run. |
 | `model` | Model reference, when known. |
-| `ephemeral` | `true` with `--no-session`: nothing is saved, the run cannot be resumed, and there is no crash recovery. |
+| `ephemeral` | `true` with `--no-session`: no session transcript is saved, the run cannot be resumed, and there is no crash recovery. Other writes (runtime files, snapshots, tool output) can still happen. |
 
 Use `id` to continue the conversation later with `mare -p --resume <id> "..."` (see [Sessions](../use/sessions.md)).
 
@@ -107,7 +107,7 @@ Always the last line. Nothing follows it.
 | `completed` | 0 | The turn finished. |
 | `error` | 1 | A provider, tool or runtime error, or the process got SIGTERM or SIGHUP. |
 | `usage` | 2 | Bad arguments or configuration; the run never started. |
-| `approval_unavailable` | 3 | An approval was needed, nobody could answer, and the turn was stopped. |
+| `approval_unavailable` | 3 | An approval was answered with "deny and stop" (`abort`) and the turn was stopped. An approval nobody could answer is only denied and the run can still complete with `0`. |
 | `max_turns` | 4 | `--max-turns` was reached. |
 | `timeout` | 4 | `--timeout` was reached. |
 | `interrupted` | 130 | SIGINT. |
@@ -124,13 +124,14 @@ Always the last line. Nothing follows it.
 
 ## jq
 
-Print the final text, then exit with the run's code:
+Print the final text, then exit with mare's code (Bash):
 
 ```sh
 mare --json "List the TODOs in src/" \
   | tee run.jsonl \
   | jq -r 'select(.type == "settled") | .data.text'
-jq -e 'select(.type == "settled") | .data.exit_code == 0' run.jsonl > /dev/null
+code=${PIPESTATUS[0]}
+exit "$code"
 ```
 
 Follow tool calls as they finish:

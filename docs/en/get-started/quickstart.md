@@ -92,7 +92,7 @@ Press Esc to interrupt a running turn. Press Enter while the agent is working to
 
 ## Approve a tool call
 
-The default permission preset is `auto`: the agent can write inside the workspace and the temp directories without asking, and mare asks when a call would leave the sandbox. To see approvals right away, start with the `read-only` preset, where writing files or going online needs your approval:
+The default permission preset is `auto`: the agent can write inside the workspace and the temp directories without asking, and mare asks when a call would leave the sandbox. To see approvals right away, start with the `read-only` preset, where writing files needs your approval. Going online is blocked, except on the default Windows tier, which cannot block it; there mare asks before shell commands instead (an allow rule skips that, and other command tools are not covered):
 
 ```sh
 mare --permission read-only "add a one-line comment to the top of README.md"
@@ -175,7 +175,7 @@ mare.command.alias("m", "model")
 mare.tool.command {
   name = "grep",
   description = "Search file contents with ripgrep.",
-  command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "{pattern}", "{path}" },
+  command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "--regexp={pattern}", "--", "{path}" },
   params = {
     pattern = { type = "string", required = true },
     path = { type = "string", default = "." },

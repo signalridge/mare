@@ -76,10 +76,10 @@ Plugin-wide options are `tier` (default `deferred`), `startup_timeout_ms`, `call
 
 ## Approving project servers
 
-A server from `$MARE_MCP_CONFIG`, `.mcp.json` or `.mare/mcp.json` does not start until you approve it, because opening a repository must not run its commands. The approval is remembered by server name plus a hash of its configuration in `~/.local/state/mare/mcp-approvals.json`, so changing the command asks again. Stdio servers from a project also require the project to be [trusted](permissions.md).
+A server from `$MARE_MCP_CONFIG`, `.mcp.json` or `.mare/mcp.json` does not start until you approve it, because opening a repository must not run its commands. The approval is remembered by server name plus a hash in `~/.local/state/mare/mcp-approvals.json`. The hash covers only `command`, `args`, `env`, `env_file`, `cwd`, `url`, `headers` and `type`, so changing one of those asks again. Changing any other field, for example `env_include`, does not. Stdio servers from a project also require the project to be [trusted](permissions.md).
 
 - Interactive: `/mcp approve <server>`, or choose the server in `/mcp` and pick Approve.
-- Headless: pass `--approve-mcps` to approve all of them for the run:
+- Headless: pass `--approve-mcps` to approve all of them. This writes the same remembered approvals to `mcp-approvals.json`, so later runs, headless or interactive, start those servers without asking again until the hash changes:
 
 ```sh
 mare -p --approve --approve-mcps "list my open issues"

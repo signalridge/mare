@@ -92,7 +92,7 @@ How is the configuration loaded? Point me at the files.
 
 ## 批准工具调用
 
-默认的权限预设是 `auto`：智能体可以在工作区和临时目录内写入而无需询问，当某个调用会离开沙箱时，mare 会询问你。想马上看到审批，可以用 `read-only` 预设启动，此时写文件或联网都需要你批准：
+默认的权限预设是 `auto`：智能体可以在工作区和临时目录内写入而无需询问，当某个调用会离开沙箱时，mare 会询问你。想马上看到审批，可以用 `read-only` 预设启动，此时写文件需要你批准。联网会被阻止，默认 Windows 层级除外（它无法阻止网络；那里 mare 改为在 shell 命令之前询问，允许规则会跳过这一询问，其他命令工具不在其覆盖范围内）：
 
 ```sh
 mare --permission read-only "add a one-line comment to the top of README.md"
@@ -175,7 +175,7 @@ mare.command.alias("m", "model")
 mare.tool.command {
   name = "grep",
   description = "Search file contents with ripgrep.",
-  command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "{pattern}", "{path}" },
+  command = { "rg", "--line-number", "--no-heading", "--max-columns=500", "--regexp={pattern}", "--", "{path}" },
   params = {
     pattern = { type = "string", required = true },
     path = { type = "string", default = "." },

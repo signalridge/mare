@@ -121,11 +121,11 @@ argument-hint: "[focus]"
 Review the output of `git diff --staged`. Focus on: ${@:-correctness and tests}.
 ```
 
-Saved as `~/.config/mare/prompts/review.md`, this runs as `/review security`. Arguments: `$1`, `$2` and so on, `$@` or `$ARGUMENTS` for all of them, `${1:-default}` and `${@:-default}` for defaults, and `${@:N}` or `${@:N:L}` for a slice. Quoted words stay together. Set `prompt_dirs` to change where templates are read from.
+Saved as `~/.config/mare/prompts/review-staged.md`, this runs as `/review-staged security`. (A name that is already a command, such as the built-in `/review`, is skipped.) Arguments: `$1`, `$2` and so on, `$@` or `$ARGUMENTS` for all of them, `${1:-default}` and `${@:-default}` for defaults, and `${@:N}` or `${@:N:L}` for a slice. Quoted words stay together. Set `prompt_dirs` to change where templates are read from.
 
 ## File mentions
 
-`@path` in your message attaches the file's contents to that message, `@"path with spaces"` quotes a path, and a directory attaches its listing. Limits are 100 KiB per file and 256 KiB per message. See [Interactive interface](tui.md). On the command line, a separate argument that starts with `@` does the same in the first prompt: `mare "review" @src/lib.rs`.
+`@path` in your message attaches the file's contents to that message, `@"path with spaces"` quotes a path, and a directory attaches its listing. Limits are 100 KiB per file and 256 KiB per message. See [Interactive interface](tui.md). On the command line, a separate argument that starts with `@` attaches a text file to the first prompt: `mare "review" @src/lib.rs`. The command line reads the whole file with none of those limits, and an image or an unreadable path stays as written.
 
 ## How compaction treats context
 

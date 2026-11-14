@@ -98,7 +98,7 @@ mare.plugin("tools", { bash_timeout_ms = 120000 })
 mare.tool.command {
   name = "grep",
   description = "Search file contents with ripgrep.",
-  command = { "rg", "--line-number", "{pattern}", "{path}" },
+  command = { "rg", "--line-number", "--regexp={pattern}", "--", "{path}" },
   params = {
     pattern = { type = "string", required = true },
     path = { type = "string", default = "." },
@@ -113,7 +113,7 @@ mare.keymap.set("editor", "<C-o>", "transcript")
 </div>
 
 <div class="details">
-  <div><h3>組み込みと同じ API</h3><p>組み込みプラグインは公開 API しか使えず、lint で強制しています。組み込みにできることは、自作プラグインにもできます。</p></div>
+  <div><h3>組み込みと同じ API</h3><p>組み込みプラグインは公開 API だけを使います。組み込みにできることは、自作プラグインにもできます。</p></div>
   <div><h3>エラーは広がらない</h3><p>エラーを出したプラグインは名前と場所つきで報告され、スキップされます。暴走した Lua ループはウォッチドッグが止めます。</p></div>
   <div><h3>パッケージ</h3><p><code>init.lua</code> で宣言し、<code>mare pkg sync</code> でインストールします。正確なコミットはロックファイルに記録されます。</p></div>
 </div>
@@ -133,7 +133,7 @@ mare.keymap.set("editor", "<C-o>", "transcript")
 
 プリセットは 3 つ：`read-only`、`auto`（既定。ワークスペース内は書き込み可、外に出る前に確認）、`full-access`。信頼していないプロジェクトは読み取り専用で始まり、その設定は実行されません。
 
-コマンドは OS のサンドボックスで動きます。Linux は bubblewrap か Landlock、macOS は Seatbelt、Windows は制限付きトークン（より強い段階も選べます）。コアが強制するので、プラグインを置き換えても無効にはできません。
+コマンドは OS のサンドボックスで動きます。Linux は bubblewrap か Landlock、macOS は Seatbelt、Windows は制限付きトークン（より強い段階も選べます）。すべてのツール呼び出しで、有効な権限ポリシーのもとコアが強制します。
 
 [権限とサンドボックス](/mare/ja/use/permissions/)
 
@@ -185,7 +185,7 @@ mare --rpc
 <div class="details">
   <div><h3>JavaScript ランタイムなし</h3><p>Node.js ベースのエージェントは拡張を増やすほど重くなりがちです。mare はネイティブバイナリ 1 つで、Lua プラグインはバイトコードにプリコンパイルされています。</p></div>
   <div><h3>隅々までプラグイン</h3><p>ネイティブのエージェントはフックがいくつかあるだけのことが多いです。mare は DeepSeek Harness のプラグインアーキテクチャにならい、ループそのものも置き換えられるサービスにしています。</p></div>
-  <div><h3>自分で持つ設定</h3><p>Neovim・Yazi・WezTerm に学びました。Lua ファイル 1 つ、モジュール、型付き補完、保存して再読み込み、<code>--clean</code> でまっさらな起動。</p></div>
+  <div><h3>自分で持つ設定</h3><p>Neovim・Yazi・WezTerm に学びました。Lua ファイル 1 つ、モジュール、型付き補完、<code>/reload</code> で再起動なしの反映、<code>--clean</code> でまっさらな起動。</p></div>
 </div>
 </section>
 

@@ -27,7 +27,7 @@ mare -p explain @src/main.rs                     # a separate @path argument att
 ```sh
 mare -p -c "now add tests"                         # continue the last session here
 mare -p --resume 3f9a1c2e "and update the docs"    # by id; see `mare session new`
-mare -p --no-session "one-off question"            # write nothing to disk
+mare -p --no-session "one-off question"            # do not save this session
 ```
 
 ## 机器可读的输出
@@ -82,7 +82,7 @@ mare -p --tools read,ls --max-turns 8 --timeout 5m \
 ```sh
 mare -p --permission read-only "audit this repo for hard-coded secrets"   # no writes at all
 mare -p "fix the typo in README.md"                                       # auto: writes in the workspace
-mare -p --yolo "run the full migration"                                   # full-access: no sandbox, never asks
+mare -p --yolo "run the full migration"                                   # full-access: no sandbox, no questions except dangerous commands
 mare -p --approval-policy never "..."                                     # reject anything that would ask
 ```
 
@@ -99,7 +99,7 @@ mare -p --approval-policy never "..."                                     # reje
 | 0 | 已完成。 |
 | 1 | 运行失败（provider 错误、没有可用模型、找不到会话等）。 |
 | 2 | 参数或配置有误；运行从未开始。 |
-| 3 | 运行因一次无人能回答的审批而停止。 |
+| 3 | 运行因一次被回答为“拒绝并停止”（`abort`）的审批而停止。无人回答的审批只会被拒绝，不会设置此退出码。 |
 | 4 | 达到 `--max-turns` 或 `--timeout`。 |
 | 130 | 被中断（SIGINT）。 |
 | 141 | 标准输出被读取方关闭。 |

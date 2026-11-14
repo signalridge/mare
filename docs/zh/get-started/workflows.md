@@ -4,7 +4,7 @@
 
 ## 以只读方式探索代码库
 
-用 `read-only` 预设启动，这样什么都写不进去，联网也需要你批准：
+用 `read-only` 预设启动，这样什么都写不进去，网络也被阻止（默认 Windows 层级无法阻止网络，那里 mare 改为在 shell 命令之前询问；允许规则会跳过这一询问，其他命令工具不在其覆盖范围内）：
 
 ```sh
 mare --permission read-only "Give me a map of this repository: the main modules, the entry points and how they connect."
@@ -80,7 +80,7 @@ mare -p --permission read-only --max-turns 20 --timeout 10m "Find unused exporte
 | `0` | 已完成 |
 | `1` | 错误 |
 | `2` | 参数或配置有误 |
-| `3` | 需要审批，但无人可以回答 |
+| `3` | 一次审批被回答为“拒绝并停止”，这一轮被停止 |
 | `4` | 达到 `--max-turns` 或 `--timeout` |
 | `130` | 被中断 |
 
@@ -90,7 +90,7 @@ mare -p --permission read-only --max-turns 20 --timeout 10m "Find unused exporte
 mare --json "Run the tests and report failures" | tail -n 1 | jq '.data | {exit_code, reason}'
 ```
 
-加上 `--stream-deltas` 可获得 token 级别的事件。无界面运行从不询问项目信任：已保存的决定会生效，否则除非传入 `--approve`，项目的 `.mare/` 文件不会被加载。项目声明的 MCP 服务器需要 `--approve-mcps`。在 CI 中，用 `--no-session`（不保存任何内容）和 `--strict-config`（配置有警告时拒绝启动）让运行可复现。详见[无界面模式](../use/headless.md)和 [JSON 流](../integrate/json-stream.md)。
+加上 `--stream-deltas` 可获得 token 级别的事件。无界面运行从不询问项目信任：已保存的决定会生效，否则除非传入 `--approve`，项目的 `.mare/` 文件不会被加载。项目声明的 MCP 服务器需要 `--approve-mcps`。在 CI 中，用 `--no-session`（不保存会话也无法恢复；运行时文件和工具写入仍会发生）和 `--strict-config`（配置有警告时拒绝启动）让运行可复现。详见[无界面模式](../use/headless.md)和 [JSON 流](../integrate/json-stream.md)。
 
 如果要在脚本里于同一个会话中运行多个提示词，先创建会话：
 

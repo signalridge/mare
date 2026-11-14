@@ -4,7 +4,7 @@
 
 ## 読み取り専用でコードベースを調べる
 
-`read-only` プリセットで起動すると、何も書き込めず、オンラインへのアクセスにも承認が必要になります。
+`read-only` プリセットで起動すると、何も書き込めず、ネットワークもブロックされます (ネットワークを制御できない Windows の既定の層では、代わりにシェルコマンドの前に確認します。許可ルールがあれば省略され、その他のコマンドツールは対象外です)。
 
 ```sh
 mare --permission read-only "Give me a map of this repository: the main modules, the entry points and how they connect."
@@ -80,7 +80,7 @@ mare -p --permission read-only --max-turns 20 --timeout 10m "Find unused exporte
 | `0` | 完了 |
 | `1` | エラー |
 | `2` | 引数または設定が不正 |
-| `3` | 承認が必要だったが、誰も答えられなかった |
+| `3` | 承認が「拒否して中止」で答えられ、ターンが停止した |
 | `4` | `--max-turns` または `--timeout` に達した |
 | `130` | 中断された |
 
@@ -90,7 +90,7 @@ mare -p --permission read-only --max-turns 20 --timeout 10m "Find unused exporte
 mare --json "Run the tests and report failures" | tail -n 1 | jq '.data | {exit_code, reason}'
 ```
 
-`--stream-deltas` を付けると、トークン単位のイベントが得られます。ヘッドレス実行がプロジェクトの信頼について尋ねることはありません。保存済みの判断があればそれが適用され、なければ `--approve` を渡さない限り、プロジェクトの `.mare/` のファイルは読み込まれません。プロジェクトが宣言した MCP サーバーには `--approve-mcps` が必要です。CI では、`--no-session` (何も保存しない) と `--strict-config` (設定に警告があれば起動を拒否する) で、再現性のある実行にします。[ヘッドレスモード](../use/headless.md) と [JSON ストリーム](../integrate/json-stream.md) を参照してください。
+`--stream-deltas` を付けると、トークン単位のイベントが得られます。ヘッドレス実行がプロジェクトの信頼について尋ねることはありません。保存済みの判断があればそれが適用され、なければ `--approve` を渡さない限り、プロジェクトの `.mare/` のファイルは読み込まれません。プロジェクトが宣言した MCP サーバーには `--approve-mcps` が必要です。CI では、`--no-session` (セッションを保存せず再開もできない。ランタイムファイルやツールによる書き込みは行われる) と `--strict-config` (設定に警告があれば起動を拒否する) で、再現性のある実行にします。[ヘッドレスモード](../use/headless.md) と [JSON ストリーム](../integrate/json-stream.md) を参照してください。
 
 スクリプトから 1 つのセッションで複数のプロンプトを実行するには、先にセッションを作成します。
 

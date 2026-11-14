@@ -26,10 +26,10 @@ mare は次の順序でキーを探します。`init.lua` の `mare.provider` �
 ```sh
 mare login                              # ChatGPT subscription (openai)
 mare login --device-auth                # ChatGPT with a device code, for SSH or no browser
-mare login anthropic                    # prompts for an API key
+printenv ANTHROPIC_API_KEY | mare login anthropic --with-api-key
 printenv OPENAI_API_KEY | mare login openai --with-api-key
 mare login status                       # every provider and whether it has credentials
-mare logout openai                      # remove stored credentials (tokens are revoked first)
+mare logout openai                      # remove stored credentials (mare tries to revoke tokens first)
 ```
 
 `--with-api-key` はキーを標準入力からのみ読み取ります。stdin が端末の場合は実行を拒否するため、キーがシェルの履歴に残ることはありません。セッション内では、`/login [provider]` と `/logout [provider]` が同じことをします。ディスプレイのないマシン (SSH、`DISPLAY` も `WAYLAND_DISPLAY` もない Linux) では、ChatGPT のログインはまずデバイスコードを提示します。

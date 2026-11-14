@@ -12,7 +12,7 @@ A tool that runs a command does not need one. Declare it in `init.lua`:
 mare.tool.command {
   name = "grep",
   description = "Search file contents with ripgrep.",
-  command = { "rg", "--line-number", "--no-heading", "{pattern}", "{path}" },
+  command = { "rg", "--line-number", "--no-heading", "--regexp={pattern}", "--", "{path}" },
   params = {
     pattern = { type = "string", required = true },
     path = { type = "string", default = "." },
