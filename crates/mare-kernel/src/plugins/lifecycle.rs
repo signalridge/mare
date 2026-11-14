@@ -185,12 +185,13 @@ impl Kernel {
         self.watchers_after_dispose();
     }
 
-    /// Dispose everything in reverse activation order.
+    /// Dispose everything in reverse activation order and stop the Lua watchdog task.
     pub async fn shutdown(&self) {
         let order = self.st().order.clone();
         for name in order.iter().rev() {
             self.dispose_plugin(name).await;
         }
+        crate::lua_env::watchdog::stop_watchdog(self.lua()).await;
     }
 
     pub fn is_active(&self, name: &str) -> bool {

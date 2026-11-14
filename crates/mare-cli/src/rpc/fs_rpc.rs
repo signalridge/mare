@@ -15,6 +15,7 @@ use super::*;
 
 const WATCH_POLL_INTERVAL: Duration = Duration::from_millis(25);
 const WATCH_MAX_ENTRIES: usize = 8192;
+pub(super) const MAX_WATCHES_PER_CONN: usize = 32;
 
 pub(super) fn active_policy(host: &Host) -> Option<ossandbox::Policy> {
     let lua = host.lua();
@@ -266,6 +267,24 @@ pub(super) async fn handle_stat(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i6
 
 pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
     let req: proto::FsWatchParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+    let active = conn.fs_watches.borrow().len() + conn.fs_watches_reserved.get();
+    if active >= MAX_WATCHES_PER_CONN {
+        return Err((
+            codes::BUSY,
+            format!(
+                "too many active filesystem watches ({MAX_WATCHES_PER_CONN} max per connection); unwatch one first"
+            ),
+        ));
+    }
+    struct WatchSlotGuard<'a>(&'a Conn);
+    impl Drop for WatchSlotGuard<'_> {
+        fn drop(&mut self) {
+            self.0.fs_watches_reserved.set(self.0.fs_watches_reserved.get().saturating_sub(1));
+        }
+    }
+    conn.fs_watches_reserved.set(conn.fs_watches_reserved.get() + 1);
+    let slot = WatchSlotGuard(conn);
+
     let path = resolve_path(&conn.host.cwd, &req.path);
     let policy = active_policy(&conn.host);
     check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)?;
@@ -277,6 +296,9 @@ pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         .await
         .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
         .map_err(|e| (codes::INVALID_PARAMS, format!("fs.watch `{}`: {e}", req.path)))?;
+    if conn.closed.get() {
+        return Err((codes::INTERNAL_ERROR, "connection closed".into()));
+    }
     let watch_id = uuid::Uuid::new_v4().to_string();
     let watch_path = physical.to_string_lossy().into_owned();
     let initial_truncated = initial.truncated;
@@ -320,14 +342,17 @@ pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         }
     });
     conn.fs_watches.borrow_mut().insert(watch_id.clone(), task);
+    drop(slot);
     Ok(serde_json::to_value(proto::FsWatchResult { watch_id, path: watch_path, truncated: initial_truncated })
         .unwrap_or(J::Null))
 }
 
 pub(super) async fn handle_unwatch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
     let req: proto::FsUnwatchParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
-    if let Some(handle) = conn.fs_watches.borrow_mut().remove(&req.watch_id) {
+    let handle = conn.fs_watches.borrow_mut().remove(&req.watch_id);
+    if let Some(handle) = handle {
         handle.abort();
+        let _ = handle.await;
     }
     Ok(serde_json::to_value(proto::FsUnwatchResult {}).unwrap_or(J::Null))
 }

@@ -189,6 +189,7 @@ async fn serve_inner<R, W>(
         turn_id: RefCell::new(None),
         active_tool_calls: RefCell::new(HashMap::new()),
         fs_watches: RefCell::new(HashMap::new()),
+        fs_watches_reserved: Cell::new(0),
         watch_wake: tokio::sync::Notify::new(),
         procs: RefCell::new(HashMap::new()),
     });
@@ -540,6 +541,10 @@ async fn serve_inner<R, W>(
 #[cfg(test)]
 #[path = "fs_proc_tests.rs"]
 mod fs_proc_tests;
+
+#[cfg(test)]
+#[path = "resource_limit_tests.rs"]
+mod resource_limit_tests;
 
 #[cfg(test)]
 #[path = "custom_messages_tests.rs"]

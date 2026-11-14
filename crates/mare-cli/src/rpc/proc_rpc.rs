@@ -15,6 +15,8 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use super::fs_rpc::{active_policy, check_policy};
 use super::*;
 
+pub(super) const MAX_PROCS_PER_CONN: usize = 32;
+
 #[cfg(test)]
 static ACTIVE_PROCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
@@ -122,6 +124,14 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
     }
     if conn.procs.borrow().contains_key(&req.process_handle) {
         return Err((codes::INVALID_PARAMS, format!("processHandle `{}` is already active", req.process_handle)));
+    }
+    if conn.procs.borrow().len() >= MAX_PROCS_PER_CONN {
+        return Err((
+            codes::BUSY,
+            format!(
+                "too many active processes ({MAX_PROCS_PER_CONN} max per connection); kill or wait for one to exit"
+            ),
+        ));
     }
     let cwd = req.cwd.as_deref().map(|c| resolve_path(&conn.host.cwd, c)).unwrap_or_else(|| conn.host.cwd.clone());
     let policy = active_policy(&conn.host);

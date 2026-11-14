@@ -181,6 +181,7 @@ struct Conn {
     active_tool_calls: RefCell<HashMap<String, host_tools::ActiveToolCall>>,
     /// active filesystem watches owned by this connection
     fs_watches: RefCell<HashMap<String, tokio::task::JoinHandle<()>>>,
+    fs_watches_reserved: Cell<usize>,
     watch_wake: tokio::sync::Notify,
     /// active spawned processes owned by this connection
     procs: RefCell<HashMap<String, proc_rpc::ProcEntry>>,

@@ -293,3 +293,88 @@ async fn lua_pkg_dirs_manifest_and_install_update_remove() {
     })
     .await;
 }
+
+#[test]
+fn rpc_packages_update_cancels_lock_wait_on_cancel_and_disconnect() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+
+    let repo = package_repo("cancel-demo", Some("name = 'cancel-demo'\nversion = '0.1.0'\n"), "v0.1.0");
+    std::fs::write(
+        cfg.join("init.lua"),
+        format!(
+            "mare.packages {{ {{ 'me/cancel-demo', url = {:?}, branch = 'main' }} }}\n",
+            repo.path().to_string_lossy()
+        ),
+    )
+    .unwrap();
+
+    let spawn_rpc = || {
+        Command::new(mare_bin())
+            .arg("--rpc")
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+
+    let mut child = spawn_rpc();
+    let mut w = child.stdin.take().unwrap();
+    let mut r = BufReader::new(child.stdout.take().unwrap());
+    let mut send = |v: Value| {
+        writeln!(w, "{v}").unwrap();
+        w.flush().unwrap();
+    };
+    let mut read_id = |id: i64| -> Value {
+        loop {
+            let mut l = String::new();
+            assert!(r.read_line(&mut l).unwrap() > 0, "rpc closed");
+            let v: Value = serde_json::from_str(&l).unwrap();
+            if v.get("id") == Some(&json!(id)) {
+                return v;
+            }
+        }
+    };
+
+    send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2.0" } }));
+    let init = read_id(1);
+    assert!(init.get("result").is_some(), "{init}");
+
+    // Hold the cross-process lockfile guard while issuing `packages.update`, then cancel it.
+    let lock_path = cfg.join("mare-lock.json.lock");
+    let lock_file =
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path).unwrap();
+    lock_file.try_lock().unwrap();
+
+    send(json!({ "jsonrpc": "2.0", "id": 2, "method": "packages.update", "params": { "name": "me/cancel-demo" } }));
+    send(json!({ "jsonrpc": "2.0", "method": "$/cancelRequest", "params": { "id": 2 } }));
+    let cancelled = read_id(2);
+    assert_eq!(cancelled["result"]["ok"], false, "{cancelled}");
+    let err = cancelled["result"]["error"].as_str().unwrap_or("");
+    assert!(err.contains("cancelled"), "expected cancelled error while lock held, got: {cancelled}");
+
+    // Release the lock and verify a subsequent `packages.update` succeeds.
+    lock_file.unlock().unwrap();
+    drop(lock_file);
+
+    send(json!({ "jsonrpc": "2.0", "id": 3, "method": "packages.update", "params": { "name": "me/cancel-demo" } }));
+    let ok = read_id(3);
+    assert_eq!(ok["result"]["ok"], true, "{ok}");
+
+    // Re-acquire the lock, issue `packages.update`, and close stdin (disconnect).
+    // The server must cancel the blocked package operation and exit instead of deadlocking.
+    let lock_file2 =
+        std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock_path).unwrap();
+    lock_file2.try_lock().unwrap();
+
+    send(json!({ "jsonrpc": "2.0", "id": 4, "method": "packages.update", "params": { "name": "me/cancel-demo" } }));
+    drop(w);
+    drop(r);
+    let status = child.wait().unwrap();
+    assert!(status.success(), "rpc server should exit cleanly on disconnect while pkg lock is held: {status}");
+    lock_file2.unlock().unwrap();
+}

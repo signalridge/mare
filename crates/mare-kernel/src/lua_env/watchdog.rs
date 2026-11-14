@@ -26,8 +26,6 @@ pub fn install_watchdog(
         latched: std::sync::atomic::AtomicUsize::new(0),
     });
     let ptr = std::sync::Arc::as_ptr(&w) as *mut std::ffi::c_void;
-    // the VM owns the watchdog: the raw pointer stays valid as long as the hook can run
-    lua.set_app_data(WatchdogHold(w.clone()));
     unsafe {
         lua.exec_raw::<()>((), |state| {
             mlua::ffi::lua_pushlightuserdata(state, ptr);
@@ -38,14 +36,42 @@ pub fn install_watchdog(
     // the tick task stores `start.elapsed()` here (it only runs while Lua is yielded)
     let stamp = w.progress.clone();
     let start = w.start;
-    tokio::task::spawn_local(async move {
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let task_cancel = cancel.clone();
+    let task = tokio::task::spawn_local(async move {
+        #[cfg(test)]
+        let _active = ActiveTaskGuard::new();
         let mut iv = tokio::time::interval(std::time::Duration::from_millis(100));
         loop {
-            iv.tick().await;
-            stamp.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+            tokio::select! {
+                _ = task_cancel.cancelled() => break,
+                _ = iv.tick() => {
+                    stamp.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+                }
+            }
         }
     });
+    // the VM owns the watchdog: the raw pointer stays valid as long as the hook can run,
+    // and dropping/replacing WatchdogHold stops the background tick task.
+    lua.set_app_data(WatchdogHold { _w: w.clone(), cancel, task: Some(task) });
     Ok(w.progress.clone())
+}
+
+/// Stop the watchdog tick task and unhook Lua so nothing outlives a shut-down kernel.
+pub(crate) async fn stop_watchdog(lua: &Lua) {
+    let _ = unsafe {
+        lua.exec_raw::<()>((), |state| {
+            mlua::ffi::lua_sethook(state, None, 0, 0);
+            mlua::ffi::lua_pushnil(state);
+            mlua::ffi::lua_rawsetp(state, mlua::ffi::LUA_REGISTRYINDEX, &WATCHDOG_KEY as *const u8 as *const _);
+        })
+    };
+    if let Some(mut hold) = lua.remove_app_data::<WatchdogHold>() {
+        hold.cancel.cancel();
+        if let Some(task) = hold.task.take() {
+            let _ = task.await;
+        }
+    }
 }
 
 const WATCHDOG_EVERY: std::ffi::c_int = 1_000_000;
@@ -61,7 +87,41 @@ struct Watchdog {
     latched: std::sync::atomic::AtomicUsize,
 }
 
-struct WatchdogHold(#[allow(dead_code)] std::sync::Arc<Watchdog>);
+struct WatchdogHold {
+    _w: std::sync::Arc<Watchdog>,
+    cancel: tokio_util::sync::CancellationToken,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for WatchdogHold {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+#[cfg(test)]
+static ACTIVE_WATCHDOG_TASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+struct ActiveTaskGuard;
+
+#[cfg(test)]
+impl ActiveTaskGuard {
+    fn new() -> Self {
+        ACTIVE_WATCHDOG_TASKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for ActiveTaskGuard {
+    fn drop(&mut self) {
+        ACTIVE_WATCHDOG_TASKS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
 
 unsafe extern "C-unwind" fn watchdog_hook(state: *mut mlua::ffi::lua_State, _ar: *mut mlua::ffi::lua_Debug) {
     use mlua::ffi;
@@ -114,5 +174,62 @@ unsafe extern "C-unwind" fn watchdog_hook(state: *mut mlua::ffi::lua_State, _ar:
         ffi::lua_pushstring(state, msg.as_ptr() as *const std::ffi::c_char);
         drop(msg);
         ffi::lua_error(state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn watchdog_task_exits_on_stop_replace_and_vm_drop() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 0);
+
+                // 1. Installing starts one task; stop_watchdog awaits and cleans it up.
+                let lua = Lua::new();
+                install_watchdog(&lua, std::time::Duration::from_secs(5)).unwrap();
+                tokio::task::yield_now().await;
+                assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 1);
+
+                stop_watchdog(&lua).await;
+                assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 0);
+
+                // 2. Re-installing replaces the previous WatchdogHold and stops the old task.
+                install_watchdog(&lua, std::time::Duration::from_secs(5)).unwrap();
+                tokio::task::yield_now().await;
+                assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 1);
+
+                install_watchdog(&lua, std::time::Duration::from_secs(5)).unwrap();
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 1);
+
+                // 3. Dropping the Lua VM without stop_watchdog aborts and cleans up the task.
+                drop(lua);
+                tokio::task::yield_now().await;
+                tokio::task::yield_now().await;
+                assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn kernel_shutdown_stops_watchdog_task() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 0);
+                let k = crate::Kernel::new(Lua::new(), serde_json::json!({})).unwrap();
+                install_watchdog(k.lua(), std::time::Duration::from_secs(5)).unwrap();
+                tokio::task::yield_now().await;
+                assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 1);
+
+                k.shutdown().await;
+                assert_eq!(ACTIVE_WATCHDOG_TASKS.load(Ordering::SeqCst), 0);
+            })
+            .await;
     }
 }

@@ -58,8 +58,12 @@ pub(super) async fn packages_status(host: &Host, p: &Option<J>) -> Result<J, (i6
     let args: proto::PackagesStatusParams = params(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
     let dirs = query_dirs(host, args.kind.as_deref())?;
     let cfg = host.config();
+    let token = super::request_cancel();
+    if token.is_cancelled() {
+        return Err((codes::INTERNAL_ERROR, "cancelled".into()));
+    }
     let rows = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<proto::PackageStatusEntry>> {
-        let list = mare_pkg::status(&cfg)?;
+        let list = mare_pkg::with_cancel(&token, || mare_pkg::status(&cfg))?;
         Ok(list
             .into_iter()
             .map(|s| {
@@ -104,11 +108,21 @@ pub(super) async fn packages_action(host: &Arc<Host>, op: PkgOp, p: &Option<J>) 
     let args: proto::PackagesActionParams = params(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
     let cfg = host.config();
     let name = args.name.clone();
+    let token = super::request_cancel();
+    if token.is_cancelled() {
+        return Ok(serde_json::to_value(proto::PackagesActionResult {
+            ok: false,
+            log: vec![],
+            error: Some("cancelled".into()),
+            reload: None,
+        })
+        .unwrap_or(J::Null));
+    }
+    let block_token = token.clone();
     let (res, log) = tokio::task::spawn_blocking(move || {
-        let token = tokio_util::sync::CancellationToken::new();
         let mut lines = vec![];
         let mut sink = |line: String| lines.push(line);
-        let outcome = mare_pkg::with_cancel(&token, || match op {
+        let outcome = mare_pkg::with_cancel(&block_token, || match op {
             PkgOp::Install => mare_pkg::sync_only(&cfg, name.as_deref(), &mut sink),
             PkgOp::Update => mare_pkg::upgrade(&cfg, name.as_deref(), &mut sink),
             PkgOp::Remove => mare_pkg::clean_only(&cfg, name.as_deref(), &mut sink),
@@ -119,10 +133,11 @@ pub(super) async fn packages_action(host: &Arc<Host>, op: PkgOp, p: &Option<J>) 
     .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
 
     let (ok, error) = match res {
+        Ok(()) if token.is_cancelled() => (false, Some("cancelled".into())),
         Ok(()) => (true, None),
         Err(e) => (false, Some(format!("{e:#}"))),
     };
-    let reload = if ok && args.reload {
+    let reload = if ok && args.reload && !token.is_cancelled() {
         Some(host.reload_all().await.map_err(|e| (codes::INTERNAL_ERROR, format!("{e:#}")))?)
     } else {
         None
