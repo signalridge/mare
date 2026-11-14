@@ -162,6 +162,7 @@ return function(D)
 				error(err, 0)
 			end
 		end
+		return true
 	end
 	function agent.follow_up(_, _, text, opts)
 		local failure = poison_reason()
@@ -175,6 +176,7 @@ return function(D)
 		if A.busy then
 			ctx:emit("agent/steer", { text = text })
 		end
+		return true
 	end
 
 	--- Run the queued notifications as a new turn (the agent was idle).
@@ -252,6 +254,10 @@ return function(D)
 	end
 	--- Abort returns the complete queued inputs; the editor receives the same attachments.
 	function agent.abort(_, _)
+		-- Cancelling active work is independent of whether the inbox can be written.
+		if A.token then
+			A.token:cancel()
+		end
 		local queued, texts, images = {}, {}, {}
 		for _, list in ipairs({ A.steer, A.follow }) do
 			for _, q in ipairs(list) do
@@ -286,9 +292,6 @@ return function(D)
 				A.follow, A.steer = previous_follow, previous_steer
 				error(err, 0)
 			end
-		end
-		if A.token then
-			A.token:cancel()
 		end
 		if #queued > 0 and mare.ui.connected() then
 			mare.ui.set_editor(table.concat(texts, "\n\n"), { prepend = true, images = images })
@@ -531,7 +534,7 @@ return function(D)
 		if not ok then
 			return { error = tostring(result) }
 		end
-		return result == nil and true or result
+		return result
 	end
 	ctx:on("frontend/steer", function(req)
 		return answer(agent.steer, agent, ctx, req.text, req.opts)
@@ -541,7 +544,7 @@ return function(D)
 	end)
 	ctx:on("frontend/abort", function()
 		return answer(function()
-			return { ok = true, cancelled = agent.abort(agent, ctx) }
+			return { ok = true, cancelled = mare.json.array(agent.abort(agent, ctx)) }
 		end)
 	end)
 	-- The ID check prevents a disconnect from cancelling a different, newer turn.

@@ -816,6 +816,37 @@ async fn frontend_queue_acknowledges_errors_and_returns_cancelled_inputs() {
 }
 
 #[tokio::test]
+async fn frontend_queue_rejects_missing_or_invalid_acknowledgements() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            REPLY = {}
+            C:on('frontend/follow-up', function() return REPLY end, {priority=1000})
+            C:on('frontend/abort', function() return REPLY end, {priority=1000})
+        "#,
+        )
+        .await;
+        for reply in [
+            "{}",
+            "false",
+            "{ok=true}",
+            "{ok=true,cancelled={}}",
+            "{ok=true,cancelled=mare.json.array({{text='missing id'}})}",
+        ] {
+            exec(&h, &format!("REPLY={reply}")).await;
+            assert!(h.follow_up("must reject").await.is_err(), "accepted {reply}");
+            assert!(h.abort_with_inputs().await.is_err(), "accepted {reply}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn durable_queue_recovery_reads_claims_before_compaction_tail() {
     local(async {
         let env = TestEnv::new().await;
@@ -878,6 +909,24 @@ async fn abort_queue_write_failure_retains_full_inputs() {
         assert_eq!(result["entries"][0]["images"][0], result["images"][0]);
         assert_eq!(result["entries"][1]["images"][0], result["images"][1]);
         assert_eq!(result["pending"], 0);
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn abort_cancels_active_token_even_when_queue_clear_is_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        let result: (bool, bool, i64) = eval(&h, r#"
+            local state={steer={},follow={{id='pending',text='keep'}},token=mare.task.token()}
+            local service
+            local ctx={on=function() end,on_dispose=function() end,with_service=function() end,provide=function(_,_,s) service=s end}
+            require('agent.service')({ctx=ctx,cfg={},A=state,persist={},inputs={queue_changed=function() error('disk failure') end},loop={}})
+            local ok=pcall(service.abort,service,nil)
+            return ok,state.token:is_cancelled(),#state.follow
+        "#).await;
+        assert_eq!(result, (false, true, 1));
         h.shutdown().await;
     }).await
 }

@@ -73,7 +73,7 @@ impl Host {
         if let Some(error) = reply.get("error") {
             anyhow::bail!("{event}: {error}");
         }
-        if reply != serde_json::Value::Bool(true) && !reply.is_object() {
+        if reply != serde_json::Value::Bool(true) {
             anyhow::bail!("{event}: missing acknowledgement");
         }
         Ok(reply)
@@ -85,7 +85,26 @@ impl Host {
 
     /// Return the complete durable inputs removed by cancellation.
     pub async fn abort_with_inputs(&self) -> Result<serde_json::Value> {
-        self.frontend_ack("frontend/abort", serde_json::json!({})).await
+        let reply = self.frontend("frontend/abort", serde_json::json!({})).await?;
+        if let Some(error) = reply.get("error") {
+            anyhow::bail!("frontend/abort: {error}");
+        }
+        let Some(entries) = reply.get("cancelled").and_then(serde_json::Value::as_array) else {
+            anyhow::bail!("frontend/abort: missing cancelled inputs");
+        };
+        let mut ids = std::collections::HashSet::new();
+        if reply.get("ok") != Some(&serde_json::Value::Bool(true))
+            || entries.iter().any(|entry| {
+                let id = entry.get("id").and_then(serde_json::Value::as_str);
+                id.is_none_or(str::is_empty)
+                    || !ids.insert(id.unwrap_or_default())
+                    || !entry.get("text").is_some_and(serde_json::Value::is_string)
+                    || entry.get("images").is_some_and(|images| !images.is_array())
+            })
+        {
+            anyhow::bail!("frontend/abort: invalid cancelled inputs acknowledgement");
+        }
+        Ok(reply)
     }
 
     /// Abort only the named turn. A frontend that cannot verify the ID must decline.
