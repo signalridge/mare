@@ -58,9 +58,10 @@ static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
             "${1}[REDACTED]",
         ),
         // Codex sanitizer.rs, plus well-known token shapes (JWT, GitHub, Google).
-        // Match `Bearer <token>` before embedded token shapes (`sk-`, `AKIA`, …) so a
-        // Bearer token containing one does not leave its prefix/suffix unredacted.
-        (re(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{16,}"), "Bearer [REDACTED]"),
+        // Match `Bearer <token>` (RFC 6750 b64token charset) before embedded token shapes
+        // (`sk-`, `AKIA`, …) so a Bearer token containing one does not leave its prefix/suffix
+        // unredacted.
+        (re(r"(?i:\bBearer)[ \t]+[A-Za-z0-9._~+/-]{16,}=*"), "Bearer [REDACTED]"),
         (re(r"sk-[A-Za-z0-9_-]{20,}"), "[REDACTED]"),
         (re(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
         (re(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[REDACTED]"),
@@ -179,9 +180,15 @@ mod tests {
     fn bearer_with_embedded_token_shapes_and_suffixes_is_fully_redacted() {
         let sk = redact_str("Bearer sk-ABCDEFGHIJKLMNOPQRSTUVWX.suffix123");
         assert_eq!(sk, "Bearer [REDACTED]");
-        let akia = redact_str("Bearer tok_AKIAABCDEFGHIJKLMNOP_suffix456");
+        let prefixed_sk = redact_str("Bearer A+sk-ABCDEFGHIJKLMNOPQRSTUVWX.suffix123");
+        assert_eq!(prefixed_sk, "Bearer [REDACTED]");
+        let akia = redact_str("Bearer tok_AKIAABCDEFGHIJKLMNOP/~suffix456==");
         assert_eq!(akia, "Bearer [REDACTED]");
+        let b64 = redact_str("Bearer AbcdefghijklMN09._~+/-==; echo done");
+        assert_eq!(b64, "Bearer [REDACTED]; echo done");
         let jwt = redact_str("Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl.extra");
         assert_eq!(jwt, "Bearer [REDACTED]");
+        assert_eq!(redact_str("Bearer of good news"), "Bearer of good news");
+        assert_eq!(redact_str("Bearer short1234567890"), "Bearer short1234567890");
     }
 }
