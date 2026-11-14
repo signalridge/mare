@@ -193,7 +193,7 @@ return {
 				end
 				-- plugins or config files that failed at startup (SPEC §3.3, §3.6): stays until a
 				-- full /reload succeeds
-				local failed = mare._plugin_failures and mare._plugin_failures() or {}
+				local failed = mare.plugins.failures()
 				if #failed > 0 then
 					local text = #failed > 1 and (#failed .. " startup errors")
 						or failed[1].kind == "config" and "config error"

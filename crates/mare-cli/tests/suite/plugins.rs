@@ -914,7 +914,7 @@ async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
         assert!(w.contains("requests continue"), "not a blocking failure: {w}");
         assert!(h.kernel.problems().iter().any(|p| p.contains("built-in `review`")), "{:?}", h.kernel.problems());
         assert_eq!(h.startup_notices(), vec![(w.clone(), "warning")], "shown once");
-        let failure: (String, bool) = eval(&h, "local f = mare._plugin_failures()[1]; return f.plugin, f.blocks").await;
+        let failure: (String, bool) = eval(&h, "local f = mare.plugins.failures()[1]; return f.plugin, f.blocks").await;
         assert_eq!(failure, ("review".to_string(), false));
         assert!(h.prompt("hello", serde_json::json!({})).await.unwrap()["error"].is_null());
         h.shutdown().await;

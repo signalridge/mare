@@ -89,7 +89,7 @@ return function(ctx, P, L)
 		if P.readonly() then
 			add("read-only")
 		end
-		local failed = mare._plugin_failures and mare._plugin_failures() or {}
+		local failed = mare.plugins.failures()
 		if #failed > 0 then
 			add((#failed > 1 and (#failed .. " startup errors") or "startup error") .. " · /reload")
 		end

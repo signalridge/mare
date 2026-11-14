@@ -42,13 +42,13 @@ async fn a_failed_optional_user_plugin_warns_and_requests_continue() {
         assert!(eval::<bool>(&h, "return mare.g.a_fine and mare.g.z_fine").await, "the others load");
         let prompt = h.prompt("hello", json!({})).await.unwrap();
         assert!(prompt["error"].is_null(), "{prompt}");
-        let failed: (String, bool) = eval(&h, "local f = mare._plugin_failures()[1]; return f.plugin, f.blocks").await;
+        let failed: (String, bool) = eval(&h, "local f = mare.plugins.failures()[1]; return f.plugin, f.blocks").await;
         assert_eq!(failed, ("broken_user".to_string(), false));
         std::fs::write(&plugin, "return { name = 'broken_user', apply = function() end }").unwrap();
         let out = h.reload_all().await.unwrap();
         assert_eq!(out["notices"], json!([]), "{out}");
         assert!(h.plugin_warnings().is_empty(), "a full reload clears the warning");
-        assert_eq!(eval::<usize>(&h, "return #mare._plugin_failures()").await, 0);
+        assert_eq!(eval::<usize>(&h, "return #mare.plugins.failures()").await, 0);
         assert!(!h.kernel.problems().join("\n").contains("sentinel"), "{:?}", h.kernel.problems());
         h.shutdown().await;
     })
@@ -96,13 +96,9 @@ async fn mare_plugins_reports_failed_disabled_running_and_unknown_plugins() {
         )
         .await;
         assert_eq!(failures, "1,broken_user,plugin");
-        let aliases: (bool, bool, bool) = eval(
-            &h,
-            "return mare._plugin_failures == mare.plugins.failures, mare._plugin_disabled('jobs'),
-               mare._plugin_disabled('session')",
-        )
-        .await;
-        assert_eq!(aliases, (true, true, false), "the old names keep working");
+        let disabled: (bool, bool) =
+            eval(&h, "return mare.plugins.status('jobs').disabled, mare.plugins.status('session').disabled").await;
+        assert_eq!(disabled, (true, false));
         h.shutdown().await;
     })
     .await
