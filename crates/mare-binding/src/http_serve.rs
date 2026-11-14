@@ -273,10 +273,7 @@ impl ServerWs {
 impl UserData for ServerWs {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_async_method("send", |lua, this, (data, opts): (mlua::LuaString, Option<Table>)| async move {
-            let binary = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<bool>>("binary").ok().flatten())
-                .unwrap_or(false);
+            let binary = opts.as_ref().and_then(|o| o.get::<Option<bool>>("binary").ok().flatten()).unwrap_or(false);
             let msg = if binary {
                 Message::Binary(Bytes::copy_from_slice(&data.as_bytes()))
             } else {
@@ -291,9 +288,7 @@ impl UserData for ServerWs {
                 return Err(rt_err("transport: websocket is closed"));
             };
             let _ = lua;
-            tx.send(msg)
-                .await
-                .map_err(|_| rt_err("transport: websocket is closed"))?;
+            tx.send(msg).await.map_err(|_| rt_err("transport: websocket is closed"))?;
             Ok(())
         });
 
@@ -349,23 +344,16 @@ impl UserData for ServerWs {
             this.closed.store(true, std::sync::atomic::Ordering::SeqCst);
             let tx = this.out_tx.lock().await.take();
             if let Some(tx) = tx {
-                let code = opts
-                    .as_ref()
-                    .and_then(|o| o.get::<Option<u16>>("code").ok().flatten())
-                    .unwrap_or(1000);
-                let reason = opts
-                    .as_ref()
-                    .and_then(|o| o.get::<Option<String>>("reason").ok().flatten())
-                    .unwrap_or_default();
+                let code = opts.as_ref().and_then(|o| o.get::<Option<u16>>("code").ok().flatten()).unwrap_or(1000);
+                let reason =
+                    opts.as_ref().and_then(|o| o.get::<Option<String>>("reason").ok().flatten()).unwrap_or_default();
                 let frame = CloseFrame { code: CloseCode::from(code), reason: reason.into() };
                 let _ = tx.send(Message::Close(Some(frame))).await;
             }
             Ok(())
         });
 
-        m.add_method("is_closed", |_, this, ()| {
-            Ok(this.closed.load(std::sync::atomic::Ordering::SeqCst))
-        });
+        m.add_method("is_closed", |_, this, ()| Ok(this.closed.load(std::sync::atomic::Ordering::SeqCst)));
     }
 }
 
@@ -577,10 +565,7 @@ fn build_lua_response(
     tasks: &ActiveTasks,
 ) -> mlua::Result<hyper::Response<ServeBody>> {
     match val {
-        Value::Nil => hyper::Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .body(empty_body())
-            .map_err(rt_err),
+        Value::Nil => hyper::Response::builder().status(StatusCode::NO_CONTENT).body(empty_body()).map_err(rt_err),
         Value::Table(t) => {
             let status_u16 = t.get::<Option<u16>>("status")?.unwrap_or(200);
             let status = StatusCode::from_u16(status_u16).map_err(rt_err)?;
@@ -723,8 +708,7 @@ async fn handle_http_request(
         && !check_auth_token(req.headers(), &query, expected, is_ws_upgrade)
     {
         let mut resp = plain_status_response(StatusCode::UNAUTHORIZED, "unauthorized");
-        resp.headers_mut()
-            .insert(http::header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        resp.headers_mut().insert(http::header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return Ok(resp);
     }
 
@@ -742,11 +726,7 @@ async fn handle_http_request(
     }
 
     let (on_upgrade, ws_key) = if is_ws_upgrade {
-        let key = req
-            .headers()
-            .get("sec-websocket-key")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.to_string());
+        let key = req.headers().get("sec-websocket-key").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
         let upg = hyper::upgrade::on(&mut req);
         (Some(upg), key)
     } else {
@@ -755,11 +735,7 @@ async fn handle_http_request(
 
     let incoming = req.into_body();
     let (resp_tx, resp_rx) = oneshot::channel::<hyper::Response<ServeBody>>();
-    let upgrade_state = Arc::new(AsyncMutex::new(UpgradeState {
-        on_upgrade,
-        ws_key,
-        resp_tx: Some(resp_tx),
-    }));
+    let upgrade_state = Arc::new(AsyncMutex::new(UpgradeState { on_upgrade, ws_key, resp_tx: Some(resp_tx) }));
 
     let req_cancel = ctx.shutdown.child_token();
     let req_ud = HttpRequest {
@@ -804,12 +780,19 @@ async fn handle_http_request(
     ctx.tasks.push(handler_handle);
 
     let resp = tokio::select! {
-        r = resp_rx => match r {
-            Ok(r) => r,
-            Err(_) => plain_status_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error"),
-        },
+        biased;
         _ = ctx.shutdown.cancelled() => {
             plain_status_response(StatusCode::SERVICE_UNAVAILABLE, "server closed")
+        }
+        r = resp_rx => {
+            if ctx.shutdown.is_cancelled() {
+                plain_status_response(StatusCode::SERVICE_UNAVAILABLE, "server closed")
+            } else {
+                match r {
+                    Ok(r) => r,
+                    Err(_) => plain_status_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error"),
+                }
+            }
         }
     };
     Ok(resp)
@@ -823,12 +806,13 @@ where
     let svc = service_fn(move |req| handle_http_request(req, ctx.clone()));
     let mut conn = http1::Builder::new().serve_connection(TokioIo::new(io), svc).with_upgrades();
     tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {}
         res = &mut conn => {
             if let Err(e) = res {
                 tracing::debug!("mare.http.serve connection ended: {e}");
             }
         }
-        _ = shutdown.cancelled() => {}
     }
 }
 
@@ -885,9 +869,7 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
     let host: String = opts.get::<Option<String>>("host")?.unwrap_or_else(|| "127.0.0.1".into());
     let port: u16 = opts.get::<Option<u16>>("port")?.unwrap_or(0);
     let handler: mlua::Function = opts.get("handler")?;
-    let max_body_bytes = opts
-        .get::<Option<usize>>("max_body_bytes")?
-        .unwrap_or(DEFAULT_MAX_BODY_BYTES);
+    let max_body_bytes = opts.get::<Option<usize>>("max_body_bytes")?.unwrap_or(DEFAULT_MAX_BODY_BYTES);
     let token: Option<String> = opts.get::<Option<String>>("token")?.filter(|s| !s.is_empty());
 
     if !is_loopback_host(&host) {
@@ -937,12 +919,7 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
         }
     });
 
-    let srv = HttpServer {
-        addr: local_addr,
-        shutdown,
-        task: Arc::new(AsyncMutex::new(Some(task))),
-        tasks,
-    };
+    let srv = HttpServer { addr: local_addr, shutdown, task: Arc::new(AsyncMutex::new(Some(task))), tasks };
     Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(srv)?)]))
 }
 
@@ -951,11 +928,7 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
         "serve",
         lua.create_async_function(|lua, opts: Table| {
             let barrier = crate::exec_gate::check_unpoisoned(&lua);
-            let host = opts
-                .get::<Option<String>>("host")
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| "127.0.0.1".into());
+            let host = opts.get::<Option<String>>("host").ok().flatten().unwrap_or_else(|| "127.0.0.1".into());
             let pre = crate::exec_ctx::check(&lua, "network", &host);
             async move {
                 barrier?;
@@ -965,7 +938,6 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
         })?,
     )
 }
-
 
 #[cfg(test)]
 #[path = "http_serve_tests.rs"]

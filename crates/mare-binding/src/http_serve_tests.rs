@@ -137,14 +137,7 @@ async fn streaming_sse_response() {
             let client = reqwest::Client::new();
             let resp = client.get(format!("http://{addr}/events")).send().await.unwrap();
             assert_eq!(resp.status(), 200);
-            assert!(
-                resp.headers()
-                    .get("content-type")
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .starts_with("text/event-stream")
-            );
+            assert!(resp.headers().get("content-type").unwrap().to_str().unwrap().starts_with("text/event-stream"));
             let body = resp.text().await.unwrap();
             assert_eq!(
                 body,
@@ -310,24 +303,18 @@ async fn host_header_dns_rebinding_rejected() {
                 String::from_utf8_lossy(&buf).into_owned()
             }
 
-            let r_evil = raw_request(&addr, b"GET / HTTP/1.1\r\nHost: evil.com:8080\r\nConnection: close\r\n\r\n").await;
+            let r_evil =
+                raw_request(&addr, b"GET / HTTP/1.1\r\nHost: evil.com:8080\r\nConnection: close\r\n\r\n").await;
             assert!(r_evil.starts_with("HTTP/1.1 403"), "expected 403, got: {r_evil}");
 
-            let r_sub = raw_request(
-                &addr,
-                b"GET / HTTP/1.1\r\nHost: localhost.evil.com\r\nConnection: close\r\n\r\n",
-            )
-            .await;
+            let r_sub =
+                raw_request(&addr, b"GET / HTTP/1.1\r\nHost: localhost.evil.com\r\nConnection: close\r\n\r\n").await;
             assert!(r_sub.starts_with("HTTP/1.1 403"), "expected 403, got: {r_sub}");
 
             let r_missing = raw_request(&addr, b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n").await;
             assert!(r_missing.starts_with("HTTP/1.1 403"), "expected 403, got: {r_missing}");
 
-            let r_ok = raw_request(
-                &addr,
-                b"GET / HTTP/1.1\r\nHost: localhost:9999\r\nConnection: close\r\n\r\n",
-            )
-            .await;
+            let r_ok = raw_request(&addr, b"GET / HTTP/1.1\r\nHost: localhost:9999\r\nConnection: close\r\n\r\n").await;
             assert!(r_ok.starts_with("HTTP/1.1 200"), "expected 200, got: {r_ok}");
             assert!(r_ok.ends_with("ok"));
 
@@ -418,12 +405,8 @@ async fn token_auth_enforced_on_requests() {
             let r1 = client.get(format!("http://{addr}/")).send().await.unwrap();
             assert_eq!(r1.status(), 401);
 
-            let r2 = client
-                .get(format!("http://{addr}/"))
-                .header("authorization", "Bearer wrong")
-                .send()
-                .await
-                .unwrap();
+            let r2 =
+                client.get(format!("http://{addr}/")).header("authorization", "Bearer wrong").send().await.unwrap();
             assert_eq!(r2.status(), 401);
 
             let r3 = client
