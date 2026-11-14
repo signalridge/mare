@@ -266,6 +266,7 @@ fn headless_sigterm_runs_shutdown_hooks_before_exit() {
 
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("faux.json");
+    let started = home.path().join("started");
     let shutdown_started = home.path().join("shutdown-started");
     let config = home.path().join("config");
     std::fs::create_dir_all(&config).unwrap();

@@ -122,6 +122,9 @@ function Ctx:rewrite(event, call) end
 ---@param event string
 ---@return boolean
 function Ctx:has_listeners(event) end
+---@param event string
+---@return boolean
+function Ctx:has_local_listeners(event) end
 --- Wait until no plugin reload is in progress.
 ---@async
 function Ctx:reload_barrier() end
