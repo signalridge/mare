@@ -137,6 +137,7 @@ return function(deps)
 
 	--- Delete on the selection (the selection moves on), or Enter on an emptied input while editing
 	function M.remove()
+		local was_selected = selected ~= nil
 		local target = selected or editing
 		local list = items()
 		local at = target and index_of(list, target)
@@ -147,7 +148,7 @@ return function(deps)
 		if not change(target.id) then
 			return M.refresh()
 		end
-		if selected then
+		if was_selected then
 			local next_item = list[at + 1] or list[at - 1]
 			selected = next_item and next_item.entry or nil
 		else
