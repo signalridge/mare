@@ -26,6 +26,7 @@ dirs.workspace = true
 tracing.workspace = true
 regex.workspace = true
 pulldown-cmark.workspace = true
+jsonschema.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [

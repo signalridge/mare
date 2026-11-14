@@ -147,6 +147,7 @@ toml = { version = "1.2", default-features = false }
 file-rotate = "0.8"
 rustc-hash = "2.1"
 quantette = { version = "0.6", default-features = false }
+jsonschema = { version = "0.61.2", default-features = false }
 
 [workspace.lints.clippy]
 format_push_string   = "warn"

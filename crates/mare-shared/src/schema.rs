@@ -1,25 +1,43 @@
 //! Offline, bounded validator for the tool JSON Schema subset (SPEC §3.2) and structured outputs.
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const MAX_DEPTH: usize = 64;
 const MAX_NODES: usize = 10_000;
 const MAX_ENUM_VALUES: usize = 128;
+const PATTERN_BACKTRACK_LIMIT: usize = 10_000;
 
-#[derive(Copy, Clone, Eq, PartialEq)]
-enum SchemaMode {
-    Tool,
-    Output,
+struct OfflineRetriever;
+
+impl jsonschema::Retrieve for OfflineRetriever {
+    fn retrieve(&self, uri: &jsonschema::Uri<String>) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        Err(format!("external $ref {uri:?} is not supported (offline validator)").into())
+    }
+}
+
+fn build_validator(schema: &Value) -> Result<jsonschema::Validator, String> {
+    jsonschema::options()
+        .with_retriever(OfflineRetriever)
+        .with_pattern_options(jsonschema::PatternOptions::fancy_regex().backtrack_limit(PATTERN_BACKTRACK_LIMIT))
+        .build(schema)
+        .map_err(|e| format!("$: {e}"))
+}
+
+fn format_validation_error(err: &jsonschema::ValidationError<'_>) -> String {
+    let instance_path = err.instance_path().as_str();
+    let path = if instance_path.is_empty() { "$" } else { &format!("${instance_path}") };
+    format!("{path}: {err}")
 }
 
 /// An owned tool schema snapshot. Compilation rejects unsupported or malformed keywords.
 #[derive(Clone, Debug)]
-pub struct Schema(Value, bool);
+pub struct Schema(jsonschema::Validator, bool);
 
 impl Schema {
     pub fn compile(value: Value) -> Result<Self, String> {
+        let is_object_root = value.get("type") == Some(&Value::String("object".into()));
         let mut schema = Self::compile_value(value)?;
-        if schema.0.get("type") != Some(&Value::String("object".into())) {
+        if !is_object_root {
             return Err("$: root schema must have type object".into());
         }
         schema.1 = true;
@@ -30,8 +48,8 @@ impl Schema {
     pub fn compile_value(value: Value) -> Result<Self, String> {
         check_value(&value, "$", 0, &mut MAX_NODES.clone())?;
         let mut budget = MAX_NODES;
-        check_schema(&value, "$", 0, &mut budget, SchemaMode::Tool, &value)?;
-        Ok(Self(value, false))
+        check_schema(&value, "$", 0, &mut budget)?;
+        Ok(Self(build_validator(&value)?, false))
     }
 
     pub fn validate(&self, value: &Value) -> Result<(), String> {
@@ -39,31 +57,36 @@ impl Schema {
             return Err("$: arguments must be an object".into());
         }
         check_value(value, "$", 0, &mut MAX_NODES.clone())?;
-        let mut budget = MAX_NODES;
-        validate(&self.0, value, "$", 0, &mut budget, &self.0)
+        self.0.validate(value).map_err(|e| format_validation_error(&e))
     }
 }
 
 /// An owned structured-output JSON Schema snapshot.
 #[derive(Clone, Debug)]
-pub struct OutputSchema(Value);
+pub struct OutputSchema {
+    value: Value,
+    validator: jsonschema::Validator,
+}
 
 impl OutputSchema {
     pub fn compile(value: Value) -> Result<Self, String> {
         check_value(&value, "$", 0, &mut MAX_NODES.clone())?;
+        if !value.is_object() {
+            return Err("$: schema must be an object".into());
+        }
         let mut budget = MAX_NODES;
-        check_schema(&value, "$", 0, &mut budget, SchemaMode::Output, &value)?;
-        Ok(Self(value))
+        check_output_schema(&value, "$", &mut budget)?;
+        let validator = build_validator(&value)?;
+        Ok(Self { value, validator })
     }
 
     pub fn value(&self) -> &Value {
-        &self.0
+        &self.value
     }
 
     pub fn validate(&self, value: &Value) -> Result<(), String> {
         check_value(value, "$", 0, &mut MAX_NODES.clone())?;
-        let mut budget = MAX_NODES;
-        validate(&self.0, value, "$", 0, &mut budget, &self.0)
+        self.validator.validate(value).map_err(|e| format_validation_error(&e))
     }
 
     pub fn validate_json_text(&self, text: &str) -> Result<Value, String> {
@@ -91,77 +114,23 @@ fn check_value(v: &Value, path: &str, depth: usize, budget: &mut usize) -> Resul
     Ok(())
 }
 
-fn resolve_local_ref<'a>(root: &'a Value, reference: &str) -> Result<&'a Value, String> {
-    let pointer = reference
-        .strip_prefix('#')
-        .ok_or_else(|| format!("unsupported $ref {reference:?}: only local `#/...` pointers are supported"))?;
-    if pointer.is_empty() {
-        return Ok(root);
-    }
-    let Some(rest) = pointer.strip_prefix('/') else {
-        return Err(format!("invalid JSON pointer $ref {reference:?}"));
-    };
-    let mut cur = root;
-    for raw in rest.split('/') {
-        let key = raw.replace("~1", "/").replace("~0", "~");
-        cur = match cur {
-            Value::Object(map) => map.get(&key),
-            Value::Array(arr) => key.parse::<usize>().ok().and_then(|i| arr.get(i)),
-            _ => None,
-        }
-        .ok_or_else(|| format!("unresolved $ref {reference:?}"))?;
-    }
-    if !cur.is_object() {
-        return Err(format!("$ref {reference:?} does not point to a schema object"));
-    }
-    Ok(cur)
-}
-
-fn check_schema_list(
-    val: &Value,
-    path: &str,
-    depth: usize,
-    budget: &mut usize,
-    mode: SchemaMode,
-    root: &Value,
-) -> Result<(), String> {
+fn check_schema_list(val: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
     let a = val.as_array().filter(|a| !a.is_empty()).ok_or_else(|| format!("{path}: expected a nonempty array"))?;
     for (i, s) in a.iter().enumerate() {
-        check_schema(s, &format!("{path}/{i}"), depth + 1, budget, mode, root)?;
+        check_schema(s, &format!("{path}/{i}"), depth + 1, budget)?;
     }
     Ok(())
 }
 
-fn check_schema_map(
-    val: &Value,
-    path: &str,
-    depth: usize,
-    budget: &mut usize,
-    mode: SchemaMode,
-    root: &Value,
-) -> Result<(), String> {
+fn check_schema_map(val: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
     let map = val.as_object().ok_or_else(|| format!("{path}: expected an object"))?;
     for (name, schema) in map {
-        check_schema(
-            schema,
-            &format!("{path}/{}", name.replace('~', "~0").replace('/', "~1")),
-            depth + 1,
-            budget,
-            mode,
-            root,
-        )?;
+        check_schema(schema, &format!("{path}/{}", name.replace('~', "~0").replace('/', "~1")), depth + 1, budget)?;
     }
     Ok(())
 }
 
-fn check_schema(
-    v: &Value,
-    path: &str,
-    depth: usize,
-    budget: &mut usize,
-    mode: SchemaMode,
-    root: &Value,
-) -> Result<(), String> {
+fn check_schema(v: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
     consume(path, depth, budget)?;
     let obj = v.as_object().ok_or_else(|| format!("{path}: schema must be an object"))?;
     for (key, val) in obj {
@@ -183,7 +152,7 @@ fn check_schema(
                     }
                 }
             }
-            "properties" => check_schema_map(val, &p, depth, budget, mode, root)?,
+            "properties" => check_schema_map(val, &p, depth, budget)?,
             "required" => {
                 let a = val.as_array().ok_or_else(|| format!("{p}: expected an array"))?;
                 let mut seen = HashSet::new();
@@ -195,8 +164,8 @@ fn check_schema(
                 }
             }
             "additionalProperties" if val.is_boolean() => {}
-            "additionalProperties" | "items" => check_schema(val, &p, depth + 1, budget, mode, root)?,
-            "oneOf" => check_schema_list(val, &p, depth, budget, mode, root)?,
+            "additionalProperties" | "items" => check_schema(val, &p, depth + 1, budget)?,
+            "oneOf" => check_schema_list(val, &p, depth, budget)?,
             "enum" => {
                 let a = val
                     .as_array()
@@ -221,51 +190,6 @@ fn check_schema(
                 }
             }
             "default" | "examples" | "const" => {}
-            _ if mode == SchemaMode::Output => match key.as_str() {
-                "$schema" | "$id" | "format" => {
-                    if !val.is_string() {
-                        return Err(format!("{p}: expected a string"));
-                    }
-                }
-                "readOnly" | "writeOnly" | "deprecated" | "nullable" | "uniqueItems" => {
-                    if !val.is_boolean() {
-                        return Err(format!("{p}: expected a boolean"));
-                    }
-                }
-                "anyOf" | "allOf" => check_schema_list(val, &p, depth, budget, mode, root)?,
-                "not" => check_schema(val, &p, depth + 1, budget, mode, root)?,
-                "$defs" | "definitions" => check_schema_map(val, &p, depth, budget, mode, root)?,
-                "$ref" => {
-                    let s = val.as_str().ok_or_else(|| format!("{p}: expected a string"))?;
-                    resolve_local_ref(root, s).map_err(|e| format!("{p}: {e}"))?;
-                }
-                "pattern" => {
-                    let s = val.as_str().ok_or_else(|| format!("{p}: expected a string"))?;
-                    regex::Regex::new(s).map_err(|e| format!("{p}: invalid regex pattern: {e}"))?;
-                }
-                "minLength" | "maxLength" | "minItems" | "maxItems" | "minProperties" | "maxProperties" => {
-                    if val.as_u64().is_none() {
-                        return Err(format!("{p}: expected a non-negative integer"));
-                    }
-                }
-                "minimum" | "maximum" => {
-                    if !val.is_number() {
-                        return Err(format!("{p}: expected a number"));
-                    }
-                }
-                "exclusiveMinimum" | "exclusiveMaximum" => {
-                    if !val.is_number() && !val.is_boolean() {
-                        return Err(format!("{p}: expected a number or boolean"));
-                    }
-                }
-                "multipleOf" => {
-                    if !val.as_f64().is_some_and(|n| n.is_finite() && n > 0.0) {
-                        return Err(format!("{p}: expected a positive number"));
-                    }
-                }
-                k if k.starts_with("x-") => {}
-                _ => return Err(format!("{p}: unsupported schema keyword")),
-            },
             _ => return Err(format!("{p}: unsupported schema keyword")),
         }
     }
@@ -280,111 +204,171 @@ fn consume(path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
     Ok(())
 }
 
-fn as_i128(n: &serde_json::Number) -> Option<i128> {
-    n.as_i64().map(i128::from).or_else(|| n.as_u64().map(i128::from))
+fn resolve_local_pointer<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
+    let pointer = reference.strip_prefix('#')?;
+    if pointer.is_empty() {
+        return Some(root);
+    }
+    let rest = pointer.strip_prefix('/')?;
+    let mut cur = root;
+    for raw in rest.split('/') {
+        let key = raw.replace("~1", "/").replace("~0", "~");
+        cur = match cur {
+            Value::Object(map) => map.get(&key)?,
+            Value::Array(arr) => key.parse::<usize>().ok().and_then(|i| arr.get(i))?,
+            _ => return None,
+        };
+    }
+    Some(cur)
 }
 
-fn cmp_i128_f64(a: i128, b: f64) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    // 2^127 is exact in f64; i128::MIN == -2^127 and i128::MAX == 2^127 - 1.
-    const TWO_POW_127: f64 = 170_141_183_460_469_231_731_687_303_715_884_105_728.0;
-    if b >= TWO_POW_127 {
-        return Ordering::Less;
+fn merge_hits(acc: &mut HashMap<String, usize>, other: HashMap<String, usize>, sum: bool) {
+    for (k, v) in other {
+        let entry = acc.entry(k).or_insert(0);
+        *entry = if sum { (*entry).saturating_add(v) } else { (*entry).max(v) };
     }
-    if b < -TWO_POW_127 {
-        return Ordering::Greater;
+}
+
+/// Bounds `$ref` and combinator expansion in `OutputSchema` at compile time:
+/// - rejects same-instance `$ref` cycles (which cannot terminate on any finite instance),
+/// - rejects exponential `$ref`/combinator DAGs exceeding `MAX_NODES`, and
+/// - rejects recursive `$ref` cycles with combinator branching factor > 1 on the same instance.
+fn check_output_schema(root: &Value, path: &str, budget: &mut usize) -> Result<(), String> {
+    let mut active_refs = vec![("#".to_string(), false)];
+    check_output_node(root, root, path, 0, budget, &mut active_refs)?;
+    Ok(())
+}
+
+fn check_output_node(
+    root: &Value,
+    s: &Value,
+    path: &str,
+    depth: usize,
+    budget: &mut usize,
+    active_refs: &mut Vec<(String, bool)>,
+) -> Result<HashMap<String, usize>, String> {
+    consume(path, depth, budget)?;
+    let Some(obj) = s.as_object() else {
+        return Ok(HashMap::new());
+    };
+    let mut hits = HashMap::new();
+
+    if let Some(reference) = obj.get("$ref").and_then(Value::as_str)
+        && let Some(target) = resolve_local_pointer(root, reference)
+    {
+        if let Some((_, descended)) = active_refs.iter().rev().find(|(r, _)| r == reference) {
+            if !*descended {
+                return Err(format!("{path}: schema validation resource limit exceeded"));
+            }
+            *hits.entry(reference.to_string()).or_insert(0) += 1;
+        } else {
+            active_refs.push((reference.to_string(), false));
+            let mut sub_hits = check_output_node(root, target, path, depth + 1, budget, active_refs)?;
+            active_refs.pop();
+            if sub_hits.remove(reference).unwrap_or(0) > 1 {
+                return Err(format!("{path}: schema validation resource limit exceeded"));
+            }
+            merge_hits(&mut hits, sub_hits, true);
+        }
     }
-    if b.fract() == 0.0 {
-        return a.cmp(&(b as i128));
+
+    for key in ["not", "if", "then", "else", "contentSchema"] {
+        if let Some(sub) = obj.get(key) {
+            let sub_hits = check_output_node(root, sub, &format!("{path}/{key}"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut hits, sub_hits, true);
+        }
     }
-    let trunc = b.trunc() as i128;
-    match a.cmp(&trunc) {
-        Ordering::Less => Ordering::Less,
-        Ordering::Greater => Ordering::Greater,
-        Ordering::Equal => {
-            if b > 0.0 {
-                Ordering::Less
-            } else {
-                Ordering::Greater
+    for key in ["allOf", "anyOf", "oneOf"] {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+            for (i, sub) in arr.iter().enumerate() {
+                let sub_hits =
+                    check_output_node(root, sub, &format!("{path}/{key}/{i}"), depth + 1, budget, active_refs)?;
+                merge_hits(&mut hits, sub_hits, true);
             }
         }
     }
-}
-
-fn cmp_numbers(a: &serde_json::Number, b: &serde_json::Number) -> std::cmp::Ordering {
-    match (as_i128(a), as_i128(b)) {
-        (Some(x), Some(y)) => x.cmp(&y),
-        (Some(x), None) => cmp_i128_f64(x, b.as_f64().expect("finite json number")),
-        (None, Some(y)) => cmp_i128_f64(y, a.as_f64().expect("finite json number")).reverse(),
-        (None, None) => {
-            let x = a.as_f64().expect("finite json number");
-            let y = b.as_f64().expect("finite json number");
-            x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal)
+    for key in ["dependentSchemas", "dependencies"] {
+        if let Some(map) = obj.get(key).and_then(Value::as_object) {
+            for (name, sub) in map {
+                if sub.is_object() || sub.is_boolean() {
+                    let sub_hits =
+                        check_output_node(root, sub, &format!("{path}/{key}/{name}"), depth + 1, budget, active_refs)?;
+                    merge_hits(&mut hits, sub_hits, true);
+                }
+            }
         }
     }
-}
 
-fn mul_mod_u128(mut a: u128, mut b: u128, m: u128) -> u128 {
-    a %= m;
-    b %= m;
-    if let Some(prod) = a.checked_mul(b) {
-        return prod % m;
+    // Instance-descending keywords advance to a child value, allowing safe structural recursion.
+    let saved_descended: Vec<bool> = active_refs.iter().map(|(_, d)| *d).collect();
+    for (_, d) in active_refs.iter_mut() {
+        *d = true;
     }
-    let mut res = 0_u128;
-    while b > 0 {
-        if b & 1 == 1 {
-            res = match res.checked_add(a) {
-                Some(sum) => sum % m,
-                None => res.wrapping_sub(m - a),
-            };
+
+    if let Some(map) = obj.get("properties").and_then(Value::as_object) {
+        let mut prop_hits = HashMap::new();
+        for (name, sub) in map {
+            let sub_hits =
+                check_output_node(root, sub, &format!("{path}/properties/{name}"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut prop_hits, sub_hits, false);
         }
-        a = match a.checked_add(a) {
-            Some(dbl) => dbl % m,
-            None => a.wrapping_sub(m - a),
-        };
-        b >>= 1;
+        merge_hits(&mut hits, prop_hits, true);
     }
-    res
-}
-
-fn mod_pow_u128(mut base: u128, mut exp: u128, m: u128) -> u128 {
-    if m == 1 {
-        return 0;
-    }
-    let mut res = 1_u128 % m;
-    base %= m;
-    while exp > 0 {
-        if exp & 1 == 1 {
-            res = mul_mod_u128(res, base, m);
+    if let Some(arr) = obj.get("prefixItems").and_then(Value::as_array) {
+        let mut tuple_hits = HashMap::new();
+        for (i, sub) in arr.iter().enumerate() {
+            let sub_hits =
+                check_output_node(root, sub, &format!("{path}/prefixItems/{i}"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut tuple_hits, sub_hits, false);
         }
-        base = mul_mod_u128(base, base, m);
-        exp >>= 1;
+        merge_hits(&mut hits, tuple_hits, true);
     }
-    res
-}
+    if let Some(items) = obj.get("items") {
+        if let Some(arr) = items.as_array() {
+            let mut tuple_hits = HashMap::new();
+            for (i, sub) in arr.iter().enumerate() {
+                let sub_hits =
+                    check_output_node(root, sub, &format!("{path}/items/{i}"), depth + 1, budget, active_refs)?;
+                merge_hits(&mut tuple_hits, sub_hits, false);
+            }
+            merge_hits(&mut hits, tuple_hits, true);
+        } else {
+            let sub_hits = check_output_node(root, items, &format!("{path}/items"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut hits, sub_hits, true);
+        }
+    }
+    if let Some(map) = obj.get("patternProperties").and_then(Value::as_object) {
+        for (pat, sub) in map {
+            let sub_hits = check_output_node(
+                root,
+                sub,
+                &format!("{path}/patternProperties/{pat}"),
+                depth + 1,
+                budget,
+                active_refs,
+            )?;
+            merge_hits(&mut hits, sub_hits, true);
+        }
+    }
+    for key in [
+        "additionalProperties",
+        "unevaluatedProperties",
+        "additionalItems",
+        "unevaluatedItems",
+        "contains",
+        "propertyNames",
+    ] {
+        if let Some(sub) = obj.get(key) {
+            let sub_hits = check_output_node(root, sub, &format!("{path}/{key}"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut hits, sub_hits, true);
+        }
+    }
 
-fn is_multiple_of(num: &serde_json::Number, step: &serde_json::Number) -> bool {
-    let (_, n_digits, n_exp) = decimal_parts(&num.to_string());
-    let (s_neg, s_digits, s_exp) = decimal_parts(&step.to_string());
-    let Ok(s) = s_digits.parse::<u128>() else {
-        return false;
-    };
-    if s_neg || s == 0 {
-        return false;
+    for ((_, d), saved) in active_refs.iter_mut().zip(saved_descended) {
+        *d = saved;
     }
-    if n_digits == "0" {
-        return true;
-    }
-    let Ok(n) = n_digits.parse::<u128>() else {
-        return false;
-    };
-    // |num| / step == (n / s) * 10^(n_exp - s_exp). Since decimal_parts strips trailing zeros,
-    // 10 never divides n, so a negative exponent difference can never yield an integer quotient.
-    let Ok(diff) = u128::try_from(i128::from(n_exp) - i128::from(s_exp)) else {
-        return false;
-    };
-    let pow10_mod_s = mod_pow_u128(10, diff, s);
-    mul_mod_u128(n, pow10_mod_s, s) == 0
+
+    Ok(hits)
 }
 
 // Compare JSON numbers as decimal values without rounding large integers through f64.
@@ -416,204 +400,6 @@ pub fn json_equal(a: &Value, b: &Value) -> bool {
         }
         _ => a == b,
     }
-}
-
-fn validate(s: &Value, v: &Value, path: &str, depth: usize, budget: &mut usize, root: &Value) -> Result<(), String> {
-    consume(path, depth, budget)?;
-    let obj = s.as_object().expect("compiled schema");
-    if let Some(reference) = obj.get("$ref").and_then(Value::as_str) {
-        let target = resolve_local_ref(root, reference).map_err(|e| format!("{path}: {e}"))?;
-        validate(target, v, path, depth + 1, budget, root)?;
-    }
-    let nullable_null = v.is_null() && obj.get("nullable") == Some(&Value::Bool(true));
-    if !nullable_null && let Some(t) = obj.get("type") {
-        let matches = |name: &str| match name {
-            "object" => v.is_object(),
-            "array" => v.is_array(),
-            "string" => v.is_string(),
-            "number" => v.is_number(),
-            "integer" => v.as_i64().is_some() || v.as_u64().is_some() || v.as_f64().is_some_and(|n| n.fract() == 0.0),
-            "boolean" => v.is_boolean(),
-            "null" => v.is_null(),
-            _ => false,
-        };
-        let ok = match t {
-            Value::String(t) => matches(t),
-            Value::Array(a) => a.iter().any(|t| matches(t.as_str().unwrap())),
-            _ => false,
-        };
-        if !ok {
-            return Err(format!("{path}: expected type {t}"));
-        }
-    }
-    if let Some(c) = obj.get("const")
-        && !json_equal(c, v)
-    {
-        return Err(format!("{path}: value does not match const"));
-    }
-    if let Some(Value::Array(a)) = obj.get("enum")
-        && !a.iter().any(|x| json_equal(x, v))
-    {
-        return Err(format!("{path}: value is not in enum"));
-    }
-    if let Some(Value::Array(branches)) = obj.get("oneOf") {
-        let mut matches = 0;
-        for branch in branches {
-            match validate(branch, v, path, depth + 1, budget, root) {
-                Ok(()) => matches += 1,
-                Err(e) if e.contains("resource limit exceeded") => return Err(e),
-                Err(_) => {}
-            }
-        }
-        if matches != 1 {
-            return Err(format!("{path}: oneOf matched {matches} branches"));
-        }
-    }
-    if let Some(Value::Array(branches)) = obj.get("anyOf") {
-        let mut matched = false;
-        for branch in branches {
-            match validate(branch, v, path, depth + 1, budget, root) {
-                Ok(()) => {
-                    matched = true;
-                    break;
-                }
-                Err(e) if e.contains("resource limit exceeded") => return Err(e),
-                Err(_) => {}
-            }
-        }
-        if !matched {
-            return Err(format!("{path}: value did not match anyOf"));
-        }
-    }
-    if let Some(Value::Array(branches)) = obj.get("allOf") {
-        for branch in branches {
-            validate(branch, v, path, depth + 1, budget, root)?;
-        }
-    }
-    if let Some(forbidden) = obj.get("not") {
-        match validate(forbidden, v, path, depth + 1, budget, root) {
-            Ok(()) => return Err(format!("{path}: value must not match `not` schema")),
-            Err(e) if e.contains("resource limit exceeded") => return Err(e),
-            Err(_) => {}
-        }
-    }
-    if let Value::String(text) = v {
-        let chars = text.chars().count() as u64;
-        if let Some(min) = obj.get("minLength").and_then(Value::as_u64)
-            && chars < min
-        {
-            return Err(format!("{path}: string length {chars} is less than minLength {min}"));
-        }
-        if let Some(max) = obj.get("maxLength").and_then(Value::as_u64)
-            && chars > max
-        {
-            return Err(format!("{path}: string length {chars} exceeds maxLength {max}"));
-        }
-        if let Some(pat) = obj.get("pattern").and_then(Value::as_str)
-            && !regex::Regex::new(pat).expect("compiled pattern").is_match(text)
-        {
-            return Err(format!("{path}: string does not match pattern {pat:?}"));
-        }
-    }
-    if let Value::Number(num) = v {
-        if let Some(min) = obj.get("minimum").and_then(Value::as_number)
-            && cmp_numbers(num, min).is_lt()
-        {
-            return Err(format!("{path}: {num} is less than minimum {min}"));
-        }
-        if let Some(max) = obj.get("maximum").and_then(Value::as_number)
-            && cmp_numbers(num, max).is_gt()
-        {
-            return Err(format!("{path}: {num} exceeds maximum {max}"));
-        }
-        if let Some(ex_min) = obj.get("exclusiveMinimum") {
-            let violated = match ex_min {
-                Value::Number(m) => cmp_numbers(num, m).is_le(),
-                Value::Bool(true) => {
-                    obj.get("minimum").and_then(Value::as_number).is_some_and(|m| cmp_numbers(num, m).is_le())
-                }
-                _ => false,
-            };
-            if violated {
-                return Err(format!("{path}: {num} violates exclusiveMinimum"));
-            }
-        }
-        if let Some(ex_max) = obj.get("exclusiveMaximum") {
-            let violated = match ex_max {
-                Value::Number(m) => cmp_numbers(num, m).is_ge(),
-                Value::Bool(true) => {
-                    obj.get("maximum").and_then(Value::as_number).is_some_and(|m| cmp_numbers(num, m).is_ge())
-                }
-                _ => false,
-            };
-            if violated {
-                return Err(format!("{path}: {num} violates exclusiveMaximum"));
-            }
-        }
-        if let Some(step) = obj.get("multipleOf").and_then(Value::as_number)
-            && !is_multiple_of(num, step)
-        {
-            return Err(format!("{path}: {num} is not a multipleOf {step}"));
-        }
-    }
-    if let Value::Object(values) = v {
-        if let Some(min) = obj.get("minProperties").and_then(Value::as_u64)
-            && (values.len() as u64) < min
-        {
-            return Err(format!("{path}: object has fewer than {min} properties"));
-        }
-        if let Some(max) = obj.get("maxProperties").and_then(Value::as_u64)
-            && (values.len() as u64) > max
-        {
-            return Err(format!("{path}: object has more than {max} properties"));
-        }
-        if let Some(Value::Array(required)) = obj.get("required") {
-            for key in required {
-                let key = key.as_str().unwrap();
-                if !values.contains_key(key) {
-                    return Err(format!("{path}: missing required parameter `{key}`"));
-                }
-            }
-        }
-        let props = obj.get("properties").and_then(Value::as_object);
-        for (key, value) in values {
-            let p = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
-            if let Some(schema) = props.and_then(|p| p.get(key)) {
-                validate(schema, value, &p, depth + 1, budget, root)?;
-            } else if let Some(additional) = obj.get("additionalProperties") {
-                match additional {
-                    Value::Bool(false) => return Err(format!("{p}: additional property is not allowed")),
-                    Value::Bool(true) => {}
-                    schema => validate(schema, value, &p, depth + 1, budget, root)?,
-                }
-            }
-        }
-    }
-    if let Value::Array(values) = v {
-        if let Some(min) = obj.get("minItems").and_then(Value::as_u64)
-            && (values.len() as u64) < min
-        {
-            return Err(format!("{path}: array length {} is less than minItems {min}", values.len()));
-        }
-        if let Some(max) = obj.get("maxItems").and_then(Value::as_u64)
-            && (values.len() as u64) > max
-        {
-            return Err(format!("{path}: array length {} exceeds maxItems {max}", values.len()));
-        }
-        if obj.get("uniqueItems") == Some(&Value::Bool(true)) {
-            for (i, item) in values.iter().enumerate() {
-                if values[..i].iter().any(|prev| json_equal(prev, item)) {
-                    return Err(format!("{path}/{i}: duplicate array item"));
-                }
-            }
-        }
-        if let Some(items) = obj.get("items") {
-            for (i, value) in values.iter().enumerate() {
-                validate(items, value, &format!("{path}/{i}"), depth + 1, budget, root)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -677,6 +463,8 @@ mod tests {
         assert!(Schema::compile(json!({"type":"object","default":nested})).is_err());
         let schema = Schema::compile(json!({"type":"object"})).unwrap();
         assert!(schema.validate(&json!({"values":vec![0; MAX_NODES]})).is_err());
+        let out_schema = OutputSchema::compile(json!({"type":"object"})).unwrap();
+        assert!(out_schema.validate(&json!({"values":vec![0; MAX_NODES]})).is_err());
     }
 
     #[test]
@@ -713,6 +501,140 @@ mod tests {
     }
 
     #[test]
+    fn output_schema_supports_recursive_refs_and_rejects_external_refs() {
+        let recursive = OutputSchema::compile(json!({
+            "$defs": {
+                "node": {
+                    "type": "object",
+                    "required": ["value"],
+                    "additionalProperties": false,
+                    "properties": {
+                        "value": { "type": "integer" },
+                        "next": { "$ref": "#/$defs/node" }
+                    }
+                }
+            },
+            "$ref": "#/$defs/node"
+        }))
+        .unwrap();
+        assert!(recursive.validate(&json!({"value": 1, "next": {"value": 2}})).is_ok());
+        assert!(recursive.validate(&json!({"value": 1, "next": {"value": "bad"}})).is_err());
+
+        // Self-referential / cyclic $ref must not hang or stack-overflow at compile or validate time.
+        let cyclic = OutputSchema::compile(json!({ "$ref": "#" })).unwrap_err();
+        assert!(cyclic.contains("resource limit exceeded"), "{cyclic}");
+
+        // External $refs must be rejected offline.
+        assert!(OutputSchema::compile(json!({"$ref": "https://example.com/schema.json"})).is_err());
+        assert!(OutputSchema::compile(json!({"$ref": "file:///etc/passwd"})).is_err());
+    }
+
+    #[test]
+    fn output_schema_bounds_ref_and_combinator_expansion() {
+        // Mutual same-instance $ref cycle must be rejected with a budget error.
+        let mutual_cycle = OutputSchema::compile(json!({
+            "$defs": {
+                "a": { "$ref": "#/$defs/b" },
+                "b": { "$ref": "#/$defs/a" }
+            },
+            "$ref": "#/$defs/a"
+        }))
+        .unwrap_err();
+        assert!(mutual_cycle.contains("resource limit exceeded"), "{mutual_cycle}");
+
+        // Exponential $ref + anyOf/oneOf/allOf DAG (2^16 > MAX_NODES) must hit the budget limit cleanly.
+        let mut defs = serde_json::Map::new();
+        for i in 0..16 {
+            let next = if i + 1 == 16 {
+                json!({ "type": "integer" })
+            } else {
+                json!({ "$ref": format!("#/$defs/s{}", i + 1) })
+            };
+            defs.insert(format!("s{i}"), json!({ "anyOf": [next.clone(), next] }));
+        }
+        let exp_dag = OutputSchema::compile(json!({
+            "$defs": defs,
+            "$ref": "#/$defs/s0"
+        }))
+        .unwrap_err();
+        assert!(exp_dag.contains("resource limit exceeded"), "{exp_dag}");
+
+        // Recursive $ref with combinator branching > 1 on the same instance must hit the budget limit cleanly.
+        let branching_rec = OutputSchema::compile(json!({
+            "$defs": {
+                "node": {
+                    "anyOf": [
+                        { "properties": { "next": { "$ref": "#/$defs/node" } } },
+                        { "properties": { "next": { "$ref": "#/$defs/node" } } }
+                    ]
+                }
+            },
+            "$ref": "#/$defs/node"
+        }))
+        .unwrap_err();
+        assert!(branching_rec.contains("resource limit exceeded"), "{branching_rec}");
+
+        // Valid recursive $ref with non-branching combinator and binary tree must still succeed.
+        let list = OutputSchema::compile(json!({
+            "$defs": {
+                "node": {
+                    "anyOf": [
+                        { "type": "null" },
+                        {
+                            "type": "object",
+                            "required": ["val"],
+                            "properties": {
+                                "val": { "type": "integer" },
+                                "next": { "$ref": "#/$defs/node" }
+                            }
+                        }
+                    ]
+                }
+            },
+            "$ref": "#/$defs/node"
+        }))
+        .unwrap();
+        assert!(list.validate(&json!({"val": 1, "next": {"val": 2, "next": null}})).is_ok());
+
+        let tree = OutputSchema::compile(json!({
+            "$defs": {
+                "tree": {
+                    "type": "object",
+                    "properties": {
+                        "left": { "$ref": "#/$defs/tree" },
+                        "right": { "$ref": "#/$defs/tree" }
+                    }
+                }
+            },
+            "$ref": "#/$defs/tree"
+        }))
+        .unwrap();
+        assert!(tree.validate(&json!({"left": {}, "right": {"left": {}}})).is_ok());
+    }
+
+    #[test]
+    fn output_schema_supports_ecmascript_patterns_and_bounds_backtracking() {
+        // Lookahead is ECMAScript-only (unsupported by standard Rust `regex`).
+        let ecmascript = OutputSchema::compile(json!({
+            "type": "string",
+            "pattern": "^(?=.*[0-9])(?=.*[a-z])[a-z0-9]+$"
+        }))
+        .unwrap();
+        assert!(ecmascript.validate(&json!("abc123")).is_ok());
+        assert!(ecmascript.validate(&json!("abcdef")).is_err());
+        assert!(ecmascript.validate(&json!("123456")).is_err());
+
+        // Catastrophic backtracking must be bounded by backtrack_limit instead of hanging.
+        let redos = OutputSchema::compile(json!({
+            "type": "string",
+            "pattern": "^(a+)+$"
+        }))
+        .unwrap();
+        let evil = format!("{}!", "a".repeat(30));
+        assert!(redos.validate(&json!(evil)).is_err());
+    }
+
+    #[test]
     fn numeric_bounds_compare_large_integers_and_fractional_boundaries_exactly() {
         let min_schema = OutputSchema::compile(json!({
             "type": "number",
@@ -743,6 +665,7 @@ mod tests {
 
         // Draft-04 boolean exclusiveMinimum/exclusiveMaximum.
         let draft4 = OutputSchema::compile(json!({
+            "$schema": "http://json-schema.org/draft-04/schema#",
             "type": "integer",
             "minimum": 9_007_199_254_740_992_u64,
             "exclusiveMinimum": true
