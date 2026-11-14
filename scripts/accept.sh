@@ -162,8 +162,9 @@ else
 fi
 if have lua-language-server && have ast-grep; then
 	step "lua public API selftest" python3 scripts/check_lua_public_api.py --self-test
+	step "lua public API lint" python3 scripts/check_lua_public_api.py
 else
-	skip "lua public API selftest" "lua-language-server or ast-grep not installed"
+	skip "lua public API lint" "lua-language-server or ast-grep not installed"
 fi
 step "acceptance selftests" python3 scripts/test_accept.py
 case "$(uname -s)" in

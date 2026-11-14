@@ -252,10 +252,12 @@ function Ctx:plugins() end
 ---@return string[]
 function Ctx:problems() end
 
+---@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string, permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
+
 ---@class mare.ToolDef
 ---@field description string|fun(model: table, mode: string): string
 ---@field parameters table|fun(model: table, mode: string): table JSON schema
----@field execute async fun(args: table, tctx: {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string, permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}): table|string
+---@field execute async fun(args: table, tctx: mare.ToolContext): table|string
 ---@field readonly? boolean no side effects: consecutive read-only calls run in parallel
 ---@field side_effect? "read"|"write"|"external" SPEC §3.6 (default: "read" when readonly, else "external"); write = local files only, external = anything beyond them (shell, network, git push)
 ---@field permission_request? boolean generic structured permission-request tool; arguments.additional_permissions + justification + scope use the ordinary policy pipeline
