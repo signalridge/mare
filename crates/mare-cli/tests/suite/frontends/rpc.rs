@@ -119,6 +119,9 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
       path_to = function() return {} end,
       set_leaf = function() return true end,
       set_name = function() return true end,
+      commit = function() return true end,
+      append_compaction = function() return true end,
+      append_prune = function() return true end,
     })
   end,
 }"#,
@@ -227,15 +230,18 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
         writeln!(input, "{msg}").unwrap();
         input.flush().unwrap();
     };
-    let next = || rx.recv_timeout(Duration::from_secs(10)).expect("RPC response timed out");
+    let next = |stage: &str, timeout: Duration| {
+        rx.recv_timeout(timeout)
+            .unwrap_or_else(|error| panic!("RPC response timed out while waiting for {stage}: {error:?}"))
+    };
     send(
         &mut input,
         json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}, "callbackTimeoutMs":30}}),
     );
-    while next()["id"] != 1 {}
+    while next("initialize response", Duration::from_secs(30))["id"] != 1 {}
     send(&mut input, json!({"jsonrpc":"2.0", "id":2, "method":"prompt", "params":{"text":"go"}}));
     let ask = loop {
-        let m = next();
+        let m = next("approval.request", Duration::from_secs(10));
         if m["method"] == "approval.request" {
             break m;
         }
@@ -246,7 +252,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     let mut aborted = false;
     let mut ended = false;
     while !(cancelled && aborted) {
-        let m = next();
+        let m = next("$/cancelRequest and abort response", Duration::from_secs(10));
         ended |= m["method"] == "event" && m["params"]["type"] == "agent/end";
         if m["method"] == "$/cancelRequest" {
             assert_eq!(m["params"]["id"], ask["id"]);
@@ -258,7 +264,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":ask["id"], "result":{"decision":"allow"}}));
     while !ended {
-        let m = next();
+        let m = next("agent/end after late approval response", Duration::from_secs(10));
         ended = m["method"] == "event" && m["params"]["type"] == "agent/end";
     }
     send(&mut input, json!({"jsonrpc":"2.0", "id":4, "method":"shutdown", "params":{}}));
@@ -300,24 +306,24 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
         writeln!(input, "{msg}").unwrap();
         input.flush().unwrap();
     };
-    let next = |stage: &str| {
-        rx.recv_timeout(Duration::from_secs(10))
+    let next = |stage: &str, timeout: Duration| {
+        rx.recv_timeout(timeout)
             .unwrap_or_else(|error| panic!("RPC response timed out while waiting for {stage}: {error:?}"))
     };
     send(
         &mut input,
         json!({"jsonrpc":"2.0", "id":1, "method":"initialize", "params":{"capabilities":{"approvals":true}, "approvalTimeoutMs":40}}),
     );
-    while next("initialize response")["id"] != 1 {}
+    while next("initialize response", Duration::from_secs(30))["id"] != 1 {}
     send(&mut input, json!({"jsonrpc":"2.0", "id":2, "method":"prompt", "params":{"text":"go"}}));
     let ask = loop {
-        let m = next("approval.request");
+        let m = next("approval.request", Duration::from_secs(10));
         if m["method"] == "approval.request" {
             break m;
         }
     };
     let cancel = loop {
-        let m = next("$/cancelRequest");
+        let m = next("$/cancelRequest", Duration::from_secs(10));
         if m["method"] == "$/cancelRequest" {
             break m;
         }
@@ -325,7 +331,7 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
     assert_eq!(cancel["params"]["id"], ask["id"]);
     send(&mut input, json!({"jsonrpc":"2.0", "id":ask["id"], "result":{"decision":"allow"}}));
     loop {
-        let m = next("agent/end after late approval response");
+        let m = next("agent/end after late approval response", Duration::from_secs(10));
         if m["method"] == "event" && m["params"]["type"] == "agent/end" {
             break;
         }

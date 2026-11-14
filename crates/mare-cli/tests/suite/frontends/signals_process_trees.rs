@@ -7,10 +7,19 @@ use std::time::{Duration, Instant};
 struct Groups(Vec<PathBuf>);
 impl Groups {
     fn members(&self) -> Vec<(i32, i32, i32)> {
+        let deadline = Instant::now() + Duration::from_secs(10);
         self.0
             .iter()
             .map(|path| {
-                let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                let value: Value = loop {
+                    if let Ok(data) = std::fs::read(path)
+                        && let Ok(parsed) = serde_json::from_slice(&data)
+                    {
+                        break parsed;
+                    }
+                    assert!(Instant::now() < deadline, "timed out waiting for group file {}", path.display());
+                    std::thread::sleep(Duration::from_millis(10));
+                };
                 (
                     value["pid"].as_i64().unwrap() as i32,
                     value["grandchild"].as_i64().unwrap() as i32,
@@ -56,8 +65,10 @@ signal.signal(signal.SIGINT, signal.SIG_IGN)
 grandchild=os.fork()
 if grandchild == 0:
     while True: time.sleep(1)
-with open(sys.argv[2], 'w') as f:
+tmp = sys.argv[2] + '.tmp'
+with open(tmp, 'w') as f:
     json.dump({'pid':os.getpid(),'grandchild':grandchild,'pgid':os.getpgrp()},f)
+os.replace(tmp, sys.argv[2])
 if sys.argv[1] == 'tool':
     while True: time.sleep(1)
 while True:
