@@ -1,0 +1,355 @@
+//! Real process regressions for headless.
+use super::*;
+
+#[test]
+fn headless_json_emits_one_event_per_line_in_turn_order() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(
+        &script,
+        json!([{ "tool_calls": [{ "name": "bash", "arguments": { "command": "echo hi" } }] }, { "text": "done" }])
+            .to_string(),
+    )
+    .unwrap();
+    let mut mare = Command::new(mare_bin());
+    // Windows' default sandbox tier has no network control, so the read-only preset of this
+    // untrusted folder asks before every shell command (permissions/vote.lua `net_note`) and
+    // headless denies it: the call runs there only without approvals
+    if cfg!(windows) {
+        mare.arg("--yolo");
+    }
+    let out = mare
+        .args(["--json", "--model", "faux/echo", "--no-session", "run it"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let events: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("not one JSON event per line ({e}): {l}")))
+        .collect();
+    assert!(events.iter().all(|e| e["type"].is_string() && e.get("data").is_some()), "every event is {{type, data}}");
+    let names: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+    let at = |n: &str| names.iter().position(|x| *x == n).unwrap_or_else(|| panic!("no {n} in {names:?}"));
+    let order =
+        ["session", "agent/start", "agent/turn-start", "agent/tool-start", "agent/tool-end", "agent/end", "settled"];
+    let idx: Vec<usize> = order.iter().map(|n| at(n)).collect();
+    assert!(idx.windows(2).all(|w| w[0] < w[1]), "event order {order:?} at {idx:?}");
+    // the contract: session record first, settled last, only public events in between
+    assert_eq!(names.first(), Some(&"session"));
+    assert_eq!(events[0]["data"]["protocol_version"], "2.0");
+    assert_eq!(names.last(), Some(&"settled"));
+    assert!(events[0]["data"]["id"].is_string() && events[0]["data"]["cwd"].is_string(), "{}", events[0]);
+    let internal = ["app/shutdown", "context/transform", "request/build", "input/transform", "agent/persist"];
+    assert!(!names.iter().any(|n| internal.contains(n)), "internal events leaked: {names:?}");
+    let end = &events[at("agent/end")]["data"];
+    assert!(end["error"].is_null(), "{end}");
+    let settled = &events[names.len() - 1]["data"];
+    assert_eq!(settled["text"], "done", "{settled}");
+    assert!(!names.contains(&"turn.failed"));
+}
+
+#[test]
+fn headless_usage_error_starts_with_protocol_version() {
+    let out =
+        Command::new(mare_bin()).args(["--json", "--timeout", "invalid", "go"]).stdin(Stdio::null()).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let lines: Vec<Value> =
+        String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(lines[0]["type"], "session");
+    assert_eq!(lines[0]["data"]["protocol_version"], "2.0");
+    assert_eq!(lines.last().unwrap()["type"], "settled");
+}
+
+/// `--json` is item level (Codex `exec --json`): no per-chunk `agent/stream` events — the
+/// finished message carries the text; `--stream-deltas` adds them back.
+#[test]
+fn headless_json_streams_deltas_only_when_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |extra: &[&str]| -> Vec<String> {
+        let mut args = vec!["--json", "--model", "faux/echo", "--no-session"];
+        args.extend_from_slice(extra);
+        args.push("a long enough prompt to stream in more than one chunk");
+        let out = Command::new(mare_bin())
+            .args(&args)
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap()["type"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let items = run(&[]);
+    assert!(!items.iter().any(|n| n == "agent/stream"), "deltas in plain --json: {items:?}");
+    assert!(items.iter().any(|n| n == "agent/message") && items.iter().any(|n| n == "usage/changed"), "{items:?}");
+    let deltas = run(&["--stream-deltas"]);
+    assert!(deltas.iter().any(|n| n == "agent/stream"), "--stream-deltas: {deltas:?}");
+}
+
+#[test]
+fn no_session_runs_are_marked_ephemeral_in_the_session_record() {
+    let home = tempfile::tempdir().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["--json", "--model", "faux/echo"];
+        args.extend_from_slice(extra);
+        args.push("hi");
+        let out = Command::new(mare_bin())
+            .args(&args)
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let first = String::from_utf8(out.stdout).unwrap().lines().next().unwrap().to_string();
+        serde_json::from_str::<Value>(&first).unwrap()
+    };
+    // --no-session: nothing persisted, no crash recovery — the caller is told up front
+    let rec = run(&["--no-session"]);
+    assert_eq!(rec["type"], "session");
+    assert_eq!(rec["data"]["ephemeral"], true, "{rec}");
+    assert!(rec["data"]["path"].is_null(), "{rec}");
+    // a normal run (its file is created on the first write) carries no ephemeral mark
+    let rec = run(&[]);
+    assert!(rec["data"].get("ephemeral").is_none(), "{rec}");
+}
+
+/// `mare --json …` with a faux script: (exit code, the `settled` line's data).
+fn headless_run(script: Value, extra: &[&str]) -> (Option<i32>, Value) {
+    let (code, settled, _) = headless_run_with(script, extra, "");
+    (code, settled)
+}
+
+/// [`headless_run`] with Lua as the config's `init.lua`, plus the run's stderr.
+fn headless_run_with(script: Value, extra: &[&str], init_lua: &str) -> (Option<i32>, Value, String) {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("faux.json");
+    std::fs::write(&path, script.to_string()).unwrap();
+    if !init_lua.is_empty() {
+        std::fs::create_dir_all(home.path().join("config")).unwrap();
+        std::fs::write(home.path().join("config/init.lua"), init_lua).unwrap();
+    }
+    let mut args = vec!["--json", "--model", "faux/echo", "--no-session"];
+    args.extend_from_slice(extra);
+    let out = Command::new(mare_bin())
+        .args(&args)
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &path)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let last = stdout.lines().last().unwrap_or_else(|| panic!("no output: {stderr}"));
+    let ev: Value = serde_json::from_str(last).unwrap();
+    assert_eq!(ev["type"], "settled", "{stdout}");
+    (out.status.code(), ev["data"].clone(), stderr)
+}
+
+/// Headless exit codes (SPEC §5.1): each outcome has its code, and `settled` says the same.
+#[test]
+fn headless_exit_codes_follow_the_outcome_and_are_in_settled() {
+    let tool = |cmd: &str| json!({ "tool_calls": [{ "name": "bash", "arguments": { "command": cmd } }] });
+    // 0: completed
+    let (code, s) = headless_run(json!([{ "text": "ok" }]), &["hi"]);
+    assert_eq!((code, s["exit_code"].as_i64(), s["reason"].as_str()), (Some(0), Some(0), Some("completed")), "{s}");
+    // the run's total cost rides on settled.usage (live tests and evals report it)
+    assert!(s["usage"]["cost"].is_number(), "settled.usage.cost: {s}");
+    // 4: --max-turns reached (the model keeps calling tools)
+    let (code, s) = headless_run(
+        json!([tool("true"), tool("true"), tool("true"), { "text": "never" }]),
+        &["--yolo", "--max-turns", "1", "go"],
+    );
+    assert_eq!((code, s["reason"].as_str()), (Some(4), Some("max_turns")), "{s}");
+    // 4: --timeout reached (a slow reply)
+    let (code, s) = headless_run(json!([{ "text": "x".repeat(4000), "delay_ms": 20 }]), &["--timeout", "300ms", "go"]);
+    assert_eq!((code, s["reason"].as_str()), (Some(4), Some("timeout")), "{s}");
+    // an approval nobody could answer is a denied call, not a failed run: the turn completes (0)
+    let ask = json!({ "tool_calls": [{ "name": "bash", "arguments": {
+        "command": "touch x", "sandbox_permissions": "all", "justification": "test" } }] });
+    let (code, s) = headless_run(json!([ask, { "text": "gave up" }]), &["--permission", "read-only", "go"]);
+    assert_eq!((code, s["reason"].as_str(), s["error"].is_null()), (Some(0), Some("completed"), true), "{s}");
+    // 2: bad arguments (an unparseable --timeout) — still one settled line in --json
+    let (code, s) = headless_run(json!([]), &["--timeout", "soon", "go"]);
+    assert_eq!((code, s["reason"].as_str()), (Some(2), Some("usage")), "{s}");
+}
+
+/// Headless denials (SPEC §5.1; Codex `exec/src/lib.rs:1795-1797`, pi `print-mode.ts:146-169`, dsh
+/// `headless/README.md:96`): calls denied because nobody could answer are listed on stderr, and a
+/// turn that completes after them still exits 0 with no `settled.error`.
+#[test]
+fn headless_denied_calls_are_listed_on_stderr_and_the_completed_turn_exits_0() {
+    let ask = |cmd: &str| {
+        json!({ "tool_calls": [{ "name": "bash", "arguments": {
+            "command": cmd, "sandbox_permissions": "all", "justification": "test" } }] })
+    };
+    let (code, s, err) = headless_run_with(
+        json!([ask("touch one"), ask("rm -rf /tmp/two"), { "text": "done anyway" }]),
+        &["--permission", "read-only", "go"],
+        "",
+    );
+    assert_eq!(
+        (code, s["reason"].as_str(), s["text"].as_str()),
+        (Some(0), Some("completed"), Some("done anyway")),
+        "{s}\n{err}"
+    );
+    assert!(s["error"].is_null(), "a completed turn has no error: {s}");
+    assert!(err.contains("mare: 2 approvals were needed and nobody could answer (denied)"), "{err}");
+    let lines: Vec<&str> = err.lines().filter(|l| l.starts_with("mare:   denied bash: ")).collect();
+    assert_eq!(lines.len(), 2, "one line per denied call: {err}");
+    assert!(lines[0].contains("touch one") && lines[1].contains("rm -rf /tmp/two"), "{err}");
+    assert!(lines.iter().all(|l| l.ends_with(')')), "each line ends with its reason: {err}");
+}
+
+/// A denial nobody could answer followed by an abort that has nothing to do with approvals (a
+/// `tool/before` policy abort): exit 1, not 3, and the denial is still listed on stderr.
+#[test]
+fn headless_unrelated_abort_after_a_denial_exits_1_and_still_lists_the_denial() {
+    let ask = |cmd: &str| {
+        json!({ "tool_calls": [{ "name": "bash", "arguments": {
+            "command": cmd, "sandbox_permissions": "all", "justification": "test" } }] })
+    };
+    let init = r#"mare.on("tool/before", function(call)
+  if call.arguments.command == "touch two" then return { decision = "deny", abort = true, reason = "policy stop" } end
+end)
+"#;
+    let (code, s, err) = headless_run_with(
+        json!([ask("touch one"), ask("touch two"), { "text": "never reached" }]),
+        &["--permission", "read-only", "go"],
+        init,
+    );
+    assert_eq!((code, s["exit_code"].as_i64(), s["reason"].as_str()), (Some(1), Some(1), Some("error")), "{s}\n{err}");
+    assert_eq!(s["error"], "aborted", "no approval sentence outside exit 3: {s}");
+    assert!(err.contains("mare: 1 approval was needed and nobody could answer (denied)"), "{err}");
+    assert!(err.contains("mare:   denied bash: touch one"), "{err}");
+}
+
+/// A turn stopped by an approval (an `abort` answer) after a denial nobody could answer: exit 3,
+/// `settled.error` says why, and the denied call is on stderr.
+#[test]
+fn headless_run_aborted_by_an_approval_exits_3_with_the_error_and_the_denial_lines() {
+    let ask = |cmd: &str| {
+        json!({ "tool_calls": [{ "name": "bash", "arguments": {
+            "command": cmd, "sandbox_permissions": "all", "justification": "test" } }] })
+    };
+    let init = r#"local n = 0
+mare.on("tool/approval", function()
+  n = n + 1
+  if n == 1 then return { decision = "deny", unavailable = true, reason = "nobody here" } end
+  return { decision = "deny", abort = true, reason = "stop the turn" }
+end)
+"#;
+    let (code, s, err) = headless_run_with(
+        json!([ask("touch one"), ask("touch two"), { "text": "never reached" }]),
+        &["--permission", "read-only", "go"],
+        init,
+    );
+    assert_eq!(
+        (code, s["exit_code"].as_i64(), s["reason"].as_str()),
+        (Some(3), Some(3), Some("approval_unavailable")),
+        "{s}\n{err}"
+    );
+    assert_eq!(s["error"], "an approval was needed and nobody could answer (denied)", "{s}");
+    assert!(err.contains("mare: 1 approval was needed and nobody could answer (denied)"), "{err}");
+    assert!(err.contains("mare:   denied bash: touch one (nobody here)"), "{err}");
+    assert!(err.contains("mare: an approval was needed and nobody could answer (denied)"), "{err}");
+}
+
+#[test]
+fn headless_never_is_a_deterministic_refusal_with_normal_completion() {
+    let (code, settled) = headless_run(
+        json!([
+            {"tool_calls":[{"name":"write","arguments":{"path":"blocked.txt","content":"blocked"}}]},
+            {"text":"reported refusal"}
+        ]),
+        &["--permission", "read-only", "--approval-policy", "never", "go"],
+    );
+    assert_eq!(code, Some(0), "{settled}");
+    assert_eq!(settled["reason"], "completed", "{settled}");
+}
+
+#[test]
+fn headless_invalid_builtin_event_reports_failure() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("bad_event.lua"),
+        r#"return {name="bad_event", apply=function(ctx)
+        ctx:on("request/prepare", function() ctx:emit("agent/start", {text="missing turn id"}) end)
+    end}"#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
+    let out = Command::new(mare_bin())
+        .args(["--json", "--model", "faux/echo", "--no-session", "go"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let lines: Vec<Value> =
+        String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(lines[0]["type"], "session");
+    assert!(lines.iter().any(|line| line["type"] == "turn.failed"));
+    assert_eq!(lines.last().unwrap()["type"], "settled");
+    assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
+}
+
+#[test]
+fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
+    for (name, selection) in
+        [("session", "session"), ("turn.failed", "turn.failed"), ("settled", "sett*"), ("lagged", "lagged")]
+    {
+        let home = tempfile::tempdir().unwrap();
+        let plugins = home.path().join("config/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("collision.lua"),
+            format!(
+                r#"return {{name="collision", apply=function(ctx)
+                  ctx:on("request/prepare", function()
+                    ctx:emit("example/event", {{ value = "kept" }})
+                    ctx:emit("{name}", {{ value = "impostor" }})
+                  end)
+                end}}"#
+            ),
+        )
+        .unwrap();
+        let script = home.path().join("script.json");
+        std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
+        let set = format!("public_events={}", json!(["example/event", selection]));
+        let out = Command::new(mare_bin())
+            .args(["--json", "--model", "faux/echo", "--no-session", "--set", &set, "go"])
+            .env("MARE_HOME", home.path())
+            .env("MARE_FAUX_SCRIPT", &script)
+            .current_dir(home.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{name}");
+        let lines: Vec<Value> =
+            String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(lines[0]["type"], "session", "{name}: {lines:?}");
+        assert!(lines.iter().any(|line| line["type"] == "example/event" && line["data"]["value"] == "kept"));
+        assert!(!lines.iter().any(|line| line["data"]["value"] == "impostor"));
+        assert_eq!(lines.iter().filter(|line| line["type"] == "session").count(), 1);
+        assert_eq!(lines.iter().filter(|line| line["type"] == "turn.failed").count(), 1);
+        assert_eq!(lines.iter().filter(|line| line["type"] == "settled").count(), 1);
+        assert_eq!(lines.last().unwrap()["type"], "settled");
+        assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0);
+    }
+}
