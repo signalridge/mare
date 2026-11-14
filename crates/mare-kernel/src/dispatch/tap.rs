@@ -103,8 +103,15 @@ impl Drop for RequiredAdmission {
 
 impl HeadlessTap {
     fn add_skipped(&self) {
+        self.add_skipped_n(1);
+    }
+
+    fn add_skipped_n(&self, delta: u64) {
+        if delta == 0 {
+            return;
+        }
         use std::sync::atomic::Ordering;
-        let _ = self.skipped.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_add(1)));
+        let _ = self.skipped.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| Some(n.saturating_add(delta)));
     }
 
     fn failed(&self) -> Option<String> {
@@ -142,17 +149,16 @@ impl HeadlessTap {
             return Err(error);
         }
         use std::sync::atomic::Ordering;
-        let skipped = self.skipped.load(Ordering::Relaxed);
+        let skipped = self.skipped.swap(0, Ordering::AcqRel);
         if skipped > 0 {
             let marker = HeadlessRecord::Lagged { skipped };
             if selection.required {
                 self.send_required(marker, true).await?;
-                self.skipped.store(0, Ordering::Relaxed);
             } else {
                 match self.tx.try_send(HeadlessEvent { record: marker, selected: true }) {
-                    Ok(()) => self.skipped.store(0, Ordering::Relaxed),
+                    Ok(()) => {}
                     Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                        self.add_skipped();
+                        self.add_skipped_n(skipped.saturating_add(u64::from(selection.selected)));
                         return Ok(());
                     }
                     Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
@@ -171,7 +177,9 @@ impl HeadlessTap {
             match self.tx.try_send(HeadlessEvent { record, selected: selection.selected }) {
                 Ok(()) => Ok(()),
                 Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                    self.add_skipped();
+                    if selection.selected {
+                        self.add_skipped();
+                    }
                     Ok(())
                 }
                 Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
@@ -190,7 +198,7 @@ impl HeadlessTap {
             return Err(error);
         }
         use std::sync::atomic::Ordering;
-        let skipped = self.skipped.swap(0, Ordering::Relaxed);
+        let skipped = self.skipped.swap(0, Ordering::AcqRel);
         if skipped == 0 {
             pending.committed = true;
             return Ok(());
@@ -523,5 +531,48 @@ mod admission_tests {
     #[tokio::test]
     async fn observation_cancelled_before_admission_lock_is_counted() {
         cancel_waiting_for_admission(false).await;
+    }
+
+    #[tokio::test]
+    async fn skipped_count_added_while_sending_lagged_is_not_lost() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (failure, failure_rx) = tokio::sync::watch::channel(None);
+        let tap = HeadlessTap {
+            tx,
+            failure,
+            skipped: Default::default(),
+            admission: Default::default(),
+            wants: Arc::new(|_| None),
+        };
+        let event = || TapEvent { name: "agent/message".into(), payload: serde_json::json!({}) };
+        let required = HeadlessSelection { required: true, selected: true };
+        let best_effort = HeadlessSelection { required: false, selected: true };
+
+        // Fill the capacity-1 channel and seed an existing skipped count.
+        tap.admit(event(), required).await.unwrap();
+        tap.admit(event(), best_effort).await.unwrap();
+        assert_eq!(tap.skipped.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // Producer B acquires the admission lock and blocks sending Lagged { skipped: 1 }.
+        let mut producer_b = Box::pin(tap.admit(event(), required));
+        assert!(poll_once(producer_b.as_mut()).is_pending());
+        assert!(tap.admission.try_lock().is_err());
+
+        // Producer C waits for the admission lock and is cancelled while B is sending Lagged.
+        let mut lock_waiter = Box::pin(tap.admit(event(), best_effort));
+        assert!(poll_once(lock_waiter.as_mut()).is_pending());
+        drop(lock_waiter);
+
+        // Drain the initial event so B sends Lagged { skipped: 1 }, then drain Lagged so B finishes.
+        assert!(matches!(rx.recv().await.unwrap().record, HeadlessRecord::Event(_)));
+        assert!(poll_once(producer_b.as_mut()).is_pending());
+        assert!(matches!(rx.recv().await.unwrap().record, HeadlessRecord::Lagged { skipped: 1 }));
+        producer_b.await.unwrap();
+        assert!(matches!(rx.recv().await.unwrap().record, HeadlessRecord::Event(_)));
+
+        // The drop from C while B was sending Lagged must still be flushed.
+        tap.flush_lagged().await.unwrap();
+        assert!(matches!(rx.recv().await.unwrap().record, HeadlessRecord::Lagged { skipped: 1 }));
+        assert!(failure_rx.borrow().is_none());
     }
 }
