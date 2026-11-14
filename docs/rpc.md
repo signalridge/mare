@@ -10,9 +10,12 @@ read/write lines gets what an SDK would offer — custom tools, hooks, UI callba
   `#/notifications/event` describes event notification parameters and `#/headless/line` describes
   a headless line. Resolve each entry's `$ref` against the complete catalog, including when an
   entry is extracted. RPC field names are camelCase; event payloads use their documented names.
-- **Versioning**: `major.minor`. New optional fields, methods and events bump the minor;
-  removals or renames bump the major. `initialize` rejects a different explicit major; omitting
-  `protocolVersion` selects the server's current 2.0 contract and is not 1.x negotiation.
+- **Versioning**: `major.minor` (two non-negative integers separated by `.`). New optional fields,
+  methods and events bump the minor; removals or renames bump the major. `initialize` rejects a
+  malformed version or a different explicit major with `-32002`; omitting `protocolVersion` selects
+  the server's current 2.0 contract and is not 1.x negotiation. Requests other than `initialize`
+  and `shutdown` are rejected (`-32600`) until an `initialize` handshake succeeds on that
+  connection (including after a rejected `initialize`).
 - **Example client**: [`crates/mare-cli/tests/rpc_client.py`](../crates/mare-cli/tests/rpc_client.py)
   (stdlib only; also the integration test).
 
@@ -200,7 +203,8 @@ shared session.
 
 ## Errors
 
-Standard JSON-RPC codes (`-32700` parse, `-32600` invalid request, `-32601` unknown method,
+Standard JSON-RPC codes (`-32700` parse, `-32600` invalid request, including calls before a
+successful `initialize`, `-32601` unknown method,
 `-32602` invalid params, `-32603` internal; also a method not allowed on the peer socket) plus
 `-32001` busy, `-32002` unsupported protocol version and `-32003` a `prompt` `requestId` reused
 with different content.

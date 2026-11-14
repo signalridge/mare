@@ -669,3 +669,35 @@ fn a_peer_that_stops_reading_is_disconnected_without_stopping_primary() {
     }
     s.shutdown();
 }
+
+#[test]
+fn peer_requires_successful_initialize_before_business_methods() {
+    let s = session(json!([]), "allow = { 'prompt' }");
+    let _wd = watchdog(s.child.id(), 30);
+
+    // Shutdown is allowed before initialize and ends only the peer connection.
+    let mut pre_shutdown = s.client();
+    let shut = pre_shutdown.call("shutdown", json!({}), |_| json!(null));
+    assert_eq!(shut["result"]["ok"], true, "{shut}");
+    drop(pre_shutdown);
+
+    let mut c = s.client();
+    for (method, params) in [
+        ("peer.info", json!({})),
+        ("status.get", json!({})),
+        ("peer.notify_when_idle", json!({})),
+        ("prompt", json!({"text":"hi"})),
+    ] {
+        assert_eq!(err_code(&c.call(method, params, |_| json!(null))), -32600, "{method}");
+    }
+    for bad in ["1.7", "2", "2.invalid"] {
+        assert_eq!(err_code(&c.call("initialize", json!({"protocolVersion": bad}), |_| json!(null))), -32002, "{bad}");
+        assert_eq!(err_code(&c.call("peer.info", json!({}), |_| json!(null))), -32600, "after {bad}");
+    }
+    let ok = c.call("initialize", json!({"protocolVersion": "2.0"}), |_| json!(null));
+    assert!(ok.get("result").is_some(), "{ok}");
+    let info = c.call("peer.info", json!({}), |_| json!(null));
+    assert_eq!(info["result"]["pid"], s.child.id(), "{info}");
+    drop(c);
+    s.shutdown();
+}

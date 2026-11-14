@@ -203,7 +203,18 @@ fn rpc_rejects_malformed_oversized_and_unknown_requests_and_keeps_going() {
     assert_eq!((v["id"].as_i64(), v["error"]["code"].as_i64()), (Some(7), Some(-32601)), "{v}");
     w.write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 8, "method": "status.get" })).as_bytes()).unwrap();
     let v = next();
-    assert_eq!(v["id"], 8, "{v}");
+    assert_eq!((v["id"].as_i64(), v["error"]["code"].as_i64()), (Some(8), Some(-32600)), "{v}");
+    w.write_all(
+        format!("{}\n", json!({ "jsonrpc": "2.0", "id": 9, "method": "initialize", "params": { "protocolVersion": "2.0" } }))
+            .as_bytes(),
+    )
+    .unwrap();
+    let v = next();
+    assert_eq!(v["id"], 9, "{v}");
+    assert!(v.get("result").is_some(), "initialize failed after bad input: {v}");
+    w.write_all(format!("{}\n", json!({ "jsonrpc": "2.0", "id": 10, "method": "status.get" })).as_bytes()).unwrap();
+    let v = next();
+    assert_eq!(v["id"], 10, "{v}");
     assert!(v.get("result").is_some(), "still serving after bad input: {v}");
     drop(w);
     let _ = child.wait();

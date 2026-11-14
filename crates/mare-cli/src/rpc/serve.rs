@@ -155,6 +155,7 @@ async fn serve_inner<R, W>(
         ctx,
         ctx_id,
         saved_ui: RefCell::new(vec![]),
+        initialized: Cell::new(false),
         shutdown: Cell::new(false),
         closed: Cell::new(false),
         overflowed: Cell::new(false),
@@ -757,5 +758,106 @@ mod tests {
         .unwrap();
         let err = write_output(FlushFails, rx).await.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test]
+    async fn uninitialized_requests_and_failed_initialize_are_rejected_until_valid_handshake() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let dir = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({"no_session":true}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let h = host.clone();
+                let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+                let mut next_id = 1u64;
+                let mut call = |method: &str, params: J| {
+                    let id = next_id;
+                    next_id += 1;
+                    (id, json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
+                };
+                async fn read_reply(cr: &mut (impl AsyncBufReadExt + Unpin), id: u64) -> J {
+                    loop {
+                        let msg = rpc_read(cr).await;
+                        if msg["id"] == id {
+                            return msg;
+                        }
+                    }
+                }
+
+                for (method, params) in [
+                    ("prompt", json!({"text":"hi"})),
+                    ("options.get", json!({})),
+                    ("options.set", json!({"values":{"effort":"low"}})),
+                    ("tools.register", json!({"tools":[]})),
+                    ("hooks.subscribe", json!({"hooks":[]})),
+                    ("models.list", json!({})),
+                    ("command.run", json!({"text":"/help"})),
+                    ("state.get", json!({})),
+                    ("status.get", json!({})),
+                ] {
+                    let (id, req) = call(method, params);
+                    rpc_send(&mut cw, req).await;
+                    let msg = read_reply(&mut cr, id).await;
+                    assert_eq!(msg["error"]["code"], codes::INVALID_REQUEST, "{method}: {msg}");
+                }
+
+                // Unknown methods still report METHOD_NOT_FOUND before initialize.
+                let (id, req) = call("no/such", json!({}));
+                rpc_send(&mut cw, req).await;
+                let msg = read_reply(&mut cr, id).await;
+                assert_eq!(msg["error"]["code"], codes::METHOD_NOT_FOUND, "{msg}");
+
+                for bad_version in ["1.7", "2", "2.invalid", "2.0.1", "", " 2.0"] {
+                    let (id, req) = call("initialize", json!({"protocolVersion": bad_version}));
+                    rpc_send(&mut cw, req).await;
+                    let msg = read_reply(&mut cr, id).await;
+                    assert_eq!(msg["error"]["code"], codes::UNSUPPORTED_VERSION, "{bad_version}: {msg}");
+
+                    // Connection stays uninitialized after a rejected initialize.
+                    let (id, req) = call("options.get", json!({}));
+                    rpc_send(&mut cw, req).await;
+                    let msg = read_reply(&mut cr, id).await;
+                    assert_eq!(msg["error"]["code"], codes::INVALID_REQUEST, "after {bad_version}: {msg}");
+                }
+
+                // A valid 2.0 handshake succeeds and unlocks business methods.
+                let (id, req) = call("initialize", json!({"protocolVersion": "2.0"}));
+                rpc_send(&mut cw, req).await;
+                let msg = read_reply(&mut cr, id).await;
+                assert!(msg.get("result").is_some(), "{msg}");
+
+                let (id, req) = call("options.get", json!({}));
+                rpc_send(&mut cw, req).await;
+                let msg = read_reply(&mut cr, id).await;
+                assert!(msg.get("result").is_some(), "{msg}");
+
+                let (id, req) = call("models.list", json!({}));
+                rpc_send(&mut cw, req).await;
+                let msg = read_reply(&mut cr, id).await;
+                assert!(msg.get("result").is_some(), "{msg}");
+
+                // Clean shutdown works and terminates the connection loop.
+                let (id, req) = call("shutdown", json!({}));
+                rpc_send(&mut cw, req).await;
+                let msg = read_reply(&mut cr, id).await;
+                assert_eq!(msg["result"]["ok"], true, "{msg}");
+                server_task.await.unwrap();
+                host.shutdown().await;
+            })
+            .await;
     }
 }

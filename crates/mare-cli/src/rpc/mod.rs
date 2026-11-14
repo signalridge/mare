@@ -88,6 +88,8 @@ struct Conn {
     ctx_id: u64,
     /// original mare.ui functions while UI calls are forwarded to the host
     saved_ui: RefCell<Vec<(&'static str, Value)>>,
+    /// true after a successful `initialize` handshake (admission gate for other methods)
+    initialized: Cell<bool>,
     shutdown: Cell<bool>,
     /// the host disconnected: new callbacks fail at once
     closed: Cell<bool>,

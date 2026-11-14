@@ -55,6 +55,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             ),
         ));
     }
+    if !ALL_METHODS.contains(&method) {
+        return Err((codes::METHOD_NOT_FOUND, format!("unknown method `{method}`")));
+    }
+    if !conn.initialized.get() && !matches!(method, methods::INITIALIZE | methods::SHUTDOWN) {
+        return Err((codes::INVALID_REQUEST, "connection not initialized; call `initialize` first".into()));
+    }
     match method {
         methods::INITIALIZE => {
             let ip: proto::InitializeParams = params(p).map_err(invalid)?;
@@ -79,12 +85,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if caps.approvals {
                 subscribe_approvals(conn).map_err(|e| internal(e.into()))?;
             }
+            *conn.caps.borrow_mut() = caps;
+            // Admit subsequent pipelined requests before the best-effort session lookup awaits.
+            conn.initialized.set(true);
             if let Ok(info) = call_service(host, "session", "info", vec![]).await
                 && let Some(id) = info.get("id").and_then(|v| v.as_str())
             {
                 *conn.session_id.borrow_mut() = Some(id.to_string());
             }
-            *conn.caps.borrow_mut() = caps;
             let methods: Vec<String> = ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),

@@ -114,6 +114,14 @@ class Client:
     def call(self, method, params=None):
         return self.wait(self.request(method, params))
 
+    def call_error(self, method, params=None):
+        rid = self.request(method, params)
+        while True:
+            msg = self.dispatch(self.read())
+            if msg is not None and msg.get("id") == rid:
+                assert "error" in msg and "result" not in msg, msg
+                return msg["error"]
+
     def wait_status(self, state):
         """Read until the latest status/changed has this state (notifications are async: the
         final state may arrive just after the response that ended the turn)."""
@@ -249,7 +257,35 @@ def main():
         env = dict(
             os.environ, MARE_HOME=os.path.join(tmp, "home"), MARE_FAUX_SCRIPT=script
         )
+        # Uninitialized connection: shutdown works, business methods fail (-32600).
+        shut_only = Client([mare, "--rpc", "--yolo", "--model", "faux/echo", "--no-session"], env, work)
+        assert shut_only.call("shutdown")["ok"]
+        shut_only.p.stdin.close()
+        assert shut_only.p.wait(timeout=20) == 0
+
         c = Client([mare, "--rpc", "--yolo", "--model", "faux/echo", "--no-session"], env, work)
+
+        pre_init_calls = [
+            ("prompt", {"text": "blocked"}),
+            ("options.get", {}),
+            ("options.set", {"values": {"effort": "low"}}),
+            ("tools.register", {"tools": []}),
+            ("hooks.subscribe", {"hooks": []}),
+            ("models.list", {}),
+            ("command.run", {"text": "/help"}),
+            ("state.get", {}),
+            ("status.get", {}),
+        ]
+        for method, params in pre_init_calls:
+            err = c.call_error(method, params)
+            assert err["code"] == -32600, (method, err)
+
+        for bad_version in ("1.7", "2", "2.invalid", "2.0.1", "", " 2.0"):
+            err = c.call_error("initialize", {"protocolVersion": bad_version})
+            assert err["code"] == -32002, (bad_version, err)
+            for method, params in pre_init_calls[:3]:
+                after = c.call_error(method, params)
+                assert after["code"] == -32600, (bad_version, method, after)
 
         init = c.call(
             "initialize",

@@ -787,10 +787,20 @@ pub struct StatusSession {
 // schema
 // ---------------------------------------------------------------------------
 
-/// Is a host's protocol version compatible (same major)?
+/// Parse a strict `major.minor` version: two non-negative ASCII integers separated by `.`.
+pub fn parse_version(version: &str) -> Option<(u64, u64)> {
+    let (major, minor) = version.split_once('.')?;
+    let part =
+        |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u64>().ok()).flatten();
+    Some((part(major)?, part(minor)?))
+}
+
+/// Is a host's protocol version compatible (strict `major.minor`, same major)?
 pub fn compatible(version: &str) -> bool {
-    let major = |v: &str| v.split('.').next().unwrap_or("").to_string();
-    major(version) == major(PROTOCOL_VERSION)
+    matches!(
+        (parse_version(version), parse_version(PROTOCOL_VERSION)),
+        (Some((maj, _)), Some((cur, _))) if maj == cur
+    )
 }
 
 fn s<T: JsonSchema>() -> Value {
@@ -1214,7 +1224,35 @@ mod tests {
         assert_eq!(m.id, Some(RequestId::Number(7)));
         let p: PromptParams = serde_json::from_value(m.params.unwrap()).unwrap();
         assert_eq!(p.text, "hi");
-        assert!(compatible("2.0") && !compatible("1.6"));
+        assert!(compatible("2.0") && compatible("2.1") && !compatible("1.6"));
+    }
+
+    #[test]
+    fn protocol_version_requires_strict_major_minor() {
+        assert_eq!(parse_version("2.0"), Some((2, 0)));
+        assert_eq!(parse_version("2.12"), Some((2, 12)));
+        assert!(compatible("2.0"));
+        assert!(compatible("2.5"));
+        for bad in [
+            "1.7",
+            "3.0",
+            "2",
+            "2.",
+            ".0",
+            "2.invalid",
+            "2.0.1",
+            "",
+            " ",
+            " 2.0",
+            "2.0 ",
+            "2. 0",
+            "+2.0",
+            "-2.0",
+            "2.-1",
+            "999999999999999999999999.0",
+        ] {
+            assert!(!compatible(bad), "unexpectedly accepted {bad:?}");
+        }
     }
     #[test]
     fn partial_permission_answers_are_typed_and_explicit_null_is_not_full_approval() {
