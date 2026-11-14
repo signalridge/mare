@@ -330,7 +330,9 @@ fn signal_after_stdout_is_already_blocked(second: bool) {
         r#"return {
         name = "fill-output", apply = function(ctx)
             ctx:on("agent/start", function()
-                ctx:emit("agent/notice", { level = "info", text = string.rep("blocked-output", 32768) })
+                -- Native fallback remains independent of the public-event async writer.
+                io.write(string.rep("blocked-output", 32768))
+                io.flush()
             end)
         end,
     }"#,
@@ -363,7 +365,7 @@ fn signal_after_stdout_is_already_blocked(second: bool) {
         let mut buffered: libc::c_int = 0;
         assert_eq!(unsafe { libc::ioctl(fd, libc::FIONREAD, &mut buffered) }, 0);
         // The next JSON record is much larger than the pipe. Once the kernel pipe is full,
-        // write_line cannot return or poll the async signal future until this reader drains.
+        // The plugin's synchronous io.write cannot return or poll signal futures until this reader drains.
         // This observes backpressure without ptrace access (disabled by CLI hardening).
         let mut writable = libc::pollfd { fd: writer.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
         assert!(unsafe { libc::poll(&mut writable, 1, 0) } >= 0);
