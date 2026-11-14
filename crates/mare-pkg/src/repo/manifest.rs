@@ -3,7 +3,7 @@
 use crate::*;
 
 /// `mare-pkg.toml` at a package root, or in an extra's plugin directory.
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -12,6 +12,15 @@ pub struct Manifest {
     pub version: Option<String>,
     #[serde(default)]
     pub dependencies: Vec<String>,
+    // resource directories (custom overrides relative to package root)
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub extensions: Vec<String>,
+    #[serde(default)]
+    pub prompts: Vec<String>,
+    #[serde(default)]
+    pub themes: Vec<String>,
     // extras (SPEC §3.3 part 3.5)
     pub category: Option<String>,
     #[serde(default)]
@@ -24,7 +33,7 @@ pub struct Manifest {
     pub recommended: Option<Recommended>,
 }
 
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct ExtraPackages {
     #[serde(default)]
     pub required: Vec<String>,
@@ -34,7 +43,7 @@ pub struct ExtraPackages {
 
 /// `recommended = { root = [...], cmd = [...] }` (LazyVim `wants({ft, root})`; `cmd` = a program
 /// on PATH), or `lua = "recommend.lua"`: a file returning a function evaluated by the pkg plugin.
-#[derive(Debug, Default, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Recommended {
     #[serde(default)]
     pub root: Vec<String>,

@@ -86,6 +86,8 @@ pub struct PluginDef {
     /// Service contracts declared by this definition, independently of provide/apply.
     pub contracts: BTreeMap<String, ServiceContract>,
     pub provide: Vec<String>,
+    /// Declarative CLI flags registered by this definition (`flags = { name = { type, ... } }`).
+    pub flags: Vec<mare_shared::flags::FlagSpec>,
     /// `tags = { "provider", … }`: what kind of plugin it is (SPEC §3.5.1); `mare.builtins.profile
     /// = "minimal"` keeps the built-ins tagged `provider`
     pub tags: Vec<String>,

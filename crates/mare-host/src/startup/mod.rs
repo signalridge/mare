@@ -2,6 +2,7 @@
 //! config errors.
 
 pub(crate) mod config_error;
+pub(crate) mod flags;
 mod health;
 mod lifecycle;
 mod request_gate;

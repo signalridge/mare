@@ -64,6 +64,51 @@ fn top_level_guard(lua: &Lua) -> mlua::Result<Table> {
     Ok(meta)
 }
 
+fn parse_flags(plugin_name: &str, value: Value) -> anyhow::Result<Vec<mare_shared::flags::FlagSpec>> {
+    use mare_shared::flags::{FlagSpec, FlagType, FlagValue};
+    match value {
+        Value::Nil => Ok(vec![]),
+        Value::Table(t) => {
+            let mut out = vec![];
+            for pair in t.pairs::<Value, Value>() {
+                let (k, v) = pair?;
+                let Value::String(ks) = k else {
+                    anyhow::bail!("plugin `{plugin_name}`: `flags` keys must be strings");
+                };
+                let flag_name = ks.to_str()?.to_string();
+                let Value::Table(opts) = v else {
+                    anyhow::bail!("plugin `{plugin_name}`: flag `{flag_name}` entry must be a table");
+                };
+                let ty_str: String = opts
+                    .get("type")
+                    .map_err(|_| anyhow::anyhow!("plugin `{plugin_name}`: flag `{flag_name}` requires `type`"))?;
+                let flag_type = FlagType::parse(&ty_str)
+                    .map_err(|e| anyhow::anyhow!("plugin `{plugin_name}`: flag `{flag_name}`: {e}"))?;
+                let description: Option<String> = opts.get("description")?;
+                let default = match opts.get::<Value>("default")? {
+                    Value::Nil => None,
+                    dv => Some(
+                        FlagValue::from_lua(dv, flag_type)
+                            .map_err(|e| anyhow::anyhow!("plugin `{plugin_name}`: flag `{flag_name}` default: {e}"))?,
+                    ),
+                };
+                let spec = FlagSpec {
+                    name: flag_name.clone(),
+                    flag_type,
+                    description,
+                    default,
+                    source: Some(format!("plugin:{plugin_name}")),
+                };
+                spec.validate().map_err(|e| anyhow::anyhow!("plugin `{plugin_name}`: {e}"))?;
+                out.push(spec);
+            }
+            out.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(out)
+        }
+        other => anyhow::bail!("plugin `{plugin_name}`: `flags` must be a table, got {}", other.type_name()),
+    }
+}
+
 impl Kernel {
     /// Evaluate a plugin source into a definition.
     pub fn load_def(&self, src: &PluginSource) -> anyhow::Result<PluginDef> {
@@ -112,6 +157,7 @@ impl Kernel {
             }
         }
         let provide = list("provide")?;
+        let flags = parse_flags(&name, table.get::<Value>("flags")?)?;
         let tags = list("tags")?;
         let wires = list("wires")?;
         let overrides = table.get::<Option<bool>>("override")?.unwrap_or(false);
@@ -124,6 +170,7 @@ impl Kernel {
             optional,
             contracts,
             provide,
+            flags,
             tags,
             wires,
             overrides,
@@ -132,15 +179,30 @@ impl Kernel {
         })
     }
 
+    /// Synchronize declarative `PluginDef.flags` into the VM's shared [`mare_shared::flags::FlagStore`].
+    pub fn sync_plugin_flags(&self) {
+        let store = mare_shared::flags::FlagStore::of(self.lua());
+        store.clear_source_prefix("plugin:");
+        let specs: Vec<_> = self.st().defs.iter().flat_map(|d| d.flags.iter().cloned()).collect();
+        for spec in specs {
+            if let Ok(Some(warn)) = store.register(spec) {
+                self.add_problem(warn);
+            }
+        }
+    }
+
     /// Register definitions. A later definition with the same name replaces an earlier one
     /// only with `override = true` ([`OverrideRefusal`]); the refused ones are recorded as
     /// problems and returned (a warning, not an essential-plugin failure).
     pub fn set_defs(&self, defs: Vec<PluginDef>) -> Vec<OverrideRefusal> {
         let mut out: Vec<PluginDef> = Vec::new();
         let (_, refused) = overrides::merge(&mut out, defs);
-        let mut st = self.st();
-        st.defs = out;
-        st.problems.extend(refused.iter().map(OverrideRefusal::message));
+        {
+            let mut st = self.st();
+            st.defs = out;
+            st.problems.extend(refused.iter().map(OverrideRefusal::message));
+        }
+        self.sync_plugin_flags();
         refused
     }
 
@@ -149,9 +211,13 @@ impl Kernel {
     /// the new ones, [`Self::start`] skips active plugins) and the refusals. Used when a project
     /// becomes trusted mid-session (SPEC §3.3 part four).
     pub fn merge_defs(&self, defs: Vec<PluginDef>) -> (Vec<String>, Vec<OverrideRefusal>) {
-        let mut st = self.st();
-        let (replaced, refused) = overrides::merge(&mut st.defs, defs);
-        st.problems.extend(refused.iter().map(OverrideRefusal::message));
+        let (replaced, refused) = {
+            let mut st = self.st();
+            let (replaced, refused) = overrides::merge(&mut st.defs, defs);
+            st.problems.extend(refused.iter().map(OverrideRefusal::message));
+            (replaced, refused)
+        };
+        self.sync_plugin_flags();
         (replaced, refused)
     }
 

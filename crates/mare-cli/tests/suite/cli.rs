@@ -571,3 +571,141 @@ fn version_is_long_and_completion_scripts_are_generated() {
     let out = Command::new(mare_bin()).args(["--rpc", "--timeout", "5s"]).stdin(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
+
+#[test]
+fn extension_cli_flags_discover_help_parse_and_respect_trust_and_no_plugins() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    let plug_dir = cfg.join("plugins/ext-flags");
+    std::fs::create_dir_all(&plug_dir).unwrap();
+    std::fs::write(
+        cfg.join("init.lua"),
+        r#"
+mare.flags.register("init-mode", { type = "string", description = "Init mode", default = "fast" })
+"#,
+    )
+    .unwrap();
+    // Declarative plugin flags + print flag values into stdout marker via RPC or headless hook?
+    // Even cleaner: register a slash command or read flags in apply & expose via custom rpc/status or check via --rpc flags.list/get!
+    std::fs::write(
+        plug_dir.join("init.lua"),
+        r#"
+return {
+    name = "ext-flags",
+    flags = {
+        ["plugin-bool"] = { type = "boolean", description = "Enable feature", default = false },
+        ["plugin-str"] = { type = "string", description = "Target label", default = "default-label" },
+    },
+    apply = function(ctx)
+        assert(mare.flags.get("plugin-bool") ~= nil)
+        assert(mare.flags.get("init-mode") ~= nil)
+        mare.g.ext_bool = mare.flags.get("plugin-bool")
+        mare.g.ext_str = mare.flags.get("plugin-str")
+        mare.g.init_mode = mare.flags.get("init-mode")
+    end,
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. `--help` displays "Extension CLI Flags" with registered flags.
+    let help_out = Command::new(mare_bin())
+        .arg("--help")
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(help_out.status.success());
+    let help = String::from_utf8_lossy(&help_out.stdout);
+    assert!(help.contains("Extension CLI Flags"), "{help}");
+    assert!(help.contains("--init-mode <VALUE>"), "{help}");
+    assert!(help.contains("--plugin-bool"), "{help}");
+    assert!(help.contains("--plugin-str <VALUE>"), "{help}");
+
+    // 2. Passing extension flags reaches runtime `flags.get` / `flags.list` via `--rpc`.
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--plugin-bool", "--plugin-str", "canary"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::{BufRead, BufReader, Write};
+        let mut w = child.stdin.take().unwrap();
+        let mut r = BufReader::new(child.stdout.take().unwrap());
+        let mut rpc_call = |id: i64, method: &str, params: Value| -> Value {
+            let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            writeln!(w, "{line}").unwrap();
+            w.flush().unwrap();
+            loop {
+                let mut buf = String::new();
+                assert!(r.read_line(&mut buf).unwrap() > 0, "rpc closed");
+                let v: Value = serde_json::from_str(&buf).unwrap();
+                if v.get("id") == Some(&json!(id)) {
+                    return v;
+                }
+            }
+        };
+        let init = rpc_call(1, "initialize", json!({ "protocolVersion": "2.0" }));
+        assert!(init.get("result").is_some(), "{init}");
+        let res = rpc_call(2, "flags.get", json!({ "name": "plugin-bool" }));
+        assert_eq!(res["result"]["registered"], true, "{res}");
+        assert_eq!(res["result"]["value"], true, "{res}");
+        let res = rpc_call(3, "flags.get", json!({ "name": "plugin-str" }));
+        assert_eq!(res["result"]["value"], "canary", "{res}");
+        let res = rpc_call(4, "flags.get", json!({ "name": "init-mode" }));
+        assert_eq!(res["result"]["value"], "fast", "{res}");
+        let res = rpc_call(5, "flags.get", json!({ "name": "missing-flag" }));
+        assert_eq!(res["result"]["registered"], false, "{res}");
+        assert!(res["result"].get("value").is_none(), "{res}");
+        let list = rpc_call(6, "flags.list", json!({}));
+        let names: Vec<&str> =
+            list["result"]["flags"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str()).collect();
+        assert_eq!(names, vec!["init-mode", "plugin-bool", "plugin-str"]);
+        let _ = rpc_call(7, "shutdown", json!({}));
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success(), "{status}");
+
+    // 3. `--no-plugins` does not discover user flags, so `--plugin-bool` fails as unknown.
+    let (code, _, err) = headless(home.path(), &["--no-plugins", "--plugin-bool", "hi"], None);
+    assert_eq!(code, Some(2), "{err}");
+    assert!(err.contains("--plugin-bool"), "{err}");
+
+    // 4. Untrusted project `.mare/` flags are NOT discovered without `--approve`.
+    let proj = home.path().join("untrusted-proj");
+    std::fs::create_dir_all(proj.join(".mare/plugins/proj-flag")).unwrap();
+    std::fs::write(
+        proj.join(".mare/plugins/proj-flag/init.lua"),
+        r#"return { name = "proj-flag", flags = { ["proj-only"] = { type = "boolean" } } }"#,
+    )
+    .unwrap();
+    let denied = Command::new(mare_bin())
+        .args(["-C", proj.to_str().unwrap(), "--proj-only", "--json", "-p", "--model", "faux/echo", "hi"])
+        .env("MARE_HOME", home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(2));
+    let approved = Command::new(mare_bin())
+        .args([
+            "-C",
+            proj.to_str().unwrap(),
+            "--approve",
+            "--proj-only",
+            "-p",
+            "--model",
+            "faux/echo",
+            "--no-session",
+            "hi",
+        ])
+        .env("MARE_HOME", home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(approved.status.success(), "{}", String::from_utf8_lossy(&approved.stderr));
+}

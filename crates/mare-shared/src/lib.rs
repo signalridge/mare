@@ -4,6 +4,7 @@ pub mod ansi;
 pub mod bindings;
 pub mod carry;
 pub mod exec_ctx;
+pub mod flags;
 pub mod logfile;
 pub mod lua;
 pub mod paths;

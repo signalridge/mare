@@ -48,6 +48,7 @@ mod inbound;
 mod mcp;
 mod options;
 mod output;
+mod packages;
 mod proc_rpc;
 mod query;
 mod records;

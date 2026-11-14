@@ -31,6 +31,9 @@ pub use output::*;
 /// MCP management RPC types and elicitation callbacks.
 pub mod mcp;
 pub use mcp::*;
+/// Package management, resource directory discovery, and CLI flag query types.
+pub mod packages;
+pub use packages::*;
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -241,6 +244,20 @@ pub mod methods {
     pub const MCP_READ: &str = "mcp.read";
     pub const MCP_PROMPTS: &str = "mcp.prompts";
     pub const MCP_GET: &str = "mcp.get";
+    /// declared packages' status, manifests, and resource directories
+    pub const PACKAGES_STATUS: &str = "packages.status";
+    /// install missing declared git packages (`sync` / `sync_only`)
+    pub const PACKAGES_INSTALL: &str = "packages.install";
+    /// update declared git packages (`upgrade`)
+    pub const PACKAGES_UPDATE: &str = "packages.update";
+    /// remove disabled or undeclared package checkouts (`clean`)
+    pub const PACKAGES_REMOVE: &str = "packages.remove";
+    /// query installed package roots or resource subdirectories (`skills|prompts|themes|types`)
+    pub const PACKAGES_DIRS: &str = "packages.dirs";
+    /// list registered extension CLI flags and their resolved values
+    pub const FLAGS_LIST: &str = "flags.list";
+    /// read a registered extension CLI flag value
+    pub const FLAGS_GET: &str = "flags.get";
     /// peer socket (SPEC §5.11): who this session is
     pub const PEER_INFO: &str = "peer.info";
     /// peer socket: the unified status (SPEC §5.10), read-only

@@ -56,3 +56,78 @@ fn requires_blocks_packages_for_another_mare_version() {
     std::fs::write(d.path().join("mare-pkg.toml"), "requires = \">=0.0.1\"\n").unwrap();
     assert!(blocked(d.path()).is_none());
 }
+
+#[test]
+fn manifest_and_resource_dirs_support_custom_declarations() {
+    let custom_pkg = tempfile::tempdir().unwrap();
+    let default_pkg = tempfile::tempdir().unwrap();
+
+    std::fs::write(
+        custom_pkg.path().join("mare-pkg.toml"),
+        r#"
+name = "custom-pkg"
+skills = ["custom/skills", "extra-skills", "../escape", "/abs", "missing"]
+extensions = ["ext"]
+prompts = ["my-prompts"]
+themes = ["my-themes"]
+"#,
+    )
+    .unwrap();
+    for rel in ["skills", "custom/skills", "extra-skills", "ext", "my-prompts", "my-themes", "types"] {
+        std::fs::create_dir_all(custom_pkg.path().join(rel)).unwrap();
+    }
+    for kind in ["skills", "extensions", "prompts", "themes", "types"] {
+        std::fs::create_dir_all(default_pkg.path().join(kind)).unwrap();
+    }
+
+    let parsed = manifest(custom_pkg.path()).unwrap().unwrap();
+    assert_eq!(parsed.skills, vec!["custom/skills", "extra-skills", "../escape", "/abs", "missing"]);
+    assert_eq!(parsed.extensions, vec!["ext"]);
+    assert_eq!(parsed.prompts, vec!["my-prompts"]);
+    assert_eq!(parsed.themes, vec!["my-themes"]);
+
+    let cfg = serde_json::json!({
+        "packages": [
+            { "name": "me/custom", "dir": custom_pkg.path() },
+            { "name": "me/default", "dir": default_pkg.path() },
+        ]
+    });
+
+    assert_eq!(
+        resource_dirs(&cfg, Some("skills")).unwrap(),
+        vec![
+            ("me/custom".into(), custom_pkg.path().join("custom/skills")),
+            ("me/custom".into(), custom_pkg.path().join("extra-skills")),
+            ("me/default".into(), default_pkg.path().join("skills")),
+        ]
+    );
+    assert_eq!(
+        resource_dirs(&cfg, Some("extensions")).unwrap(),
+        vec![
+            ("me/custom".into(), custom_pkg.path().join("ext")),
+            ("me/default".into(), default_pkg.path().join("extensions")),
+        ]
+    );
+    assert_eq!(
+        resource_dirs(&cfg, Some("prompts")).unwrap(),
+        vec![
+            ("me/custom".into(), custom_pkg.path().join("my-prompts")),
+            ("me/default".into(), default_pkg.path().join("prompts")),
+        ]
+    );
+    assert_eq!(
+        resource_dirs(&cfg, Some("themes")).unwrap(),
+        vec![
+            ("me/custom".into(), custom_pkg.path().join("my-themes")),
+            ("me/default".into(), default_pkg.path().join("themes")),
+        ]
+    );
+    assert_eq!(
+        resource_dirs(&cfg, Some("types")).unwrap(),
+        vec![
+            ("me/custom".into(), custom_pkg.path().join("types")),
+            ("me/default".into(), default_pkg.path().join("types")),
+        ]
+    );
+    assert!(resource_dirs(&cfg, Some("bogus")).is_err());
+}

@@ -26,6 +26,7 @@ mod ui_wait;
 
 pub use plugins::plugin_failures::ESSENTIAL_SERVICES;
 pub use startup::config_error::ConfigError;
+pub use startup::flags::discover_cli_flags;
 pub use startup::trust::TrustChoice;
 
 /// What the interactive frontend gets when startup is about to install packages
@@ -108,6 +109,21 @@ impl Host {
     /// Working directory of this host.
     pub fn cwd(&self) -> &std::path::Path {
         &self.cwd
+    }
+
+    /// Current effective host config JSON.
+    pub fn config(&self) -> serde_json::Value {
+        self.kernel.config()
+    }
+
+    /// Whether the host started with `--no-user-plugins` / `--clean`.
+    pub fn no_user_plugins(&self) -> bool {
+        self.reload.no_user_plugins
+    }
+
+    /// Shared extension CLI flag store.
+    pub fn flags(&self) -> mare_shared::flags::FlagStore {
+        mare_shared::flags::FlagStore::of(self.lua())
     }
 
     pub fn service_table(&self, name: &str) -> Option<Table> {

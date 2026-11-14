@@ -4,6 +4,7 @@
 
 pub mod config_load;
 mod config_origin;
+pub mod flags;
 pub mod loader;
 pub mod pkg_binding;
 pub mod runtime;
@@ -41,6 +42,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/agent.lua", mare_macro::preset_text!("types/mare/agent.lua")),
         ("mare/config.lua", mare_macro::preset_text!("types/mare/config.lua")),
         ("mare/events.lua", mare_macro::preset_text!("types/mare/events.lua")),
+        ("mare/flags.lua", mare_macro::preset_text!("types/mare/flags.lua")),
         ("mare/fs.lua", mare_macro::preset_text!("types/mare/fs.lua")),
         ("mare/keymap.lua", mare_macro::preset_text!("types/mare/keymap.lua")),
         ("mare/loader.lua", mare_macro::preset_text!("types/mare/loader.lua")),
@@ -130,6 +132,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     mare_binding::crashguard::install(lua, &mare)?;
     mare_binding::snapshot::install(lua, &mare)?;
     mare_binding::activity::install(lua, &mare)?;
+    flags::install(lua, &mare, env.args.get("flags"))?;
     pkg_binding::install(lua, &mare)?;
     mare_binding::mcp::install(lua, &mare)?;
     mare_binding::filelock::install(lua, &mare)?;

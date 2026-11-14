@@ -25,8 +25,17 @@ pub fn clean_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resu
     keep.extend(catalog_dirs(&o));
     let target = match only {
         Some(n) => {
-            let s = find_spec(cfg, n)?;
-            let d = checkout_dir(&s.url);
+            let d = match find_spec(cfg, n) {
+                Ok(s) => checkout_dir(&s.url),
+                Err(_) => {
+                    let expanded = checkout_dir(&source::expand(n, &o.url_format));
+                    if expanded.join(".git").exists() {
+                        expanded
+                    } else {
+                        bail!("no declared or removable package named {n}");
+                    }
+                }
+            };
             if keep.contains(&d) {
                 bail!("{n} is enabled: only disabled or undeclared packages are cleaned");
             }
@@ -59,16 +68,17 @@ pub fn clean_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resu
         Ok(())
     }
     walk(&o, &mare_shared::paths::packages_dir(), &keep, target.as_deref(), log)?;
-    if only.is_none() {
-        let declared = declared_names(cfg);
-        let stale: Vec<String> = lock.packages.keys().filter(|k| !declared.contains(*k)).cloned().collect();
-        if !stale.is_empty() {
-            for k in &stale {
-                log(format!("lock: dropped {k} (no longer declared)"));
-                lock.packages.remove(k);
-            }
-            write_lock(&lock)?;
+    let declared = declared_names(cfg);
+    let stale: Vec<String> = match only {
+        Some(n) => lock.packages.keys().filter(|k| k.as_str() == n && !declared.contains(*k)).cloned().collect(),
+        None => lock.packages.keys().filter(|k| !declared.contains(*k)).cloned().collect(),
+    };
+    if !stale.is_empty() {
+        for k in &stale {
+            log(format!("lock: dropped {k} (no longer declared)"));
+            lock.packages.remove(k);
         }
+        write_lock(&lock)?;
     }
     Ok(())
 }

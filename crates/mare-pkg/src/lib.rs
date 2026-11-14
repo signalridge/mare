@@ -24,8 +24,9 @@
 //! - missing packages are installed at startup before plugins load ([`install_missing`]);
 //! - a lock entry records a content hash of the checkout ([`content_hash`], Yazi `hash.rs`),
 //!   checked by `restore` and at startup; an older lock without one is accepted;
-//! - besides `plugins/`, a package's `skills/`, `prompts/`, `themes/` and `types/` are found
-//!   through [`content_dirs`] (`types/` mirrored for LuaLS by [`refresh_types`]);
+//! - besides `plugins/`, a package's `skills/`, `extensions/`, `prompts/`, `themes/` and `types/`
+//!   (or custom paths declared in `mare-pkg.toml`) are found through [`content_dirs`] (`types/`
+//!   mirrored for LuaLS by [`refresh_types`]);
 //! - a package's `mare-pkg.toml` may say `requires = ">=0.4"`; an unsatisfied requirement keeps
 //!   it from loading ([`problems`] says why); its `dependencies` order the load;
 //! - extras (SPEC §3.3 part 3.5, after LazyVim): the plugins of `signalridge/mare-plugins` (and
@@ -67,7 +68,7 @@ use serde::{Deserialize, Serialize};
 pub use git::{DEFAULT_TIMEOUT, cancelled, with_cancel};
 pub use source::{DEFAULT_URL_FORMAT, checkout_dir};
 
-pub use effective::contents::{CONTENT_KINDS, content_dirs, refresh_types, types_dir};
+pub use effective::contents::{CONTENT_KINDS, content_dirs, package_dirs, refresh_types, resource_dirs, types_dir};
 pub use effective::health::{installed, needs_install, problems, unavailable};
 pub use effective::specs::{disabled_specs, specs};
 pub use extras::catalog::{CatalogEntry, catalog, catalog_for, fetch_catalog, fetch_catalog_for};

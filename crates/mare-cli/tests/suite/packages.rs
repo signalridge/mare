@@ -11,6 +11,7 @@ mod console;
 mod extras;
 mod install;
 mod rewind;
+mod rpc;
 mod startup;
 
 fn git(dir: &Path, args: &[&str]) {

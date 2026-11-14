@@ -14,8 +14,9 @@
 //! - `watched()` -> paths whose change means "/reload to apply" (init.lua, extras.json, the
 //!   trusted project's `.mare/init.lua`, and the `lua/` modules the last config evaluation
 //!   required)
-//! - `dirs(kind)` -> `{ {name, dir} }`: the installed packages' `skills/`, `prompts/`, `themes/`
-//!   or `types/` directories in load order (SPEC §3.3 part two; `plugins/` is the loader's)
+//! - `dirs(kind)` -> `{ {name, dir} }`: the installed packages' `skills/`, `extensions/`,
+//!   `prompts/`, `themes/` or `types/` directories (or custom paths from `mare-pkg.toml`) in load
+//!   order (SPEC §3.3 part two; `plugins/` is the loader's)
 
 use mlua::{Function, Lua, Table, Value};
 use serde_json::{Value as J, json};
@@ -141,6 +142,26 @@ where
     r?
 }
 
+async fn run_pkg_action(lua: &Lua, action: String, name: Option<String>, opts: Option<Table>) -> mlua::Result<Value> {
+    let cfg = current_config(lua)?;
+    let token = op_token(&opts);
+    let on_line = opts.as_ref().and_then(|o| o.get::<Option<Function>>("on_line").ok().flatten());
+    let (r, log) = run_logged(token, on_line, move |sink| {
+        let need = |n: &Option<String>| n.clone().ok_or_else(|| anyhow::anyhow!("{action} needs a package name"));
+        match action.as_str() {
+            "sync" => mare_pkg::sync_only(&cfg, name.as_deref(), sink),
+            "upgrade" => mare_pkg::upgrade(&cfg, name.as_deref(), sink),
+            "restore" => mare_pkg::restore_only(&cfg, name.as_deref(), sink),
+            "clean" => mare_pkg::clean_only(&cfg, name.as_deref(), sink),
+            "log" => mare_pkg::log_of(&cfg, &need(&name)?, sink),
+            "diff" => mare_pkg::diff_of(&cfg, &need(&name)?, sink),
+            other => Err(anyhow::anyhow!("unknown action {other} (sync | upgrade | restore | clean | log | diff)")),
+        }
+    })
+    .await?;
+    outcome(lua, r, log)
+}
+
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     let t = lua.create_table()?;
     t.set(
@@ -157,26 +178,37 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     t.set(
         "run",
         lua.create_async_function(|lua, (action, name, opts): (String, Option<String>, Option<Table>)| async move {
+            run_pkg_action(&lua, action, name, opts).await
+        })?,
+    )?;
+    for (method, action) in [("install", "sync"), ("update", "upgrade"), ("remove", "clean")] {
+        t.set(
+            method,
+            lua.create_async_function(move |lua, (name, opts): (Option<String>, Option<Table>)| async move {
+                run_pkg_action(&lua, action.to_string(), name, opts).await
+            })?,
+        )?;
+    }
+    t.set(
+        "manifest",
+        lua.create_async_function(|lua, name: String| async move {
             let cfg = current_config(&lua)?;
-            let token = op_token(&opts);
-            let on_line = opts.as_ref().and_then(|o| o.get::<Option<Function>>("on_line").ok().flatten());
-            let (r, log) = run_logged(token, on_line, move |sink| {
-                let need =
-                    |n: &Option<String>| n.clone().ok_or_else(|| anyhow::anyhow!("{action} needs a package name"));
-                match action.as_str() {
-                    "sync" => mare_pkg::sync_only(&cfg, name.as_deref(), sink),
-                    "upgrade" => mare_pkg::upgrade(&cfg, name.as_deref(), sink),
-                    "restore" => mare_pkg::restore_only(&cfg, name.as_deref(), sink),
-                    "clean" => mare_pkg::clean_only(&cfg, name.as_deref(), sink),
-                    "log" => mare_pkg::log_of(&cfg, &need(&name)?, sink),
-                    "diff" => mare_pkg::diff_of(&cfg, &need(&name)?, sink),
-                    other => {
-                        Err(anyhow::anyhow!("unknown action {other} (sync | upgrade | restore | clean | log | diff)"))
-                    }
+            let m = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<mare_pkg::Manifest>> {
+                let Some(row) = mare_pkg::status(&cfg)?.into_iter().find(|s| s.name == name) else {
+                    return Ok(None);
+                };
+                if !row.installed || row.disabled {
+                    return Ok(None);
                 }
+                mare_pkg::manifest(std::path::Path::new(&row.dir))
             })
-            .await?;
-            outcome(&lua, r, log)
+            .await
+            .map_err(rt_err)?
+            .map_err(rt_err)?;
+            match m {
+                Some(manifest) => json_to_lua(&lua, &serde_json::to_value(manifest).map_err(rt_err)?),
+                None => Ok(Value::Nil),
+            }
         })?,
     )?;
     t.set(
@@ -264,21 +296,25 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     t.set(
         "dirs",
-        lua.create_function(|lua, kind: String| {
-            if !mare_pkg::CONTENT_KINDS.contains(&kind.as_str()) {
-                return Err(mlua::Error::runtime(format!(
-                    "mare.pkg.dirs: unknown kind {kind} ({})",
-                    mare_pkg::CONTENT_KINDS.join(" | ")
-                )));
-            }
+        lua.create_function(|lua, kind: Option<String>| {
             let out = lua.create_table()?;
             // --no-user-plugins loads no package at all: none of their content either
             let mare: Table = lua.globals().get("mare")?;
             if mare.get::<Option<bool>>("no_user_plugins")?.unwrap_or(false) {
+                if let Some(k) = kind.as_deref()
+                    && !mare_pkg::CONTENT_KINDS.contains(&k)
+                {
+                    return Err(mlua::Error::runtime(format!(
+                        "mare.pkg.dirs: unknown kind {k} ({})",
+                        mare_pkg::CONTENT_KINDS.join(" | ")
+                    )));
+                }
                 return Ok(out);
             }
             let cfg = current_config(lua)?;
-            for (name, dir) in mare_pkg::content_dirs(&cfg, &kind) {
+            let dirs = mare_pkg::resource_dirs(&cfg, kind.as_deref())
+                .map_err(|e| mlua::Error::runtime(format!("mare.pkg.dirs: {e}")))?;
+            for (name, dir) in dirs {
                 let row = lua.create_table()?;
                 row.set("name", name)?;
                 row.set("dir", dir.to_string_lossy().replace('\\', "/"))?;

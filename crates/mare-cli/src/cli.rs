@@ -1,9 +1,12 @@
 //! The command line: `Cli` and its subcommands (clap), the long version text and parsing
 //! (a usage error in `--json` mode still ends with one `settled` line).
 
+use std::collections::HashSet;
+use std::ffi::OsString;
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand};
+use clap::{Arg, ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand};
+use mare_shared::flags::{FlagSpec, FlagType, FlagValue};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -295,11 +298,122 @@ const LONG_VERSION: &str = concat!(
     env!("MARE_TARGET"),
 );
 
+pub(crate) struct PreScan {
+    pub cwd: Option<PathBuf>,
+    pub no_plugins: bool,
+    pub cli_trust: Option<bool>,
+    pub skip_discovery: bool,
+}
+
+/// Inspect raw CLI arguments before `clap` parses so extension flag discovery knows the working
+/// directory, `--no-plugins`/`--clean`, and explicit `--approve`/`--no-approve`.
+pub(crate) fn pre_scan_args<I, S>(args: I) -> PreScan
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString>,
+{
+    let mut out = PreScan { cwd: None, no_plugins: false, cli_trust: None, skip_discovery: false };
+    let mut iter = args.into_iter().skip(1);
+    while let Some(raw) = iter.next() {
+        let s = raw.into().to_string_lossy().into_owned();
+        if s == "--" {
+            break;
+        }
+        match s.as_str() {
+            "--no-plugins" | "--clean" => out.no_plugins = true,
+            "--approve" => out.cli_trust = Some(true),
+            "--no-approve" => out.cli_trust = Some(false),
+            "-V" | "--version" => out.skip_discovery = true,
+            "-C" | "--cwd" => {
+                if let Some(dir) = iter.next() {
+                    out.cwd = Some(PathBuf::from(dir.into()));
+                }
+            }
+            _ if s.starts_with("--cwd=") => out.cwd = Some(PathBuf::from(&s["--cwd=".len()..])),
+            _ if s.starts_with("-C=") => out.cwd = Some(PathBuf::from(&s["-C=".len()..])),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) struct ParsedCli {
+    pub cli: Cli,
+    pub flags: serde_json::Map<String, serde_json::Value>,
+}
+
+fn format_flag_help(spec: &FlagSpec) -> Option<String> {
+    let def_str = spec.default.as_ref().map(|d| match d {
+        FlagValue::Boolean(b) => b.to_string(),
+        FlagValue::String(s) => format!("{s:?}"),
+    });
+    match (&spec.description, def_str) {
+        (Some(desc), Some(def)) => Some(format!("{desc} (default: {def})")),
+        (Some(desc), None) => Some(desc.clone()),
+        (None, Some(def)) => Some(format!("(default: {def})")),
+        (None, None) => None,
+    }
+}
+
+/// Build the CLI parser extended with discovered extension flags and parse `args`.
+pub(crate) fn parse_cli_from<I, S>(args: I, specs: &[FlagSpec]) -> Result<ParsedCli, clap::Error>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<OsString> + Clone,
+{
+    let mut cmd = Cli::command();
+    let builtin_longs: HashSet<String> = cmd
+        .get_arguments()
+        .filter_map(|a| a.get_long().map(str::to_string))
+        .chain(["help".to_string(), "version".to_string()])
+        .collect();
+
+    let mut attached: Vec<(String, FlagSpec)> = Vec::new();
+    for spec in specs {
+        if builtin_longs.contains(&spec.name) {
+            tracing::warn!("ignoring extension CLI flag --{}: conflicts with built-in flag", spec.name);
+            continue;
+        }
+        let id = format!("ext_flag:{}", spec.name);
+        let mut arg = Arg::new(id.clone()).long(spec.name.clone()).help_heading("Extension CLI Flags");
+        if let Some(help) = format_flag_help(spec) {
+            arg = arg.help(help);
+        }
+        arg = match spec.flag_type {
+            FlagType::Boolean => arg.action(ArgAction::SetTrue),
+            FlagType::String => arg.value_name("VALUE").num_args(1),
+        };
+        cmd = cmd.arg(arg);
+        attached.push((id, spec.clone()));
+    }
+
+    let matches = cmd.try_get_matches_from(args)?;
+    let cli = Cli::from_arg_matches(&matches)?;
+    let mut flags = serde_json::Map::new();
+    for (id, spec) in attached {
+        if matches.value_source(&id) == Some(clap::parser::ValueSource::CommandLine) {
+            match spec.flag_type {
+                FlagType::Boolean => {
+                    if matches.get_flag(&id) {
+                        flags.insert(spec.name, serde_json::Value::Bool(true));
+                    }
+                }
+                FlagType::String => {
+                    if let Some(v) = matches.get_one::<String>(&id) {
+                        flags.insert(spec.name, serde_json::Value::String(v.clone()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(ParsedCli { cli, flags })
+}
+
 /// Parse the command line. A usage error in `--json` mode still ends with one `settled` line
 /// (exit code 2), so a script reading the event stream always gets the outcome.
-pub(crate) fn parse_cli() -> Cli {
-    match Cli::try_parse() {
-        Ok(c) => c,
+pub(crate) fn parse_cli(specs: &[FlagSpec]) -> ParsedCli {
+    match parse_cli_from(std::env::args_os(), specs) {
+        Ok(p) => p,
         Err(e) => {
             use clap::error::ErrorKind;
             let args: Vec<String> = std::env::args().collect();
@@ -312,5 +426,61 @@ pub(crate) fn parse_cli() -> Cli {
             }
             e.exit()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_extension_boolean_and_string_flags_and_prints_help() {
+        let specs = vec![
+            FlagSpec {
+                name: "ext-bool".into(),
+                flag_type: FlagType::Boolean,
+                description: Some("Enable custom mode".into()),
+                default: Some(FlagValue::Boolean(false)),
+                source: Some("plugin:demo".into()),
+            },
+            FlagSpec {
+                name: "ext-str".into(),
+                flag_type: FlagType::String,
+                description: Some("Custom tag".into()),
+                default: Some(FlagValue::String("dev".into())),
+                source: Some("init.lua".into()),
+            },
+            // Built-in collision must be ignored safely
+            FlagSpec {
+                name: "model".into(),
+                flag_type: FlagType::Boolean,
+                description: Some("Should not override --model".into()),
+                default: None,
+                source: Some("plugin:bad".into()),
+            },
+        ];
+
+        let parsed = parse_cli_from(["mare", "--ext-bool", "--ext-str", "prod", "--model", "m1", "hello"], &specs)
+            .expect("valid extension flags");
+        assert_eq!(parsed.cli.model.as_deref(), Some("m1"));
+        assert_eq!(parsed.cli.prompt, vec!["hello"]);
+        assert_eq!(parsed.flags.get("ext-bool"), Some(&serde_json::json!(true)));
+        assert_eq!(parsed.flags.get("ext-str"), Some(&serde_json::json!("prod")));
+        assert!(!parsed.flags.contains_key("model"));
+
+        // Omitting flags does not fabricate CommandLine values
+        let omitted = parse_cli_from(["mare", "hello"], &specs).unwrap();
+        assert!(omitted.flags.is_empty());
+
+        // Unknown flags and missing string values still fail
+        assert!(parse_cli_from(["mare", "--unknown-flag"], &specs).is_err());
+        assert!(parse_cli_from(["mare", "--ext-str"], &specs).is_err());
+
+        // --help includes Extension CLI Flags section
+        let help = parse_cli_from(["mare", "--help"], &specs).err().unwrap().to_string();
+        assert!(help.contains("Extension CLI Flags"), "{help}");
+        assert!(help.contains("--ext-bool"), "{help}");
+        assert!(help.contains("--ext-str <VALUE>"), "{help}");
+        assert!(help.contains("Enable custom mode"), "{help}");
     }
 }

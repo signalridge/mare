@@ -297,6 +297,8 @@ function Ctx:problems() end
 --- The llm wire formats it registers (`llm:register_wire`), read without running it: a route over
 --- a wire that isn't registered blames this plugin (`llm:wire_owner`), also while it is off.
 ---@field wires? string[]
+--- Declarative CLI flags registered before startup (`mare.flags.get(name)`).
+---@field flags? table<string, mare.FlagOpts>
 --- true: if this plugin fails to start, every request is refused (with the reason) until a full
 --- `/reload` succeeds — as for any plugin responsible for an essential service (agent, llm,
 --- tools, permissions, session: declared in `provide`, provided at runtime, or inherited from the

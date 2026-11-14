@@ -130,22 +130,33 @@ pub fn main() -> Result<()> {
     hardening::apply();
     mare_shared::ui::install_hooks(mare_tui::hooks());
     mare_shared::profile::start();
-    let cli = parse_cli();
+    // Actor model: the main Lua VM is owned by this single-threaded runtime; everything that
+    // touches Lua runs on its LocalSet. Blocking work goes to the blocking pool.
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let local = tokio::task::LocalSet::new();
+    let pre = cli::pre_scan_args(std::env::args_os());
+    let flag_specs = if pre.skip_discovery {
+        vec![]
+    } else {
+        let pre_cwd = pre
+            .cwd
+            .as_deref()
+            .and_then(|p| dunce::canonicalize(p).ok())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+        local.block_on(&rt, mare_host::discover_cli_flags(&pre_cwd, pre.no_plugins, pre.cli_trust))
+    };
+    let parsed = parse_cli(&flag_specs);
     mare_shared::profile::mark("cli parsed");
     init_logging();
     mare_shared::profile::mark("logging");
     install_crash_hook();
     let _crash = CrashGuard;
-    // Actor model: the main Lua VM is owned by this single-threaded runtime; everything that
-    // touches Lua runs on its LocalSet. Blocking work goes to the blocking pool.
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let local = tokio::task::LocalSet::new();
-    let code = local.block_on(&rt, run(cli))?;
+    let code = local.block_on(&rt, run(parsed.cli, parsed.flags))?;
     rt.shutdown_timeout(std::time::Duration::from_millis(200));
     signals::finish_process(code);
 }
 
-async fn run(cli: Cli) -> Result<i32> {
+async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) -> Result<i32> {
     signals::install_forceable_shutdown()?;
     let cwd = match &cli.cwd {
         Some(c) => dunce::canonicalize(c)?,
@@ -363,6 +374,7 @@ async fn run(cli: Cli) -> Result<i32> {
         "trust_pending": !no_plugins && trust.source == mare_config::trust::Source::Pending,
         // what decided (Host::settle_trust: plugins and the init.lua default may still decide)
         "trust_source": trust_source(trust.source),
+        "flags": cli_flags,
     });
     let opts = HostOptions {
         cwd: cwd.clone(),

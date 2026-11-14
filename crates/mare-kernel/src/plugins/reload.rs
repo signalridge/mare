@@ -39,24 +39,27 @@ impl Kernel {
         }
         let mut added = vec![];
         let mut replaced = vec![];
-        let mut st = self.st();
-        st.defs.retain(|d| !removed.contains(&d.name));
-        for w in wanted {
-            match st.defs.iter().position(|d| d.name == w.name) {
-                Some(pos) => {
-                    let same =
-                        st.defs[pos].source.path == w.source.path && st.defs[pos].source.origin == w.source.origin;
-                    if !same {
-                        replaced.push(w.name.clone());
-                        st.defs[pos] = w;
+        {
+            let mut st = self.st();
+            st.defs.retain(|d| !removed.contains(&d.name));
+            for w in wanted {
+                match st.defs.iter().position(|d| d.name == w.name) {
+                    Some(pos) => {
+                        let same =
+                            st.defs[pos].source.path == w.source.path && st.defs[pos].source.origin == w.source.origin;
+                        if !same {
+                            replaced.push(w.name.clone());
+                            st.defs[pos] = w;
+                        }
                     }
-                }
-                None => {
-                    added.push(w.name.clone());
-                    st.defs.push(w);
+                    None => {
+                        added.push(w.name.clone());
+                        st.defs.push(w);
+                    }
                 }
             }
         }
+        self.sync_plugin_flags();
         (added, removed, replaced, refused)
     }
 
@@ -235,6 +238,7 @@ impl Kernel {
             }
         }
         self.st().defs = new_defs.clone();
+        self.sync_plugin_flags();
         let mut applied = vec![];
         for i in order {
             let d = &new_defs[i];
@@ -272,6 +276,7 @@ impl Kernel {
                 }
             }
         }
+        self.sync_plugin_flags();
         self.emit("kernel/reloaded", MultiValue::new()).await;
         Ok(ReloadReport { applied, failures })
     }

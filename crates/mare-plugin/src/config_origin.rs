@@ -71,6 +71,12 @@ impl Drop for Scope {
     }
 }
 
+pub(crate) fn current_layer(lua: &Lua) -> String {
+    lua.app_data_ref::<Origins>()
+        .and_then(|origins| origins.0.get(&(lua.current_thread().to_pointer() as usize)).map(|o| o.layer.clone()))
+        .unwrap_or_else(|| "runtime".into())
+}
+
 pub(crate) fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     mare.set(
         "config_origin",

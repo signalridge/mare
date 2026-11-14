@@ -22,6 +22,7 @@ struct ConfigEvalRollback {
     previous_components: Value,
     undo: Table,
     functions_snapshot: Table,
+    flags_snapshot: std::collections::BTreeMap<String, mare_shared::flags::FlagSpec>,
     committed: bool,
 }
 
@@ -76,6 +77,7 @@ impl Drop for ConfigEvalRollback {
             "function registry",
             mare_shared::lua::restore_config_fn_registry(&self.lua, self.functions_snapshot.clone()),
         );
+        mare_shared::flags::FlagStore::of(&self.lua).restore_specs(std::mem::take(&mut self.flags_snapshot));
     }
 }
 
@@ -172,6 +174,8 @@ impl Host {
         let snapshot: Function = keymap.get("_config_snapshot")?;
         let keymap_snapshot: Value = snapshot.call(previous_keymaps.clone())?;
         let functions_snapshot = mare_shared::lua::snapshot_config_fns(&lua)?;
+        let flags_store = mare_shared::flags::FlagStore::of(&lua);
+        let flags_snapshot = flags_store.snapshot_specs();
         let old_unsubs: Value = mare.get("_on_unsub")?;
         let old_components: Value = mare.get("_config_components")?;
         let undo = lua.create_table()?;
@@ -186,8 +190,10 @@ impl Host {
             previous_components: old_components.clone(),
             undo: undo.clone(),
             functions_snapshot,
+            flags_snapshot,
             committed: false,
         };
+        flags_store.clear_source_prefix("config:");
         for k in ["_layer_runtime", "_option_changed"] {
             mare.set(k, Value::Nil)?;
         }
