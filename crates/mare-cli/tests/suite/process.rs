@@ -938,3 +938,160 @@ async fn a_timed_out_shell_keeps_running_as_a_job_beyond_the_cap() {
     })
     .await
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_per_call_tty_allocates_a_pty_and_supports_job_write() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().config(json!({ "plugins": { "tools": { "stall_ms": 500 } } })).build().await;
+        expose(&h);
+
+        // Per-call tty = true allocates a real PTY and returns normally when the command finishes.
+        let r =
+            call_tool(&h, "bash", json!({ "command": "test -t 0 && echo is-tty || echo not-tty", "tty": true })).await;
+        assert!(r["is_error"] != true, "{r}");
+        assert!(content(&r).contains("is-tty"), "{r}");
+
+        // Interactive command in a per-call PTY stalls into a background job, accepts job_write,
+        // handles control characters (Ctrl+C), and refuses writes after exit.
+        let r = call_tool(
+            &h,
+            "bash",
+            json!({
+                "command": "printf 'Password: '; read ans; echo \"got:$ans\"; sleep 30",
+                "tty": true
+            }),
+        )
+        .await;
+        let t = content(&r);
+        assert!(t.contains("background job bash-"), "{t}");
+        assert!(t.contains("job_write") && !t.contains("stdin is empty"), "{t}");
+        let id = job_id(&t);
+
+        // Empty write polls without error.
+        let poll = call_tool(&h, "job_write", json!({ "job_id": id, "input": "", "timeout_ms": 100 })).await;
+        assert!(poll["is_error"] != true && content(&poll).contains("[status: running]"), "{poll}");
+
+        // Writing input + newline unblocks `read` and returns output.
+        let w = call_tool(&h, "job_write", json!({ "job_id": id, "input": "secret\n", "timeout_ms": 2000 })).await;
+        assert!(w["is_error"] != true && content(&w).contains("got:secret"), "{w}");
+
+        // Control character (\x03 = Ctrl+C) interrupts `sleep 30`.
+        let ctrl_c = call_tool(&h, "job_write", json!({ "job_id": id, "input": "\x03", "timeout_ms": 5000 })).await;
+        assert!(ctrl_c["is_error"] != true, "{ctrl_c}");
+        let st = content(&ctrl_c);
+        assert!(st.contains("[status: failed") || st.contains("[status: completed"), "{st}");
+
+        // Writing after the job exited fails cleanly.
+        let after = call_tool(&h, "job_write", json!({ "job_id": id, "input": "late\n" })).await;
+        assert_eq!(after["is_error"], true, "{after}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_with_stdin_supports_job_write_and_eof() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+
+        let r = call_tool(&h, "bash", json!({ "command": "cat", "stdin": true, "run_in_background": true })).await;
+        let id = job_id(&content(&r));
+
+        let w1 = call_tool(&h, "job_write", json!({ "job_id": id, "input": "hello\n", "timeout_ms": 1000 })).await;
+        assert!(w1["is_error"] != true && content(&w1).contains("hello"), "{w1}");
+
+        let w2 = call_tool(&h, "job_write", json!({ "job_id": id, "input": "bye\n", "eof": true, "timeout_ms": 2000 }))
+            .await;
+        let t2 = content(&w2);
+        assert!(w2["is_error"] != true && t2.contains("bye") && t2.contains("[status: completed (exit 0)]"), "{w2}");
+
+        // A job started without stdin = true or tty = true rejects job_write.
+        let r_closed = call_tool(&h, "bash", json!({ "command": "sleep 30", "run_in_background": true })).await;
+        let id_closed = job_id(&content(&r_closed));
+        let err = call_tool(&h, "job_write", json!({ "job_id": id_closed, "input": "x\n" })).await;
+        assert_eq!(err["is_error"], true, "{err}");
+        call_tool(&h, "job_kill", json!({ "job_id": id_closed })).await;
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn job_write_enforces_ownership_and_supports_cancellation() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+
+        let r = call_tool(&h, "bash", json!({ "command": "cat", "stdin": true, "run_in_background": true })).await;
+        let id = job_id(&content(&r));
+
+        // Cross-agent access is refused (both via job_write tool and jobs:write service).
+        global(
+            &h,
+            "OTHER_CALL",
+            mare_shared::lua::json_to_lua(
+                h.lua(),
+                &json!({ "id": "t-other", "name": "job_write", "arguments": { "job_id": id, "input": "hi\n" } }),
+            )
+            .unwrap(),
+        );
+        let cross: mlua::Value = eval(
+            &h,
+            r#"local prev = rawget(mare, "agent_id")
+               rawset(mare, "agent_id", "sub-1")
+               local ok, res = pcall(T.execute, T, nil, OTHER_CALL, {})
+               rawset(mare, "agent_id", prev)
+               assert(ok, res)
+               return res"#,
+        )
+        .await;
+        let cross_json = mare_shared::lua::lua_to_json(h.lua(), cross).unwrap();
+        assert_eq!(cross_json["is_error"], true, "{cross_json}");
+        assert!(content(&cross_json).contains("No such job"), "{cross_json}");
+
+        global(&h, "J", h.service_table("jobs").unwrap());
+        global(&h, "ID", id.clone());
+        let svc_err: String = eval(
+            &h,
+            r#"local ok, err = J:write({ agent_id = "sub-1" }, ID, "hi\n")
+               assert(not ok)
+               return tostring(err)"#,
+        )
+        .await;
+        assert!(svc_err.contains("no such job"), "{svc_err}");
+
+        // Cancelled token stops the wait cleanly.
+        global(
+            &h,
+            "CANCEL_CALL",
+            mare_shared::lua::json_to_lua(
+                h.lua(),
+                &json!({ "id": "t-cancel", "name": "job_write", "arguments": { "job_id": id, "input": "", "timeout_ms": 5000 } }),
+            )
+            .unwrap(),
+        );
+        let cancelled: mlua::Value = eval(
+            &h,
+            r#"local tok = mare.task.token()
+               C:spawn(function() mare.task.sleep(50); tok:cancel() end)
+               return T:execute(nil, CANCEL_CALL, { cancel = tok })"#,
+        )
+        .await;
+        let cancel_json = mare_shared::lua::lua_to_json(h.lua(), cancelled).unwrap();
+        assert_eq!(cancel_json["is_error"], true, "{cancel_json}");
+        assert!(content(&cancel_json).contains("[cancelled]"), "{cancel_json}");
+
+        call_tool(&h, "job_kill", json!({ "job_id": id })).await;
+        h.shutdown().await;
+    })
+    .await
+}

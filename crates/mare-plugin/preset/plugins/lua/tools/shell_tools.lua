@@ -52,7 +52,7 @@ return function(D)
 	if ps_cfg then
 		tools.register(tools, ctx, "powershell", {
 			-- SPEC §5.7: the short description comes before the command
-			param_order = { "description", "command", "timeout_ms", "run_in_background" },
+			param_order = { "description", "command", "timeout_ms", "run_in_background", "tty", "stdin" },
 			side_effect = "external",
 			idempotent = false,
 			snippet = "Execute PowerShell commands (Get-ChildItem, Select-String, etc.)",
@@ -76,6 +76,14 @@ return function(D)
 						type = "boolean",
 						description = "Start as a background job and return its id immediately",
 					},
+					tty = {
+						type = "boolean",
+						description = "Allocate a pseudo-terminal (PTY) for this command instead of plain pipes (default false; implies writable stdin)",
+					},
+					stdin = {
+						type = "boolean",
+						description = "Keep stdin open for job_write instead of connecting it to /dev/null (default false; always true when tty = true)",
+					},
 				},
 				required = { "command" },
 			},
@@ -95,7 +103,7 @@ return function(D)
 	if cfg.powershell ~= "replace" or not ps_cfg then
 		tools.register(tools, ctx, "bash", {
 			-- SPEC §5.7: the short description comes before the command
-			param_order = { "description", "command", "workdir", "timeout_ms", "run_in_background" },
+			param_order = { "description", "command", "workdir", "timeout_ms", "run_in_background", "tty", "stdin" },
 			side_effect = "external",
 			idempotent = false,
 			snippet = "Execute bash commands (ls, rg, fd, etc.)",
@@ -110,7 +118,8 @@ return function(D)
 				.. ", max "
 				.. cfg.bash_max_timeout_ms
 				.. "); a command still running then keeps running as a background job. "
-				.. "run_in_background = true returns a job id at once (read output with job_output).",
+				.. "run_in_background = true returns a job id at once (read output with job_output, write input with job_write). "
+				.. "tty = true allocates a per-call PTY; stdin = true keeps stdin open for job_write.",
 			parameters = {
 				type = "object",
 				properties = {
@@ -127,6 +136,14 @@ return function(D)
 					run_in_background = {
 						type = "boolean",
 						description = "Start as a background job and return its id immediately",
+					},
+					tty = {
+						type = "boolean",
+						description = "Allocate a pseudo-terminal (PTY) for this command instead of plain pipes (default false; implies writable stdin)",
+					},
+					stdin = {
+						type = "boolean",
+						description = "Keep stdin open for job_write instead of connecting it to /dev/null (default false; always true when tty = true)",
 					},
 				},
 				required = { "command" },

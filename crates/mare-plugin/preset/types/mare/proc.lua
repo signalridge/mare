@@ -312,7 +312,7 @@ mare.proc.sandbox.levels = {}
 function mare.proc.sandbox.capabilities(cwd) end
 --- Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7).
 --- `spill` additionally receives the complete output.
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], clear_env?: boolean, stdin?: boolean, input?: string, sandbox?: mare.SandboxSpec, buffer_bytes?: integer, spill?: string} `input`: written to stdin, then stdin is closed
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], clear_env?: boolean, stdin?: boolean, input?: string, tty?: boolean, cols?: integer, rows?: integer, sandbox?: mare.SandboxSpec, buffer_bytes?: integer, spill?: string} `input`: written to stdin, then stdin is closed (or written to the PTY when `tty = true`)
 ---@return mare.Job
 function mare.proc.start(opts) end
 ---@param url string

@@ -155,12 +155,17 @@ struct State {
     stop_unconfirmed: bool,
 }
 
+enum Input {
+    Pipe(AsyncMutex<Option<ChildStdin>>),
+    Pty(Arc<super::pty::Pty>),
+}
+
 pub struct Job {
     pid: Option<u32>,
     started: Instant,
     state: Arc<Mutex<State>>,
     exited: watch::Receiver<bool>,
-    stdin: AsyncMutex<Option<ChildStdin>>,
+    input: Input,
     /// sandbox + network proxy: must live as long as the job (the proxy is the only reachable
     /// endpoint for filtered network; dropping it fails closed and loses denial records)
     sandbox: Option<super::ossandbox::Prepared>,
@@ -170,6 +175,9 @@ impl Drop for Job {
     fn drop(&mut self) {
         // a job nobody holds any more can't be read or stopped: end it
         if self.state.lock().unwrap().exit.is_none() {
+            if let Input::Pty(pty) = &self.input {
+                let _ = pty.kill();
+            }
             kill_group(self.pid, Signal::Kill);
         }
     }
@@ -184,6 +192,13 @@ fn stream_arg(s: Option<String>) -> Option<Stream> {
 }
 
 impl Job {
+    fn sandbox_prepared(&self) -> Option<&super::ossandbox::Prepared> {
+        match &self.input {
+            Input::Pipe(_) => self.sandbox.as_ref(),
+            Input::Pty(pty) => pty.sandbox_prepared(),
+        }
+    }
+
     fn status(&self, lua: &Lua) -> mlua::Result<Table> {
         let st = self.state.lock().unwrap();
         let t = lua.create_table()?;
@@ -213,9 +228,9 @@ impl UserData for Job {
         m.add_method("pid", |_, this, ()| Ok(this.pid));
         m.add_method("status", |lua, this, ()| this.status(lua));
         // sandbox() -> what was actually enforced; sandbox_denied(output?) -> real refusals only
-        m.add_method("sandbox", |lua, this, ()| this.sandbox.as_ref().map(|p| p.report(lua)).transpose());
+        m.add_method("sandbox", |lua, this, ()| this.sandbox_prepared().map(|p| p.report(lua)).transpose());
         m.add_method("sandbox_denied", |lua, this, output: Option<String>| {
-            let Some(p) = &this.sandbox else { return Ok(None) };
+            let Some(p) = this.sandbox_prepared() else { return Ok(None) };
             p.classify(output.as_deref().unwrap_or("")).map(|d| d.to_lua(lua)).transpose()
         });
         // read{max_bytes?, stream?} -> {text, dropped, offset, done}: everything after the cursor
@@ -310,6 +325,9 @@ impl UserData for Job {
             // registered while it lasts: a second Ctrl+C SIGKILLs the tree at once (§6.8.1)
             let _stopping = super::stopping::Guard::new(this.pid);
             if interrupt {
+                if let Input::Pty(pty) = &this.input {
+                    let _ = pty.write(b"\x03");
+                }
                 kill_group(this.pid, Signal::Int);
                 if wait_exit(super::proc::INTERRUPT_WAIT).await && !crate::platform::tree_alive(this.pid) {
                     let t = lua.create_table()?;
@@ -321,6 +339,9 @@ impl UserData for Job {
             kill_group(this.pid, Signal::Term);
             let mut exited = wait_exit(grace).await;
             if !exited || crate::platform::tree_alive(this.pid) {
+                if let Input::Pty(pty) = &this.input {
+                    let _ = pty.kill();
+                }
                 kill_group(this.pid, Signal::Kill);
             }
             if !exited {
@@ -341,24 +362,42 @@ impl UserData for Job {
         });
         // kill(signal?) — the whole process group; status turns "exited" once it really stopped
         m.add_method("kill", |_, this, sig: Option<String>| {
+            if let Input::Pty(pty) = &this.input
+                && matches!(sig.as_deref(), Some("KILL"))
+            {
+                let _ = pty.kill();
+            }
             kill_group(this.pid, signal_num(sig.as_deref().unwrap_or("TERM")));
             Ok(())
         });
         m.add_async_method("write", |_, this, data: mlua::LuaString| async move {
-            let mut g = this.stdin.lock().await;
-            let w = g.as_mut().ok_or_else(|| rt_err("stdin is closed"))?;
-            w.write_all(&data.as_bytes()).await.map_err(rt_err)?;
-            w.flush().await.map_err(rt_err)?;
-            Ok(())
+            if this.state.lock().unwrap().exit.is_some() {
+                return Err(rt_err("process has exited"));
+            }
+            match &this.input {
+                Input::Pipe(stdin) => {
+                    let mut g = stdin.lock().await;
+                    let w = g.as_mut().ok_or_else(|| rt_err("stdin is closed"))?;
+                    w.write_all(&data.as_bytes()).await.map_err(rt_err)?;
+                    w.flush().await.map_err(rt_err)?;
+                    Ok(())
+                }
+                Input::Pty(pty) => pty.write(&data.as_bytes()),
+            }
         });
         m.add_async_method("close_stdin", |_, this, ()| async move {
-            this.stdin.lock().await.take();
-            Ok(())
+            match &this.input {
+                Input::Pipe(stdin) => {
+                    stdin.lock().await.take();
+                    Ok(())
+                }
+                Input::Pty(_) => Err(rt_err("cannot close stdin on a PTY job")),
+            }
         });
     }
 }
 
-/// start{cmd, args, cwd, env, clear_env, stdin, input, sandbox, buffer_bytes, spill} -> Job
+/// start{cmd, args, cwd, env, clear_env, stdin, input, tty, cols, rows, sandbox, buffer_bytes, spill} -> Job
 /// `spill`: a file that receives the complete output (both streams) while the ring keeps the tail.
 /// `input`: written to stdin, which is then closed (e.g. the command for a shell that reads its
 /// script from stdin, like the legacy WSL launcher).
@@ -368,8 +407,10 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     if input.is_some() {
         o.stdin = true;
     }
+    let tty = opts.get::<Option<bool>>("tty")?.unwrap_or(false);
+    let cols = opts.get::<Option<u16>>("cols")?.unwrap_or(80);
+    let rows = opts.get::<Option<u16>>("rows")?.unwrap_or(24);
     let cap = opts.get::<Option<usize>>("buffer_bytes")?.unwrap_or(DEFAULT_CAP);
-    let mut cmd = build(lua, &o, cwd)?;
     let spill = match opts.get::<Option<String>>("spill")? {
         Some(p) => {
             let p = super::proc::checked_spill_path(lua, &p)?;
@@ -380,6 +421,10 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
         }
         None => None,
     };
+    if tty {
+        return start_pty(lua, &o, cwd, input, cap, spill, cols, rows);
+    }
+    let mut cmd = build(lua, &o, cwd)?;
     let sandbox = o.prepared.take();
     let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
     let mut child = match super::platform::spawn(&mut cmd) {
@@ -500,7 +545,88 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
         }
         drop(tree);
     });
-    Ok(Job { pid, started: Instant::now(), state, exited: rx, stdin: AsyncMutex::new(stdin), sandbox })
+    Ok(Job { pid, started: Instant::now(), state, exited: rx, input: Input::Pipe(AsyncMutex::new(stdin)), sandbox })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_pty(
+    lua: &Lua,
+    o: &super::proc::SpawnOpts,
+    default_cwd: &str,
+    input: Option<mlua::LuaString>,
+    cap: usize,
+    spill: Option<std::fs::File>,
+    cols: u16,
+    rows: u16,
+) -> mlua::Result<Job> {
+    let cwd_str = o.cwd.clone().unwrap_or_else(|| default_cwd.to_string());
+    let prepared = super::ossandbox::Prepared::new(lua, &o.sandbox, std::path::Path::new(&cwd_str))?;
+    let pty = Arc::new(super::pty::Pty::spawn_for_job(
+        &o.cmd,
+        &o.args,
+        &cwd_str,
+        &o.env,
+        o.env_policy.clone(),
+        o.clear_env,
+        cols,
+        rows,
+        prepared,
+        Some(super::trees::Owner::of(lua)),
+    )?);
+    if let Some(inp) = input {
+        pty.write(&inp.as_bytes())?;
+    }
+    let pid = pty.pid();
+    let state = Arc::new(Mutex::new(State {
+        ring: Ring::new(cap),
+        cursor: 0,
+        exit: None,
+        ended: None,
+        stop_unconfirmed: false,
+    }));
+    let (tx, rx) = watch::channel(false);
+    let st = state.clone();
+    let pty_task = pty.clone();
+    tokio::spawn(async move {
+        let mut spill = spill.map(tokio::fs::File::from_std);
+        let mut od = super::outdecode::StreamDecoder::new();
+        while let Some(chunk) = pty_task.read_chunk().await {
+            let text = od.push(&chunk);
+            if !text.is_empty() {
+                st.lock().unwrap().ring.push(Stream::Out, text.as_bytes());
+                if let Some(f) = spill.as_mut() {
+                    let _ = f.write_all(text.as_bytes()).await;
+                }
+            }
+        }
+        let tail = od.finish();
+        if !tail.is_empty() {
+            st.lock().unwrap().ring.push(Stream::Out, tail.as_bytes());
+            if let Some(f) = spill.as_mut() {
+                let _ = f.write_all(tail.as_bytes()).await;
+            }
+        }
+        if let Some(f) = spill.as_mut() {
+            let _ = f.flush().await;
+        }
+        let mut exit_code = pty_task.try_wait().ok().flatten().map(|c| c as i32);
+        if exit_code.is_none() {
+            for _ in 0..100 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                if let Some(code) = pty_task.try_wait().ok().flatten() {
+                    exit_code = Some(code as i32);
+                    break;
+                }
+            }
+        }
+        {
+            let mut g = st.lock().unwrap();
+            g.exit = Some(Exit { code: exit_code, signal: None });
+            g.ended = Some(Instant::now());
+        }
+        let _ = tx.send(true);
+    });
+    Ok(Job { pid, started: Instant::now(), state, exited: rx, input: Input::Pty(pty), sandbox: None })
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {

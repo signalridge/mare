@@ -22,6 +22,7 @@ You are a coding agent running in mare.
 - ls: List directory contents
 - job_output: Read new output of a background job
 - job_list: List background jobs
+- job_write: Write to a running job's stdin
 - job_kill: Stop a background job
 - subagent: Delegate a task to an independent subagent
 - subagent_wait: Wait for a subagent to finish

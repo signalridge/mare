@@ -17,15 +17,15 @@ use super::task::opt_token;
 use mare_shared::lua::rt_err;
 
 pub(crate) struct SpawnOpts {
-    cmd: String,
-    args: Vec<String>,
-    cwd: Option<String>,
-    env: Vec<(String, String)>,
-    clear_env: bool,
+    pub(crate) cmd: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) clear_env: bool,
     /// scrub adjustments (SPEC §3.6 part two.6): names kept / dropped beyond the default rule
-    env_policy: super::subenv::EnvPolicy,
+    pub(crate) env_policy: super::subenv::EnvPolicy,
     pub(crate) stdin: bool,
-    sandbox: Value,
+    pub(crate) sandbox: Value,
     /// set by [`build`]: the sandbox policy + network proxy; the caller keeps it alive for as
     /// long as the process runs (`o.prepared.take()`)
     pub(crate) prepared: std::cell::RefCell<Option<Prepared>>,

@@ -155,6 +155,89 @@ return function(D)
 		end,
 	})
 
+	ctx.tools:register("job_write", {
+		side_effect = "external",
+		idempotent = false,
+		snippet = "Write to a running job's stdin",
+		description = "Write bytes to a running background job's stdin (or PTY) and return new output, "
+			.. "ending with a [status: ...] line. Omit input or pass an empty string to poll without writing. "
+			.. "The job must have been started with stdin = true or tty = true.",
+		parameters = {
+			type = "object",
+			properties = {
+				job_id = { type = "string", description = "Job id, e.g. bash-3f9c0a1b2c3d4e5f" },
+				input = {
+					type = "string",
+					description = "Bytes to write to stdin (include \\n for Enter, or control chars like \\u0003 for Ctrl+C). Omit or empty to poll.",
+				},
+				eof = {
+					type = "boolean",
+					description = "Close stdin after writing (pipe jobs only; sends EOF)",
+				},
+				timeout_ms = {
+					type = "integer",
+					description = "Milliseconds to wait for output after writing (default 250 when writing, 1000 when polling; max 30000)",
+				},
+				max_bytes = {
+					type = "integer",
+					description = ("Return at most this many bytes (default and max %d)"):format(cfg.read_max_bytes),
+				},
+			},
+			required = { "job_id" },
+		},
+		timeout_ms = 60000,
+		summary = function(a)
+			return ("JobWrite(%s)"):format(a.job_id or "?")
+		end,
+		execute = function(a, t)
+			local j, err = lookup(a.job_id, t)
+			if not j then
+				return err
+			end
+			local data = type(a.input) == "string" and a.input or ""
+			local want_eof = a.eof == true
+			local max = cfg.read_max_bytes
+			local max_n = tonumber(a.max_bytes)
+			if max_n then
+				max = math.max(1, math.min(math.floor(max_n), cfg.read_max_bytes))
+			end
+			if j.status ~= "running" then
+				if data ~= "" or want_eof then
+					return {
+						content = ("Job %s is not running [status: %s]"):format(j.id, status_text(j)),
+						is_error = true,
+					}
+				end
+				return { content = service.read(service, ctx, j.id, { max_bytes = max }) }
+			end
+			if data ~= "" or want_eof then
+				local ok, werr = service.write(service, t, j.id, data, { eof = want_eof })
+				if not ok then
+					return {
+						content = ("Failed to write to job %s: %s"):format(j.id, tostring(werr)),
+						is_error = true,
+					}
+				end
+			end
+			local default_wait = (data ~= "" or want_eof) and 250 or 1000
+			local wait_n = tonumber(a.timeout_ms)
+			local ms = math.max(0, math.min(wait_n or default_wait, 30000))
+			if ms > 0 and j.status == "running" then
+				local tok = t.cancel and t.cancel:child() or mare.task.token()
+				local off = ctx:on("agent/steer", function()
+					tok:cancel()
+				end)
+				pcall(j.handle.wait, j.handle, { timeout_ms = ms, cancel = tok })
+				off()
+				if t.cancel and t.cancel:is_cancelled() then
+					local text = service.read(service, ctx, j.id, { max_bytes = max })
+					return { content = "[cancelled]\n" .. text, is_error = true }
+				end
+			end
+			return { content = service.read(service, ctx, j.id, { max_bytes = max }) }
+		end,
+	})
+
 	ctx.tools:register("job_kill", {
 		side_effect = "external",
 		idempotent = true,

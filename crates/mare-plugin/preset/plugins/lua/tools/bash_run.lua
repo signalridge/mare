@@ -121,7 +121,9 @@ return function(D)
 			description = desc,
 			cmd = prog,
 			args = args,
+			stdin = a.stdin == true or a.tty == true,
 			input = input,
+			tty = a.tty == true,
 			cwd = a._cwd,
 			env = tools.process_env(tools, ctx),
 			env_include = tools.env_policy(tools, ctx).env_include,
@@ -207,7 +209,15 @@ return function(D)
 				)
 				local hint = input_prompt_hint(out)
 				if hint then
-					head = head .. "\n" .. hint
+					if a.tty == true or a.stdin == true then
+						head = head
+							.. "\n"
+							.. ("[command appears to be waiting for input; send input with job_write(%q) or stop it with job_kill]"):format(
+								job.id
+							)
+					else
+						head = head .. "\n" .. hint
+					end
 				end
 			else
 				head = ("[still running after %dms; moved to background job %s]"):format(limit, job.id)
@@ -746,6 +756,8 @@ return function(D)
 	local function bash_with_cwd(a, t, runner)
 		local temp = cfg.shell_session ~= "persistent"
 			or a.run_in_background
+			or a.tty == true
+			or a.stdin == true
 			or (a.workdir and a.workdir ~= "")
 			or a.sandbox_permissions ~= nil
 		if temp then

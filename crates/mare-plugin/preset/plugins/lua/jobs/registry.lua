@@ -158,7 +158,11 @@ return function(D)
 		local ok, handle = pcall(mare.proc.start, {
 			cmd = spec.cmd,
 			args = spec.args,
+			stdin = spec.stdin,
 			input = spec.input,
+			tty = spec.tty,
+			cols = spec.cols,
+			rows = spec.rows,
 			cwd = spec.cwd,
 			env = spec.env,
 			env_include = spec.env_include,
@@ -250,6 +254,16 @@ return function(D)
 			max = math.max(1, math.min(math.floor(tonumber(opts.max_bytes)), cfg.read_max_bytes))
 		end
 		local r = j.handle:read({ max_bytes = max })
+		if r.done then
+			-- the model saw the final state: no completion notice needed
+			j.notified = true
+		end
+		if j.status == "running" then
+			local hst = j.handle:status()
+			if hst.state == "exited" then
+				finish(j, hst)
+			end
+		end
 		local parts = {}
 		if (r.dropped or 0) > 0 then
 			parts[#parts + 1] = ("[%d bytes of earlier output were dropped from the buffer]"):format(r.dropped)
@@ -263,12 +277,40 @@ return function(D)
 		elseif j.status == "running" and (j.handle:status().unread or 0) > 0 then
 			parts[#parts + 1] = "[more output: call job_output again]"
 		end
-		if r.done then
-			-- the model saw the final state: no completion notice needed
-			j.notified = true
-		end
 		parts[#parts + 1] = ("[status: %s]"):format(status_text(j))
 		return table.concat(parts, "\n"), r
+	end
+
+	--- write(id, data, opts?) -> ok, err: write to a running job's stdin (or PTY) and optionally
+	--- close stdin (`opts.eof = true`).
+	function service.write(self, caller, id, data, opts)
+		local j = service.get(self, caller, id, owner_of(caller))
+		if not j then
+			return false, "no such job"
+		end
+		if j.status ~= "running" then
+			return false, ("job %s is not running [status: %s]"):format(j.id, status_text(j))
+		end
+		j.used = now()
+		if type(data) == "string" and data ~= "" then
+			if not j.handle.write then
+				return false, "stdin is closed (job was started without stdin = true or tty = true)"
+			end
+			local ok, err = pcall(j.handle.write, j.handle, data)
+			if not ok then
+				return false, tostring(err)
+			end
+		end
+		if opts and opts.eof then
+			if not j.handle.close_stdin then
+				return false, "cannot close stdin on this job"
+			end
+			local ok, err = pcall(j.handle.close_stdin, j.handle)
+			if not ok then
+				return false, tostring(err)
+			end
+		end
+		return true
 	end
 
 	ctx:provide("jobs", service)

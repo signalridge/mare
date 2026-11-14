@@ -166,6 +166,11 @@ impl Pty {
         }
     }
 
+    /// Prepared sandbox handle for this terminal, if confined.
+    pub(crate) fn sandbox_prepared(&self) -> Option<&Prepared> {
+        self._sandbox.as_ref()
+    }
+
     /// Spawn a PTY process directly from an explicit sandbox [`super::ossandbox::Policy`].
     #[allow(clippy::too_many_arguments)]
     pub fn spawn_confined(
@@ -184,7 +189,38 @@ impl Pty {
             args: args.to_vec(),
             cwd: cwd.to_string(),
             env: env.to_vec(),
+            clear_env: false,
             env_policy: Default::default(),
+            cols,
+            rows,
+            buffer_bytes: 256 * 1024,
+            scrollback_lines: 2000,
+            emulate: false,
+        };
+        Self::spawn_from_spec(&s, sandbox, owner, lease::Lease::unmanaged())
+    }
+
+    /// Spawn a PTY process for `mare.proc.start({ tty = true, ... })`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_for_job(
+        prog: &str,
+        args: &[String],
+        cwd: &str,
+        env: &[(String, String)],
+        env_policy: super::subenv::EnvPolicy,
+        clear_env: bool,
+        cols: u16,
+        rows: u16,
+        sandbox: Option<Prepared>,
+        owner: Option<super::trees::Owner>,
+    ) -> mlua::Result<Self> {
+        let s = Spec {
+            cmd: prog.to_string(),
+            args: args.to_vec(),
+            cwd: cwd.to_string(),
+            env: env.to_vec(),
+            clear_env,
+            env_policy,
             cols,
             rows,
             buffer_bytes: 256 * 1024,
@@ -373,6 +409,7 @@ struct Spec {
     args: Vec<String>,
     cwd: String,
     env: Vec<(String, String)>,
+    clear_env: bool,
     env_policy: super::subenv::EnvPolicy,
     cols: u16,
     rows: u16,
@@ -393,6 +430,7 @@ fn spec(opts: &Table, default_cwd: &str) -> mlua::Result<Spec> {
         args: opts.get::<Option<Vec<String>>>("args")?.unwrap_or_default(),
         cwd: opts.get::<Option<String>>("cwd")?.unwrap_or_else(|| default_cwd.to_string()),
         env,
+        clear_env: opts.get::<Option<bool>>("clear_env")?.unwrap_or(false),
         env_policy: super::subenv::policy_from(opts)?,
         cols: opts.get::<Option<u16>>("cols")?.unwrap_or(80),
         rows: opts.get::<Option<u16>>("rows")?.unwrap_or(24),
@@ -442,10 +480,9 @@ fn spawn_native(
     sandbox: Option<&Prepared>,
 ) -> mlua::Result<Inner> {
     // scrubbed parent environment first, explicit variables after (SPEC §3.6 part two.6)
-    let env = super::subenv::scrubbed_parent_env(&s.env_policy)
-        .into_iter()
-        .chain(s.env.iter().chain(extra_env).map(|(k, v)| (k.into(), v.into())))
-        .collect();
+    let base_env: Vec<(std::ffi::OsString, std::ffi::OsString)> =
+        if s.clear_env { Vec::new() } else { super::subenv::scrubbed_parent_env(&s.env_policy) };
+    let env = base_env.into_iter().chain(s.env.iter().chain(extra_env).map(|(k, v)| (k.into(), v.into()))).collect();
     let c = TerminalCommand { prog, args, cwd: &s.cwd, env, cols: s.cols, rows: s.rows };
     let monitor = sandbox.map(|sb| sb.start_monitor()).transpose()?.flatten();
     #[cfg(unix)]
@@ -519,11 +556,11 @@ fn spawn_bridged(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let w = p.wrap_with(&s.cmd, &s.args, Some((s.cols, s.rows)));
     let mut cmd = tokio::process::Command::new(&w.prog);
-    cmd.args(&w.args)
-        .current_dir(&s.cwd)
-        .env_clear()
-        .envs(super::subenv::scrubbed_parent_env(&s.env_policy))
-        .envs(s.env.iter().cloned())
+    cmd.args(&w.args).current_dir(&s.cwd).env_clear();
+    if !s.clear_env {
+        cmd.envs(super::subenv::scrubbed_parent_env(&s.env_policy));
+    }
+    cmd.envs(s.env.iter().cloned())
         .envs(w.env.iter().cloned())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -670,6 +707,7 @@ mod windows_tests {
             args: vec!["/c".into(), "ping -n 30 127.0.0.1 >NUL".into()],
             cwd: std::env::temp_dir().to_string_lossy().into_owned(),
             env: vec![],
+            clear_env: false,
             env_policy: Default::default(),
             cols: 80,
             rows: 24,
@@ -724,6 +762,7 @@ mod linux_failure_tests {
             args: vec![],
             cwd: dir.path().to_string_lossy().into_owned(),
             env: vec![],
+            clear_env: false,
             env_policy: Default::default(),
             cols: 80,
             rows: 24,
