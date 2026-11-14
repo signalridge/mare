@@ -1617,7 +1617,6 @@ fn rpc_disconnect_cancels_work_but_keeps_acknowledged_images_for_restart() {
 
 #[test]
 
-
 fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
@@ -1911,5 +1910,4 @@ fn first_signal_starts_shutdown_deadline_when_stdout_is_already_blocked() {
 #[test]
 fn second_signal_exits_when_stdout_was_blocked_before_the_first_signal() {
     signal_after_stdout_is_already_blocked(true);
-
 }
