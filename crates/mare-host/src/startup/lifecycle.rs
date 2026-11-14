@@ -96,6 +96,14 @@ impl Host {
             .or_else(|| std::env::var("MARE_WATCHDOG_MS").ok().and_then(|v| v.parse().ok()))
             .unwrap_or(10_000);
         let _watchdog = mare_kernel::install_watchdog(&lua, std::time::Duration::from_millis(watchdog_ms))?;
+        if let Some(mb) = opts
+            .config
+            .get("lua_memory_mb")
+            .and_then(|v| v.as_u64())
+            .or_else(|| std::env::var("MARE_LUA_MEMORY_MB").ok().and_then(|v| v.parse().ok()))
+        {
+            mare_plugin::set_memory_limit_mb(&lua, mb as usize)?;
+        }
         // init.lua runs in the host VM (like Neovim) so closures — keymaps, component overrides,
         // renderers — are live; data calls (setup/plugin/packages/tool.command) fill mare.config.
         mare_shared::profile::mark("rust init + primitives");
@@ -112,6 +120,9 @@ impl Host {
             opts.config.clone()
         };
         mare_shared::profile::record("init.lua", t_init.elapsed());
+        if let Some(mb) = config.get("lua_memory_mb").and_then(|v| v.as_u64()) {
+            mare_plugin::set_memory_limit_mb(&lua, mb as usize)?;
+        }
         if let Some(scope) = lua.app_data_ref::<crate::agent_tree::Scope>() {
             scope.configure(&config).map_err(anyhow::Error::msg)?;
         }

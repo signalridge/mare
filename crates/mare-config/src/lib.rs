@@ -83,6 +83,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "favorite_models",
     "trust_default",
     "watchdog_ms",
+    "lua_memory_mb",
 ];
 
 /// Registered options nothing reads (`deprecated = true` in [`CONFIG_API`]; a test keeps the two in

@@ -83,10 +83,19 @@ pub struct Env {
     pub args: serde_json::Value,
 }
 
+/// Default Lua VM memory limit in MiB (0 disables the limit).
+pub const DEFAULT_LUA_MEMORY_MB: usize = 512;
+
+/// Configure the Lua VM memory limit in MiB (0 disables the limit).
+pub fn set_memory_limit_mb(lua: &Lua, mb: usize) -> mlua::Result<usize> {
+    lua.set_memory_limit(mb.saturating_mul(1024 * 1024))
+}
+
 pub fn new_lua() -> mlua::Result<Lua> {
     let lua = Lua::new();
     // Lua 5.5 generational GC: short-lived tables (events, stream chunks) die young (SPEC §6.7)
     lua.gc_set_mode(mlua::state::GcMode::Generational(Default::default()));
+    set_memory_limit_mb(&lua, DEFAULT_LUA_MEMORY_MB)?;
     Ok(lua)
 }
 
@@ -374,5 +383,28 @@ mod tests {
         for (rel, text) in &listed {
             assert_eq!(text.as_ref(), std::fs::read_to_string(root.join(rel)).unwrap(), "{rel}");
         }
+    }
+
+    #[test]
+    fn new_lua_sets_default_memory_limit_and_enforces_configured_limit() {
+        let lua = super::new_lua().unwrap();
+        let prev = super::set_memory_limit_mb(&lua, 1).unwrap();
+        assert_eq!(prev, super::DEFAULT_LUA_MEMORY_MB * 1024 * 1024);
+
+        let err = lua
+            .load(
+                r#"
+                local t = {}
+                for i = 1, 200000 do
+                    t[i] = string.rep("x", 64)
+                end
+                "#,
+            )
+            .exec()
+            .unwrap_err();
+        assert!(
+            matches!(err, mlua::Error::MemoryError(_)),
+            "expected MemoryError when exceeding lua_memory_mb, got: {err:?}"
+        );
     }
 }

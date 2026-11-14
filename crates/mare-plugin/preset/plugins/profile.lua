@@ -94,6 +94,20 @@ return {
 						})
 					end
 				end
+				-- Lua callbacks over 1000ms, newest first
+				local slow_cbs = ctx.slow_callbacks and ctx:slow_callbacks() or {}
+				if #slow_cbs > 0 then
+					lines[#lines + 1] = ui.Gap()
+					lines[#lines + 1] =
+						ui.Line({ ui.Span(("slow callbacks (> 1000ms): %d"):format(#slow_cbs)):hl("MareAccent") })
+					for i = #slow_cbs, math.max(1, #slow_cbs - 19), -1 do
+						local cb = slow_cbs[i]
+						lines[#lines + 1] = ui.Line({
+							ui.Span(("%9.1fs %6.1fms  "):format(cb.at_ms / 1000, cb.ms)):hl("MareMuted"),
+							ui.Span(("[%s] %s"):format(cb.plugin, cb.event)):hl("MareText"),
+						})
+					end
+				end
 				if #tool_changes > 0 then
 					lines[#lines + 1] = ui.Gap()
 					lines[#lines + 1] = ui.Line({

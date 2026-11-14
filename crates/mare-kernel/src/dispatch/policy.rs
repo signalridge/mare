@@ -79,13 +79,17 @@ impl Kernel {
             let f = self.policy_function(event, id, f);
             self.consume(event, id);
             let call = f.call_async::<Value>(MultiValue::from_vec(args.clone()));
-            let r = match self.listener_timeout(event, id) {
-                Some(d) => match tokio::time::timeout(d, call).await {
-                    Ok(r) => r,
-                    Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
-                },
-                None => call.await,
+            let checked = async {
+                match self.listener_timeout(event, id) {
+                    Some(d) => match tokio::time::timeout(d, call).await {
+                        Ok(r) => r,
+                        Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
+                    },
+                    None => call.await,
+                }
             };
+            let (r, busy) = crate::dispatch::timing::timed(checked).await;
+            crate::dispatch::timing::slow_callback(event, &plugin, busy);
             let vote = match r {
                 Ok(v) => {
                     let vote = parse_vote(&v)
@@ -289,13 +293,17 @@ impl Kernel {
             }
             copy.raw_set("arguments", args.clone())?;
             let fut = f.call_async::<Value>(copy);
-            let r = match self.listener_timeout(event, id) {
-                Some(d) => match tokio::time::timeout(d, fut).await {
-                    Ok(r) => r,
-                    Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
-                },
-                None => fut.await,
+            let checked = async {
+                match self.listener_timeout(event, id) {
+                    Some(d) => match tokio::time::timeout(d, fut).await {
+                        Ok(r) => r,
+                        Err(_) => Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis()))),
+                    },
+                    None => fut.await,
+                }
             };
+            let (r, busy) = crate::dispatch::timing::timed(checked).await;
+            crate::dispatch::timing::slow_callback(event, &plugin, busy);
             match r {
                 Ok(Value::Nil) => {}
                 Ok(t @ Value::Table(_)) => args = t,

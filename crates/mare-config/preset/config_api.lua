@@ -64,6 +64,7 @@ mare.options = mare.options or {
   favorite_models = { type = "table", desc = "models (provider/id or alias) the model-cycle key steps through; without it, the recently used models" },
   trust_default = { type = "string", default = "ask", desc = "project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust" },
   watchdog_ms = { invocation_only = true, invocation_note = "the watchdog starts before init.lua", type = "number", default = 10000, desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)" },
+  lua_memory_mb = { type = "number", default = 512, desc = "Lua VM memory limit in MiB (0 disables the limit)" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {

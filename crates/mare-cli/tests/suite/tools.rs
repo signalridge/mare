@@ -47,6 +47,36 @@ async fn read_returns_plain_lines_with_offset_and_limit() {
 }
 
 #[tokio::test]
+async fn read_truncates_single_lines_over_2000_bytes_on_utf8_boundaries() {
+    local(async {
+        let env = TestEnv::new().await;
+        let exact_2000 = "a".repeat(2000);
+        let long_ascii = "b".repeat(2500);
+        // 1998 ASCII bytes + 3-byte CJK char '中' (bytes 1998..2001) + trailing chars:
+        // cutting at 2000 bytes must step back to 1998 without splitting '中'.
+        let utf8_boundary_3 = format!("{}中trailing", "c".repeat(1998));
+        // 1999 ASCII bytes + 4-byte emoji '🦀' (bytes 1999..2003) + trailing chars:
+        // cutting at 2000 bytes must step back to 1999 without splitting '🦀'.
+        let utf8_boundary_4 = format!("{}🦀trailing", "d".repeat(1999));
+        let body = format!("{exact_2000}\n{long_ascii}\n{utf8_boundary_3}\n{utf8_boundary_4}\n");
+        std::fs::write(env.cwd.join("long_lines.txt"), body).unwrap();
+
+        let h = host(&env).await;
+        let r = call(&h, "read", json!({ "path": "long_lines.txt" })).await;
+        assert!(r["is_error"] != true, "{r}");
+        let t = text(&r);
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(lines.len(), 4, "{t}");
+        assert_eq!(lines[0], exact_2000, "2000-byte line must not be truncated");
+        assert_eq!(lines[1], format!("{} ... [line truncated at 2000 bytes]", "b".repeat(2000)));
+        assert_eq!(lines[2], format!("{} ... [line truncated at 2000 bytes]", "c".repeat(1998)));
+        assert_eq!(lines[3], format!("{} ... [line truncated at 2000 bytes]", "d".repeat(1999)));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn read_of_an_image_returns_an_image_block() {
     local(async {
         let env = TestEnv::new().await;

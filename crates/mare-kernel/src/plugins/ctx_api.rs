@@ -252,6 +252,19 @@ impl UserData for Ctx {
             }
             Ok(t)
         });
+        // slow_callbacks() -> { {at_ms, ms, plugin, event}, ... } callbacks over 1s, newest last (128 kept)
+        m.add_method("slow_callbacks", |lua, _, ()| {
+            let t = lua.create_table()?;
+            for (i, cb) in mare_shared::profile::slow_callbacks().into_iter().enumerate() {
+                let r = lua.create_table()?;
+                r.set("at_ms", cb.at_ms)?;
+                r.set("ms", cb.ms)?;
+                r.set("plugin", cb.plugin)?;
+                r.set("event", cb.event)?;
+                t.set(i + 1, r)?;
+            }
+            Ok(t)
+        });
         m.add_meta_function(MetaMethod::Index, |lua, (ud, key): (AnyUserData, String)| {
             let this = ud.borrow::<Self>()?;
             let k = this.k()?;

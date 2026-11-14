@@ -287,6 +287,37 @@ async fn watchdog_ms_in_init_lua_warns_but_is_not_a_typo() {
 }
 
 #[tokio::test]
+async fn lua_memory_mb_config_limits_host_vm_cleanly() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup({ lua_memory_mb = 32 })").unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        let warnings = eval::<Vec<String>>(&h, "return mare.config_warnings()").await;
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(h.kernel.config()["lua_memory_mb"], 32);
+        let err = h
+            .lua()
+            .load(
+                r#"
+                local t = {}
+                for i = 1, 200000 do
+                    t[i] = string.rep("x", 512)
+                end
+                "#,
+            )
+            .exec()
+            .unwrap_err();
+        assert!(
+            matches!(err, mlua::Error::MemoryError(_)),
+            "expected MemoryError under lua_memory_mb = 32, got: {err:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn valid_invocation_layers_keep_precedence_and_share_runtime_checks() {
     local(async {
         let mut env = TestEnv::new().await;

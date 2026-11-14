@@ -14,6 +14,7 @@
 ---@field theme? table<mare.StyleName, string|mare.Style>
 ---@field keys? table<string, string|false> key → action shorthand
 ---@field models? table<string, table> per-model overrides, e.g. ["openai/gpt-6.1-terra"] = { context_window = 921000 }
+---@field lua_memory_mb? integer Lua VM memory limit in MiB (default 512; 0 disables the limit)
 ---@field notify? "always"|"unfocused"|"never" deprecated: unused, will be removed (use plugins.notify)
 ---@field scroll_lines? integer deprecated: unused, will be removed
 ---@field editor? string external editor for Ctrl+G (default $VISUAL/$EDITOR)
