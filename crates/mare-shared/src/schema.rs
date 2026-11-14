@@ -1,11 +1,146 @@
 //! Offline, bounded validator for the tool JSON Schema subset (SPEC §3.2) and structured outputs.
 use serde_json::Value;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
 const MAX_DEPTH: usize = 64;
 const MAX_NODES: usize = 10_000;
 const MAX_ENUM_VALUES: usize = 128;
+const MAX_VALIDATION_STEPS: usize = 50_000;
 const PATTERN_BACKTRACK_LIMIT: usize = 10_000;
+const STEP_BUDGET_KEYWORD: &str = "__mare_step_budget__";
+
+thread_local! {
+    static VALIDATION_BUDGET: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
+}
+
+fn consume_validation_step(weight: usize) -> bool {
+    VALIDATION_BUDGET.with(|cell| {
+        let Some((remaining, exceeded)) = cell.get() else {
+            return true;
+        };
+        if exceeded || remaining < weight {
+            cell.set(Some((0, true)));
+            false
+        } else {
+            cell.set(Some((remaining - weight, false)));
+            true
+        }
+    })
+}
+
+struct StepBudgetGuard {
+    previous: Option<(usize, bool)>,
+}
+
+impl StepBudgetGuard {
+    fn new(budget: usize) -> Self {
+        let previous = VALIDATION_BUDGET.with(|cell| cell.replace(Some((budget, false))));
+        Self { previous }
+    }
+
+    fn exceeded(&self) -> bool {
+        VALIDATION_BUDGET.with(|cell| cell.get().is_some_and(|(_, exceeded)| exceeded))
+    }
+}
+
+impl Drop for StepBudgetGuard {
+    fn drop(&mut self) {
+        VALIDATION_BUDGET.with(|cell| cell.set(self.previous));
+    }
+}
+
+struct StepBudgetKeyword {
+    weight: usize,
+}
+
+impl<'i> jsonschema::Keyword<'i> for StepBudgetKeyword {
+    fn validate(&self, _instance: &'i Value) -> Result<(), jsonschema::ValidationError<'i>> {
+        if consume_validation_step(self.weight) {
+            Ok(())
+        } else {
+            Err(jsonschema::ValidationError::custom("schema validation resource limit exceeded"))
+        }
+    }
+
+    fn is_valid(&self, _instance: &'i Value) -> bool {
+        consume_validation_step(self.weight)
+    }
+}
+
+fn instrument_schema_map(val: Option<&mut Value>, is_output_schema: bool) {
+    if let Some(Value::Object(map)) = val {
+        for sub in map.values_mut() {
+            instrument_schema(sub, is_output_schema);
+        }
+    }
+}
+
+fn instrument_schema_list(val: Option<&mut Value>, is_output_schema: bool) {
+    if let Some(Value::Array(arr)) = val {
+        for sub in arr.iter_mut() {
+            instrument_schema(sub, is_output_schema);
+        }
+    }
+}
+
+fn instrument_schema(v: &mut Value, is_output_schema: bool) {
+    let Some(obj) = v.as_object_mut() else {
+        return;
+    };
+    let mut weight = 1usize;
+    for key in ["allOf", "anyOf", "oneOf"] {
+        if let Some(Value::Array(arr)) = obj.get(key) {
+            weight = weight.saturating_add(arr.len());
+        }
+    }
+    instrument_schema_map(obj.get_mut("properties"), is_output_schema);
+    if let Some(sub) = obj.get_mut("additionalProperties")
+        && sub.is_object()
+    {
+        instrument_schema(sub, is_output_schema);
+    }
+    if let Some(items) = obj.get_mut("items") {
+        if items.is_array() {
+            instrument_schema_list(Some(items), is_output_schema);
+        } else {
+            instrument_schema(items, is_output_schema);
+        }
+    }
+    instrument_schema_list(obj.get_mut("oneOf"), is_output_schema);
+
+    if is_output_schema {
+        for key in ["not", "if", "then", "else", "contentSchema"] {
+            if let Some(sub) = obj.get_mut(key) {
+                instrument_schema(sub, true);
+            }
+        }
+        for key in ["allOf", "anyOf", "prefixItems"] {
+            instrument_schema_list(obj.get_mut(key), true);
+        }
+        for key in ["patternProperties", "$defs", "definitions"] {
+            instrument_schema_map(obj.get_mut(key), true);
+        }
+        for key in ["dependentSchemas", "dependencies"] {
+            if let Some(Value::Object(map)) = obj.get_mut(key) {
+                for sub in map.values_mut() {
+                    if sub.is_object() {
+                        instrument_schema(sub, true);
+                    }
+                }
+            }
+        }
+        for key in ["unevaluatedProperties", "additionalItems", "unevaluatedItems", "contains", "propertyNames"] {
+            if let Some(sub) = obj.get_mut(key)
+                && sub.is_object()
+            {
+                instrument_schema(sub, true);
+            }
+        }
+    }
+
+    obj.insert(STEP_BUDGET_KEYWORD.to_string(), Value::from(weight as u64));
+}
 
 struct OfflineRetriever;
 
@@ -15,12 +150,27 @@ impl jsonschema::Retrieve for OfflineRetriever {
     }
 }
 
-fn build_validator(schema: &Value) -> Result<jsonschema::Validator, String> {
+fn build_validator(schema: &Value, is_output_schema: bool) -> Result<jsonschema::Validator, String> {
+    let mut instrumented = schema.clone();
+    instrument_schema(&mut instrumented, is_output_schema);
     jsonschema::options()
         .with_retriever(OfflineRetriever)
         .with_pattern_options(jsonschema::PatternOptions::fancy_regex().backtrack_limit(PATTERN_BACKTRACK_LIMIT))
-        .build(schema)
+        .with_keyword(STEP_BUDGET_KEYWORD, |_, val, _| {
+            let weight = val.as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(1).max(1);
+            Ok(Box::new(StepBudgetKeyword { weight }))
+        })
+        .build(&instrumented)
         .map_err(|e| format!("$: {e}"))
+}
+
+fn validate_with_budget(validator: &jsonschema::Validator, value: &Value) -> Result<(), String> {
+    let guard = StepBudgetGuard::new(MAX_VALIDATION_STEPS);
+    let result = validator.validate(value);
+    if guard.exceeded() {
+        return Err("$: schema validation resource limit exceeded".into());
+    }
+    result.map_err(|e| format_validation_error(&e))
 }
 
 fn format_validation_error(err: &jsonschema::ValidationError<'_>) -> String {
@@ -49,7 +199,7 @@ impl Schema {
         check_value(&value, "$", 0, &mut MAX_NODES.clone())?;
         let mut budget = MAX_NODES;
         check_schema(&value, "$", 0, &mut budget)?;
-        Ok(Self(build_validator(&value)?, false))
+        Ok(Self(build_validator(&value, false)?, false))
     }
 
     pub fn validate(&self, value: &Value) -> Result<(), String> {
@@ -57,7 +207,7 @@ impl Schema {
             return Err("$: arguments must be an object".into());
         }
         check_value(value, "$", 0, &mut MAX_NODES.clone())?;
-        self.0.validate(value).map_err(|e| format_validation_error(&e))
+        validate_with_budget(&self.0, value)
     }
 }
 
@@ -76,7 +226,7 @@ impl OutputSchema {
         }
         let mut budget = MAX_NODES;
         check_output_schema(&value, "$", &mut budget)?;
-        let validator = build_validator(&value)?;
+        let validator = build_validator(&value, true)?;
         Ok(Self { value, validator })
     }
 
@@ -86,7 +236,7 @@ impl OutputSchema {
 
     pub fn validate(&self, value: &Value) -> Result<(), String> {
         check_value(value, "$", 0, &mut MAX_NODES.clone())?;
-        self.validator.validate(value).map_err(|e| format_validation_error(&e))
+        validate_with_budget(&self.validator, value)
     }
 
     pub fn validate_json_text(&self, text: &str) -> Result<Value, String> {
@@ -632,6 +782,59 @@ mod tests {
         .unwrap();
         let evil = format!("{}!", "a".repeat(30));
         assert!(redos.validate(&json!(evil)).is_err());
+    }
+
+    #[test]
+    fn validation_bounds_quadratic_schema_times_instance_steps() {
+        // 100-branch oneOf schema (~200 schema nodes, well under MAX_NODES=10_000)
+        // validated against a 1,000-item array (~1,001 instance nodes, depth 2).
+        // Both pass individual node/depth caps, yet 100 * 1,000 > MAX_VALIDATION_STEPS.
+        let branches: Vec<Value> = (0..100).map(|i| json!({ "const": i })).collect();
+        let output_schema = OutputSchema::compile(json!({
+            "$defs": {
+                "item": {
+                    "oneOf": branches
+                }
+            },
+            "type": "array",
+            "items": { "$ref": "#/$defs/item" }
+        }))
+        .unwrap();
+
+        let small_valid = Value::Array((0..10).map(|i| json!(i)).collect());
+        assert!(output_schema.validate(&small_valid).is_ok());
+
+        let large_instance = Value::Array((0..1_000).map(|i| json!(i % 100)).collect());
+        let err = output_schema.validate(&large_instance).unwrap_err();
+        assert!(err.contains("resource limit exceeded"), "{err}");
+
+        // `not` must not invert a budget-exhausted failure into a pass.
+        let negated = OutputSchema::compile(json!({
+            "not": {
+                "type": "array",
+                "items": { "oneOf": (0..100).map(|i| json!({ "type": "integer", "const": i })).collect::<Vec<_>>() }
+            }
+        }))
+        .unwrap();
+        let neg_err = negated.validate(&large_instance).unwrap_err();
+        assert!(neg_err.contains("resource limit exceeded"), "{neg_err}");
+
+        // Tool `Schema` must also enforce the step budget.
+        let tool_schema = Schema::compile(json!({
+            "type": "object",
+            "properties": {
+                "list": {
+                    "type": "array",
+                    "items": {
+                        "oneOf": (0..100).map(|i| json!({ "const": i })).collect::<Vec<_>>()
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        assert!(tool_schema.validate(&json!({ "list": [0, 1, 2] })).is_ok());
+        let tool_err = tool_schema.validate(&json!({ "list": large_instance })).unwrap_err();
+        assert!(tool_err.contains("resource limit exceeded"), "{tool_err}");
     }
 
     #[test]
