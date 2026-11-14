@@ -66,11 +66,39 @@ snapshot_tmp >"$work/tmp-before"
 # shellcheck disable=SC2329
 check_tmp_leaks() {
 	leaked=0
+	owned_leaked=0
 	for entry in "$run_tmp"/* "$run_tmp"/.[!.]* "$run_tmp"/..?*; do
 		[ -e "$entry" ] || [ -L "$entry" ] || continue
 		echo "accept: owned temporary residue: $entry" >&2
 		leaked=1
+		owned_leaked=1
 	done
+	if [ "$owned_leaked" -eq 1 ]; then
+		# The EXIT trap removes our namespace: retain bounded names/modes first,
+		# never file contents or symlink targets outside the owned root.
+		python3 - "$run_tmp" <<'PYMETA' >&2 || echo "accept: residue metadata unavailable" >&2
+import os
+import stat
+import sys
+
+pending = [(sys.argv[1], 0)]
+seen = 0
+while pending and seen < 80:
+    path, depth = pending.pop()
+    try:
+        info = os.lstat(path)
+        print("accept: residue metadata:", stat.filemode(info.st_mode), repr(path))
+        seen += 1
+        if stat.S_ISDIR(info.st_mode) and depth < 3:
+            with os.scandir(path) as entries:
+                for index, entry in enumerate(entries):
+                    if index >= 80:
+                        break
+                    pending.append((entry.path, depth + 1))
+    except OSError as error:
+        print("accept: residue metadata error:", repr(path), str(error))
+PYMETA
+	fi
 	for entry in /tmp/mare-*; do
 		[ -e "$entry" ] || [ -L "$entry" ] || continue
 		if ! grep -Fqx -- "$entry" "$work/tmp-before"; then
