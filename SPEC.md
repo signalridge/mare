@@ -459,7 +459,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 - **首次运行**：没有任何可用凭据时都要引导，不能因为已经有 `init.lua` 就跳过；引导里除了登录，也说明可以用环境变量或命令提供 key；信任询问照第 3.3 节第四部分；当前模型的 provider 不需要 key、也没法登录（`ollama`、`faux`）时不触发；
 - **不做**：钥匙串存储（第 11 节的决定）；GitHub Copilot、Gemini CLI 等其他订阅的 OAuth（第 5.1 节）。
 
-所选 side/reviewer 模型的准备使用公开 `llm:prepare(model, {cancel?, timeout_ms?}) -> ready, reason?`，与主模型 `request/prepare` 共用 `llm.readiness` → `llm.prepare` → provider.prepare 唯一刷新/退避链；`ready(model)` 仅静态检查，不能替代 prepare。默认 public prepare 最长60秒，调用方 admission 的较短 deadline 同样生效；取消/超时关闭实际 provider callback 作用域。永久刷新失败拒绝；暂时失败维持既有最多两次退避、耗尽后使用缓存token的语义，不隐式切provider/model。agent 在自身 token 的 task scope 内等待 request/ready，不将 opaque cancel token 增加到公开 policy payload；Lua 与 RPC prompt 复用同一准备/admission路径。准备结果不是跨请求的认证批准缓存，后续请求会重新prepare。参照 Codex `login/src/auth/manager.rs:249`、`:1849` 区分刷新失败种类，以及 dsh `permission-presets/src/index.ts:429` 的发布前 admission。
+所选 side/reviewer 模型的准备使用公开 `llm:prepare(model, {cancel?, timeout_ms?}) -> ready, reason?`，与主模型 `request/prepare` 共用 `llm.readiness` → `llm.prepare` → provider.prepare 唯一刷新/退避链；`ready(model)` 仅静态检查，不能替代 prepare。默认 public prepare 最长60秒，调用方 admission 的较短 deadline 同样生效；取消/超时关闭实际 provider callback 作用域。永久刷新失败拒绝；暂时失败维持既有最多两次退避、耗尽后使用缓存token的语义，不隐式切provider/model。agent 在自身 token 的 task scope 内等待 request/ready，不将 opaque cancel token 增加到公开 policy payload；Lua 与 RPC prompt 复用同一准备/admission路径。准备结果不是跨请求的认证批准缓存，后续请求会重新prepare。参照 Codex @`336b19ab26e0d4e36b16d8a21d668632cd800207` 的 `login/src/auth/manager.rs:249`、`:1849` 区分刷新失败种类，以及 dsh @`39163dd30f703a79079e2d2446545cff3c453738` 的 `packages/interaction/permission-presets/src/index.ts:430` 发布前 admission。
 
 ### 3.4 核心服务（全部是内置插件）
 
