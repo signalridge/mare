@@ -1932,3 +1932,42 @@ async fn shutdown_drains_real_grandchildren_and_child_config_cannot_raise_depth(
     })
     .await;
 }
+
+#[tokio::test]
+async fn cancelling_first_real_child_wait_preserves_later_and_repeated_results() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "child completed", "delay_ms": 200 }])).no_session().build().await;
+        let (text, repeated, cancelled): (String, String, bool) = eval(
+            &h,
+            r#"
+            local child = mare.agent.spawn({prompt="finish after waiter cancellation", no_session=true})
+            local entered = false
+            local closed_context
+            local first = mare.exec.run({tool="wait-probe"}, function()
+                return mare.task.spawn(function()
+                    local closing <close> = setmetatable({}, {__close=function()
+                        closed_context = (mare.exec.current() or {}).tool
+                    end})
+                    entered = true
+                    return child:wait()
+                end)
+            end)
+            while not entered do mare.task.sleep(1) end
+            -- The task runs through child:wait() to its first suspension before this resumes.
+            first:abort()
+            local first_ok, first_err = pcall(first.wait, first)
+            assert(closed_context == "wait-probe", "cancelled waiter closes under its inherited tool context")
+            local result = child:wait()
+            local again = child:wait()
+            return result.text, again.text, not first_ok and tostring(first_err):find("cancel",1,true) ~= nil
+            "#,
+        )
+        .await;
+        assert!(cancelled, "the original waiter was cancelled while the child remained live");
+        assert_eq!(text, "child completed");
+        assert_eq!(repeated, text);
+        h.shutdown().await;
+    })
+    .await;
+}
