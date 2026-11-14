@@ -868,8 +868,8 @@ mod startup_tests {
         }
         let state =
             SetupState::load(&sandbox_dir()).unwrap().expect("run formal sandbox setup before enhanced regression");
-        let workspace = std::env::temp_dir().join(format!("mare-invalid-stdio-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&workspace).unwrap();
+        let workspace_guard = tempfile::tempdir().unwrap();
+        let workspace = workspace_guard.path().to_path_buf();
         let marker = workspace.join("must-not-run.txt");
         // Make the baseline executable: both normal account access and capability access
         // must allow this owned workspace, or an absent marker would be a false positive.
@@ -904,6 +904,6 @@ mod startup_tests {
             }
         }
         unsafe { CloseHandle(event) };
-        std::fs::remove_dir_all(workspace).unwrap();
+        workspace_guard.close().expect("remove owned invalid-stdio workspace");
     }
 }
