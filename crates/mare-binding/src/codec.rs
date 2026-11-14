@@ -7,6 +7,60 @@ use sha2::{Digest, Sha256};
 
 use mare_shared::lua::{json_to_lua, json_to_lua_lossless, lua_to_json, nil_err, rt_err, strict_lua_to_json};
 
+// Unlike serde_json::Value's object visitor, retain the fact that a key occurred twice.
+// Keys are compared after JSON unescaping, including at every nested object depth.
+struct UniqueJson(serde_json::Value);
+
+impl<'de> serde::Deserialize<'de> for UniqueJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = UniqueJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON without duplicate object members")
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(UniqueJson(serde_json::Value::Null))
+            }
+            fn visit_bool<E: serde::de::Error>(self, value: bool) -> Result<Self::Value, E> {
+                Ok(UniqueJson(value.into()))
+            }
+            fn visit_i64<E: serde::de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(UniqueJson(value.into()))
+            }
+            fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(UniqueJson(value.into()))
+            }
+            fn visit_f64<E: serde::de::Error>(self, value: f64) -> Result<Self::Value, E> {
+                serde_json::Number::from_f64(value)
+                    .map(|n| UniqueJson(n.into()))
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                Ok(UniqueJson(value.into()))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut values = Vec::new();
+                while let Some(UniqueJson(value)) = seq.next_element()? {
+                    values.push(value);
+                }
+                Ok(UniqueJson(values.into()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut values = serde_json::Map::new();
+                while let Some((key, UniqueJson(value))) = map.next_entry::<String, UniqueJson>()? {
+                    if values.contains_key(&key) {
+                        return Err(serde::de::Error::custom(format!("duplicate JSON member: {key}")));
+                    }
+                    values.insert(key, value);
+                }
+                Ok(UniqueJson(values.into()))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
 struct ToolSchema {
     schema: mare_shared::schema::Schema,
     wire: serde_json::Value,
@@ -65,6 +119,13 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 Ok(v) => Ok(MultiValue::from_vec(vec![json_to_lua(lua, &v)?])),
                 Err(e) => nil_err(lua, e),
             }
+        })?,
+    )?;
+    json.set(
+        "decode_unique",
+        lua.create_function(|lua, s: mlua::LuaString| match serde_json::from_slice::<UniqueJson>(&s.as_bytes()) {
+            Ok(UniqueJson(v)) => Ok(MultiValue::from_vec(vec![json_to_lua(lua, &v)?])),
+            Err(e) => nil_err(lua, e),
         })?,
     )?;
     json.set(
@@ -170,4 +231,26 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     mare.set("crypto", c)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::UniqueJson;
+
+    #[test]
+    fn unique_json_rejects_literal_escaped_and_nested_duplicates() {
+        for source in [
+            r#"{"decision":"deny","decision":"allow"}"#,
+            r#"{"decision":"deny","\u0064ecision":"allow"}"#,
+            r#"{"nested":[{"reason":"one","reason":"two"}]}"#,
+            r#"{"a":1,"a":1}"#,
+        ] {
+            assert!(serde_json::from_str::<UniqueJson>(source).is_err(), "accepted {source}");
+        }
+        let source = r#"{"decision":"deny","nested":[null,true,-1,1.5,"string",{}]}"#;
+        assert_eq!(
+            serde_json::from_str::<UniqueJson>(source).unwrap().0,
+            serde_json::from_str::<serde_json::Value>(source).unwrap()
+        );
+    }
 }

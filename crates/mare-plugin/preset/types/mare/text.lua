@@ -31,6 +31,10 @@ function mare.json.encode(v, opts) end
 ---@param s string
 ---@return any|nil value, string|nil err
 function mare.json.decode(s) end
+--- Decode JSON and reject duplicate object members at every depth (after key unescaping).
+---@param s string
+---@return any|nil value, string|nil err
+function mare.json.decode_unique(s) end
 --- Preserve null and empty containers from the serde_json parsed value; reject further Lua conversion loss.
 --- Raw number precision and duplicate keys may already be lost during parsing.
 ---@param s string

@@ -43,13 +43,25 @@ return {
 				if message.error or message.stop_reason ~= "stop" then
 					error(message.error or ("reviewer did not complete: " .. tostring(message.stop_reason)))
 				end
-				local text = {}
-				for _, block in ipairs(message.content or {}) do
-					if block.type == "text" then
-						text[#text + 1] = block.text
-					end
+				local content = message.content
+				assert(type(content) == "table" and #content > 0, "reviewer emitted no final text")
+				local count = 0
+				for index, block in pairs(content) do
+					assert(
+						math.type(index) == "integer" and index >= 1 and index <= #content,
+						"invalid reviewer block sequence"
+					)
+					assert(type(block) == "table", "invalid reviewer block")
+					assert(
+						index == #content and block.type == "text" or index < #content and block.type == "thinking",
+						"reviewer must emit thinking followed by exactly one final text block"
+					)
+					count = count + 1
 				end
-				return mare.json.decode(table.concat(text))
+				assert(count == #content and type(content[#content].text) == "string", "invalid reviewer final text")
+				local result, err = mare.json.decode_unique(content[#content].text)
+				assert(result, err or "invalid reviewer JSON")
+				return result
 			end, {
 				admit = function()
 					resolve()

@@ -713,3 +713,42 @@ async fn reviewer_admission_timeout_and_cancellation_close_the_pending_callback(
     })
     .await
 }
+
+#[tokio::test]
+async fn model_reviewer_rejects_contradictory_blocks_and_duplicate_decisions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().config(json!({"plugins":{"approvals":{"reviewer":"model"}}})).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, SETUP).await;
+        exec(
+            &h,
+            r#"
+            L:register_provider(C,{name="strict-review",is_configured=function() return true end,
+                models={{id="m",context_window=100000,max_output=1024}},stream=function()
+                    reviewed=reviewed+1; return {role="assistant",stop_reason="stop",content=BLOCKS}
+                end})
+            L:set_model(nil,"strict-review/m",{save=false})
+            local allow={type="text",text='{"decision":"allow"}'}
+            local call={type="tool_call",id="extra",name="effect",arguments={}}
+            for _, blocks in ipairs({
+                {allow,call},{call,allow},{allow,allow},{allow,{type="thinking",text="after final"}},
+                {{type="unknown"},allow},
+                {{type="text",text='{"decision":"deny","decision":"allow"}'}},
+                {{type="text",text=[=[{"decision":"deny","\u0064ecision":"allow"}]=]}},
+                {{type="text",text='{"decision":"allow","reason":"no","reason":"yes"}'}},
+                {[1]=allow,[3]=call},
+            }) do
+                BLOCKS=blocks
+                assert(RUN().refused and ran == 0 and answered == 0)
+            end
+            BLOCKS={{type="thinking",text="inspect authority"},allow}
+            assert(RUN().content == "ran" and ran == 1 and reviewed == 10)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
