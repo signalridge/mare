@@ -2008,6 +2008,7 @@ dependencies = [
  "mare-shared",
  "mare-store",
  "mlua",
+ "serde",
  "serde_json",
  "tokio",
  "tokio-util",

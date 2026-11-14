@@ -24,9 +24,56 @@ mare.agent = {}
 --- An ephemeral or read-only parent does not record a child transcript. A direct tool call
 --- against an as-yet-unsaved writable parent fails; an ordinary agent turn saves the parent
 --- before it starts its tools.
----@param opts {prompt: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table}
----@return {next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, messages: table[], usage: table, error?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
+---@param opts {prompt: string, name?: string, run_id?: string, seq?: integer, label?: string, phase?: string, task?: string, model?: string, effort?: string, params?: table<string, any>, system?: string, persona?: string, sections?: table[], cwd?: string, tools?: string[], messages?: table[], config?: table}
+---@return {id: fun(self): string, next_event: async fun(self): {name: string, payload: any}|nil, wait: async fun(self): {text: string, messages: table[], usage: table, error?: string}, cancel: fun(self), steer: fun(self, text: string): boolean}
 function mare.agent.spawn(opts) end
+---@class mare.AgentInfo
+---@field id string
+---@field numericId integer
+---@field name? string
+---@field label? string
+---@field runId? string
+---@field seq? integer
+---@field task? string
+---@field parentSession? string
+---@field parentGeneration? string
+---@field childSessionId? string
+---@field status "running"|"completed"|"failed"|"cancelled"
+---@field startedAtMs integer
+---@field endedAtMs? integer
+---@field error? string
+
+---@class mare.AgentWaitResult
+---@field id string
+---@field status "running"|"completed"|"failed"|"cancelled"
+---@field timedOut boolean
+---@field text? string
+---@field messages? table[]
+---@field usage? table
+---@field error? string
+
+--- List all subagents spawned in this host.
+---@return mare.AgentInfo[]
+function mare.agent.list() end
+--- Get a subagent by id ("agent-1"), numeric id ("1"), name, or child_session_id.
+---@param id string
+---@return mare.AgentInfo|nil
+function mare.agent.get(id) end
+--- Wait for a subagent to finish (non-consuming; timeout/cancel does not cancel the child).
+---@async
+---@param id string
+---@param opts? {timeout_ms?: integer, cancel?: mare.TaskToken}
+---@return mare.AgentWaitResult
+function mare.agent.wait(id, opts) end
+--- Steer a running subagent.
+---@param id string
+---@param text string
+---@return boolean
+function mare.agent.steer(id, text) end
+--- Cancel a subagent by id or name.
+---@param id string
+---@return boolean
+function mare.agent.cancel(id) end
 --- A host-owned binding, if the child has a transcript. For display association only.
 ---@param id integer
 ---@return {child_session_id: string, parent_session: string, parent_generation: string}|nil

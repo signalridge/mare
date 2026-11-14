@@ -8,15 +8,29 @@ use tokio::sync::{mpsc, oneshot};
 pub enum ChildEvent {
     Start {
         id: u64,
+        agent_id: String,
+        name: Option<String>,
         label: Option<String>,
+        run_id: Option<String>,
+        seq: Option<u64>,
+        task: Option<String>,
         parent_session: Option<(String, String)>,
         child_session_id: Option<String>,
     },
     End {
         id: u64,
+        agent_id: String,
+        name: Option<String>,
+        label: Option<String>,
         ok: bool,
+        status: String,
+        run_id: Option<String>,
+        seq: Option<u64>,
         parent_session: Option<(String, String)>,
         child_session_id: Option<String>,
+        text: Option<String>,
+        error: Option<String>,
+        usage: Option<serde_json::Value>,
     },
     /// An approval the child needs (SPEC §5.9 part six): it bubbles up to the parent, which
     /// answers it through its own approval path (see [`ChildApproval`]).
