@@ -45,7 +45,11 @@ return function(D)
 				local kind = item.kind or item.type
 				local mime = type(item.mime) == "string" and item.mime:lower() or ""
 				local url = type(item.url) == "string" and item.url:lower() or ""
-				if kind == prefix or mime:sub(1, #mime_prefix) == mime_prefix or url:sub(1, #data_prefix) == data_prefix then
+				if
+					kind == prefix
+					or mime:sub(1, #mime_prefix) == mime_prefix
+					or url:sub(1, #data_prefix) == data_prefix
+				then
 					return true
 				end
 			end
