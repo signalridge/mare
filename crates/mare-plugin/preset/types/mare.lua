@@ -21,6 +21,9 @@ mare.agent_id = nil
 --- plugins, no package (`mare.pkg.dirs` returns nothing: no package skills, prompts, themes, types)
 ---@type boolean
 mare.no_user_plugins = false
+--- whether the current project workspace is trusted
+---@type boolean
+mare.trusted = false
 --- process id of this mare
 ---@type integer
 mare.pid = 0

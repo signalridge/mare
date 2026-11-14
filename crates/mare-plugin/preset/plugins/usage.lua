@@ -365,6 +365,7 @@ return {
 					local function row(name, v)
 						return ui.Line({ ui.Span(("%-13s"):format(name)):hl("MareMuted"), ui.Span(tostring(v)) })
 					end
+					---@type mare.Node[]
 					local lines = {
 						row(
 							"requests",

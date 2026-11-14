@@ -166,14 +166,11 @@ return function(D)
 		resolve_request = function(_, _, call, constraints, scope, expected)
 			return D.resolve_permissions(call, constraints, scope, expected)
 		end,
-		_policy_revision = function()
+		policy_revision = function()
 			return D.policy_revision()
 		end,
-		_is_partial = function()
+		is_partial = function()
 			return is_partial()
-		end,
-		_validate_gap = function(_, _, call)
-			return D.validate_gap(call)
 		end,
 		--- preset() -> "off" | "read-only" | "auto" | "full-access" | "custom"
 		preset = function()

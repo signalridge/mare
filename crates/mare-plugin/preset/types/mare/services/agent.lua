@@ -333,6 +333,10 @@ function PermissionsService:describe(name) end
 --- Add a rule source owned by the calling plugin (removed when it is disposed).
 ---@param rules table[] rules in the permissions.json format
 function PermissionsService:add_rules(rules) end
+---@return integer
+function PermissionsService:policy_revision() end
+---@return boolean
+function PermissionsService:is_partial() end
 
 ---@class mare.JobsService
 local JobsService = {}

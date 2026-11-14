@@ -18,7 +18,7 @@ return function(D)
 	local function policy_version()
 		local reload = mare.reload_version and mare.reload_version() or ""
 		local permissions = ctx:inject("permissions")
-		local revision = permissions and permissions._policy_revision and permissions:_policy_revision() or 0
+		local revision = permissions and permissions.policy_revision and permissions:policy_revision() or 0
 		local approvals = ctx:inject("approvals")
 		local approval_version = approvals and approvals:version() or "disabled"
 		return tostring(policy_gen)

@@ -308,7 +308,7 @@ return function(D)
 		if not mare.trusted and RANK[cfg.untrusted_preset] then
 			return cfg.untrusted_preset, "untrusted"
 		end
-		local o = rawget(mare.config, "permission")
+		local o = mare.config and mare.config.permission
 		if o and RANK[o] then
 			return o, "option"
 		end

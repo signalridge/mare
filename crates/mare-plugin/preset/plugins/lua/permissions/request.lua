@@ -107,11 +107,14 @@ return function(D)
 		if inc.network == true and base.network ~= true then
 			out.network = true
 		elseif type(inc.network) == "table" and base.network ~= true then
+			local net = {}
 			for _, host in ipairs(inc.network) do
 				if mare.proc.sandbox.check("network", host, base) ~= true then
-					out.network = out.network or {}
-					table.insert(out.network, host)
+					table.insert(net, host)
 				end
+			end
+			if #net > 0 then
+				out.network = net
 			end
 		end
 		return out

@@ -42,12 +42,13 @@ return function(D)
 		if a.network == true or b.network == true then
 			out.network = true
 		elseif a.network or b.network then
-			out.network = {}
+			local net = {}
 			for _, x in ipairs({ a.network or {}, b.network or {} }) do
 				for _, h in ipairs(x) do
-					table.insert(out.network, h)
+					table.insert(net, h)
 				end
 			end
+			out.network = net
 		end
 		for _, x in ipairs({ a.write or {}, b.write or {} }) do
 			for _, w in ipairs(x) do

@@ -149,9 +149,9 @@ return {
 			end)
 		end
 		local partial = false
-		if ctx.permissions and ctx.permissions._is_partial then
+		if ctx.permissions and ctx.permissions.is_partial then
 			local ok, current = pcall(function()
-				return ctx.permissions:_is_partial()
+				return ctx.permissions:is_partial()
 			end)
 			partial = ok and current == true
 		end
@@ -285,9 +285,9 @@ return {
 			mode = type(ev) == "table" and (ev.preset or ev.mode) or ev
 			partial = type(ev) == "table" and ev.partial == true
 			local permissions = ctx:inject("permissions")
-			if permissions and permissions._is_partial then
+			if permissions and permissions.is_partial then
 				local ok, current = pcall(function()
-					return permissions:_is_partial()
+					return permissions:is_partial()
 				end)
 				if ok then
 					partial = current == true

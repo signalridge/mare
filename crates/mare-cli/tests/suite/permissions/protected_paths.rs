@@ -529,7 +529,7 @@ async fn explicit_empty_accept_partial_keeps_fs_protect_strict() {
             end
             return tostring(ok and "unexpected success" or result), n
         "#).await;
-        let partial: bool = eval(&h, "return P:_is_partial()").await;
+        let partial: bool = eval(&h, "return P:is_partial()").await;
         assert!(error.contains("SANDBOX_INSUFFICIENT") && error.contains("fs_protect"), "{error}");
         assert!(!partial, "an explicit empty list remains strict");
         assert_eq!(notice_count, 0, "a refused gap is not reported as partial");

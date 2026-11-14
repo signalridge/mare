@@ -195,6 +195,8 @@ return {
 			"describe_request",
 			"resolve_request",
 			"commit_request",
+			"policy_revision",
+			"is_partial",
 		},
 		optional = {},
 	},
