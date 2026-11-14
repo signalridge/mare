@@ -57,10 +57,12 @@ static PATTERNS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
             re(r#"(?i)([?&](?:[a-z0-9_-]*(?:key|token|secret|password|auth)|sig|signature|code)=)[^&#\s"']+"#),
             "${1}[REDACTED]",
         ),
-        // Codex sanitizer.rs, plus well-known token shapes (JWT, GitHub, Google)
+        // Codex sanitizer.rs, plus well-known token shapes (JWT, GitHub, Google).
+        // Match `Bearer <token>` before embedded token shapes (`sk-`, `AKIA`, …) so a
+        // Bearer token containing one does not leave its prefix/suffix unredacted.
+        (re(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{16,}"), "Bearer [REDACTED]"),
         (re(r"sk-[A-Za-z0-9_-]{20,}"), "[REDACTED]"),
         (re(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED]"),
-        (re(r"(?i)\bBearer\s+[A-Za-z0-9._\-]{16,}"), "Bearer [REDACTED]"),
         (re(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[REDACTED]"),
         (re(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "[REDACTED]"),
         (re(r"\bgithub_pat_[A-Za-z0-9_]{20,}"), "[REDACTED]"),
@@ -171,5 +173,15 @@ mod tests {
             assert!(!t.contains(leak), "{leak} leaked: {t}");
         }
         assert!(t.contains("example.com/x?api_key=[REDACTED]&ok=1"), "{t}");
+    }
+
+    #[test]
+    fn bearer_with_embedded_token_shapes_and_suffixes_is_fully_redacted() {
+        let sk = redact_str("Bearer sk-ABCDEFGHIJKLMNOPQRSTUVWX.suffix123");
+        assert_eq!(sk, "Bearer [REDACTED]");
+        let akia = redact_str("Bearer tok_AKIAABCDEFGHIJKLMNOP_suffix456");
+        assert_eq!(akia, "Bearer [REDACTED]");
+        let jwt = redact_str("Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLXZhbHVl.extra");
+        assert_eq!(jwt, "Bearer [REDACTED]");
     }
 }
