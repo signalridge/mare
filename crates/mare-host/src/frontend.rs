@@ -56,7 +56,7 @@ impl Host {
     }
 
     pub async fn steer(&self, text: &str) -> Result<()> {
-        self.frontend("frontend/steer", serde_json::json!({ "text": text })).await.map(|_| ())
+        self.frontend_ack("frontend/steer", serde_json::json!({ "text": text })).await.map(|_| ())
     }
 
     pub async fn follow_up(&self, text: &str) -> Result<()> {
@@ -65,11 +65,27 @@ impl Host {
 
     /// Queue a complete follow-up, including image blocks in `opts.images`.
     pub async fn follow_up_with(&self, text: &str, opts: serde_json::Value) -> Result<()> {
-        self.frontend("frontend/follow-up", serde_json::json!({ "text": text, "opts": opts })).await.map(|_| ())
+        self.frontend_ack("frontend/follow-up", serde_json::json!({ "text": text, "opts": opts })).await.map(|_| ())
+    }
+
+    async fn frontend_ack(&self, event: &str, payload: serde_json::Value) -> Result<serde_json::Value> {
+        let reply = self.frontend(event, payload).await?;
+        if let Some(error) = reply.get("error") {
+            anyhow::bail!("{event}: {error}");
+        }
+        if reply != serde_json::Value::Bool(true) && !reply.is_object() {
+            anyhow::bail!("{event}: missing acknowledgement");
+        }
+        Ok(reply)
     }
 
     pub async fn abort(&self) -> Result<()> {
-        self.frontend("frontend/abort", serde_json::json!({})).await.map(|_| ())
+        self.abort_with_inputs().await.map(|_| ())
+    }
+
+    /// Return the complete durable inputs removed by cancellation.
+    pub async fn abort_with_inputs(&self) -> Result<serde_json::Value> {
+        self.frontend_ack("frontend/abort", serde_json::json!({})).await
     }
 
     /// Abort only the named turn. A frontend that cannot verify the ID must decline.

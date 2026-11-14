@@ -793,6 +793,29 @@ async fn durable_queue_rejects_unacknowledged_enqueue() {
 }
 
 #[tokio::test]
+async fn frontend_queue_acknowledges_errors_and_returns_cancelled_inputs() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        h.follow_up_with("recover me", json!({"images":[{"type":"image","mime":"image/png","data":"bytes"}]}))
+            .await
+            .unwrap();
+        let reply = h.abort_with_inputs().await.unwrap();
+        assert_eq!(reply["cancelled"][0]["text"], "recover me");
+        assert_eq!(reply["cancelled"][0]["images"][0]["data"], "bytes");
+        exec(&h, "C:on('agent/queue', function() return {error='frontend disk failure'} end,{priority=1000})").await;
+        let err = h.follow_up("must reject").await.unwrap_err();
+        assert!(err.to_string().contains("frontend disk failure"), "{err}");
+        assert!(h.steer("must reject too").await.is_err());
+        let pending: i64 = eval(&h, "return #A:queued(nil).follow + #A:queued(nil).steer").await;
+        assert_eq!(pending, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn durable_queue_recovery_reads_claims_before_compaction_tail() {
     local(async {
         let env = TestEnv::new().await;

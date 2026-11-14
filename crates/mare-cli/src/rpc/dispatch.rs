@@ -216,8 +216,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::ABORT => {
             conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
-            host.abort().await.map_err(internal)?;
-            Ok(ok())
+            host.abort_with_inputs().await.map_err(internal)
         }
         methods::OPTIONS_GET => {
             let gp: proto::OptionsGetParams = params(p).map_err(invalid)?;

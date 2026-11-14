@@ -1102,7 +1102,7 @@ mare.tool.command {
 | `session.new` / `session.resume` / `session.fork` / `session.list` | 会话管理 |
 | `prompt` | 发送一条消息，支持附件（文件、图片）；返回这一轮的 `turnId`。可选的 `requestId`：同一会话内重复提交返回第一次的答复（`duplicate: true`，不带 `result`），同一 id 内容不同报 `-32003`；记录上限 4096 条；TUI 不需要；协议版本 1.5 |
 | `session.messages` / `session.entries` / `models.list` | 读取当前对话、会话的全部条目（树）和当前叶子、可用模型 |
-| `steer` / `follow_up` / `abort` | 插话、排队、中断 |
+| `steer` / `follow_up` / `abort` | 插话、排队、中断；排队只有持久化成功才确认，失败返回 RPC 错误；`abort` 返回 `{ok=true,cancelled=[完整队列项…]}`，包含稳定 ID、文字和图片 |
 | `options.get` / `options.set` | 读写选项（相当于 `mare.o.xxx`），包括模型 |
 | `command.run` | 执行斜杠命令 |
 | `state.get` | 当前状态：会话、模型、用量、是否正在运行、后台任务 |

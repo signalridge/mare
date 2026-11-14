@@ -525,17 +525,24 @@ return function(D)
 	ctx:on("frontend/prompt", function(req)
 		return agent.prompt(agent, ctx, req.text, req.opts)
 	end)
+	-- bail isolates listener exceptions; encode failures before crossing that boundary.
+	local function answer(fn, ...)
+		local ok, result = pcall(fn, ...)
+		if not ok then
+			return { error = tostring(result) }
+		end
+		return result == nil and true or result
+	end
 	ctx:on("frontend/steer", function(req)
-		agent.steer(agent, ctx, req.text, req.opts)
-		return true
+		return answer(agent.steer, agent, ctx, req.text, req.opts)
 	end)
 	ctx:on("frontend/follow-up", function(req)
-		agent.follow_up(agent, ctx, req.text, req.opts)
-		return true
+		return answer(agent.follow_up, agent, ctx, req.text, req.opts)
 	end)
 	ctx:on("frontend/abort", function()
-		agent.abort(agent, ctx)
-		return true
+		return answer(function()
+			return { ok = true, cancelled = agent.abort(agent, ctx) }
+		end)
 	end)
 	-- The ID check prevents a disconnect from cancelling a different, newer turn.
 	ctx:on("frontend/abort-turn", function(req)
