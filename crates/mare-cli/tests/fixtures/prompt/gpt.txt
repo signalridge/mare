@@ -5,8 +5,6 @@
 -- edit: Make precise file edits
 @@ after: - ls: List directory contents
 +- apply_patch: Edit files with patches (add, update, delete, move)
-@@ after: - job_list: List background jobs
-+- job_write: Write to a running job's stdin
 @@ after: 
 +<apply_patch>
 +Use the `apply_patch` tool to edit files. The patch language is a stripped-down, file-oriented diff format:
@@ -53,8 +51,3 @@
 +- Don't dump large files you wrote; summarize what changed and suggest next steps (tests, build) when relevant.
 +</gpt_rules>
 +
-@@ after: </environment>
-+
-+<approval-policy>
-+Approval policy: ask. Approval requests require an available answerer and may be refused.
-+</approval-policy>
