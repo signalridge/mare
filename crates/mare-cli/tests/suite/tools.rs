@@ -1125,3 +1125,49 @@ async fn managed_tool_timeout_preserves_forced_cancellation() {
     })
     .await
 }
+
+#[tokio::test]
+async fn command_tools_apply_tools_env_include_and_exclude() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("CMD_TOOL_KEEP", "kept");
+        env.set_var("CMD_TOOL_DROP", "dropped");
+        env.set_var("CMD_TOOL_API_KEY", "included-secret");
+        let h = env
+            .host()
+            .config(json!({
+                "plugins": {
+                    "tools": {
+                        "env": {
+                            "include": ["CMD_TOOL_API_KEY"],
+                            "exclude": ["CMD_TOOL_DROP"],
+                        }
+                    }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        let (content, is_error): (String, bool) = eval(
+            &h,
+            r#"
+            T:command(C, {
+                name = "dump_env",
+                description = "print env vars",
+                readonly = true,
+                command = { "env" },
+            })
+            local r = T:execute(nil, { id = "cmd-env-1", name = "dump_env", arguments = {} }, {})
+            return tostring(r.content), r.is_error == true
+            "#,
+        )
+        .await;
+        assert!(!is_error, "env command failed: {content}");
+        assert!(content.contains("CMD_TOOL_KEEP=kept"), "{content}");
+        assert!(content.contains("CMD_TOOL_API_KEY=included-secret"), "{content}");
+        assert!(!content.contains("CMD_TOOL_DROP=dropped"), "{content}");
+        h.shutdown().await;
+    })
+    .await
+}

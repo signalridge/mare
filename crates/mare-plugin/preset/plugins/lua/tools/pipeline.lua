@@ -92,6 +92,7 @@ return function(D)
 			and rawget(info, "idempotent") == def.idempotent
 			and rawget(info, "unconfined") == def.unconfined
 			and rawget(info, "permission_request") == (def.permission_request == true)
+			and rawget(info, "command_tool") == (def.command_tool == true)
 	end
 
 	local function guarded(call, opts, def, info)
@@ -513,6 +514,7 @@ return function(D)
 			idempotent = def.idempotent,
 			unconfined = def.unconfined,
 			permission_request = def.permission_request == true,
+			command_tool = def.command_tool == true,
 		}
 		local function persisted(state, c)
 			if not opts.on_state then

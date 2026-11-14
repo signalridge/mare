@@ -266,3 +266,47 @@ async fn headless_denies_dangerous_commands_even_in_full_access() {
     })
     .await
 }
+
+#[tokio::test]
+async fn read_only_without_network_control_is_not_bypassed_by_rules_session_cache_or_command_tools() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MARE_SANDBOX_CAPS", "fs_write,fs_protect,unix_socket");
+        let opts = json!({
+            "preset": "read-only",
+            "rules": [
+                { "argv": ["ls"], "decision": "allow" },
+                { "tool": "cmd_probe", "decision": "allow" },
+            ],
+        });
+        let h = host(&env, true, opts, json!({ "no_session": true })).await;
+        if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
+            return h.shutdown().await;
+        }
+        let (rule_dec, rule_reason, sess_dec, cmd_dec, cmd_reason): (String, String, String, String, String) = eval(
+            &h,
+            &format!(
+                r#"{VOTE}
+                P:set(nil, "read-only")
+                local rule_v = VOTE(BASH("ls"), {{ side_effect = "read" }})
+                local echo_call = BASH("echo hi")
+                local echo_info = {{ side_effect = "read" }}
+                VOTE(echo_call, echo_info)
+                C:emit("tool/approval-result", {{ call = echo_call, decision = "allow_session", info = echo_info }})
+                local sess_v = VOTE(BASH("echo hi"), echo_info)
+                local cmd_call = {{ id = "cmd-1", name = "cmd_probe", arguments = {{}} }}
+                local cmd_info = {{ side_effect = "read", command_tool = true }}
+                local cmd_v = VOTE(cmd_call, cmd_info)
+                return rule_v.decision, tostring(rule_v.reason), sess_v.decision, cmd_v.decision, tostring(cmd_v.reason)"#
+            ),
+        )
+        .await;
+        assert_eq!(rule_dec, "ask", "allow rule must not bypass read-only network-partial mitigation");
+        assert!(rule_reason.contains("network is not controlled"), "{rule_reason}");
+        assert_eq!(sess_dec, "ask", "session approval must not bypass read-only network-partial mitigation");
+        assert_eq!(cmd_dec, "ask", "command tool must not bypass read-only network-partial mitigation");
+        assert!(cmd_reason.contains("network is not controlled"), "{cmd_reason}");
+        h.shutdown().await;
+    })
+    .await
+}

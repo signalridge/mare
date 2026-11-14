@@ -213,9 +213,9 @@ return function(D)
 		local key = call.name .. "|" .. tostring(cwd) .. "|" .. key_cmd .. "|" .. tostring(scope or "")
 		-- read-only promises "no network without asking"; where the backend can't block the
 		-- network (Windows default tier, accepted as partial) approval has to keep that promise:
-		-- every shell command asks (SPEC §3.6 part two.4 — a mare rule, no reference has it)
+		-- every shell or command tool asks (SPEC §3.6 part two.4 — a mare rule, no reference has it)
 		local net_note = preset == "read-only"
-			and SHELL_TOOLS[call.name]
+			and (SHELL_TOOLS[call.name] or info.command_tool == true)
 			and is_network_partial()
 			and not (sandbox and sandbox.network == true)
 			and "network is not controlled; this command may access the network"
@@ -292,7 +292,7 @@ return function(D)
 		end
 
 		-- rule allow / prompt
-		if rule and rule.decision == "allow" then
+		if rule and rule.decision == "allow" and not net_note then
 			if rule.scope then
 				local s = widen(rule.scope)
 				if s ~= nil then
@@ -309,7 +309,7 @@ return function(D)
 			end
 			return v
 		end
-		if P.session_cache[key] then
+		if P.session_cache[key] and not net_note then
 			return auto_allow("session approval", sandbox)
 		end
 		if rule and rule.decision == "prompt" then

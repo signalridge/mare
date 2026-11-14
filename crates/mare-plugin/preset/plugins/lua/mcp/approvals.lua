@@ -54,9 +54,16 @@ return function(D)
 			args = r.args,
 			env = r.env,
 			env_file = r.env_file,
+			env_include = r.env_include,
+			env_exclude = r.env_exclude,
 			cwd = r.cwd,
 			url = r.url,
 			headers = r.headers,
+			env_http_headers = r.env_http_headers,
+			bearer_token = r.bearer_token,
+			bearer_token_env_var = r.bearer_token_env_var,
+			oauth = r.oauth,
+			tls = r.tls,
 			type = r.type,
 		}
 		return e.name .. "|" .. mare.crypto.sha256(canon(identity)):sub(1, 16)

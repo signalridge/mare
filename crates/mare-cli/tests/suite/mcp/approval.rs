@@ -195,3 +195,47 @@ async fn declined_required_mcp_approval_blocks_request_without_hanging() {
     })
     .await
 }
+
+/// Changing `env_include` invalidates a previous project-server approval so the modified
+/// configuration must be approved again.
+#[tokio::test]
+async fn mcp_changing_env_include_invalidates_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "approve-env-include");
+        let write = |extra: Value| {
+            let entry = with(fake.entry(json!({})), with(json!({ "tier": "direct" }), extra));
+            std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "proj": entry } }).to_string()).unwrap();
+        };
+        write(json!({}));
+        let state = |h: std::sync::Arc<mare_host::Host>| async move {
+            eval::<String>(
+                &h,
+                r#"local req = { action = "list", lines = {}, code = 0 }
+                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+            )
+            .await
+        };
+        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        expose(&h);
+        wait_until(15, "the approved server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+        })
+        .await;
+        h.shutdown().await;
+
+        write(json!({ "env_include": ["MCPT_API_KEY"] }));
+        let starts = fake.count("start");
+        let h = project_trusted(env.host().no_session()).build().await;
+        expose(&h);
+        wait_until(15, "needs_approval after env_include change", || {
+            let h = h.clone();
+            async move { state(h).await.contains("needs_approval") }
+        })
+        .await;
+        assert_eq!(fake.count("start"), starts);
+        h.shutdown().await;
+    })
+    .await
+}

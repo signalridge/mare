@@ -24,6 +24,7 @@ return function(D)
 			readonly = def.readonly == true,
 			side_effect = def.side_effect or (def.readonly == true and "read" or "external"),
 			idempotent = def.idempotent,
+			command_tool = true,
 			description = def.description,
 			parameters = { type = "object", properties = props, required = mare.json.array(required) },
 			timeout_ms = def.timeout_ms,
@@ -60,12 +61,15 @@ return function(D)
 						end
 					end
 				end
+				local pol = tools.env_policy(tools, ctx)
 				local r = mare.proc.run({
 					cmd = first,
 					args = argv,
 					stderr = "merge",
 					cancel = t.cancel,
 					env = tools.process_env(tools, ctx),
+					env_include = pol.env_include,
+					env_exclude = pol.env_exclude,
 					timeout_ms = def.timeout_ms or cfg.bash_timeout_ms,
 				})
 				local out = clean_output(r.stdout or "")
