@@ -576,4 +576,19 @@ mod tests {
         let pos_b = rendered.find("[p_slow_one] ev/b").unwrap();
         assert!(pos_a < pos_b, "expected higher total_ms row first:\n{rendered}");
     }
+
+    #[test]
+    fn events_lua_contracts_match_emitted_payloads() {
+        let (_, events_lua) =
+            super::types_texts().into_iter().find(|(name, _)| *name == "mare/events.lua").expect("mare/events.lua");
+        assert!(events_lua.contains("model/changed {ref, provider, id}"), "model/changed must omit model object");
+        assert!(
+            !events_lua.contains("model/changed {model,"),
+            "DF8: model/changed must not document executable model field"
+        );
+        assert!(events_lua.contains("agent/turn-end {message, results, usage?}"));
+        assert!(events_lua.contains("agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}"));
+        assert!(events_lua.contains("permission/changed {preset?, label?, partial?}"));
+        assert!(events_lua.contains("\"start\"|\"resume\"|\"new\"|\"fork\""));
+    }
 }

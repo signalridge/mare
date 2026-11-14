@@ -665,4 +665,104 @@ mod tests {
         );
         assert!(validate_builtin("realtime/audio-delta", &json!({ "sessionId": "rt-1" })).is_err());
     }
+
+    #[test]
+    fn all_public_events_have_typed_builtin_contracts() {
+        let cases = [
+            ("agent/start", json!({"turn_id": "t-1", "text": "hi"})),
+            ("agent/turn-start", json!({"turn": 1})),
+            ("agent/stream", json!({"type": "text_delta", "delta": "hi"})),
+            ("agent/message", json!({"message": {"role": "assistant"}})),
+            ("agent/tool-start", json!({"call": {"id": "c-1", "name": "read"}, "info": {}})),
+            ("agent/tool-update", json!({"call": {"id": "c-1", "name": "read"}, "partial": {"text": "x"}})),
+            ("agent/tool-end", json!({"call": {"id": "c-1", "name": "read"}, "result": {"content": []}})),
+            ("agent/tool-result", test_fixtures::valid_tool_result_with("success", json!([]))),
+            ("agent/turn-end", json!({"message": {"role": "assistant"}, "results": [], "usage": {"input": 1}})),
+            ("agent/end", json!({"text": "done", "messages": [], "usage": {}, "termination_reason": "completed"})),
+            ("agent/error", json!({"error": "boom"})),
+            ("agent/request-error", json!({"error": "bad", "kind": "provider"})),
+            ("agent/notice", json!({"level": "info", "text": "ok"})),
+            ("agent/steer", json!({"text": "stop"})),
+            ("agent/child-start", json!({"id": 1})),
+            ("agent/child-end", json!({"id": 1, "ok": true})),
+            ("tool/approval-result", json!({"call": {"id": "c-1"}, "info": {}, "decision": "allow"})),
+            ("llm/retry", json!({"attempt": 1, "delay_ms": 100.0, "error": "rate", "reset": false})),
+            ("compact/start", json!({"messages": 4})),
+            ("compact/pruned", json!({"count": 2, "tokens_before": 100.0, "tokens_after": 50.0})),
+            ("compact/offloaded", json!({"count": 1, "tokens_before": 100.0, "tokens_after": 80.0})),
+            ("compact/stage", json!({"stage": "prune", "phase": "before", "tokens": 100.0})),
+            ("compact/end", json!({"tokens_before": 100.0, "tokens_after": 60.0, "changed": true})),
+            ("compact/after", json!({"reason": "auto", "ok": true, "tokens_before": 100.0, "tokens_after": 60.0})),
+            (
+                "compact/stalled",
+                json!({
+                    "tokens": 100.0,
+                    "threshold": 90.0,
+                    "window": 128.0,
+                    "compactions": 3,
+                    "overhead": 10.0,
+                    "summary": 20.0,
+                    "kept": 70.0,
+                    "message": "stalled"
+                }),
+            ),
+            ("jobs/changed", json!({"job": {"id": "j-1", "status": "running"}})),
+            ("status/changed", json!({"state": "idle", "message": "ready", "session": {}, "seq": 1})),
+            ("permission/changed", json!({"preset": "default", "label": "DEFAULT"})),
+            ("approval/changed", json!({"policy": "ask", "revision": 1})),
+            ("approval/review-result", json!({"category": "exec", "result": {"decision": "allow"}})),
+            ("session/changed", json!({"id": "s-1", "path": null, "reason": "start"})),
+            ("model/changed", json!({"ref": "openai/gpt-5", "provider": "openai", "id": "gpt-5"})),
+            (
+                "usage/changed",
+                json!({
+                    "input": 1.0,
+                    "output": 2.0,
+                    "cache_read": 0.0,
+                    "cache_write": 0.0,
+                    "cost": 0.01,
+                    "requests": 1.0,
+                    "subscription_requests": 0.0,
+                    "side_requests": 0.0,
+                    "last_context": 10.0,
+                    "last_cache_read": 0.0
+                }),
+            ),
+            ("realtime/started", json!({"sessionId": "rt-1"})),
+            (
+                "realtime/audio-delta",
+                json!({"sessionId": "rt-1", "audio": {"data": "AA==", "sampleRate": 24000, "numChannels": 1}}),
+            ),
+            ("realtime/transcript-delta", json!({"sessionId": "rt-1", "role": "assistant", "delta": "hi"})),
+            ("realtime/error", json!({"sessionId": "rt-1", "message": "err"})),
+            ("realtime/closed", json!({"sessionId": "rt-1"})),
+            ("web/providers-changed", json!({"kind": "added"})),
+        ];
+
+        for public_name in crate::headless::PUBLIC_EVENTS {
+            assert!(
+                cases.iter().any(|(name, _)| name == public_name),
+                "PUBLIC_EVENTS entry {public_name} is missing a BuiltinEvent contract test case"
+            );
+        }
+        assert_eq!(cases.len(), crate::headless::PUBLIC_EVENTS.len());
+
+        for (name, mut payload) in cases {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("_ext".to_string(), json!(1));
+            }
+            validate_builtin(name, &payload).unwrap_or_else(|e| panic!("{name} must validate: {e}"));
+        }
+
+        // Key negative contracts: missing required fields or wrong types must be rejected.
+        for (name, bad) in [
+            ("model/changed", json!({"provider": "openai", "id": "gpt-5"})),
+            ("agent/turn-end", json!({"message": {"role": "assistant"}})),
+            ("agent/end", json!({"messages": [], "error": null})),
+            ("session/changed", json!({"id": "s-1"})),
+            ("agent/start", json!({"text": "hi"})),
+        ] {
+            assert!(validate_builtin(name, &bad).is_err(), "{name} must reject invalid payload {bad}");
+        }
+    }
 }

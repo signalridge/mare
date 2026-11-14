@@ -30,6 +30,7 @@
 --   content = table[], ...}, result_status = "success"|"error"|"denied"|"cancelled"|"persist-failed",
 --   execution_status = "unknown"} (`call.id` is non-empty and equals `message.tool_call_id`),
 -- agent/end {text, messages, usage, error?, error_kind?, termination_reason, not_sent?, turn_id?}, agent/error {error},
+-- agent/request-error {error?, kind?}, agent/notice {level, text}, agent/steer {text},
 -- agent/persist (bail {message, durable}: the session stores the message),
 -- agent/request / agent/request-end / agent/request-aborted (bail {request_id, attempt, durable}:
 --   the request markers the session stores, SPEC §3.6 part four), agent/request-resumed
@@ -40,7 +41,7 @@
 --   args + the tool/before verdict: answers an "ask" with allow | allow_session | allow_amend
 --   (+ amendment) | deny | abort; without listeners the TUI asks, headless denies; an RPC host
 --   with capabilities.approvals answers via approval.request),
--- tool/approval-result {call, info, decision, outcome?, amendment?, permissions?, permission_constraints?, scope?, source = "policy"|"user"|"none"|"rule",
+-- tool/approval-result {call, info, decision, outcome?, amendment?, reason?, snapshot?, permissions?, permission_constraints?, scope?, source = "policy"|"user"|"none"|"rule",
 --   rule_token? (a sub-agent's remembered rule: see mare.agent.take_rule)}
 --   (what was decided — the permissions plugin caches allow_session / persists amendments;
 --   source "error" = a sub-agent's dialog answered outside the choices below),

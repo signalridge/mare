@@ -1164,8 +1164,10 @@ async fn model_changed_is_json_and_model_routes_stay_process_local() {
         exec(&h, r#"L:set_model(nil, "map-probe/m", {save = false})"#).await;
         assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
         let event = rx.recv().await.unwrap().event;
+        mare_protocol::events::validate_builtin(&event.name, &event.payload).unwrap();
         assert_eq!(event.payload["ref"], "map-probe/m");
         assert_eq!(event.payload["provider"], "map-probe");
+        assert_eq!(event.payload["id"], "m");
         assert!(event.payload.get("model").is_none());
         assert!(rx.try_recv().is_err(), "process-local model event leaked to a frontend tap");
         assert!(eval::<bool>(&h, "return SAW_MAPPING").await);
