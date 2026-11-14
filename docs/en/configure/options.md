@@ -43,6 +43,9 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `public_events` | table |  | extra event names (or prefix*) added to the public headless/RPC event stream |
 | `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead (SPEC §6.5) |
 | `scroll_lines` | number | `3` | **Deprecated.** unused (deprecated) |
+| `slow_callback_ms` | number | `2` | Lua callback busy-time threshold in ms for slow-callback warnings and /profile callback timing aggregation |
+| `slow_callback_record_ms` | number | `1000` | Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile |
+| `slow_callback_table_rows` | number | `100` | maximum number of (plugin, event) rows shown in the /profile callback timing table |
 | `spinner` | table |  | spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille |
 | `terminal_caps` | table |  | terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them |
 | `theme` | table |  | named style overrides { MareX = spec } |
