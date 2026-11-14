@@ -102,7 +102,7 @@ pub fn main() -> Result<()> {
     let local = tokio::task::LocalSet::new();
     let code = local.block_on(&rt, run(cli))?;
     rt.shutdown_timeout(std::time::Duration::from_millis(200));
-    mare_binding::platform::exit(code);
+    signals::finish_process(code);
 }
 
 async fn run(cli: Cli) -> Result<i32> {

@@ -14,6 +14,8 @@ static DRAINING: AtomicBool = AtomicBool::new(false);
 static EXIT_CODE: AtomicI32 = AtomicI32::new(0);
 static NATIVE_SIGNALS: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
+static FORCE_REQUESTED: AtomicBool = AtomicBool::new(false);
+static SIGNAL_EPOCH: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShutdownAction {
@@ -33,11 +35,11 @@ impl ShutdownDeadline {
         Self(now + FORCE_AFTER)
     }
 
+    #[cfg(test)]
     fn remaining(self, now: Instant) -> Duration {
         self.0.saturating_duration_since(now)
     }
 
-    #[cfg(test)]
     fn expired(self, now: Instant) -> bool {
         now >= self.0
     }
@@ -50,12 +52,47 @@ pub fn begin_forceable_shutdown(code: i32) {
     EXIT_CODE.store(code, Ordering::SeqCst);
     match on_signal(&DRAINING) {
         ShutdownAction::ForceExit => force_exit_now(code),
-        ShutdownAction::BeginDrain => {}
+        ShutdownAction::BeginDrain => {
+            if NATIVE_SIGNALS.load(Ordering::SeqCst) == 0 {
+                SIGNAL_EPOCH.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+/// A turn-only interrupt has completed. It does not request process shutdown.
+/// A repeated signal already queued for forced exit cannot be reset by this acknowledgement.
+pub fn complete_turn_interrupt() {
+    if !DRAINING.load(Ordering::SeqCst)
+        && NATIVE_SIGNALS.compare_exchange(1, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    {
+        SIGNAL_EPOCH.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[derive(Default)]
+struct Watchdog {
+    epoch: usize,
+    deadline: Option<ShutdownDeadline>,
+}
+
+impl Watchdog {
+    fn due(&mut self, now: Instant, pending: bool, epoch: usize, forced: bool) -> bool {
+        if forced {
+            return true;
+        }
+        if !pending {
+            self.deadline = None;
+        } else if self.deadline.is_none() || self.epoch != epoch {
+            self.epoch = epoch;
+            self.deadline = Some(ShutdownDeadline::from(now));
+        }
+        self.deadline.is_some_and(|deadline| deadline.expired(now))
     }
 }
 
 /// Install before the first frontend write. Native signal callbacks only touch atomics
-/// (or terminate on a second signal); a dedicated thread owns the shutdown deadline.
+/// and request escalation; a dedicated thread owns cleanup and the shutdown deadline.
 /// This remains live when a synchronous pipe write blocks the async runtime.
 pub fn install_forceable_shutdown() -> std::io::Result<()> {
     if INSTALLED.swap(true, Ordering::SeqCst) {
@@ -63,12 +100,18 @@ pub fn install_forceable_shutdown() -> std::io::Result<()> {
     }
     install_force_exit_handlers()?;
     std::thread::Builder::new().name("mare-shutdown-deadline".into()).spawn(|| {
-        while !DRAINING.load(Ordering::SeqCst) && NATIVE_SIGNALS.load(Ordering::SeqCst) == 0 {
+        let mut watchdog = Watchdog::default();
+        loop {
+            if watchdog.due(
+                Instant::now(),
+                DRAINING.load(Ordering::SeqCst) || NATIVE_SIGNALS.load(Ordering::SeqCst) > 0,
+                SIGNAL_EPOCH.load(Ordering::SeqCst),
+                FORCE_REQUESTED.load(Ordering::SeqCst),
+            ) {
+                force_exit_now(EXIT_CODE.load(Ordering::SeqCst));
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
-        let deadline = ShutdownDeadline::from(Instant::now());
-        std::thread::sleep(deadline.remaining(Instant::now()));
-        force_exit_now(EXIT_CODE.load(Ordering::SeqCst));
     })?;
     Ok(())
 }
@@ -76,10 +119,14 @@ pub fn install_forceable_shutdown() -> std::io::Result<()> {
 // Called in a Unix signal handler or Windows console callback. No allocations, locks,
 // logging, runtime scheduling or stdio operations are permitted here.
 fn native_signal(code: i32) {
-    if NATIVE_SIGNALS.fetch_add(1, Ordering::SeqCst) > 0 || DRAINING.load(Ordering::SeqCst) {
-        force_exit_now(code);
-    }
+    let repeated = NATIVE_SIGNALS.fetch_add(1, Ordering::SeqCst) > 0;
     EXIT_CODE.store(code, Ordering::SeqCst);
+    if repeated || DRAINING.load(Ordering::SeqCst) {
+        // The supervisor performs process-tree cleanup outside this native callback.
+        FORCE_REQUESTED.store(true, Ordering::SeqCst);
+    } else {
+        SIGNAL_EPOCH.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 // Normal completion may legitimately return zero; crossing the force-exit boundary
@@ -91,8 +138,18 @@ fn forced_exit_code(code: i32) -> i32 {
     if code == 0 { 1 } else { code }
 }
 
-/// Force exit without flushing stdio or waiting for Tokio's blocking pool.
+/// Do not allow normal completion to race a native force request into exit zero.
+pub fn finish_process(code: i32) -> ! {
+    if FORCE_REQUESTED.load(Ordering::SeqCst) {
+        force_exit_now(EXIT_CODE.load(Ordering::SeqCst));
+    }
+    mare_binding::platform::exit(code)
+}
+
+/// Force exit after process-tree cleanup, without flushing stdio or waiting for Tokio.
+/// This is never called in a native signal callback because tree cleanup takes locks.
 pub fn force_exit_now(code: i32) -> ! {
+    mare_binding::trees::force_cleanup();
     let code = forced_exit_code(code);
     #[cfg(unix)]
     // SAFETY: _exit is async-signal-safe and deliberately skips destructors and stdio flushing.
@@ -296,6 +353,19 @@ mod tests {
 
 #[cfg(test)]
 mod shutdown_tests {
+    #[test]
+    fn turn_cancellation_disarms_old_deadline_and_a_new_epoch_gets_its_own_grace() {
+        let start = std::time::Instant::now();
+        let mut watchdog = super::Watchdog::default();
+        assert!(!watchdog.due(start, true, 1, false));
+        assert!(!watchdog.due(start + std::time::Duration::from_secs(1), false, 2, false));
+        assert!(!watchdog.due(start + std::time::Duration::from_secs(6), false, 2, false));
+        assert!(!watchdog.due(start + std::time::Duration::from_secs(7), true, 3, false));
+        assert!(!watchdog.due(start + std::time::Duration::from_secs(11), true, 3, false));
+        assert!(watchdog.due(start + std::time::Duration::from_secs(12), true, 3, false));
+        assert!(watchdog.due(start, false, 0, true));
+    }
+
     #[test]
     fn forced_exit_never_maps_a_success_code_to_success() {
         assert_eq!(super::forced_exit_code(0), 1);

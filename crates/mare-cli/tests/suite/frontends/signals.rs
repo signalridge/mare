@@ -484,3 +484,11 @@ fn rpc_forced_shutdown_deadline_cannot_report_success() {
     assert_eq!(status.code(), Some(1), "forced zero-code drain must fail: {status}");
     drop(rpc);
 }
+
+/// TERM=dumb still runs an interactive session: SIGINT during work cancels that turn,
+/// then a later request must remain usable after the process shutdown grace has elapsed.
+#[cfg(unix)]
+#[test]
+fn plain_turn_interrupt_does_not_leave_a_process_exit_deadline() {
+    python_helper("plain_interrupt.py");
+}

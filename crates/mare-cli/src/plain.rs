@@ -349,6 +349,7 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
     let mut lines = input.lines();
     let mut eof = false;
     let mut prompted = false;
+    let mut cancelling_turn = false;
     // after input ends: leave once nothing has happened for a moment (a submitted line may start a
     // turn a little later, or be a command that never does)
     let mut quiet_since = std::time::Instant::now();
@@ -359,6 +360,10 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
     let terminate = crate::signals::terminate();
     tokio::pin!(terminate);
     loop {
+        if cancelling_turn && p.working.is_none() && !host.is_busy().await {
+            crate::signals::complete_turn_interrupt();
+            cancelling_turn = false;
+        }
         if p.quit
             || (eof && p.working.is_none() && p.pending.is_none() && rx.is_empty() && quiet_since.elapsed() > quiet)
         {
@@ -402,6 +407,7 @@ pub async fn drive<R: AsyncBufRead + Unpin, W: Write>(
             },
             _ = sigint.recv(), if interactive => {
                 if p.working.is_some() {
+                    cancelling_turn = true;
                     let _ = host.abort().await;
                 } else {
                     crate::signals::begin_forceable_shutdown(0);
