@@ -288,7 +288,7 @@ return function(D)
 				error("Cannot switch sessions: the file changed while it was being prepared", 0)
 			end
 			if snapshot.queue ~= nil then
-				require("agent.queue_shape")(snapshot.queue)
+				require("mare_lib").validate_inbox(snapshot.queue)
 			end
 			-- Provider lookup and revision checking can execute arbitrary Lua. A throw or
 			-- yield here is ambiguous, so the Rust guard poisons before returning it.

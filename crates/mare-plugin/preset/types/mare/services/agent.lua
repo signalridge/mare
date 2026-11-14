@@ -112,6 +112,7 @@ function ToolsService:process_env() end
 ---@field id string Stable inbox identity, retained by persistence and abort.
 ---@field text string
 ---@field images? table[] Ordered attachment blocks, preserved without rewriting their data.
+---@field image_markers? {text:string,offset:integer}[] Exact editor marker identities and UTF-8 byte offsets.
 
 ---@class mare.AgentService
 local AgentService = {}
@@ -121,21 +122,32 @@ local AgentService = {}
 ---@return {text: string, messages: mare.Message[], usage: table, error?: string}
 function AgentService:prompt(text, opts) end
 ---@param text string
----@param opts? {images?: table[]}
+---@param opts? {images?: table[], image_markers?: {text:string,offset:integer}[]}
 function AgentService:steer(text, opts) end
 ---@param text string
----@param opts? {images?: table[]}
+---@param opts? {images?: table[], image_markers?: {text:string,offset:integer}[]}
 function AgentService:follow_up(text, opts) end
 --- Cancel the active run and durably remove queued input. Connected editors receive the full
 --- drafts above any newer draft; callers receive the original entries, including attachments.
 ---@return mare.QueuedInput[]
-function AgentService:abort() end
+---@param opts? {keep_queued?: boolean} cancel work while retaining the durable inbox for send-now
+function AgentService:abort(opts) end
+--- A detached deep snapshot; mutations use edit_queued or move_queued.
 ---@return {steer: mare.QueuedInput[], follow: mare.QueuedInput[]}
 function AgentService:queued() end
---- Durably acknowledge edits to the mutable queue snapshot; raises on failure. The caller
---- must roll back its mutation on error. Claims awaiting message persistence remain included.
----@return true
-function AgentService:persist_queued() end
+---@param id string
+---@param text? string nil removes the identified pending item
+---@param images? table[]
+---@param image_markers? {text:string,offset:integer}[]
+---@return boolean changed
+function AgentService:edit_queued(id, text, images, image_markers) end
+---@param target "steer"|"follow"
+function AgentService:move_queued(target) end
+--- Prepare one atomic session-owned inbox/message publication; external readers use queued().
+---@param inbox table
+---@param messages table[]
+---@return function publish, function valid, table[] messages
+function AgentService:prepare_commit(inbox, messages) end
 --- End the running run before its next request with `reason` as its error (not an interrupt);
 --- e.g. the compact plugin's thrash guard. Idle: no effect.
 ---@param reason string

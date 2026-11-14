@@ -53,9 +53,6 @@ return function(D)
 		if r ~= true and not ((mare.args and mare.args.no_session) or mare.mode == "child") then
 			return nil, "session persistence was not acknowledged; enable a session provider or use --no-session"
 		end
-		if rec.kind == "message" and rec.msg._queue_id then
-			A.claimed[rec.msg._queue_id] = nil
-		end
 		return true
 	end
 

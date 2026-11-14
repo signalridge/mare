@@ -6,63 +6,83 @@ return function(D)
 		return { role = role, content = { { type = "text", text = text } }, timestamp = mare.task.now() }
 	end
 
-	--- queued inputs changed: listeners (the session) persist them so a crash doesn't lose
-	--- what the user typed while the agent was busy (dsh inbox)
-	A.claimed = {}
-	A.claim_order = {}
-	local function queue_changed()
-		A.persist_inflight = (A.persist_inflight or 0) + 1
-		local held <close> = setmetatable({}, {
+	local revision = 0
+	local tx, rx = mare.task.channel()
+	tx:send(true)
+	local function copy(value)
+		if type(value) ~= "table" then
+			return value
+		end
+		local result = {}
+		for key, item in pairs(value) do
+			result[key] = copy(item)
+		end
+		if mare.json.is_array(value) then
+			mare.json.array(result)
+		end
+		return result
+	end
+	local function lock()
+		rx:recv()
+		A.persist_inflight = A.persist_inflight + 1
+		return setmetatable({}, {
 			__close = function()
 				A.persist_inflight = A.persist_inflight - 1
+				tx:send(true)
 			end,
 		})
-		local q = { steer = {}, follow = {} }
-		local live_claims, seen = {}, {}
-		for _, claim in ipairs(A.claim_order) do
-			local e = A.claimed[claim.id]
-			if e and not seen[claim.id] then
-				seen[claim.id] = true
-				q[claim.target][#q[claim.target] + 1] = e
-				live_claims[#live_claims + 1] = claim
+	end
+	local function snapshot()
+		return { steer = copy(A.steer), follow = copy(A.follow) }
+	end
+	local function prepare(q, messages)
+		require("mare_lib").validate_inbox(q)
+		q, messages = copy(q), copy(messages)
+		local expected = revision
+		local used = false
+		return function()
+			assert(not used and revision == expected, "input publication became stale")
+			used = true
+			A.steer, A.follow = q.steer, q.follow
+			revision = revision + 1
+			for _, message in ipairs(messages) do
+				A.messages[#A.messages + 1] = message
+				if A.run_msgs then
+					A.run_msgs[#A.run_msgs + 1] = message
+				end
+			end
+		end,
+			function()
+				return revision == expected
+			end,
+			messages
+	end
+	local function commit(q, messages, cancel)
+		local result, err = ctx.session:commit({ version = 1, inbox = q, messages = messages }, { cancel = cancel })
+		if not result then
+			error(err, 0)
+		end
+		return result
+	end
+	local function mutate(change)
+		local result
+		do
+			local held <close> = lock()
+			local q = snapshot()
+			local changed
+			result, changed = change(q)
+			if changed ~= false then
+				commit(q, {})
 			end
 		end
-		A.claim_order = live_claims
-		for _, target in ipairs({ "steer", "follow" }) do
-			for _, e in ipairs(A[target]) do
-				q[target][#q[target] + 1] = e
-			end
-		end
-		require("agent.queue_shape")(q)
-		local r = ctx:bail("agent/queue", q)
-		if type(r) == "table" and r.error then
-			error(r.error, 0)
-		end
-		if r ~= true and not ((mare.args and mare.args.no_session) or mare.mode == "child") then
-			error("queue persistence was not acknowledged", 0)
-		end
+		ctx:emit("agent/queue", snapshot())
+		return result
 	end
 
 	local function drain(queue)
 		local out = {}
 		while #queue > 0 do
-			local e = table.remove(queue, 1)
-			if queue == A.steer or queue == A.follow then
-				A.claimed[e.id] = e
-				A.claim_order[#A.claim_order + 1] = { id = e.id, target = queue == A.steer and "steer" or "follow" }
-			end
-			out[#out + 1] = e
-		end
-
-		if (queue == A.steer or queue == A.follow) and #out > 0 then
-			local ok, err = pcall(queue_changed)
-			if not ok then
-				for i = #out, 1, -1 do
-					A.claimed[out[i].id] = nil
-					table.insert(queue, 1, out[i])
-				end
-				error(err, 0)
-			end
+			out[#out + 1] = table.remove(queue, 1)
 		end
 		return out
 	end
@@ -91,12 +111,63 @@ return function(D)
 
 	--- steer(text, opts?) / follow_up(text, opts?) — opts.images: image blocks
 	local function entry(text, opts)
-		return { id = mare.crypto.random_hex(16), text = text, images = opts and opts.images or nil }
+		return {
+			id = mare.crypto.random_hex(16),
+			text = text,
+			images = opts and opts.images or nil,
+			image_markers = opts and opts.image_markers or nil,
+		}
+	end
+
+	local function consume(which, cancel)
+		local result
+		do
+			local held <close> = lock()
+			local q, selected = snapshot(), {}
+			for _, kind in ipairs({ "steer", "follow" }) do
+				if which == kind or which == "all" then
+					for _, entry in ipairs(q[kind]) do
+						selected[#selected + 1] = entry
+					end
+					q[kind] = {}
+				end
+			end
+			if #selected == 0 then
+				return {}
+			end
+			local messages = {}
+			for _, entry in ipairs(selected) do
+				messages[#messages + 1] = build_queued(entry)
+			end
+			if cancel:is_cancelled() then
+				return nil, "aborted"
+			end
+			result = commit(q, messages, cancel)
+		end
+		ctx:emit("agent/queue", snapshot())
+		for _, message in ipairs(result.messages) do
+			ctx:emit("agent/message", { message = message })
+		end
+		return result.messages
 	end
 
 	return {
 		text_msg = text_msg,
-		queue_changed = queue_changed,
+		restore = function(q)
+			require("mare_lib").validate_inbox(q)
+			q = copy(q)
+			A.steer, A.follow = {}, {}
+			for _, kind in ipairs({ "steer", "follow" }) do
+				for _, entry in ipairs(q[kind] or {}) do
+					A.follow[#A.follow + 1] = entry
+				end
+			end
+			revision = revision + 1
+		end,
+		mutate = mutate,
+		snapshot = snapshot,
+		prepare = prepare,
+		consume = consume,
 		drain = drain,
 		build_user = build_user,
 		build_queued = build_queued,
