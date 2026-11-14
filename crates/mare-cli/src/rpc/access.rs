@@ -63,6 +63,16 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::REALTIME_START,
     methods::REALTIME_APPEND,
     methods::REALTIME_STOP,
+    methods::FS_READ,
+    methods::FS_WRITE,
+    methods::FS_LIST,
+    methods::FS_STAT,
+    methods::FS_WATCH,
+    methods::FS_UNWATCH,
+    methods::PROCESS_SPAWN,
+    methods::PROCESS_WRITE,
+    methods::PROCESS_KILL,
+    methods::PROCESS_RESIZE,
 ];
 
 /// The session's `peer.allow` list, read live from the effective config (a change applies to the

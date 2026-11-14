@@ -2,6 +2,7 @@
 -- LuaLS definitions: processes, jobs, the OS sandbox, the tool execution context and pseudo-terminals (entry: types/mare.lua)
 
 ---@class mare.JobStatus
+---@field pid integer|nil
 ---@field state "running"|"exited"
 ---@field code integer|nil
 ---@field signal integer|nil
@@ -11,6 +12,7 @@
 ---@field unread integer bytes after the read cursor
 ---@field timed_out boolean|nil (wait only)
 ---@field cancelled boolean|nil (wait only)
+---@field stop_unconfirmed? boolean (wait with timeout/cancel only)
 
 --- A process started with mare.proc.start: output lives in a bounded ring buffer in Rust.
 ---@class mare.ShellConfig
@@ -45,6 +47,12 @@ function mare.proc.windows_path(p) end
 local Job = {}
 ---@return integer|nil
 function Job:pid() end
+---@return mare.SandboxReport|nil
+function Job:sandbox() end
+--- Structured denial for this job given its output (nil when the sandbox did not refuse).
+---@param output? string
+---@return mare.SandboxDenial|nil
+function Job:sandbox_denied(output) end
 ---@return mare.JobStatus
 function Job:status() end
 --- New output since the last read (moves the cursor). `dropped`: bytes pushed out of the ring
@@ -174,14 +182,30 @@ function Process:kill(sig) end
 
 ---@class mare.proc
 mare.proc = {}
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, stdin?: boolean, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec}
+--- Whether a process with `pid` currently exists.
+---@param pid integer
+---@return boolean
+function mare.proc.alive(pid) end
+--- Write or append to a mare-managed spill file (`<state>/spill/...`).
+---@param path string
+---@param data string
+---@param append? boolean
+function mare.proc.spill_write(path, data, append) end
+--- Remove a mare-managed spill file (`<state>/spill/...`).
+---@param path string
+function mare.proc.spill_remove(path) end
+--- Scrubbed parent environment inherited by spawned children.
+---@param opts? {env_include?: string[], env_exclude?: string[]}
+---@return table<string, string>
+function mare.proc.env(opts) end
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, env_include?: string[], env_exclude?: string[], stdin?: boolean, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec}
 ---@return mare.Process
 function mare.proc.spawn(opts) end
 ---@async
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, input?: string, timeout_ms?: number, cancel?: mare.Token, on_output?: fun(chunk: string), max_output?: integer, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec}
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, env_include?: string[], env_exclude?: string[], input?: string, timeout_ms?: number, kill_grace_ms?: number, cancel?: mare.Token, on_output?: fun(chunk: string), max_output?: integer, stderr?: "pipe"|"merge", sandbox?: mare.SandboxSpec}
 --- `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not
 --- start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command.
----@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, dropped: integer, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
+---@return {code: integer|nil, signal: integer|nil, success: boolean, stdout: string, stderr: string, timed_out: boolean, cancelled: boolean, stop_unconfirmed?: boolean, background_left?: boolean, dropped: integer, sandbox?: mare.SandboxReport, sandbox_denied?: "write"|"read"|"network", denial?: mare.SandboxDenial, sandbox_failed?: string, sandbox_marker?: string}
 function mare.proc.run(opts) end
 ---@class mare.proc.sandbox
 mare.proc.sandbox = {}
@@ -288,7 +312,7 @@ mare.proc.sandbox.levels = {}
 function mare.proc.sandbox.capabilities(cwd) end
 --- Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7).
 --- `spill` additionally receives the complete output.
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, clear_env?: boolean, stdin?: boolean, input?: string, sandbox?: table, buffer_bytes?: integer, spill?: string} `input`: written to stdin, then stdin is closed
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], clear_env?: boolean, stdin?: boolean, input?: string, sandbox?: mare.SandboxSpec, buffer_bytes?: integer, spill?: string} `input`: written to stdin, then stdin is closed
 ---@return mare.Job
 function mare.proc.start(opts) end
 ---@param url string
@@ -330,6 +354,11 @@ function Pty:read() end
 ---@param rows integer
 function Pty:resize(cols, rows) end
 function Pty:kill() end
+--- Stop the terminal process tree cleanly (Ctrl+C -> SIGTERM -> grace_ms -> SIGKILL).
+---@async
+---@param opts? {grace_ms?: number}
+---@return {stopped: boolean, stop_unconfirmed: boolean}
+function Pty:stop(opts) end
 ---@return integer|nil exit code, nil while running
 function Pty:try_wait() end
 ---@return integer|nil
@@ -344,6 +373,6 @@ mare.pty = {}
 --- `sandbox`) the program is confined like `mare.proc`: Seatbelt / bubblewrap wrap it inside the
 --- PTY; Landlock (and bubblewrap's Unix-socket filter) apply in the terminal child before exec;
 --- on Windows the sandbox runner owns the ConPTY and bridges it.
----@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, cols?: integer, rows?: integer, sandbox?: mare.SandboxSpec}
+---@param opts {cmd: string, args?: string[], cwd?: string, env?: table<string,string>, env_include?: string[], env_exclude?: string[], cols?: integer, rows?: integer, sandbox?: mare.SandboxSpec}
 ---@return mare.Pty
 function mare.pty.spawn(opts) end

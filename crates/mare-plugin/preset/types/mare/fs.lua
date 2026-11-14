@@ -7,6 +7,8 @@ mare.fs = {}
 mare.fs.cwd = ""
 ---@type string|nil
 mare.fs.home = nil
+---@type string
+mare.fs.sep = "/"
 ---@param p string
 ---@return string
 function mare.fs.resolve(p) end
@@ -19,6 +21,11 @@ function mare.fs.relative(p) end
 ---@param opts? {max_bytes?:integer} Reject oversized files before reading and bound concurrent growth
 ---@return string|nil content, string|nil err
 function mare.fs.read(p, opts) end
+--- Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err`.
+---@param p string
+---@param opts? {offset?: integer, limit?: integer}
+---@return {lines: string[], total: integer, size: integer, hash: string}|nil window, string|nil err
+function mare.fs.read_window(p, opts) end
 ---@param p string
 ---@param data string
 --- `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory.
@@ -35,8 +42,17 @@ function mare.fs.realpath(p) end
 ---@return boolean
 function mare.fs.exists(p) end
 ---@param p string
----@return {kind: "file"|"dir"|"other", size: integer, mtime: number, mode?: integer}|nil `mode`: Unix permission bits (absent on Windows)
+---@return {kind: "file"|"dir"|"other", size: integer, mtime: number, mode?: integer, nlink?: integer}|nil `mode`: Unix permission bits (absent on Windows); `nlink`: hard-link count (Unix)
 function mare.fs.stat(p) end
+--- Stable cross-platform file identity (`dev:ino` on Unix; volume/index on Windows) when `p` exists.
+---@param p string
+---@return string|nil
+function mare.fs.identity(p) end
+--- Async bounded content sniff for `p` (`binary`, `"text"`/`"empty"`/`"image"`/`"pdf"`/`"binary"`, and byte `size`).
+---@async
+---@param p string
+---@return {binary: boolean, kind: string, size: integer}|nil info, string|nil err
+function mare.fs.sniff(p) end
 ---@param p string
 function mare.fs.mkdir(p) end
 ---@async

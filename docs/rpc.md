@@ -150,6 +150,10 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `realtime.start` | `{model?, outputModality?: "audio"\|"text", voice?, transport?, instructions?}` | start a realtime audio session; returns `-32004` (`{"kind":"unsupported","capability":"realtime"}`) when no realtime audio backend is available |
 | `realtime.append` | `{sessionId?, audio?: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}, text?}` | append audio/text to a realtime session; returns `-32004` when no realtime audio backend is available |
 | `realtime.stop` | `{sessionId?, reason?}` | stop a realtime audio session; returns `-32004` when no realtime audio backend is available |
+| `fs.read` / `fs.write` | `{path, maxBytes?}` / `{path, dataBase64, atomic?, createNew?}` | policy-constrained file read/write (enforces active sandbox + `deny_read`, `RESOLVE_BENEATH`, and active snapshot capture) |
+| `fs.list` / `fs.stat` | `{path}` | policy-constrained directory listing (filtered by `can_read`) and file metadata (`isFile`, `isDirectory`, `size`, `createdAtMs`, `modifiedAtMs`, `mode?`, `nlink?`) |
+| `fs.watch` / `fs.unwatch` | `{path}` / `{watchId}` | connection-scoped policy-filtered file/tree watching (`{watchId, path, truncated?}`; `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`; `fs/changed` notifications; cleaned up on disconnect) |
+| `process.spawn` / `process.write` / `process.kill` / `process.resize` | `{processHandle, command, cwd?, env?, tty?, size?}` / `{processHandle, dataBase64?, closeStdin?}` / `{processHandle}` / `{processHandle, size}` | policy-constrained sandboxed child processes / PTYs (`process/outputDelta` and `process/exited` notifications; killed on disconnect) |
 | `shutdown` | `{}` | clean exit |
 
 Host → mare notifications (no `id`, no response; also accepted from an allowed peer socket for its own in-flight `tool.call`):
@@ -176,6 +180,8 @@ Host → mare notifications (no `id`, no response; also accepted from an allowed
 - `realtime.audio_delta` notification `{sessionId, audio: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}}`
   (and public `event` types `realtime/started`, `realtime/audio-delta`, `realtime/transcript-delta`,
   `realtime/error`, `realtime/closed`): emitted only when a realtime audio backend is active.
+- `fs/changed` notification: `{watchId, changedPaths, truncated?}` for active `fs.watch` subscriptions (entries including `.git` are filtered against `can_read`; `truncated: true` when the snapshot exceeds 8192 readable entries).
+- `process/outputDelta` notification: `{processHandle, stream: "stdout"|"stderr"|"pty", dataBase64}` and `process/exited` `{processHandle, exitCode?}`.
 - Requests (callbacks), answered by the host:
 
 | callback | params | result |

@@ -1,0 +1,262 @@
+//! Policy-constrained `process.*` RPC handlers (`process.spawn/write/kill/resize`) and
+//! connection-scoped `process/outputDelta` + `process/exited` notifications.
+
+use std::sync::Arc;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use mare_binding::fs::resolve_path;
+use mare_binding::{platform, proc, pty, trees};
+use mare_protocol as proto;
+use tokio::io::AsyncReadExt as _;
+use tokio::process::ChildStdin;
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
+
+use super::fs_rpc::{active_policy, check_policy};
+use super::*;
+
+pub(super) enum ProcEntry {
+    Piped {
+        pid: Option<u32>,
+        stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
+        kill_tx: Option<oneshot::Sender<()>>,
+        task: tokio::task::JoinHandle<()>,
+    },
+    Pty {
+        pty: Arc<pty::Pty>,
+        task: tokio::task::JoinHandle<()>,
+    },
+}
+
+impl ProcEntry {
+    fn kill(&mut self) {
+        match self {
+            Self::Piped { pid, kill_tx, .. } => {
+                platform::signal_tree(*pid, platform::Signal::Kill);
+                if let Some(tx) = kill_tx.take() {
+                    let _ = tx.send(());
+                }
+            }
+            Self::Pty { pty, .. } => {
+                let _ = pty.kill();
+            }
+        }
+    }
+}
+
+fn emit_delta(conn: &Conn, handle: &str, stream: proto::ProcessOutputStream, bytes: &[u8]) {
+    if bytes.is_empty() || conn.closed.get() {
+        return;
+    }
+    let note = proto::ProcessOutputDeltaNotification {
+        process_handle: handle.to_string(),
+        stream,
+        data_base64: STANDARD.encode(bytes),
+    };
+    conn.notify(methods::PROCESS_OUTPUT_DELTA, serde_json::to_value(note).unwrap_or(J::Null));
+}
+
+fn emit_exited(conn: &Conn, handle: &str, exit_code: Option<i32>) {
+    if conn.closed.get() {
+        return;
+    }
+    let note = proto::ProcessExitedNotification { process_handle: handle.to_string(), exit_code };
+    conn.notify(methods::PROCESS_EXITED, serde_json::to_value(note).unwrap_or(J::Null));
+}
+
+async fn pump_pipe(
+    conn: Rc<Conn>,
+    handle: String,
+    stream: proto::ProcessOutputStream,
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+) {
+    let mut buf = vec![0u8; 8192];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => emit_delta(&conn, &handle, stream, &buf[..n]),
+        }
+    }
+}
+
+pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
+    let req: proto::ProcessSpawnParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+    if req.process_handle.is_empty() {
+        return Err((codes::INVALID_PARAMS, "processHandle must not be empty".into()));
+    }
+    if req.command.is_empty() {
+        return Err((codes::INVALID_PARAMS, "command must not be empty".into()));
+    }
+    if conn.procs.borrow().contains_key(&req.process_handle) {
+        return Err((codes::INVALID_PARAMS, format!("processHandle `{}` is already active", req.process_handle)));
+    }
+    let cwd = req.cwd.as_deref().map(|c| resolve_path(&conn.host.cwd, c)).unwrap_or_else(|| conn.host.cwd.clone());
+    let policy = active_policy(&conn.host);
+    check_policy(policy.as_ref(), "read", &cwd, &conn.host.cwd)?;
+    if !cwd.is_dir() {
+        return Err((codes::INVALID_PARAMS, format!("cwd `{}` is not a directory", cwd.display())));
+    }
+    let cwd_str = cwd.to_string_lossy().into_owned();
+    let prog = &req.command[0];
+    let args = &req.command[1..];
+    let env: Vec<(String, String)> = req.env.unwrap_or_default().into_iter().collect();
+    let owner = Some(trees::Owner::of(conn.host.lua()));
+    let handle = req.process_handle.clone();
+
+    if req.tty {
+        let size = req.size.unwrap_or(proto::ProcessTerminalSize { rows: 24, cols: 80 });
+        let pty_proc = Arc::new(
+            pty::Pty::spawn_confined(prog, args, &cwd_str, &env, size.cols, size.rows, policy, owner)
+                .map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?,
+        );
+        let pty_task = pty_proc.clone();
+        let p_conn = conn.clone();
+        let p_handle = handle.clone();
+        let task = tokio::task::spawn_local(async move {
+            while let Some(chunk) = pty_task.read_chunk().await {
+                emit_delta(&p_conn, &p_handle, proto::ProcessOutputStream::Pty, &chunk);
+            }
+            let mut exit_code = pty_task.try_wait().ok().flatten().map(|c| c as i32);
+            if exit_code.is_none() {
+                for _ in 0..100 {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    if let Some(code) = pty_task.try_wait().ok().flatten() {
+                        exit_code = Some(code as i32);
+                        break;
+                    }
+                }
+            }
+            p_conn.procs.borrow_mut().remove(&p_handle);
+            emit_exited(&p_conn, &p_handle, exit_code);
+        });
+        conn.procs.borrow_mut().insert(handle.clone(), ProcEntry::Pty { pty: pty_proc, task });
+    } else {
+        let mut raw = proc::spawn_confined(prog, args, &cwd_str, &env, true, policy, owner)
+            .map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+        let pid = raw.pid;
+        let stdin = Arc::new(AsyncMutex::new(raw.stdin.take()));
+        let stdout = raw.stdout.take();
+        let stderr = raw.stderr.take();
+        let (kill_tx, kill_rx) = oneshot::channel::<()>();
+        let p_conn = conn.clone();
+        let p_handle = handle.clone();
+        let task = tokio::task::spawn_local(async move {
+            let out_task = stdout.map(|out| {
+                let c = p_conn.clone();
+                let h = p_handle.clone();
+                tokio::task::spawn_local(async move {
+                    pump_pipe(c, h, proto::ProcessOutputStream::Stdout, out).await;
+                })
+            });
+            let err_task = stderr.map(|err| {
+                let c = p_conn.clone();
+                let h = p_handle.clone();
+                tokio::task::spawn_local(async move {
+                    pump_pipe(c, h, proto::ProcessOutputStream::Stderr, err).await;
+                })
+            });
+            let exit_code = tokio::select! {
+                status = raw.child.wait() => status.ok().and_then(|s| s.code()),
+                _ = kill_rx => {
+                    let _ = raw.child.start_kill();
+                    raw.child.wait().await.ok().and_then(|s| s.code())
+                }
+            };
+            if let Some(t) = out_task {
+                let _ = t.await;
+            }
+            if let Some(t) = err_task {
+                let _ = t.await;
+            }
+            raw.finish_monitor().await;
+            p_conn.procs.borrow_mut().remove(&p_handle);
+            emit_exited(&p_conn, &p_handle, exit_code);
+        });
+        conn.procs.borrow_mut().insert(handle.clone(), ProcEntry::Piped { pid, stdin, kill_tx: Some(kill_tx), task });
+    }
+    Ok(serde_json::to_value(proto::ProcessSpawnResult { process_handle: handle }).unwrap_or(J::Null))
+}
+
+pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
+    let req: proto::ProcessWriteParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+    let bytes = if req.data_base64.is_empty() {
+        Vec::new()
+    } else {
+        STANDARD.decode(&req.data_base64).map_err(|e| (codes::INVALID_PARAMS, format!("invalid dataBase64: {e}")))?
+    };
+    enum Target {
+        Piped(Arc<AsyncMutex<Option<ChildStdin>>>),
+        Pty(Arc<pty::Pty>),
+    }
+    let target = {
+        let procs = conn.procs.borrow();
+        let entry = procs
+            .get(&req.process_handle)
+            .ok_or_else(|| (codes::INVALID_PARAMS, format!("unknown processHandle `{}`", req.process_handle)))?;
+        match entry {
+            ProcEntry::Piped { stdin, .. } => Target::Piped(stdin.clone()),
+            ProcEntry::Pty { pty, .. } => Target::Pty(pty.clone()),
+        }
+    };
+    match target {
+        Target::Piped(stdin) => {
+            let mut guard = stdin.lock().await;
+            if !bytes.is_empty() {
+                let Some(w) = guard.as_mut() else {
+                    return Err((codes::INVALID_PARAMS, "stdin is closed".into()));
+                };
+                w.write_all(&bytes).await.map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+                w.flush().await.map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+            }
+            if req.close_stdin {
+                guard.take();
+            }
+        }
+        Target::Pty(pty) => {
+            if !bytes.is_empty() {
+                pty.write(&bytes).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+            }
+            if req.close_stdin {
+                return Err((codes::INVALID_PARAMS, "cannot close stdin on a PTY process".into()));
+            }
+        }
+    }
+    Ok(serde_json::to_value(proto::ProcessWriteResult {}).unwrap_or(J::Null))
+}
+
+pub(super) async fn handle_kill(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
+    let req: proto::ProcessKillParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+    let mut procs = conn.procs.borrow_mut();
+    let entry = procs
+        .get_mut(&req.process_handle)
+        .ok_or_else(|| (codes::INVALID_PARAMS, format!("unknown processHandle `{}`", req.process_handle)))?;
+    entry.kill();
+    Ok(serde_json::to_value(proto::ProcessKillResult {}).unwrap_or(J::Null))
+}
+
+pub(super) async fn handle_resize(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
+    let req: proto::ProcessResizeParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+    let pty = {
+        let procs = conn.procs.borrow();
+        let entry = procs
+            .get(&req.process_handle)
+            .ok_or_else(|| (codes::INVALID_PARAMS, format!("unknown processHandle `{}`", req.process_handle)))?;
+        match entry {
+            ProcEntry::Pty { pty, .. } => pty.clone(),
+            ProcEntry::Piped { .. } => {
+                return Err((codes::INVALID_PARAMS, "process was not started with tty=true".into()));
+            }
+        }
+    };
+    pty.resize(req.size.cols, req.size.rows).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+    Ok(serde_json::to_value(proto::ProcessResizeResult {}).unwrap_or(J::Null))
+}
+
+pub(super) fn cleanup_procs(conn: &Conn) {
+    for (_, mut entry) in conn.procs.borrow_mut().drain() {
+        entry.kill();
+        match entry {
+            ProcEntry::Piped { task, .. } | ProcEntry::Pty { task, .. } => task.abort(),
+        }
+    }
+}

@@ -22,6 +22,8 @@ use serde_json::Value;
 
 /// Typed built-in event payloads.
 pub mod events;
+/// Policy-constrained filesystem and process RPC payloads.
+pub mod fs_proc;
 /// The headless `--json` event stream (public event whitelist and line types).
 pub mod headless;
 mod output;
@@ -59,6 +61,13 @@ pub use history::*;
 
 mod admission;
 pub use admission::{TryPromptOptions, TryPromptParams, TryPromptResult};
+pub use fs_proc::{
+    FsChangedNotification, FsListEntry, FsListParams, FsListResult, FsReadParams, FsReadResult, FsStatParams,
+    FsStatResult, FsUnwatchParams, FsUnwatchResult, FsWatchParams, FsWatchResult, FsWriteParams, FsWriteResult,
+    ProcessExitedNotification, ProcessKillParams, ProcessKillResult, ProcessOutputDeltaNotification,
+    ProcessOutputStream, ProcessResizeParams, ProcessResizeResult, ProcessSpawnParams, ProcessSpawnResult,
+    ProcessTerminalSize, ProcessWriteParams, ProcessWriteResult,
+};
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.1";
@@ -226,6 +235,18 @@ pub mod methods {
     pub const REALTIME_START: &str = "realtime.start";
     pub const REALTIME_APPEND: &str = "realtime.append";
     pub const REALTIME_STOP: &str = "realtime.stop";
+    /// policy-constrained filesystem operations
+    pub const FS_READ: &str = "fs.read";
+    pub const FS_WRITE: &str = "fs.write";
+    pub const FS_LIST: &str = "fs.list";
+    pub const FS_STAT: &str = "fs.stat";
+    pub const FS_WATCH: &str = "fs.watch";
+    pub const FS_UNWATCH: &str = "fs.unwatch";
+    /// policy-constrained process operations
+    pub const PROCESS_SPAWN: &str = "process.spawn";
+    pub const PROCESS_WRITE: &str = "process.write";
+    pub const PROCESS_KILL: &str = "process.kill";
+    pub const PROCESS_RESIZE: &str = "process.resize";
 
     /// host → mare notifications
     pub const TOOL_UPDATE: &str = "tool.update";
@@ -242,6 +263,12 @@ pub mod methods {
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
     /// realtime output audio delta notification
     pub const REALTIME_AUDIO_DELTA: &str = "realtime.audio_delta";
+    /// watched filesystem target changed (policy-filtered)
+    pub const FS_CHANGED: &str = "fs/changed";
+    /// spawned process stdout/stderr/pty delta
+    pub const PROCESS_OUTPUT_DELTA: &str = "process/outputDelta";
+    /// spawned process exited
+    pub const PROCESS_EXITED: &str = "process/exited";
 
     /// mare → host requests (callbacks)
     pub const TOOL_CALL: &str = "tool.call";

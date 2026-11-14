@@ -52,7 +52,8 @@ pub struct Pty {
 }
 
 impl Pty {
-    fn write(&self, data: &[u8]) -> mlua::Result<()> {
+    /// Write raw bytes to the terminal input.
+    pub fn write(&self, data: &[u8]) -> mlua::Result<()> {
         match &self.inner {
             Inner::Native { writer, .. } => writer.send(data.to_vec()).map_err(|_| rt_err("terminal closed")),
             Inner::Bridged { input, .. } => {
@@ -61,7 +62,8 @@ impl Pty {
         }
     }
 
-    fn resize(&self, cols: u16, rows: u16) -> mlua::Result<()> {
+    /// Resize the pseudo-terminal window.
+    pub fn resize(&self, cols: u16, rows: u16) -> mlua::Result<()> {
         match &self.inner {
             Inner::Native { term, .. } => term.lock().unwrap().resize(cols, rows).map_err(rt_err),
             Inner::Bridged { input, .. } => {
@@ -70,8 +72,8 @@ impl Pty {
         }
     }
 
-    /// exit code once the process ended
-    fn try_wait(&self) -> mlua::Result<Option<u32>> {
+    /// Exit code once the process ended.
+    pub fn try_wait(&self) -> mlua::Result<Option<u32>> {
         match &self.inner {
             Inner::Native { term, .. } => term.lock().unwrap().try_wait().map_err(rt_err),
             Inner::Bridged { child, .. } => {
@@ -80,7 +82,8 @@ impl Pty {
         }
     }
 
-    fn kill(&self) -> mlua::Result<()> {
+    /// Kill the terminal process tree.
+    pub fn kill(&self) -> mlua::Result<()> {
         match &self.inner {
             Inner::Native { term, .. } => {
                 // the pty child leads its own session/group: end the whole tree, not just it
@@ -97,11 +100,86 @@ impl Pty {
         }
     }
 
-    fn pid(&self) -> Option<u32> {
+    /// Child process ID when known.
+    pub fn pid(&self) -> Option<u32> {
         match &self.inner {
             Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
             Inner::Bridged { pid, .. } => *pid,
         }
+    }
+
+    /// Read the next output chunk from the terminal, returning `None` at EOF/exit.
+    pub async fn read_chunk(&self) -> Option<Vec<u8>> {
+        let mut rx = self.rx.lock().await;
+        loop {
+            tokio::select! {
+                chunk = rx.recv() => {
+                    return chunk;
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
+                    if self.try_wait().ok().flatten().is_some() {
+                        // give the reader a moment to deliver the tail
+                        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                        return rx.try_recv().ok();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Spawn a PTY process directly from an explicit sandbox [`super::ossandbox::Policy`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_confined(
+        prog: &str,
+        args: &[String],
+        cwd: &str,
+        env: &[(String, String)],
+        cols: u16,
+        rows: u16,
+        policy: Option<super::ossandbox::Policy>,
+        owner: Option<super::trees::Owner>,
+    ) -> mlua::Result<Self> {
+        let sandbox = policy.map(|p| Prepared::from_policy(p, std::path::Path::new(cwd))).transpose()?;
+        let s = Spec {
+            cmd: prog.to_string(),
+            args: args.to_vec(),
+            cwd: cwd.to_string(),
+            env: env.to_vec(),
+            env_policy: Default::default(),
+            cols,
+            rows,
+        };
+        Self::spawn_from_spec(&s, sandbox, owner)
+    }
+
+    fn spawn_from_spec(s: &Spec, sandbox: Option<Prepared>, owner: Option<super::trees::Owner>) -> mlua::Result<Self> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let inner = match &sandbox {
+            None => spawn_native(s, &s.cmd, &s.args, &[], None, tx, None)?,
+            Some(p) => match p.backend {
+                Backend::WinAcl | Backend::WinUser => spawn_bridged(s, p, tx)?,
+                // Seatbelt / bubblewrap: the wrapper runs in the PTY and execs the command confined;
+                // Landlock: the command itself, restricted in the terminal's pre-exec step
+                _ => {
+                    #[allow(unused_mut)]
+                    let mut w = p.wrap_monitored(&s.cmd, &s.args);
+                    // a terminal program reopens its controlling terminal by name (`/dev/tty`: ssh,
+                    // sudo, editors); the device is its own, so writing it confines nothing
+                    if let Some(g) = w.landlock.as_mut() {
+                        g.rw.push("/dev/tty".into());
+                    }
+                    let restrict = pre_exec_restrict(&w)?;
+                    spawn_native(s, &w.prog, &w.args, &w.env, restrict, tx, Some(p))?
+                }
+            },
+        };
+        let pid = match &inner {
+            Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
+            Inner::Bridged { pid, .. } => *pid,
+        };
+        // the child leads its own group (setsid in [`Terminal`] / `isolate`): registered from the start
+        let _tree = super::trees::Tree::new(pid, owner);
+        Ok(Self { inner, rx: AsyncMutex::new(rx), _sandbox: sandbox, _tree })
     }
 }
 
@@ -111,26 +189,9 @@ impl UserData for Pty {
         // read() -> next output chunk | nil when the process closed the terminal
         // (EOF on a pty master can lag behind the child's exit, so exit + drained buffer also ends)
         m.add_async_method("read", |lua, this, ()| async move {
-            let mut rx = this.rx.lock().await;
-            loop {
-                tokio::select! {
-                    chunk = rx.recv() => {
-                        return match chunk {
-                            Some(b) => Ok(Value::String(lua.create_string(&b)?)),
-                            None => Ok(Value::Nil),
-                        };
-                    }
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
-                        if this.try_wait().ok().flatten().is_some() {
-                            // give the reader a moment to deliver the tail
-                            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-                            return match rx.try_recv() {
-                                Ok(b) => Ok(Value::String(lua.create_string(&b)?)),
-                                Err(_) => Ok(Value::Nil),
-                            };
-                        }
-                    }
-                }
+            match this.read_chunk().await {
+                Some(b) => Ok(Value::String(lua.create_string(&b)?)),
+                None => Ok(Value::Nil),
             }
         });
         m.add_method("resize", |_, this, (cols, rows): (u16, u16)| this.resize(cols, rows));
@@ -419,40 +480,7 @@ fn spawn(lua: &Lua, opts: Table, default_cwd: &str) -> mlua::Result<Pty> {
     // the tool call's policy (or the caller's own `sandbox` option), exactly like mare.proc
     let requested = crate::exec_ctx::spawn_sandbox(&opts, opts.get::<Value>("sandbox")?)?;
     let sandbox = Prepared::new(lua, &requested, std::path::Path::new(&s.cwd))?;
-    let owner = super::trees::Owner::of(lua);
-    let (tx, rx) = mpsc::unbounded_channel();
-    let (inner, _tree) = match &sandbox {
-        None => {
-            let inner = spawn_native(&s, &s.cmd, &s.args, &[], None, tx, None)?;
-            let pid = match &inner {
-                Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
-                Inner::Bridged { pid, .. } => *pid,
-            };
-            (inner, super::trees::Tree::new(pid, Some(owner)))
-        }
-        Some(p) => match p.backend {
-            Backend::WinAcl | Backend::WinUser => spawn_bridged(&s, p, tx, owner)?,
-            // Seatbelt / bubblewrap: the wrapper runs in the PTY and execs the command confined;
-            // Landlock: the command itself, restricted in the terminal's pre-exec step
-            _ => {
-                #[allow(unused_mut)]
-                let mut w = p.wrap_monitored(&s.cmd, &s.args);
-                // a terminal program reopens its controlling terminal by name (`/dev/tty`: ssh,
-                // sudo, editors); the device is its own, so writing it confines nothing
-                if let Some(g) = w.landlock.as_mut() {
-                    g.rw.push("/dev/tty".into());
-                }
-                let restrict = pre_exec_restrict(&w)?;
-                let inner = spawn_native(&s, &w.prog, &w.args, &w.env, restrict, tx, Some(p))?;
-                let pid = match &inner {
-                    Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
-                    Inner::Bridged { pid, .. } => *pid,
-                };
-                (inner, super::trees::Tree::new(pid, Some(owner)))
-            }
-        },
-    };
-    Ok(Pty { inner, rx: AsyncMutex::new(rx), _sandbox: sandbox, _tree })
+    Pty::spawn_from_spec(&s, sandbox, Some(super::trees::Owner::of(lua)))
 }
 
 pub fn install(lua: &Lua, mare: &Table, cwd: String) -> mlua::Result<()> {

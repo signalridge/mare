@@ -26,6 +26,10 @@ fn sniff_kind(head: &[u8]) -> Option<&'static str> {
     MAGIC.iter().find(|(m, _)| head.starts_with(m)).map(|(_, k)| *k)
 }
 
+pub fn resolve_path(cwd: &Path, p: &str) -> PathBuf {
+    resolve(cwd, p)
+}
+
 fn resolve(cwd: &Path, p: &str) -> PathBuf {
     let p = mare_shared::paths::expand(p);
     if p.is_absolute() { p } else { cwd.join(p) }
@@ -88,7 +92,7 @@ fn build_glob(patterns: &[String]) -> mlua::Result<globset::GlobSet> {
 
 /// Writable roots of the calling tool's sandbox (SPEC §3.6 part 2.6): a policy-checked write is
 /// re-anchored to the root it was checked against when it actually happens.
-pub(crate) type Beneath = Option<Vec<PathBuf>>;
+pub type Beneath = Option<Vec<PathBuf>>;
 
 /// The canonical writable root containing `path` and the path relative to it.
 fn anchor(roots: &[PathBuf], path: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -390,15 +394,15 @@ fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> std::io:
 }
 
 #[derive(Default)]
-struct WriteOptions<'a> {
-    append: bool,
-    atomic: bool,
-    create_new: bool,
-    mode: Option<u32>,
-    sync_boundary: Option<&'a Path>,
+pub struct WriteOptions<'a> {
+    pub append: bool,
+    pub atomic: bool,
+    pub create_new: bool,
+    pub mode: Option<u32>,
+    pub sync_boundary: Option<&'a Path>,
 }
 
-fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: &Beneath) -> std::io::Result<()> {
+pub fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: &Beneath) -> std::io::Result<()> {
     let WriteOptions { append, atomic, create_new, mode, sync_boundary } = options;
     let physical = crate::ossandbox::resolve(path);
     let boundary = match sync_boundary {
@@ -588,7 +592,7 @@ fn write_file_inner(
 
 /// Read a whole file, refusing one larger than `max` bytes — checked by the size first, and again
 /// while reading (one byte past the cap), so growth after the stat is caught too.
-fn read_capped(path: &Path, max: Option<u64>, shown: &str) -> std::io::Result<Vec<u8>> {
+pub fn read_capped(path: &Path, max: Option<u64>, shown: &str) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let Some(max) = max else { return std::fs::read(path) };
     let too_large = |what: String| {

@@ -58,10 +58,26 @@ pub(crate) fn parse_opts(t: &Table) -> mlua::Result<SpawnOpts> {
 pub(crate) fn build(lua: &Lua, o: &SpawnOpts, default_cwd: &str) -> mlua::Result<Command> {
     let cwd = o.cwd.clone().unwrap_or_else(|| default_cwd.to_string());
     let prepared = Prepared::new(lua, &o.sandbox, std::path::Path::new(&cwd))?;
+    let c = build_with_prepared(&o.cmd, &o.args, &cwd, &o.env, o.clear_env, &o.env_policy, o.stdin, prepared.as_ref())?;
+    *o.prepared.borrow_mut() = prepared;
+    Ok(c)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_with_prepared(
+    prog: &str,
+    args: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    clear_env: bool,
+    env_policy: &super::subenv::EnvPolicy,
+    stdin: bool,
+    prepared: Option<&Prepared>,
+) -> mlua::Result<Command> {
     let mut extra_env = vec![];
-    let mut c = match &prepared {
+    let mut c = match prepared {
         Some(sb) => {
-            let w = sb.wrap_monitored(&o.cmd, &o.args);
+            let w = sb.wrap_monitored(prog, args);
             extra_env = w.env;
             let mut c = Command::new(w.prog);
             c.args(w.args);
@@ -92,28 +108,88 @@ pub(crate) fn build(lua: &Lua, o: &SpawnOpts, default_cwd: &str) -> mlua::Result
             c
         }
         None => {
-            let mut c = Command::new(&o.cmd);
-            c.args(&o.args);
+            let mut c = Command::new(prog);
+            c.args(args);
             c
         }
     };
-    *o.prepared.borrow_mut() = prepared;
-    c.current_dir(&cwd);
+    c.current_dir(cwd);
     // every child starts from the scrubbed parent environment (dsh scrubbedParentEnv); explicit
     // variables merge after it, so deliberately forwarded credentials still work
     c.env_clear();
-    if !o.clear_env {
-        c.envs(super::subenv::scrubbed_parent_env(&o.env_policy));
+    if !clear_env {
+        c.envs(super::subenv::scrubbed_parent_env(env_policy));
     }
-    for (k, v) in o.env.iter().chain(extra_env.iter()) {
+    for (k, v) in env.iter().chain(extra_env.iter()) {
         c.env(k, v);
     }
-    c.stdin(if o.stdin { Stdio::piped() } else { Stdio::null() });
+    c.stdin(if stdin { Stdio::piped() } else { Stdio::null() });
     c.stdout(Stdio::piped());
     c.stderr(Stdio::piped());
     c.kill_on_drop(true);
     <platform::Process as ProcessBackend>::isolate(&mut c);
     Ok(c)
+}
+
+/// Spawned sandbox-aware process components for non-Lua callers (e.g. JSON-RPC `process.spawn`).
+pub struct RawProcess {
+    pub pid: Option<u32>,
+    pub child: Child,
+    pub stdin: Option<ChildStdin>,
+    pub stdout: Option<ChildStdout>,
+    pub stderr: Option<ChildStderr>,
+    pub sandbox: Option<Prepared>,
+    monitor: Option<super::ossandbox::ProtectionMonitor>,
+    pub tree: super::trees::Tree,
+}
+
+impl RawProcess {
+    /// Wait briefly for protection-monitor cleanup after the child exits.
+    pub async fn finish_monitor(self) {
+        if let Some(monitor) = self.monitor {
+            let _ = tokio::time::timeout(PROTECTION_CLEANUP_GRACE, monitor.finished()).await;
+        }
+    }
+}
+
+/// Spawn a piped process confined by `policy` (when `Some`), inheriting process-tree ownership.
+pub fn spawn_confined(
+    prog: &str,
+    args: &[String],
+    cwd: &str,
+    env: &[(String, String)],
+    stdin: bool,
+    policy: Option<super::ossandbox::Policy>,
+    owner: Option<super::trees::Owner>,
+) -> mlua::Result<RawProcess> {
+    let sandbox = policy.map(|p| Prepared::from_policy(p, std::path::Path::new(cwd))).transpose()?;
+    let mut cmd = build_with_prepared(
+        prog,
+        args,
+        cwd,
+        env,
+        false,
+        &super::subenv::EnvPolicy::default(),
+        stdin,
+        sandbox.as_ref(),
+    )?;
+    let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
+    let mut child = match platform::spawn(&mut cmd) {
+        Ok(child) => child,
+        Err(e) => {
+            if let Some(monitor) = &monitor {
+                monitor.after_kill();
+            }
+            return Err(rt_err(format!("spawn {prog}: {e}")));
+        }
+    };
+    let monitor = attach_monitor(monitor, &mut child)?;
+    let pid = child.id();
+    let tree = super::trees::Tree::new(pid, owner);
+    let stdin_h = child.stdin.take();
+    let stdout_h = child.stdout.take();
+    let stderr_h = child.stderr.take();
+    Ok(RawProcess { pid, child, stdin: stdin_h, stdout: stdout_h, stderr: stderr_h, sandbox, monitor, tree })
 }
 
 pub(crate) fn signal_num(s: &str) -> Signal {

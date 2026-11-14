@@ -633,6 +633,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 .await
                 .map_err(internal)
         }
+        methods::FS_READ => fs_rpc::handle_read(conn, p).await,
+        methods::FS_WRITE => fs_rpc::handle_write(conn, p).await,
+        methods::FS_LIST => fs_rpc::handle_list(conn, p).await,
+        methods::FS_STAT => fs_rpc::handle_stat(conn, p).await,
+        methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await,
+        methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await,
+        methods::PROCESS_SPAWN => proc_rpc::handle_spawn(conn, p).await,
+        methods::PROCESS_WRITE => proc_rpc::handle_write(conn, p).await,
+        methods::PROCESS_KILL => proc_rpc::handle_kill(conn, p).await,
+        methods::PROCESS_RESIZE => proc_rpc::handle_resize(conn, p).await,
         other => Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
     }
 }

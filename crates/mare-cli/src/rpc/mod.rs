@@ -41,11 +41,13 @@ mod access;
 mod dispatch;
 mod forward_approvals;
 mod forward_ui;
+mod fs_rpc;
 mod history;
 mod host_tools;
 mod inbound;
 mod options;
 mod output;
+mod proc_rpc;
 mod query;
 mod serve;
 mod services;
@@ -152,6 +154,11 @@ struct Conn {
     turn_id: RefCell<Option<String>>,
     /// active in-flight `tool.call` entries owned by this connection (keyed by `callId`)
     active_tool_calls: RefCell<HashMap<String, host_tools::ActiveToolCall>>,
+    /// active filesystem watches owned by this connection
+    fs_watches: RefCell<HashMap<String, tokio::task::JoinHandle<()>>>,
+    watch_wake: tokio::sync::Notify,
+    /// active spawned processes owned by this connection
+    procs: RefCell<HashMap<String, proc_rpc::ProcEntry>>,
 }
 
 #[derive(Default)]

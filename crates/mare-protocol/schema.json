@@ -3814,6 +3814,428 @@
           "ok"
         ]
       }
+    },
+    "fs.read": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsReadParams",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "maxBytes": {
+            "description": "Optional cap rejecting oversized files before reading and bounding concurrent growth.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsReadResult",
+        "type": "object",
+        "properties": {
+          "dataBase64": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "dataBase64"
+        ]
+      }
+    },
+    "fs.write": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsWriteParams",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "dataBase64": {
+            "type": "string"
+          },
+          "atomic": {
+            "type": "boolean",
+            "default": false
+          },
+          "createNew": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "path",
+          "dataBase64"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsWriteResult",
+        "type": "object"
+      }
+    },
+    "fs.list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsListParams",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsListResult",
+        "type": "object",
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/fs.list/result/$defs/FsListEntry"
+            }
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "$defs": {
+          "FsListEntry": {
+            "type": "object",
+            "properties": {
+              "fileName": {
+                "type": "string"
+              },
+              "isFile": {
+                "type": "boolean"
+              },
+              "isDirectory": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "fileName",
+              "isFile",
+              "isDirectory"
+            ]
+          }
+        }
+      }
+    },
+    "fs.stat": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsStatParams",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsStatResult",
+        "type": "object",
+        "properties": {
+          "isFile": {
+            "type": "boolean"
+          },
+          "isDirectory": {
+            "type": "boolean"
+          },
+          "size": {
+            "type": "integer",
+            "format": "uint64",
+            "minimum": 0
+          },
+          "createdAtMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "modifiedAtMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mode": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint32",
+            "minimum": 0
+          },
+          "nlink": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "uint64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "isFile",
+          "isDirectory",
+          "size",
+          "createdAtMs",
+          "modifiedAtMs"
+        ]
+      }
+    },
+    "fs.watch": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsWatchParams",
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsWatchResult",
+        "type": "object",
+        "properties": {
+          "watchId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "watchId",
+          "path"
+        ]
+      }
+    },
+    "fs.unwatch": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsUnwatchParams",
+        "type": "object",
+        "properties": {
+          "watchId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "watchId"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "FsUnwatchResult",
+        "type": "object"
+      }
+    },
+    "process.spawn": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProcessSpawnParams",
+        "type": "object",
+        "properties": {
+          "processHandle": {
+            "type": "string"
+          },
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cwd": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "env": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "tty": {
+            "type": "boolean",
+            "default": false
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/process.spawn/params/$defs/ProcessTerminalSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "processHandle",
+          "command"
+        ],
+        "$defs": {
+          "ProcessTerminalSize": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "cols": {
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            },
+            "required": [
+              "rows",
+              "cols"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProcessSpawnResult",
+        "type": "object",
+        "properties": {
+          "processHandle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "processHandle"
+        ]
+      }
+    },
+    "process.write": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProcessWriteParams",
+        "type": "object",
+        "properties": {
+          "processHandle": {
+            "type": "string"
+          },
+          "dataBase64": {
+            "type": "string",
+            "default": ""
+          },
+          "closeStdin": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "processHandle"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProcessWriteResult",
+        "type": "object"
+      }
+    },
+    "process.kill": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProcessKillParams",
+        "type": "object",
+        "properties": {
+          "processHandle": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "processHandle"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProcessKillResult",
+        "type": "object"
+      }
+    },
+    "process.resize": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProcessResizeParams",
+        "type": "object",
+        "properties": {
+          "processHandle": {
+            "type": "string"
+          },
+          "size": {
+            "$ref": "#/methods/process.resize/params/$defs/ProcessTerminalSize"
+          }
+        },
+        "required": [
+          "processHandle",
+          "size"
+        ],
+        "$defs": {
+          "ProcessTerminalSize": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "cols": {
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            },
+            "required": [
+              "rows",
+              "cols"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProcessResizeResult",
+        "type": "object"
+      }
     }
   },
   "clientNotifications": {
@@ -5874,6 +6296,80 @@
           ]
         }
       }
+    },
+    "fs/changed": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "FsChangedNotification",
+      "type": "object",
+      "properties": {
+        "watchId": {
+          "type": "string"
+        },
+        "changedPaths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "watchId",
+        "changedPaths"
+      ]
+    },
+    "process/outputDelta": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ProcessOutputDeltaNotification",
+      "type": "object",
+      "properties": {
+        "processHandle": {
+          "type": "string"
+        },
+        "stream": {
+          "$ref": "#/notifications/process~1outputDelta/$defs/ProcessOutputStream"
+        },
+        "dataBase64": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "processHandle",
+        "stream",
+        "dataBase64"
+      ],
+      "$defs": {
+        "ProcessOutputStream": {
+          "type": "string",
+          "enum": [
+            "stdout",
+            "stderr",
+            "pty"
+          ]
+        }
+      }
+    },
+    "process/exited": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ProcessExitedNotification",
+      "type": "object",
+      "properties": {
+        "processHandle": {
+          "type": "string"
+        },
+        "exitCode": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32"
+        }
+      },
+      "required": [
+        "processHandle"
+      ]
     }
   },
   "callbacks": {

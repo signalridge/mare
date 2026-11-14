@@ -176,6 +176,9 @@ async fn serve_inner<R, W>(
         session_id: RefCell::new(None),
         turn_id: RefCell::new(None),
         active_tool_calls: RefCell::new(HashMap::new()),
+        fs_watches: RefCell::new(HashMap::new()),
+        watch_wake: tokio::sync::Notify::new(),
+        procs: RefCell::new(HashMap::new()),
     });
 
     // event stream → `event` notifications (same shape as `mare -p --json`)
@@ -497,6 +500,8 @@ async fn serve_inner<R, W>(
         }
     }
     conn.cancel_pending(None, "disconnected");
+    fs_rpc::cleanup_watches(&conn);
+    proc_rpc::cleanup_procs(&conn);
     restore_ui(&conn);
     host.kernel.dispose_ctx(conn.ctx_id).await;
     events.abort();
@@ -509,6 +514,10 @@ async fn serve_inner<R, W>(
         let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
     }
 }
+
+#[cfg(test)]
+#[path = "fs_proc_tests.rs"]
+mod fs_proc_tests;
 
 #[cfg(test)]
 #[path = "policy_hooks_tests.rs"]
