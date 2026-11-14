@@ -245,6 +245,316 @@
         ]
       }
     },
+    "commands.register": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "CommandRegisterParams",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "availability": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "replace": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "CommandRegistration",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name"
+        ]
+      }
+    },
+    "commands.list": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "EmptyParams",
+        "type": "object"
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "Array_of_CommandInfo",
+        "type": "array",
+        "items": {
+          "$ref": "#/methods/commands.list/result/$defs/CommandInfo"
+        },
+        "$defs": {
+          "CommandInfo": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "availability": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "name"
+            ]
+          }
+        }
+      }
+    },
+    "commands.unregister": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "CommandUnregisterParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "CommandUnregisterResult",
+        "type": "object",
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "removed"
+        ]
+      }
+    },
+    "providers.register": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProviderRegisterParams",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "defaultModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/providers.register/params/$defs/ProviderModelSpec"
+            }
+          },
+          "replace": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "models"
+        ],
+        "$defs": {
+          "ProviderModelSpec": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "contextWindow": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0
+              },
+              "maxOutput": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint64",
+                "minimum": 0
+              },
+              "reasoning": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "efforts": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                }
+              },
+              "vision": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "cost": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/providers.register/params/$defs/ProviderModelCost"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "id"
+            ]
+          },
+          "ProviderModelCost": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "output": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "cacheRead": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              },
+              "cacheWrite": {
+                "type": [
+                  "number",
+                  "null"
+                ],
+                "format": "double"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProviderRegistration",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name"
+        ]
+      }
+    },
+    "providers.unregister": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProviderUnregisterParams",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "id"
+        ]
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProviderUnregisterResult",
+        "type": "object",
+        "properties": {
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "removed"
+        ]
+      }
+    },
     "initialize": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -275,6 +585,8 @@
             "$ref": "#/methods/initialize/params/$defs/ClientCapabilities",
             "default": {
               "services": false,
+              "commands": false,
+              "providers": false,
               "tools": false,
               "hooks": false,
               "ui": false,
@@ -327,6 +639,16 @@
             "properties": {
               "services": {
                 "description": "host answers `service.call` for explicitly registered JSON service providers",
+                "type": "boolean",
+                "default": false
+              },
+              "commands": {
+                "description": "host answers `command.call` for commands it registers",
+                "type": "boolean",
+                "default": false
+              },
+              "providers": {
+                "description": "host answers `provider.stream` for providers it registers",
                 "type": "boolean",
                 "default": false
               },
@@ -439,6 +761,16 @@
             "properties": {
               "services": {
                 "description": "host answers `service.call` for explicitly registered JSON service providers",
+                "type": "boolean",
+                "default": false
+              },
+              "commands": {
+                "description": "host answers `command.call` for commands it registers",
+                "type": "boolean",
+                "default": false
+              },
+              "providers": {
+                "description": "host answers `provider.stream` for providers it registers",
                 "type": "boolean",
                 "default": false
               },
@@ -5530,6 +5862,22 @@
           "additionalProperties": true
         }
       }
+    },
+    "provider.stream_delta": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "ProviderStreamDeltaParams",
+      "type": "object",
+      "properties": {
+        "streamId": {
+          "type": "string"
+        },
+        "event": true
+      },
+      "additionalProperties": false,
+      "required": [
+        "streamId",
+        "event"
+      ]
     }
   },
   "notifications": {
@@ -7677,6 +8025,60 @@
         ]
       },
       "result": {}
+    },
+    "command.call": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "CommandCallParams",
+        "type": "object",
+        "properties": {
+          "registrationId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "args": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "registrationId",
+          "name",
+          "args"
+        ]
+      },
+      "result": {}
+    },
+    "provider.stream": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ProviderStreamParams",
+        "type": "object",
+        "properties": {
+          "registrationId": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "streamId": {
+            "type": "string"
+          },
+          "request": true
+        },
+        "additionalProperties": false,
+        "required": [
+          "registrationId",
+          "provider",
+          "streamId",
+          "request"
+        ]
+      },
+      "result": {
+        "type": "object"
+      }
     },
     "tool.call": {
       "params": {

@@ -149,6 +149,9 @@ async fn serve_inner<R, W>(
         pending: RefCell::new(HashMap::new()),
         requests: RefCell::new(HashMap::new()),
         service_registrations: RefCell::new(HashMap::new()),
+        command_registrations: RefCell::new(HashMap::new()),
+        provider_registrations: RefCell::new(HashMap::new()),
+        active_provider_streams: RefCell::new(HashMap::new()),
         next_id: Cell::new(1),
         caps: RefCell::new(proto::ClientCapabilities::default()),
         timeout: Cell::new(Duration::from_millis(proto::DEFAULT_CALLBACK_TIMEOUT_MS)),
@@ -412,6 +415,10 @@ async fn serve_inner<R, W>(
                     && let Ok(tp) = params_req::<proto::ToolUpdateParams>(&msg.params)
                 {
                     host_tools::handle_tool_update(&conn, tp);
+                } else if method == methods::PROVIDER_STREAM_DELTA
+                    && let Ok(dp) = params_req::<proto::ProviderStreamDeltaParams>(&msg.params)
+                {
+                    providers::handle_stream_delta(&conn, dp);
                 } else if method == methods::CANCEL_REQUEST
                     && let Some(value) = msg.params.as_ref().and_then(|params| params.get("id"))
                     && let Ok(id) = serde_json::from_value::<RequestId>(value.clone())
@@ -448,6 +455,8 @@ async fn serve_inner<R, W>(
         tokio::task::yield_now().await;
     }
     services::withdraw_all(&conn).await;
+    commands::withdraw_all(&conn).await;
+    providers::withdraw_all(&conn).await;
     // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
     if primary {

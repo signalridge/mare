@@ -35,15 +35,22 @@ return function(D)
 			local c = read_catalog(p.name)
 			add_listed(p, c and c.models)
 		end
-		caller:on_dispose(function()
+		local function remove()
+			if providers[p.name] ~= p then
+				return false
+			end
 			providers[p.name] = nil
 			for ref, m in pairs(models) do
 				if m.provider == p.name then
 					models[ref] = nil
 				end
 			end
-		end)
+			ctx:emit("llm/providers-changed")
+			return true
+		end
+		caller:on_dispose(remove)
 		ctx:emit("llm/providers-changed")
+		return remove
 	end
 
 	--- why provider `name` is missing when its plugin failed or is disabled (SPEC §3.3), else nil

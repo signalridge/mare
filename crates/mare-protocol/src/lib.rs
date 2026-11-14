@@ -41,6 +41,8 @@ mod tests;
 pub use schema::{schema, schema_text, validate_schema_at};
 /// Host tool registration, invocation, and incremental progress wire types.
 pub mod tools;
+mod registrations;
+pub use registrations::*;
 
 pub use tools::{
     ToolCallParams, ToolCallResult, ToolResultBlock, ToolResultContent, ToolSpec, ToolUpdateParams, ToolUpdatePartial,
@@ -199,6 +201,14 @@ pub mod methods {
     pub const SERVICES_REGISTER: &str = "services.register";
     pub const SERVICES_UNREGISTER: &str = "services.unregister";
     pub const SERVICE_CALL: &str = "service.call";
+    pub const COMMANDS_REGISTER: &str = "commands.register";
+    pub const COMMANDS_LIST: &str = "commands.list";
+    pub const COMMANDS_UNREGISTER: &str = "commands.unregister";
+    pub const COMMAND_CALL: &str = "command.call";
+    pub const PROVIDERS_REGISTER: &str = "providers.register";
+    pub const PROVIDERS_UNREGISTER: &str = "providers.unregister";
+    pub const PROVIDER_STREAM: &str = "provider.stream";
+    pub const PROVIDER_STREAM_DELTA: &str = "provider.stream_delta";
     pub const SESSION_NEW: &str = "session.new";
     pub const SESSION_RESUME: &str = "session.resume";
     pub const SESSION_FORK: &str = "session.fork";
@@ -362,6 +372,12 @@ pub struct ClientCapabilities {
     /// host answers `service.call` for explicitly registered JSON service providers
     #[serde(default)]
     pub services: bool,
+    /// host answers `command.call` for commands it registers
+    #[serde(default)]
+    pub commands: bool,
+    /// host answers `provider.stream` for providers it registers
+    #[serde(default)]
+    pub providers: bool,
     /// host answers `tool.call` for tools it registers
     #[serde(default)]
     pub tools: bool,

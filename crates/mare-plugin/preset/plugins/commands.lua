@@ -119,15 +119,19 @@ return {
 			stacks[name] = stacks[name] or {}
 			local st = stacks[name]
 			table.insert(st, def)
-			caller:on_dispose(function()
+			local function remove()
 				local i = table.find(st, def)
-				if i then
-					table.remove(st, i)
+				if not i then
+					return false
 				end
+				table.remove(st, i)
 				if #st == 0 and stacks[name] == st then
 					stacks[name] = nil
 				end
-			end)
+				return true
+			end
+			caller:on_dispose(remove)
+			return remove
 		end
 		--- alias(name, target): `/name` runs `/target` (hidden from listings)
 		function commands.alias(self, caller, name, target)

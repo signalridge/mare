@@ -38,6 +38,7 @@ use mare_protocol::{self as proto, Message, RequestId, codes, methods};
 use mare_shared::lua::{json_to_lua, lua_to_json};
 
 mod access;
+mod commands;
 mod dispatch;
 mod forward_approvals;
 mod forward_ui;
@@ -51,6 +52,7 @@ mod output;
 mod packages;
 mod proc_rpc;
 mod query;
+mod providers;
 mod records;
 mod serve;
 mod services;
@@ -115,6 +117,9 @@ struct Conn {
     pending: Pending,
     requests: RefCell<HashMap<RequestId, tokio_util::sync::CancellationToken>>,
     service_registrations: RefCell<HashMap<String, services::Registration>>,
+    command_registrations: RefCell<HashMap<String, commands::Registration>>,
+    provider_registrations: RefCell<HashMap<String, providers::Registration>>,
+    active_provider_streams: RefCell<HashMap<String, providers::ActiveStream>>,
     next_id: Cell<u64>,
     caps: RefCell<proto::ClientCapabilities>,
     timeout: Cell<Duration>,

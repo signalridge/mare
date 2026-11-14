@@ -184,6 +184,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::SERVICES_LIST | methods::SERVICES_CALL | methods::SERVICES_REGISTER | methods::SERVICES_UNREGISTER => {
             super::services::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
         }
+        methods::COMMANDS_REGISTER | methods::COMMANDS_LIST | methods::COMMANDS_UNREGISTER => {
+            super::commands::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
+        }
+        methods::PROVIDERS_REGISTER | methods::PROVIDERS_UNREGISTER => {
+            super::providers::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
+        }
         methods::INITIALIZE => {
             let ip: proto::InitializeParams = params(p).map_err(invalid)?;
             if let Some(v) = &ip.protocol_version
@@ -215,6 +221,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 super::mcp::subscribe_elicitation(conn).map_err(|e| internal(e.into()))?;
             }
             let withdraw_services = conn.caps.borrow().services && !caps.services;
+            let withdraw_commands = conn.caps.borrow().commands && !caps.commands;
+            let withdraw_providers = conn.caps.borrow().providers && !caps.providers;
             *conn.caps.borrow_mut() = caps;
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
@@ -226,6 +234,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if withdraw_services {
                 conn.cancel_pending(Some(methods::SERVICE_CALL), "services capability withdrawn");
                 super::services::withdraw_all(conn).await;
+            }
+            if withdraw_commands {
+                conn.cancel_pending(Some(methods::COMMAND_CALL), "commands capability withdrawn");
+                super::commands::withdraw_all(conn).await;
+            }
+            if withdraw_providers {
+                conn.cancel_pending(Some(methods::PROVIDER_STREAM), "providers capability withdrawn");
+                super::providers::withdraw_all(conn).await;
             }
             let methods: Vec<String> = ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
             let video = supports_video(host);
