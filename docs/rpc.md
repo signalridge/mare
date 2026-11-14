@@ -117,10 +117,13 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
      "protocolVersion":"2.0","client":{"name":"my-host"},
      "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true},"callbackTimeoutMs":30000}}
 ← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2.0",
-     "server":{"name":"mare","version":"…"},"capabilities":{"methods":[…],"callbacks":{…}}}}
+     "server":{"name":"mare","version":"…"},
+     "capabilities":{"methods":[…],"callbacks":{…},"video":false,"realtime":false,"media":{"video":false,"realtimeAudio":false,"voices":[]}}}}
 ```
 
-Capabilities declare which callbacks the host answers. Undeclared callbacks are never sent.
+Capabilities declare which callbacks the host answers, and the server reports which methods,
+callbacks, and optional media/realtime capabilities (`video`, `realtime`, `media`) are actually
+available (`false` when no supporting backend/model exists). Undeclared callbacks are never sent.
 `callbackTimeoutMs` applies to ordinary callbacks; `approvalTimeoutMs` is an optional separate
 human approval deadline in milliseconds. When omitted, approvals have no deadline.
 
@@ -129,7 +132,7 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | method | params | notes |
 |---|---|---|
 | `session.new` / `session.resume` / `session.fork` / `session.list` | `{}` / `{session}` / `{beforeEntry?}` / `{all?}` | session management |
-| `prompt` | `{text, attachments?: [{path? \| data?, mime?}], wait?, requestId?}` | returns `{started, queued, turnId?, result?}`; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`). `requestId` makes it idempotent per session: a repeat with the same id and content returns the first answer (`turnId`, `duplicate: true`, no `result`) without starting another turn; the same id with different content fails with `-32003` |
+| `prompt` | `{text, attachments?: [{kind?: "file"\|"image"\|"video", path?, data?, mime?, url?, name?}], content?: [ContentPart], wait?, requestId?}` | returns `{started, queued, turnId?, result?}`; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`). Video/audio attachments or content parts are explicitly rejected with `-32004` (`unsupported`) when no capable backend/model is available. `requestId` makes it idempotent per session: a repeat with the same id and content returns the first answer (`turnId`, `duplicate: true`, no `result`) without starting another turn; the same id with different content fails with `-32003` |
 | `session.messages` | `{}` | `{messages}`: the model-visible conversation |
 | `session.entries` | `{}` | `{entries, leaf?}`: every session entry (tree: `id` / `parent`) |
 | `models.list` | `{}` | `{models: [{ref, …}], current?}` |
@@ -143,6 +146,9 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `events.subscribe` | `{include?, exclude?}` | filter the `event` notifications by type |
 | `tools.register` | `{tools: [{name, description, parameters, readonly?, snippet?}]}` | host tools, equal to built-ins |
 | `hooks.subscribe` | `{hooks: [{event, mode: "emit"\|"bail"\|"waterfall"\|"policy", priority?}]}` | kernel events; policy subscriptions require `capabilities.hooks=true`; every event dispatched through `ctx:policy` / `Kernel::policy` invokes the callback as `policy` (fail-closed), regardless of subscription mode or event name |
+| `realtime.start` | `{model?, outputModality?: "audio"\|"text", voice?, transport?, instructions?}` | start a realtime audio session; returns `-32004` (`{"kind":"unsupported","capability":"realtime"}`) when no realtime audio backend is available |
+| `realtime.append` | `{sessionId?, audio?: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}, text?}` | append audio/text to a realtime session; returns `-32004` when no realtime audio backend is available |
+| `realtime.stop` | `{sessionId?, reason?}` | stop a realtime audio session; returns `-32004` when no realtime audio backend is available |
 | `shutdown` | `{}` | clean exit |
 
 Host → mare notifications (no `id`, no response; also accepted from an allowed peer socket for its own in-flight `tool.call`):
@@ -166,6 +172,9 @@ Host → mare notifications (no `id`, no response; also accepted from an allowed
 - `status/changed` notification: the unified agent state (SPEC §5.10) `{state: "idle"|"working"|"blocked",
   message, session: {id, path, resume}, cwd, model, pid, seq}`; sent to every connection regardless of
   `events.subscribe`. `seq` is strictly increasing — ignore updates older than the last one seen.
+- `realtime.audio_delta` notification `{sessionId, audio: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}}`
+  (and public `event` types `realtime/started`, `realtime/audio-delta`, `realtime/transcript-delta`,
+  `realtime/error`, `realtime/closed`): emitted only when a realtime audio backend is active.
 - Requests (callbacks), answered by the host:
 
 | callback | params | result |
@@ -213,8 +222,9 @@ shared session.
 Standard JSON-RPC codes (`-32700` parse, `-32600` invalid request, including calls before a
 successful `initialize`, `-32601` unknown method,
 `-32602` invalid params, `-32603` internal; also a method not allowed on the peer socket) plus
-`-32001` busy, `-32002` unsupported protocol version and `-32003` a `prompt` `requestId` reused
-with different content.
+`-32001` busy, `-32002` unsupported protocol version, `-32003` a `prompt` `requestId` reused
+with different content, and `-32004` unsupported capability or media input (no supporting
+backend/model).
 
 ### Recoverable output
 

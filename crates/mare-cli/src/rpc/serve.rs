@@ -367,7 +367,7 @@ async fn serve_inner<R, W>(
                 tokio::task::spawn_local(async move {
                     let reply = match handle(&c, &method, &params).await {
                         Ok(v) => Message::response(id, v),
-                        Err((code, m)) => Message::error(Some(id), code, m),
+                        Err(e) => Message::rpc_error(Some(id), e),
                     };
                     if !c.closed.get() && c.flush_events().await {
                         c.send(&reply);

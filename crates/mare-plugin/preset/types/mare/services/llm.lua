@@ -21,6 +21,8 @@
 ---@field verbosity? "low"|"medium"|"high" default `text.verbosity`; omitted when nil
 ---@field truncation? {mode: "tokens"|"bytes", limit: integer} tool-output budget (Codex truncation_policy)
 ---@field images? boolean false: the model takes no images — they become "Attachment: <path>" text (SPEC §5.3.1)
+---@field video? boolean true: the model accepts video attachments/content parts (nil/false = unsupported)
+---@field realtime? boolean true: the model supports realtime audio sessions (nil/false = unsupported)
 --- a provider with several routes: the catalogue's route for this model (llm/routes layer 3)
 ---@field route? "responses"|"anthropic"|"chat"|"google"|string
 --- models.dev's wire protocol for a listed model (llm/routes layer 4, when the provider uses it)

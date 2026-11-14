@@ -173,3 +173,7 @@ function mare.status.hook(def) end
 -- approval/changed {policy,revision}: independent policy state invalidates frozen grants/prompts.
 -- approval/review-result {category,snapshot?,result}: automatic reviewer outcome (no raw history).
 -- approval/policy, approval/asked and approval/decided are durable custom session records.
+-- realtime/started (mare.RealtimeStarted), realtime/audio-delta (mare.RealtimeAudioDelta),
+-- realtime/transcript-delta (mare.RealtimeTranscriptDelta), realtime/error (mare.RealtimeError),
+-- realtime/closed (mare.RealtimeClosed): public realtime audio lifecycle events (emitted only when
+-- a realtime audio backend is active).

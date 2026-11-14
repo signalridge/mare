@@ -359,6 +359,9 @@ def empty_and_image_only_tool_results(mare, env, work):
                 assert [m["tool_name"] for m in tr] == ["empty_tool", "image_only_tool"], tr
                 for m in tr:
                     assert isinstance(m["content"], list) and m["content"] == [], m
+        finally:
+            c.call("shutdown", {})
+            c.p.wait(timeout=10)
 
 
 def options_redaction_and_describe(mare, work):
@@ -496,7 +499,30 @@ def main():
         assert (
             init["protocolVersion"].split(".")[0] == "2"
             and "prompt" in init["capabilities"]["methods"]
+            and "realtime.start" in init["capabilities"]["methods"]
+            and init["capabilities"]["video"] is False
+            and init["capabilities"]["realtime"] is False
+            and init["capabilities"]["media"] == {"video": False, "realtimeAudio": False, "voices": []}
         ), init
+
+        # Realtime audio and video inputs report explicit unsupported errors when no backend exists.
+        for method, params in (
+            ("realtime.start", {"outputModality": "audio", "voice": "alloy"}),
+            ("realtime.append", {"sessionId": "rt-1", "audio": {"data": "AAAA", "sampleRate": 24000, "numChannels": 1}}),
+            ("realtime.stop", {"sessionId": "rt-1"}),
+        ):
+            err = c.call_error(method, params)
+            assert err["code"] == -32004 and err["data"] == {"kind": "unsupported", "capability": "realtime"}, (method, err)
+            assert "unsupported" in err["message"].lower(), (method, err)
+
+        for payload in (
+            {"text": "watch", "attachments": [{"kind": "video", "mime": "video/mp4", "data": "AAAA"}]},
+            {"text": "watch", "attachments": [{"path": "clip.mp4"}]},
+            {"text": "watch", "content": [{"type": "video", "url": "https://example.com/clip.mp4"}]},
+        ):
+            err = c.call_error("prompt", payload)
+            assert err["code"] == -32004 and err["data"] == {"kind": "unsupported", "capability": "video"}, (payload, err)
+            assert "unsupported" in err["message"].lower(), (payload, err)
 
         # Provider hooks carry credentials and cannot be forwarded to an RPC host.
         for event in ("provider/request", "provider/transport", "provider/event"):

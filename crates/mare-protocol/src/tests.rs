@@ -88,3 +88,20 @@ fn partial_permission_answers_are_typed_and_explicit_null_is_not_full_approval()
         assert!(serde_json::from_value::<ApprovalRequestResult>(bad.clone()).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn schema_includes_realtime_video_and_capabilities() {
+    let cat = schema();
+    for method in [methods::REALTIME_START, methods::REALTIME_APPEND, methods::REALTIME_STOP] {
+        assert!(cat["methods"][method].is_object(), "missing method {method} in schema");
+    }
+    assert!(cat["notifications"][methods::REALTIME_AUDIO_DELTA].is_object());
+    assert_eq!(cat["errors"]["unsupported"], codes::UNSUPPORTED);
+    let server_caps = &cat["methods"]["initialize"]["result"]["$defs"]["ServerCapabilities"]["properties"];
+    assert!(server_caps["video"].is_object());
+    assert!(server_caps["realtime"].is_object());
+    assert!(server_caps["media"].is_object());
+    let attachment = &cat["methods"]["prompt"]["params"]["$defs"]["Attachment"]["properties"];
+    assert!(attachment["kind"].is_object());
+    assert!(attachment["url"].is_object());
+}

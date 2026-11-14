@@ -94,6 +94,9 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
     open("stub-")
     ctx:provide("session", {
       record = function() return true end,
+      commit = function() return true end,
+      append_compaction = function() return true end,
+      append_prune = function() return true end,
       records = function() return {} end,
       set_sandbox_mode = function(_, _, spec) return mare.proc.sandbox.set_current(spec) end,
       info = function() return { id = cur.id, path = cur.path, count = 0 } end,

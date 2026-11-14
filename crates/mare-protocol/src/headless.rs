@@ -45,6 +45,11 @@ pub const PUBLIC_EVENTS: &[&str] = &[
     "session/changed",
     "model/changed",
     "usage/changed",
+    "realtime/started",
+    "realtime/audio-delta",
+    "realtime/transcript-delta",
+    "realtime/error",
+    "realtime/closed",
 ];
 
 /// Whether a kernel event belongs to the public headless stream.

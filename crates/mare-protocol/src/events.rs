@@ -327,6 +327,16 @@ pub enum BuiltinEvent {
     ModelChanged(ModelChanged),
     #[serde(rename = "usage/changed")]
     UsageChanged(UsageChanged),
+    #[serde(rename = "realtime/started")]
+    RealtimeStarted(crate::realtime::RealtimeStarted),
+    #[serde(rename = "realtime/audio-delta")]
+    RealtimeAudioDelta(crate::realtime::RealtimeAudioDelta),
+    #[serde(rename = "realtime/transcript-delta")]
+    RealtimeTranscriptDelta(crate::realtime::RealtimeTranscriptDelta),
+    #[serde(rename = "realtime/error")]
+    RealtimeError(crate::realtime::RealtimeError),
+    #[serde(rename = "realtime/closed")]
+    RealtimeClosed(crate::realtime::RealtimeClosed),
 }
 
 /// Validate built-in payloads before delivery. An extension name stays open, but cannot override
@@ -596,5 +606,20 @@ mod tests {
                 "{label} must be rejected by ToolResult::deserialize"
             );
         }
+    }
+
+    #[test]
+    fn realtime_audio_delta_builtin_validates() {
+        assert!(
+            validate_builtin(
+                "realtime/audio-delta",
+                &json!({
+                    "sessionId": "rt-1",
+                    "audio": { "data": "AA==", "sampleRate": 24000, "numChannels": 1 }
+                }),
+            )
+            .is_ok()
+        );
+        assert!(validate_builtin("realtime/audio-delta", &json!({ "sessionId": "rt-1" })).is_err());
     }
 }

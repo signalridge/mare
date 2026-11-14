@@ -226,6 +226,25 @@
               "callbacks": {
                 "description": "callbacks the server will use (subset of what the host declared)",
                 "$ref": "#/methods/initialize/result/$defs/ClientCapabilities"
+              },
+              "video": {
+                "description": "whether the active backend/model supports video input (`false` by default)",
+                "type": "boolean",
+                "default": false
+              },
+              "realtime": {
+                "description": "whether a realtime audio backend is available (`false` by default)",
+                "type": "boolean",
+                "default": false
+              },
+              "media": {
+                "description": "detailed media & realtime capability negotiation",
+                "$ref": "#/methods/initialize/result/$defs/MediaCapabilities",
+                "default": {
+                  "video": false,
+                  "realtimeAudio": false,
+                  "voices": []
+                }
               }
             },
             "required": [
@@ -257,6 +276,48 @@
                 "default": false
               }
             }
+          },
+          "MediaCapabilities": {
+            "description": "Detailed media and realtime audio capabilities reported by `initialize`.",
+            "type": "object",
+            "properties": {
+              "video": {
+                "description": "whether the active backend/model accepts video input",
+                "type": "boolean",
+                "default": false
+              },
+              "realtimeAudio": {
+                "description": "whether a realtime audio backend is available",
+                "type": "boolean",
+                "default": false
+              },
+              "voices": {
+                "description": "voices supported by the active realtime audio backend (empty when unsupported)",
+                "type": "array",
+                "items": {
+                  "$ref": "#/methods/initialize/result/$defs/RealtimeVoice"
+                },
+                "default": []
+              }
+            }
+          },
+          "RealtimeVoice": {
+            "description": "Voice metadata advertised by a realtime audio backend.",
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id"
+            ]
           }
         }
       }
@@ -424,6 +485,13 @@
             },
             "default": []
           },
+          "content": {
+            "description": "Optional structured content parts (text, image, video, audio, file) alongside `attachments`.",
+            "type": "array",
+            "items": {
+              "$ref": "#/methods/prompt/params/$defs/ContentPart"
+            }
+          },
           "wait": {
             "description": "respond only when the run finished (result in `PromptResult.result`); otherwise respond\nimmediately and follow progress through `event` notifications",
             "type": "boolean",
@@ -442,9 +510,19 @@
         ],
         "$defs": {
           "Attachment": {
-            "description": "A file (text is inlined into the prompt) or an image (path or base64 data).",
+            "description": "A file (text is inlined into the prompt), an image (path, URL, or base64 data), or a video\nattachment (path, URL, or base64 data; requires a video-capable backend/model).",
             "type": "object",
             "properties": {
+              "kind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/methods/prompt/params/$defs/AttachmentKind"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "path": {
                 "type": [
                   "string",
@@ -453,7 +531,7 @@
                 "default": null
               },
               "data": {
-                "description": "base64 image data (with `mime`)",
+                "description": "base64 media data (with `mime`)",
                 "type": [
                   "string",
                   "null"
@@ -466,8 +544,225 @@
                   "null"
                 ],
                 "default": null
+              },
+              "url": {
+                "description": "media URL or `data:` URI",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "description": "optional display name",
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
+          },
+          "AttachmentKind": {
+            "description": "Explicit attachment kind (`file`, `image`, or `video`).",
+            "type": "string",
+            "enum": [
+              "file",
+              "image",
+              "video"
+            ]
+          },
+          "ContentPart": {
+            "description": "Unified multimodal prompt/message content part alongside file and image attachments.",
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "text"
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "image"
+                  },
+                  "data": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "video"
+                  },
+                  "data": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "url": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "path": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "audio"
+                  },
+                  "audio": {
+                    "$ref": "#/methods/prompt/params/$defs/AudioChunk"
+                  }
+                },
+                "required": [
+                  "type",
+                  "audio"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "file"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "mime": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "type",
+                  "path"
+                ]
+              }
+            ]
+          },
+          "AudioChunk": {
+            "description": "Base64-encoded audio frame for realtime input/output.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "description": "base64-encoded audio data",
+                "type": "string"
+              },
+              "sampleRate": {
+                "description": "sample rate in Hz (e.g. 24000)",
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "numChannels": {
+                "description": "number of audio channels (e.g. 1 for mono)",
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "format": {
+                "description": "optional audio format/MIME (e.g. `\"audio/pcm\"`, `\"pcm16\"`)",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "samplesPerChannel": {
+                "description": "optional number of samples per channel in this chunk",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 0
+              },
+              "itemId": {
+                "description": "optional backend item identifier",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "data",
+              "sampleRate",
+              "numChannels"
+            ]
           }
         }
       },
@@ -1723,6 +2018,250 @@
           "ok"
         ]
       }
+    },
+    "realtime.start": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "RealtimeStartParams",
+        "description": "`realtime.start` params: start a realtime audio session.",
+        "type": "object",
+        "properties": {
+          "model": {
+            "description": "optional model override (`provider/id`) for the realtime session",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outputModality": {
+            "$ref": "#/methods/realtime.start/params/$defs/RealtimeOutputModality",
+            "default": "audio"
+          },
+          "voice": {
+            "description": "optional voice identifier",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transport": {
+            "description": "optional transport configuration (WebSocket or WebRTC SDP offer)",
+            "anyOf": [
+              {
+                "$ref": "#/methods/realtime.start/params/$defs/RealtimeTransport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instructions": {
+            "description": "optional session instructions",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "$defs": {
+          "RealtimeOutputModality": {
+            "description": "Output modality requested for a realtime audio session.",
+            "type": "string",
+            "enum": [
+              "text",
+              "audio"
+            ]
+          },
+          "RealtimeTransport": {
+            "description": "Transport used by a realtime audio session.",
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "websocket"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "const": "webrtc"
+                  },
+                  "sdp": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "sdp"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "RealtimeStartResult",
+        "description": "`realtime.start` result.",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "sdp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "sessionId"
+        ]
+      }
+    },
+    "realtime.append": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "RealtimeAppendParams",
+        "description": "`realtime.append` params: append input audio (or text) to an active realtime session.",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "audio": {
+            "anyOf": [
+              {
+                "$ref": "#/methods/realtime.append/params/$defs/AudioChunk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "$defs": {
+          "AudioChunk": {
+            "description": "Base64-encoded audio frame for realtime input/output.",
+            "type": "object",
+            "properties": {
+              "data": {
+                "description": "base64-encoded audio data",
+                "type": "string"
+              },
+              "sampleRate": {
+                "description": "sample rate in Hz (e.g. 24000)",
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              },
+              "numChannels": {
+                "description": "number of audio channels (e.g. 1 for mono)",
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              },
+              "format": {
+                "description": "optional audio format/MIME (e.g. `\"audio/pcm\"`, `\"pcm16\"`)",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "samplesPerChannel": {
+                "description": "optional number of samples per channel in this chunk",
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "uint32",
+                "minimum": 0
+              },
+              "itemId": {
+                "description": "optional backend item identifier",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "data",
+              "sampleRate",
+              "numChannels"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "RealtimeAppendResult",
+        "description": "`realtime.append` result.",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
+    },
+    "realtime.stop": {
+      "params": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "RealtimeStopParams",
+        "description": "`realtime.stop` params: stop an active realtime audio session.",
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "result": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "RealtimeStopResult",
+        "description": "`realtime.stop` result.",
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ]
+      }
     }
   },
   "clientNotifications": {
@@ -2333,6 +2872,86 @@
               "properties": {
                 "type": {
                   "type": "string",
+                  "const": "realtime/started"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/RealtimeStarted"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "realtime/audio-delta"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/RealtimeAudioDelta"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "realtime/transcript-delta"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/RealtimeTranscriptDelta"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "realtime/error"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/RealtimeError"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "const": "realtime/closed"
+                },
+                "data": {
+                  "$ref": "#/notifications/event/$defs/RealtimeClosed"
+                }
+              },
+              "required": [
+                "type",
+                "data"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
                   "not": {
                     "enum": [
                       "agent/start",
@@ -2365,7 +2984,12 @@
                       "approval/review-result",
                       "session/changed",
                       "model/changed",
-                      "usage/changed"
+                      "usage/changed",
+                      "realtime/started",
+                      "realtime/audio-delta",
+                      "realtime/transcript-delta",
+                      "realtime/error",
+                      "realtime/closed"
                     ]
                   }
                 },
@@ -3277,6 +3901,174 @@
             "last_cache_read"
           ],
           "additionalProperties": true
+        },
+        "RealtimeStarted": {
+          "description": "`realtime/started` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "voice": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outputModality": {
+              "anyOf": [
+                {
+                  "$ref": "#/notifications/event/$defs/RealtimeOutputModality"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "sessionId"
+          ],
+          "additionalProperties": true
+        },
+        "RealtimeOutputModality": {
+          "description": "Output modality requested for a realtime audio session.",
+          "type": "string",
+          "enum": [
+            "text",
+            "audio"
+          ]
+        },
+        "RealtimeAudioDelta": {
+          "description": "`realtime/audio-delta` event and `realtime.audio_delta` notification payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "audio": {
+              "$ref": "#/notifications/event/$defs/AudioChunk"
+            }
+          },
+          "required": [
+            "sessionId",
+            "audio"
+          ],
+          "additionalProperties": true
+        },
+        "AudioChunk": {
+          "description": "Base64-encoded audio frame for realtime input/output.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "description": "base64-encoded audio data",
+              "type": "string"
+            },
+            "sampleRate": {
+              "description": "sample rate in Hz (e.g. 24000)",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "numChannels": {
+              "description": "number of audio channels (e.g. 1 for mono)",
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "format": {
+              "description": "optional audio format/MIME (e.g. `\"audio/pcm\"`, `\"pcm16\"`)",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "samplesPerChannel": {
+              "description": "optional number of samples per channel in this chunk",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "itemId": {
+              "description": "optional backend item identifier",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "data",
+            "sampleRate",
+            "numChannels"
+          ]
+        },
+        "RealtimeTranscriptDelta": {
+          "description": "`realtime/transcript-delta` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "delta": {
+              "type": "string"
+            },
+            "itemId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "sessionId",
+            "role",
+            "delta"
+          ],
+          "additionalProperties": true
+        },
+        "RealtimeError": {
+          "description": "`realtime/error` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sessionId",
+            "message"
+          ],
+          "additionalProperties": true
+        },
+        "RealtimeClosed": {
+          "description": "`realtime/closed` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "sessionId"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -3452,6 +4244,78 @@
         "id",
         "status"
       ]
+    },
+    "realtime.audio_delta": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "title": "RealtimeAudioDelta",
+      "description": "`realtime/audio-delta` event and `realtime.audio_delta` notification payload.",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string"
+        },
+        "audio": {
+          "$ref": "#/notifications/realtime.audio_delta/$defs/AudioChunk"
+        }
+      },
+      "required": [
+        "sessionId",
+        "audio"
+      ],
+      "additionalProperties": true,
+      "$defs": {
+        "AudioChunk": {
+          "description": "Base64-encoded audio frame for realtime input/output.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "description": "base64-encoded audio data",
+              "type": "string"
+            },
+            "sampleRate": {
+              "description": "sample rate in Hz (e.g. 24000)",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "numChannels": {
+              "description": "number of audio channels (e.g. 1 for mono)",
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "format": {
+              "description": "optional audio format/MIME (e.g. `\"audio/pcm\"`, `\"pcm16\"`)",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "samplesPerChannel": {
+              "description": "optional number of samples per channel in this chunk",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "itemId": {
+              "description": "optional backend item identifier",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "data",
+            "sampleRate",
+            "numChannels"
+          ]
+        }
+      }
     }
   },
   "callbacks": {
@@ -4538,6 +5402,86 @@
           "type": "object",
           "properties": {
             "type": {
+              "type": "string",
+              "const": "realtime/started"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/RealtimeStarted"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "realtime/audio-delta"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/RealtimeAudioDelta"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "realtime/transcript-delta"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/RealtimeTranscriptDelta"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "realtime/error"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/RealtimeError"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "realtime/closed"
+            },
+            "data": {
+              "$ref": "#/headless/line/$defs/RealtimeClosed"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "session"
             },
             "data": {
@@ -4722,6 +5666,11 @@
                   "session/changed",
                   "model/changed",
                   "usage/changed",
+                  "realtime/started",
+                  "realtime/audio-delta",
+                  "realtime/transcript-delta",
+                  "realtime/error",
+                  "realtime/closed",
                   "session",
                   "turn.failed",
                   "settled",
@@ -5635,6 +6584,174 @@
             "last_cache_read"
           ],
           "additionalProperties": true
+        },
+        "RealtimeStarted": {
+          "description": "`realtime/started` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "voice": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outputModality": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/line/$defs/RealtimeOutputModality"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "sessionId"
+          ],
+          "additionalProperties": true
+        },
+        "RealtimeOutputModality": {
+          "description": "Output modality requested for a realtime audio session.",
+          "type": "string",
+          "enum": [
+            "text",
+            "audio"
+          ]
+        },
+        "RealtimeAudioDelta": {
+          "description": "`realtime/audio-delta` event and `realtime.audio_delta` notification payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "audio": {
+              "$ref": "#/headless/line/$defs/AudioChunk"
+            }
+          },
+          "required": [
+            "sessionId",
+            "audio"
+          ],
+          "additionalProperties": true
+        },
+        "AudioChunk": {
+          "description": "Base64-encoded audio frame for realtime input/output.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "description": "base64-encoded audio data",
+              "type": "string"
+            },
+            "sampleRate": {
+              "description": "sample rate in Hz (e.g. 24000)",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "numChannels": {
+              "description": "number of audio channels (e.g. 1 for mono)",
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "format": {
+              "description": "optional audio format/MIME (e.g. `\"audio/pcm\"`, `\"pcm16\"`)",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "samplesPerChannel": {
+              "description": "optional number of samples per channel in this chunk",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "itemId": {
+              "description": "optional backend item identifier",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "data",
+            "sampleRate",
+            "numChannels"
+          ]
+        },
+        "RealtimeTranscriptDelta": {
+          "description": "`realtime/transcript-delta` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "delta": {
+              "type": "string"
+            },
+            "itemId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "sessionId",
+            "role",
+            "delta"
+          ],
+          "additionalProperties": true
+        },
+        "RealtimeError": {
+          "description": "`realtime/error` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sessionId",
+            "message"
+          ],
+          "additionalProperties": true
+        },
+        "RealtimeClosed": {
+          "description": "`realtime/closed` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "sessionId"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -6132,6 +7249,86 @@
             },
             "data": {
               "$ref": "#/headless/builtinEvent/$defs/UsageChanged"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "realtime/started"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/RealtimeStarted"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "realtime/audio-delta"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/RealtimeAudioDelta"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "realtime/transcript-delta"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/RealtimeTranscriptDelta"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "realtime/error"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/RealtimeError"
+            }
+          },
+          "required": [
+            "type",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "realtime/closed"
+            },
+            "data": {
+              "$ref": "#/headless/builtinEvent/$defs/RealtimeClosed"
             }
           },
           "required": [
@@ -7038,6 +8235,174 @@
             "last_cache_read"
           ],
           "additionalProperties": true
+        },
+        "RealtimeStarted": {
+          "description": "`realtime/started` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "voice": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "outputModality": {
+              "anyOf": [
+                {
+                  "$ref": "#/headless/builtinEvent/$defs/RealtimeOutputModality"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "sessionId"
+          ],
+          "additionalProperties": true
+        },
+        "RealtimeOutputModality": {
+          "description": "Output modality requested for a realtime audio session.",
+          "type": "string",
+          "enum": [
+            "text",
+            "audio"
+          ]
+        },
+        "RealtimeAudioDelta": {
+          "description": "`realtime/audio-delta` event and `realtime.audio_delta` notification payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "audio": {
+              "$ref": "#/headless/builtinEvent/$defs/AudioChunk"
+            }
+          },
+          "required": [
+            "sessionId",
+            "audio"
+          ],
+          "additionalProperties": true
+        },
+        "AudioChunk": {
+          "description": "Base64-encoded audio frame for realtime input/output.",
+          "type": "object",
+          "properties": {
+            "data": {
+              "description": "base64-encoded audio data",
+              "type": "string"
+            },
+            "sampleRate": {
+              "description": "sample rate in Hz (e.g. 24000)",
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "numChannels": {
+              "description": "number of audio channels (e.g. 1 for mono)",
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            "format": {
+              "description": "optional audio format/MIME (e.g. `\"audio/pcm\"`, `\"pcm16\"`)",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "samplesPerChannel": {
+              "description": "optional number of samples per channel in this chunk",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 0
+            },
+            "itemId": {
+              "description": "optional backend item identifier",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "data",
+            "sampleRate",
+            "numChannels"
+          ]
+        },
+        "RealtimeTranscriptDelta": {
+          "description": "`realtime/transcript-delta` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "delta": {
+              "type": "string"
+            },
+            "itemId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "sessionId",
+            "role",
+            "delta"
+          ],
+          "additionalProperties": true
+        },
+        "RealtimeError": {
+          "description": "`realtime/error` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "sessionId",
+            "message"
+          ],
+          "additionalProperties": true
+        },
+        "RealtimeClosed": {
+          "description": "`realtime/closed` event payload.",
+          "type": "object",
+          "properties": {
+            "sessionId": {
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "sessionId"
+          ],
+          "additionalProperties": true
         }
       }
     },
@@ -7174,7 +8539,12 @@
       "approval/review-result",
       "session/changed",
       "model/changed",
-      "usage/changed"
+      "usage/changed",
+      "realtime/started",
+      "realtime/audio-delta",
+      "realtime/transcript-delta",
+      "realtime/error",
+      "realtime/closed"
     ]
   },
   "errors": {
@@ -7185,6 +8555,7 @@
     "internalError": -32603,
     "busy": -32001,
     "unsupportedVersion": -32002,
-    "requestIdConflict": -32003
+    "requestIdConflict": -32003,
+    "unsupported": -32004
   }
 }

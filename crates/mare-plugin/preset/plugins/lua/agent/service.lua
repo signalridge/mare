@@ -27,6 +27,43 @@ return function(D)
 		return session and type(session.switching) == "function" and session:switching()
 	end
 
+	local function has_video_input(opts)
+		if type(opts) ~= "table" then
+			return false
+		end
+		if type(opts.videos) == "table" and #opts.videos > 0 then
+			return true
+		end
+		for _, list in ipairs({ opts.attachments, opts.content, opts.images }) do
+			if type(list) == "table" then
+				for _, item in ipairs(list) do
+					if type(item) == "table" then
+						local kind = item.kind or item.type
+						local mime = type(item.mime) == "string" and item.mime:lower() or ""
+						local url = type(item.url) == "string" and item.url:lower() or ""
+						if kind == "video" or mime:sub(1, 6) == "video/" or url:sub(1, 11) == "data:video/" then
+							return true
+						end
+					end
+				end
+			end
+		end
+		return false
+	end
+
+	local function check_media_support(opts)
+		if not has_video_input(opts) then
+			return nil
+		end
+		local ok, model = pcall(function()
+			return ctx.llm:current()
+		end)
+		if not (ok and type(model) == "table" and model.video == true) then
+			return "video input is unsupported: no video-capable backend or model is available"
+		end
+		return nil
+	end
+
 	-- Keep the run busy until its completed boundary is persisted, so a switch
 	-- cannot publish a different owner while the marker is being written.
 	local function complete_run(ok, res)
@@ -46,6 +83,10 @@ return function(D)
 		local failure = poison_reason()
 		if failure then
 			return { error = failure }
+		end
+		local media_err = check_media_support(opts)
+		if media_err then
+			return { error = media_err }
 		end
 		if switching() then
 			return { error = "session switch in progress; retry" }
@@ -160,6 +201,10 @@ return function(D)
 		if failure then
 			error(failure, 0)
 		end
+		local media_err = check_media_support(opts)
+		if media_err then
+			error(media_err, 0)
+		end
 		if A.busy then
 			local ok, err = enqueue(A.steer, text, opts)
 			if not ok then
@@ -178,6 +223,10 @@ return function(D)
 		local failure = poison_reason()
 		if failure then
 			error(failure, 0)
+		end
+		local media_err = check_media_support(opts)
+		if media_err then
+			error(media_err, 0)
 		end
 		local ok, err = enqueue(A.follow, text, opts)
 		if not ok then

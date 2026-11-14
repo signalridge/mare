@@ -7,7 +7,9 @@ use crate::{
     OptionsGetParams, OptionsSetParams, OutputBackendInfo, OutputReadBytesParams, OutputReadBytesResult,
     OutputReadParams, OutputReadResult, OutputReleaseParams, OutputSpillBytesParams, OutputSpillParams,
     OutputSpillResult, PeerIdleParams, PeerInfo, PeerMessageParams, PeerMessageResult,
-    PeerMessageStatus, PromptParams, PromptResult, PROTOCOL_VERSION, SessionEntriesResult, SessionForkParams,
+    PeerMessageStatus, PromptParams, PromptResult, PROTOCOL_VERSION, RealtimeAppendParams, RealtimeAppendResult,
+    RealtimeAudioDelta, RealtimeStartParams, RealtimeStartResult, RealtimeStopParams, RealtimeStopResult,
+    SessionEntriesResult, SessionForkParams,
     SessionInfo, SessionListParams, SessionMessagesResult, SessionNewParams, SessionResumeParams, StatusParams,
     StreamFailedParams, TextParams, ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams,
     UiConfirmParams,
@@ -95,6 +97,9 @@ pub fn schema() -> Value {
             STATUS_GET: m(s::<EmptyParams>(), s::<StatusParams>()),
             PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>()),
             PEER_NOTIFY_WHEN_IDLE: m(s::<EmptyParams>(), s::<OkResult>()),
+            REALTIME_START: m(s::<RealtimeStartParams>(), s::<RealtimeStartResult>()),
+            REALTIME_APPEND: m(s::<RealtimeAppendParams>(), s::<RealtimeAppendResult>()),
+            REALTIME_STOP: m(s::<RealtimeStopParams>(), s::<RealtimeStopResult>()),
         },
         "clientNotifications": {
             TOOL_UPDATE: s::<ToolUpdateParams>(),
@@ -107,6 +112,7 @@ pub fn schema() -> Value {
             STATUS_CHANGED: s::<StatusParams>(),
             PEER_IDLE: s::<PeerIdleParams>(),
             PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
+            REALTIME_AUDIO_DELTA: s::<RealtimeAudioDelta>(),
         },
         "callbacks": {
             TOOL_CALL: m(s::<ToolCallParams>(), s::<ToolCallResult>()),
@@ -135,6 +141,7 @@ pub fn schema() -> Value {
             "busy": codes::BUSY,
             "unsupportedVersion": codes::UNSUPPORTED_VERSION,
             "requestIdConflict": codes::REQUEST_ID_CONFLICT,
+            "unsupported": codes::UNSUPPORTED,
         },
     });
     catalog_references(&mut catalog, "", "");

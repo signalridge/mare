@@ -41,6 +41,15 @@ pub use tools::{
 pub mod options;
 
 pub use options::*;
+/// Unified media content types, capability negotiation, and realtime audio contracts.
+pub mod realtime;
+
+pub use realtime::{
+    Attachment, AttachmentKind, AudioChunk, ContentPart, MediaCapabilities, RealtimeAppendParams,
+    RealtimeAppendResult, RealtimeAudioDelta, RealtimeClosed, RealtimeError, RealtimeOutputModality,
+    RealtimeStartParams, RealtimeStartResult, RealtimeStarted, RealtimeStopParams, RealtimeStopResult,
+    RealtimeTranscriptDelta, RealtimeTransport, RealtimeVoice,
+};
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.0";
@@ -100,6 +109,8 @@ pub mod codes {
     pub const UNSUPPORTED_VERSION: i64 = -32002;
     /// `prompt` reused a `requestId` with different content
     pub const REQUEST_ID_CONFLICT: i64 = -32003;
+    /// requested capability or media type has no supporting backend/model
+    pub const UNSUPPORTED: i64 = -32004;
 }
 
 impl Message {
@@ -127,14 +138,10 @@ impl Message {
         Self { jsonrpc: JSONRPC.into(), id: Some(id), method: None, params: None, result: Some(result), error: None }
     }
     pub fn error(id: Option<RequestId>, code: i64, message: impl Into<String>) -> Self {
-        Self {
-            jsonrpc: JSONRPC.into(),
-            id,
-            method: None,
-            params: None,
-            result: None,
-            error: Some(RpcError { code, message: message.into(), data: None }),
-        }
+        Self::rpc_error(id, RpcError { code, message: message.into(), data: None })
+    }
+    pub fn rpc_error(id: Option<RequestId>, error: RpcError) -> Self {
+        Self { jsonrpc: JSONRPC.into(), id, method: None, params: None, result: None, error: Some(error) }
     }
 }
 
@@ -179,6 +186,10 @@ pub mod methods {
     pub const PEER_MESSAGE: &str = "peer.message";
     /// peer socket: one `peer.idle` notification the next time this session goes idle (or exits)
     pub const PEER_NOTIFY_WHEN_IDLE: &str = "peer.notify_when_idle";
+    /// realtime audio session lifecycle (explicitly returns unsupported when no backend exists)
+    pub const REALTIME_START: &str = "realtime.start";
+    pub const REALTIME_APPEND: &str = "realtime.append";
+    pub const REALTIME_STOP: &str = "realtime.stop";
 
     /// host → mare notifications
     pub const TOOL_UPDATE: &str = "tool.update";
@@ -193,6 +204,8 @@ pub mod methods {
     pub const PEER_IDLE: &str = "peer.idle";
     /// peer socket: the receiving user's decision on a held `peer.message`
     pub const PEER_MESSAGE_STATUS: &str = "peer.message_status";
+    /// realtime output audio delta notification
+    pub const REALTIME_AUDIO_DELTA: &str = "realtime.audio_delta";
 
     /// mare → host requests (callbacks)
     pub const TOOL_CALL: &str = "tool.call";
@@ -270,13 +283,22 @@ pub struct ServerInfo {
     pub version: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerCapabilities {
     /// host → mare methods implemented by this server
     pub methods: Vec<String>,
     /// callbacks the server will use (subset of what the host declared)
     pub callbacks: ClientCapabilities,
+    /// whether the active backend/model supports video input (`false` by default)
+    #[serde(default)]
+    pub video: bool,
+    /// whether a realtime audio backend is available (`false` by default)
+    #[serde(default)]
+    pub realtime: bool,
+    /// detailed media & realtime capability negotiation
+    #[serde(default)]
+    pub media: MediaCapabilities,
 }
 
 // ---------------------------------------------------------------------------
@@ -333,6 +355,9 @@ pub struct PromptParams {
     pub text: String,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// Optional structured content parts (text, image, video, audio, file) alongside `attachments`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content: Vec<ContentPart>,
     /// respond only when the run finished (result in `PromptResult.result`); otherwise respond
     /// immediately and follow progress through `event` notifications
     #[serde(default)]
@@ -342,19 +367,6 @@ pub struct PromptParams {
     /// content is an error (`REQUEST_ID_CONFLICT`)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
-}
-
-/// A file (text is inlined into the prompt) or an image (path or base64 data).
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Attachment {
-    #[serde(default)]
-    pub path: Option<String>,
-    /// base64 image data (with `mime`)
-    #[serde(default)]
-    pub data: Option<String>,
-    #[serde(default)]
-    pub mime: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]

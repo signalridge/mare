@@ -9,25 +9,152 @@ use super::inbound::inbound_message;
 use super::options::{config_describe, options_get, options_set};
 use super::*;
 
-/// Attachments → (extra prompt text for files, image blocks).
-fn attachments(list: &[proto::Attachment], cwd: &std::path::Path) -> Result<(String, Vec<J>)> {
+fn rpc_err(code: i64, message: impl Into<String>) -> proto::RpcError {
+    proto::RpcError { code, message: message.into(), data: None }
+}
+
+fn unsupported(capability: &str, message: impl Into<String>) -> proto::RpcError {
+    proto::RpcError {
+        code: codes::UNSUPPORTED,
+        message: message.into(),
+        data: Some(json!({ "kind": "unsupported", "capability": capability })),
+    }
+}
+
+async fn supports_video(host: &Host) -> bool {
+    call_service(host, "llm", "current", vec![])
+        .await
+        .ok()
+        .and_then(|cur| cur.get("video").and_then(J::as_bool))
+        .unwrap_or(false)
+}
+
+fn supports_realtime(host: &Host) -> bool {
+    host.service_table("realtime").is_some()
+}
+
+fn push_image_from_url(images: &mut Vec<J>, url: &str) -> Result<(), proto::RpcError> {
+    if let Some(rest) = url.strip_prefix("data:")
+        && let Some((meta, b64)) = rest.split_once(";base64,")
+        && meta.to_ascii_lowercase().starts_with("image/")
+    {
+        images.push(json!({ "type": "image", "data": b64, "mime": meta }));
+        return Ok(());
+    }
+    Err(rpc_err(
+        codes::INVALID_PARAMS,
+        "attachment `url` is not supported for non-video attachments; use `path` or base64 `data`",
+    ))
+}
+
+fn read_text_attachment(p: &str, cwd: &std::path::Path, text: &mut String) -> Result<(), proto::RpcError> {
+    let path = if std::path::Path::new(p).is_absolute() { p.into() } else { cwd.join(p) };
+    let body = std::fs::read_to_string(&path).map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
+    let _ = write!(text, "\n\n<file path=\"{p}\">\n{body}\n</file>");
+    Ok(())
+}
+
+/// Attachments & content parts → (extra prompt text for files/text, image blocks).
+/// Video or audio inputs are rejected with a structured unsupported error when no capable
+/// backend/model exists.
+fn attachments(
+    list: &[proto::Attachment],
+    content: &[proto::ContentPart],
+    cwd: &std::path::Path,
+    video_supported: bool,
+) -> Result<(String, Vec<J>), proto::RpcError> {
     let mut text = String::new();
     let mut images = vec![];
     for a in list {
+        if a.is_video() {
+            if !video_supported {
+                return Err(unsupported(
+                    "video",
+                    "video attachment is unsupported: no video-capable backend or model is available",
+                ));
+            }
+            return Err(unsupported(
+                "video",
+                "video attachment transport is not implemented for the active model",
+            ));
+        }
+        if a.is_audio() {
+            return Err(unsupported(
+                "realtime",
+                "audio attachment in prompt is unsupported: no audio-capable backend or model is available",
+            ));
+        }
         if let Some(data) = &a.data {
+            if a.kind == Some(proto::AttachmentKind::File) {
+                return Err(rpc_err(codes::INVALID_PARAMS, "file attachment requires `path`"));
+            }
             images.push(
                 json!({ "type": "image", "data": data, "mime": a.mime.clone().unwrap_or_else(|| "image/png".into()) }),
             );
             continue;
         }
-        let Some(p) = &a.path else { continue };
+        if let Some(url) = &a.url
+            && a.path.is_none()
+        {
+            push_image_from_url(&mut images, url)?;
+            continue;
+        }
+        let Some(p) = &a.path else {
+            return Err(rpc_err(codes::INVALID_PARAMS, "attachment requires `path`, `data`, or `url`"));
+        };
         let path = if std::path::Path::new(p).is_absolute() { p.into() } else { cwd.join(p) };
-        if mare_binding::image::is_image_path(&path) {
-            let img = mare_binding::image::load_path(&path, 2000)?;
+        if a.kind != Some(proto::AttachmentKind::File) && mare_binding::image::is_image_path(&path) {
+            let img = mare_binding::image::load_path(&path, 2000)
+                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
             images.push(json!({ "type": "image", "data": img.data, "mime": img.mime }));
         } else {
-            let body = std::fs::read_to_string(&path)?;
-            let _ = write!(text, "\n\n<file path=\"{p}\">\n{body}\n</file>");
+            read_text_attachment(p, cwd, &mut text)?;
+        }
+    }
+    for part in content {
+        match part {
+            proto::ContentPart::Text { text: t } => {
+                if !t.is_empty() {
+                    let _ = write!(text, "\n\n{t}");
+                }
+            }
+            proto::ContentPart::Video { .. } => {
+                if !video_supported {
+                    return Err(unsupported(
+                        "video",
+                        "video content part is unsupported: no video-capable backend or model is available",
+                    ));
+                }
+                return Err(unsupported(
+                    "video",
+                    "video content transport is not implemented for the active model",
+                ));
+            }
+            proto::ContentPart::Audio { .. } => {
+                return Err(unsupported(
+                    "realtime",
+                    "audio content part in prompt is unsupported: no audio-capable backend or model is available",
+                ));
+            }
+            proto::ContentPart::Image { data, mime, url, path } => {
+                if let Some(d) = data {
+                    images.push(
+                        json!({ "type": "image", "data": d, "mime": mime.clone().unwrap_or_else(|| "image/png".into()) }),
+                    );
+                } else if let Some(p) = path {
+                    let full = if std::path::Path::new(p).is_absolute() { p.into() } else { cwd.join(p) };
+                    let img = mare_binding::image::load_path(&full, 2000)
+                        .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
+                    images.push(json!({ "type": "image", "data": img.data, "mime": img.mime }));
+                } else if let Some(u) = url {
+                    push_image_from_url(&mut images, u)?;
+                } else {
+                    return Err(rpc_err(codes::INVALID_PARAMS, "image content part requires `data`, `path`, or `url`"));
+                }
+            }
+            proto::ContentPart::File { path, .. } => {
+                read_text_attachment(path, cwd, &mut text)?;
+            }
         }
     }
     Ok((text, images))
@@ -42,13 +169,13 @@ thread_local! {
 const PROMPT_REQUESTS_MAX: usize = 4096;
 
 /// Handle one host → mare request. Errors become JSON-RPC errors.
-pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, (i64, String)> {
+pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, proto::RpcError> {
     let host = &conn.host;
-    let internal = |e: anyhow::Error| (codes::INTERNAL_ERROR, e.to_string());
-    let invalid = |e: String| (codes::INVALID_PARAMS, e);
+    let internal = |e: anyhow::Error| rpc_err(codes::INTERNAL_ERROR, e.to_string());
+    let invalid = |e: String| rpc_err(codes::INVALID_PARAMS, e);
     // peer socket (SPEC §5.11): only the default methods unless the session allows more
     if !conn.allowed(method) {
-        return Err((
+        return Err(rpc_err(
             codes::METHOD_NOT_FOUND,
             format!(
                 "`{method}` is not allowed on the peer socket (the session can allow it: peer = {{ allow = {{ \"{method}\" }} }})"
@@ -56,10 +183,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         ));
     }
     if !ALL_METHODS.contains(&method) {
-        return Err((codes::METHOD_NOT_FOUND, format!("unknown method `{method}`")));
+        return Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{method}`")));
     }
     if !conn.initialized.get() && !matches!(method, methods::INITIALIZE | methods::SHUTDOWN) {
-        return Err((codes::INVALID_REQUEST, "connection not initialized; call `initialize` first".into()));
+        return Err(rpc_err(codes::INVALID_REQUEST, "connection not initialized; call `initialize` first"));
     }
     match method {
         methods::INITIALIZE => {
@@ -67,7 +194,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if let Some(v) = &ip.protocol_version
                 && !proto::compatible(v)
             {
-                return Err((
+                return Err(rpc_err(
                     codes::UNSUPPORTED_VERSION,
                     format!("protocol {v} is not supported (server speaks {})", proto::PROTOCOL_VERSION),
                 ));
@@ -97,10 +224,18 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 *conn.session_id.borrow_mut() = Some(id.to_string());
             }
             let methods: Vec<String> = ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
+            let video = supports_video(host).await;
+            let realtime = supports_realtime(host);
             let r = proto::InitializeResult {
                 protocol_version: proto::PROTOCOL_VERSION.into(),
                 server: proto::ServerInfo { name: "mare".into(), version: env!("CARGO_PKG_VERSION").into() },
-                capabilities: proto::ServerCapabilities { methods, callbacks: conn.caps.borrow().clone() },
+                capabilities: proto::ServerCapabilities {
+                    methods,
+                    callbacks: conn.caps.borrow().clone(),
+                    video,
+                    realtime,
+                    media: proto::MediaCapabilities { video, realtime_audio: realtime, voices: vec![] },
+                },
             };
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }
@@ -132,13 +267,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // A replacement agent must support conditional abort before this connection may own
             // a turn; falling back to a global abort could cancel an unrelated peer's turn.
             if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
-                return Err((codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation".into()));
+                return Err(rpc_err(codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation"));
             }
             // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of
             // holding them or running them in a silent new session (SPEC §3.3, §5.3.2); the
             // block lifts with `session.new` / `session.resume`
             if let Some(err) = crate::headless::resume_error(host).await {
-                return Err((
+                return Err(rpc_err(
                     codes::INTERNAL_ERROR,
                     format!("startup blocked: {err} — session.new or session.resume can fix it"),
                 ));
@@ -152,12 +287,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         .ok()
                         .and_then(|i| i.get("id").and_then(J::as_str).map(str::to_string))
                         .unwrap_or_default();
-                    let content = serde_json::to_string(&json!({ "text": pp.text, "attachments": pp.attachments }))
-                        .unwrap_or_default();
+                    let content = serde_json::to_string(
+                        &json!({ "text": pp.text, "attachments": pp.attachments, "content": pp.content }),
+                    )
+                    .unwrap_or_default();
                     let key = (sid, rid.to_string());
                     if let Some((prev_content, prev)) = PROMPT_REQUESTS.with(|m| m.borrow().get(&key).cloned()) {
                         if prev_content != content {
-                            return Err((
+                            return Err(rpc_err(
                                 codes::REQUEST_ID_CONFLICT,
                                 format!("requestId {rid:?} was already used for a different prompt"),
                             ));
@@ -185,7 +322,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     });
                 }
             };
-            let (extra, images) = attachments(&pp.attachments, &host.cwd).map_err(internal)?;
+            let video_supported = supports_video(host).await;
+            let (extra, images) = attachments(&pp.attachments, &pp.content, &host.cwd, video_supported)?;
             let text = format!("{}{extra}", pp.text);
             if host.is_busy().await {
                 host.follow_up_with(&text, json!({ "images": images })).await.map_err(internal)?;
@@ -201,7 +339,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             remember(&json!({ "started": true, "queued": false, "turnId": turn_id }));
             if pp.wait {
                 if conn.output_lost.get() {
-                    return Err((codes::INTERNAL_ERROR, "RPC output disconnected".into()));
+                    return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
                 }
                 let r = host.prompt(&text, opts).await.map_err(internal)?;
                 return Ok(json!({ "started": true, "queued": false, "result": r, "turnId": turn_id }));
@@ -245,10 +383,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::COMMAND_RUN => {
             let cp: proto::CommandRunParams = params_req(p).map_err(invalid)?;
             if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
-                return Err((codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation".into()));
+                return Err(rpc_err(codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation"));
             }
             if !cp.text.starts_with('/') {
-                return Err((codes::INVALID_PARAMS, "commands start with `/`".into()));
+                return Err(invalid("commands start with `/`".into()));
             }
             // TUI-only commands (e.g. /lua runs code in mare's Lua state) are never reachable
             // over RPC or a peer connection (SPEC §5.2 lua-console)
@@ -258,7 +396,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if local_only {
-                return Err((codes::INVALID_PARAMS, "this command is only available in the terminal UI".into()));
+                return Err(invalid("this command is only available in the terminal UI".into()));
             }
             host.submit(&cp.text).await;
             Ok(ok())
@@ -357,14 +495,50 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if mp.notify_when_idle {
                 conn.idle_waiters.set(conn.idle_waiters.get() + 1);
             }
-            let status = inbound_message(conn, mp).await?;
+            let status = inbound_message(conn, mp).await.map_err(|(code, message)| rpc_err(code, message))?;
             Ok(serde_json::to_value(status).unwrap_or(J::Null))
         }
         methods::PEER_NOTIFY_WHEN_IDLE => {
             conn.idle_waiters.set(conn.idle_waiters.get() + 1);
             Ok(ok())
         }
-        other => Err((codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
+        methods::REALTIME_START => {
+            let rp: proto::RealtimeStartParams = params(p).map_err(invalid)?;
+            if !supports_realtime(host) {
+                return Err(unsupported(
+                    "realtime",
+                    "`realtime.start` is unsupported: no realtime audio backend is available",
+                ));
+            }
+            call_service(host, "realtime", "start", vec![serde_json::to_value(rp).unwrap_or(J::Null)])
+                .await
+                .map_err(internal)
+        }
+        methods::REALTIME_APPEND => {
+            let rp: proto::RealtimeAppendParams = params(p).map_err(invalid)?;
+            if !supports_realtime(host) {
+                return Err(unsupported(
+                    "realtime",
+                    "`realtime.append` is unsupported: no realtime audio backend is available",
+                ));
+            }
+            call_service(host, "realtime", "append", vec![serde_json::to_value(rp).unwrap_or(J::Null)])
+                .await
+                .map_err(internal)
+        }
+        methods::REALTIME_STOP => {
+            let rp: proto::RealtimeStopParams = params(p).map_err(invalid)?;
+            if !supports_realtime(host) {
+                return Err(unsupported(
+                    "realtime",
+                    "`realtime.stop` is unsupported: no realtime audio backend is available",
+                ));
+            }
+            call_service(host, "realtime", "stop", vec![serde_json::to_value(rp).unwrap_or(J::Null)])
+                .await
+                .map_err(internal)
+        }
+        other => Err(rpc_err(codes::METHOD_NOT_FOUND, format!("unknown method `{other}`"))),
     }
 }
 

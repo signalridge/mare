@@ -48,6 +48,9 @@ pub(super) const ALL_METHODS: &[&str] = &[
     methods::STATUS_GET,
     methods::PEER_MESSAGE,
     methods::PEER_NOTIFY_WHEN_IDLE,
+    methods::REALTIME_START,
+    methods::REALTIME_APPEND,
+    methods::REALTIME_STOP,
 ];
 
 /// The session's `peer.allow` list, read live from the effective config (a change applies to the

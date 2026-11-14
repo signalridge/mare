@@ -200,3 +200,77 @@ mare.config_sensitive("plugins.probe.private_value")
     rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn rpc_realtime_and_video_report_unsupported_capabilities_and_errors() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "still alive" }]).to_string()).unwrap();
+
+    let schema_out = Command::new(mare_bin())
+        .args(["rpc", "schema"])
+        .env("MARE_HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
+    let schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
+    for m in ["realtime.start", "realtime.append", "realtime.stop"] {
+        assert!(schema["methods"][m].is_object(), "schema missing {m}");
+    }
+    assert!(schema["notifications"]["realtime.audio_delta"].is_object());
+    assert_eq!(schema["errors"]["unsupported"], -32004);
+
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+
+    let init = rpc.call("initialize", json!({ "protocolVersion": "2.0" }), |_| json!(null));
+    let caps = &init["result"]["capabilities"];
+    assert_eq!(caps["video"], false, "{init}");
+    assert_eq!(caps["realtime"], false, "{init}");
+    assert_eq!(caps["media"], json!({ "video": false, "realtimeAudio": false, "voices": [] }), "{init}");
+    let methods = caps["methods"].as_array().unwrap();
+    for m in ["realtime.start", "realtime.append", "realtime.stop"] {
+        assert!(methods.iter().any(|v| v == m), "missing {m} in methods: {init}");
+    }
+
+    for (method, params) in [
+        ("realtime.start", json!({ "outputModality": "audio", "voice": "alloy" })),
+        ("realtime.append", json!({ "sessionId": "rt-1", "audio": { "data": "AAAA", "sampleRate": 24000, "numChannels": 1 } })),
+        ("realtime.stop", json!({ "sessionId": "rt-1" })),
+    ] {
+        let res = rpc.call(method, params, |_| json!(null));
+        assert_eq!(res["error"]["code"], -32004, "{method}: {res}");
+        assert_eq!(res["error"]["data"]["kind"], "unsupported", "{method}: {res}");
+        assert_eq!(res["error"]["data"]["capability"], "realtime", "{method}: {res}");
+        assert!(
+            res["error"]["message"].as_str().unwrap_or("").to_lowercase().contains("unsupported"),
+            "{method}: {res}"
+        );
+    }
+
+    for payload in [
+        json!({ "text": "watch", "attachments": [{ "kind": "video", "path": "clip.mp4" }] }),
+        json!({ "text": "watch", "attachments": [{ "mime": "video/mp4", "data": "AAAA" }] }),
+        json!({ "text": "watch", "attachments": [], "content": [{ "type": "video", "url": "https://example.com/clip.mp4" }] }),
+    ] {
+        let res = rpc.call("prompt", payload.clone(), |_| json!(null));
+        assert_eq!(res["error"]["code"], -32004, "{payload}: {res}");
+        assert_eq!(res["error"]["data"]["kind"], "unsupported", "{payload}: {res}");
+        assert_eq!(res["error"]["data"]["capability"], "video", "{payload}: {res}");
+    }
+
+    let ok = rpc.call("prompt", json!({ "text": "hello", "wait": true }), |_| json!(null));
+    assert!(ok.get("error").is_none(), "{ok}");
+    assert_eq!(ok["result"]["result"]["text"], "still alive", "{ok}");
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

@@ -119,14 +119,14 @@ function ToolsService:process_env() end
 local AgentService = {}
 ---@async
 ---@param text string
----@param opts? {images?: table[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string}
+---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], system?: string, tools?: string[], messages?: mare.Message[], history_model?: string}
 ---@return {text: string, messages: mare.Message[], usage: table, error?: string}
 function AgentService:prompt(text, opts) end
 ---@param text string
----@param opts? {images?: table[], image_markers?: {text:string,offset:integer}[]}
+---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], image_markers?: {text:string,offset:integer}[]}
 function AgentService:steer(text, opts) end
 ---@param text string
----@param opts? {images?: table[], image_markers?: {text:string,offset:integer}[]}
+---@param opts? {images?: table[], videos?: table[], attachments?: mare.Attachment[], content?: mare.ContentPart[], image_markers?: {text:string,offset:integer}[]}
 function AgentService:follow_up(text, opts) end
 --- Cancel the active run and durably remove queued input. Connected editors receive the full
 --- drafts above any newer draft; callers receive the original entries, including attachments.
