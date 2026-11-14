@@ -1554,9 +1554,7 @@ fn headless_never_is_a_deterministic_refusal_with_normal_completion() {
     assert_eq!(settled["reason"], "completed", "{settled}");
 }
 
-#[test]
-
-fn rpc_disconnect_cancels_work_but_keeps_acknowledged_images_for_restart() {
+fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     use std::io::Write;
     let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(mare_bin())
@@ -1586,11 +1584,30 @@ fn rpc_disconnect_cancels_work_but_keeps_acknowledged_images_for_restart() {
     assert_eq!(accepted["result"]["queued"], true, "{accepted}");
     let sessions = rpc.call("session.list", json!({}), |_| json!(null));
     let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
-    drop(rpc); // output is gone while the provider is still held at an explicit policy gate
-    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).unwrap();
-    input.flush().unwrap();
-    let _ = child.wait().unwrap();
-    drop(input);
+    if stdin_eof {
+        let LineRpc { r, .. } = rpc;
+        drop(input);
+        // Keep the output reader alive: only stdin EOF may trigger this disconnect.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            if std::time::Instant::now() >= end {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("stdin EOF did not cancel the primary connection");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        drop(r);
+    } else {
+        drop(rpc); // output is gone while the provider is still held at an explicit policy gate
+        writeln!(input, "{}", json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).unwrap();
+        input.flush().unwrap();
+        let _ = child.wait().unwrap();
+        drop(input);
+    }
     let mut child = Command::new(mare_bin())
         .args(["--rpc", "--model", "faux/echo", "--resume", &path])
         .env("MARE_HOME", home.path())
@@ -1613,6 +1630,16 @@ fn rpc_disconnect_cancels_work_but_keeps_acknowledged_images_for_restart() {
     assert_eq!(state["result"]["queued"], 0, "{state}");
     rpc.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
+}
+
+#[test]
+fn rpc_disconnect_cancels_work_but_keeps_acknowledged_images_for_restart() {
+    rpc_disconnect_keeps_acknowledged_images_for_restart(false);
+}
+
+#[test]
+fn rpc_stdin_eof_keeps_acknowledged_images_for_restart() {
+    rpc_disconnect_keeps_acknowledged_images_for_restart(true);
 }
 
 #[test]

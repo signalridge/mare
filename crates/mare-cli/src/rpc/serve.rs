@@ -395,7 +395,15 @@ async fn serve_inner<R, W>(
     // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
     // disconnect only removes that peer. Output failure remains independently monitored below.
     if primary {
-        if signaled || conn.shutdown.get() || input_closed {
+        if input_closed {
+            // A disconnected client cannot receive drafts returned by frontend/abort.
+            // Use the transport-loss cancellation path so acknowledged inbox entries
+            // remain durable and can be resumed by the next connection.
+            let state = host.state().await;
+            if let Some(id) = state.get("turn_id").and_then(J::as_str) {
+                let _ = host.abort_turn(id).await;
+            }
+        } else if signaled || conn.shutdown.get() {
             let _ = host.abort().await;
         } else {
             loop {
