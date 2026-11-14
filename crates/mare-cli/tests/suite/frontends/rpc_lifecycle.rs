@@ -786,6 +786,30 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     }
 }
 
+fn hold_turn_at_request_ready<R: std::io::BufRead, W: std::io::Write>(
+    rpc: &mut LineRpc<R, W>,
+    text: &str,
+    allow: impl Fn(&Value) -> Value,
+) -> Value {
+    let req = rpc.request("prompt", json!({"text": text, "wait": false}));
+    let mut prompt_done = false;
+    let mut held = None;
+    while !(prompt_done && held.is_some()) {
+        let frame = rpc.read();
+        if frame["id"] == req {
+            assert!(frame["error"].is_null(), "{frame}");
+            prompt_done = true;
+        } else if frame["method"] == "hook.call" {
+            if frame["params"]["event"] == "request/ready" && held.is_none() {
+                held = Some(frame);
+            } else {
+                rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":allow(&frame)}));
+            }
+        }
+    }
+    held.unwrap()
+}
+
 #[cfg(unix)]
 #[test]
 fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and_preserves_newer_queue() {
@@ -819,13 +843,7 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
         |_| json!(null),
     );
     assert!(sub["error"].is_null(), "{sub}");
-    rpc.call("prompt", json!({"text":"hold before model","wait":false}), allow);
-    let _held = loop {
-        let frame = rpc.read();
-        if frame["method"] == "hook.call" {
-            break frame;
-        }
-    };
+    let _held = hold_turn_at_request_ready(&mut rpc, "hold before model", allow);
     let accepted = rpc.call(
         "prompt",
         json!({"text":"abort receipt image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
@@ -870,13 +888,7 @@ fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
     rpc.call("hooks.subscribe", json!({"hooks":[{"event":"request/ready","mode":"policy"}]}), |_| json!(null));
-    rpc.call("prompt", json!({"text":"newer turn","wait":false}), allow);
-    let held_new = loop {
-        let frame = rpc.read();
-        if frame["method"] == "hook.call" {
-            break frame;
-        }
-    };
+    let held_new = hold_turn_at_request_ready(&mut rpc, "newer turn", allow);
     let newer = rpc.call("prompt", json!({"text":"newer queued item"}), allow);
     assert_eq!(newer["result"]["queued"], true, "{newer}");
 
@@ -902,18 +914,21 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
     std::fs::create_dir_all(&plugins).unwrap();
     std::fs::write(
         plugins.join("latch.lua"),
-        r#"return function(ctx)
-    if mare.env.get("MARE_LATCH_ATTACH") ~= "1" then
-        return
-    end
-    local original = mare.fs.write
-    mare.fs.write = function(path, bytes, opts)
-        if path:find("%.attachments/") then
-            ctx:policy("test/latch-attachment-prepare", { path = path })
+        r#"return {
+    name = "latch",
+    apply = function(ctx)
+        if mare.env("MARE_LATCH_ATTACH") ~= "1" then
+            return
         end
-        return original(path, bytes, opts)
-    end
-end
+        local original = mare.fs.write
+        mare.fs.write = function(path, bytes, opts)
+            if path:find("%.attachments/") then
+                ctx:policy("test/latch-attachment-prepare", { path = path })
+            end
+            return original(path, bytes, opts)
+        end
+    end,
+}
 "#,
     )
     .unwrap();
@@ -1017,13 +1032,7 @@ fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
     assert!(seed["error"].is_null(), "{seed}");
     let sessions = rpc.call("session.list", json!({}), allow);
     let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
-    rpc.call("prompt", json!({"text":"hold turn","wait":false}), allow);
-    let held = loop {
-        let frame = rpc.read();
-        if frame["method"] == "hook.call" && frame["params"]["event"] == "request/ready" {
-            break frame;
-        }
-    };
+    let held = hold_turn_at_request_ready(&mut rpc, "hold turn", allow);
     let queue_req = rpc.request(
         "prompt",
         json!({"text":"publish boundary image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
@@ -1087,13 +1096,7 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
         |_| json!(null),
     );
     assert!(sub["error"].is_null(), "{sub}");
-    rpc.call("prompt", json!({"text":"hold before abort","wait":false}), allow);
-    let _held = loop {
-        let frame = rpc.read();
-        if frame["method"] == "hook.call" && frame["params"]["event"] == "request/ready" {
-            break frame;
-        }
-    };
+    let _held = hold_turn_at_request_ready(&mut rpc, "hold before abort", allow);
     let accepted = rpc.call(
         "prompt",
         json!({"text":"rollback boundary image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),

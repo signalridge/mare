@@ -415,7 +415,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 .map_err(|e| {
                     let msg = e.to_string();
                     if let Some(rest) = msg.strip_prefix("REQUEST_ID_CONFLICT: ") {
-                        (codes::REQUEST_ID_CONFLICT, rest.to_string())
+                        rpc_err(codes::REQUEST_ID_CONFLICT, rest.to_string())
                     } else {
                         internal(e)
                     }
