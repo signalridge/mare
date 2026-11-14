@@ -34,7 +34,126 @@ payload!(Message { message: Object });
 payload!(ToolStart { call: Object, info: Object });
 payload!(ToolUpdate { call: Object, partial: Option<Value> });
 payload!(ToolEnd { call: Object, result: Object });
-payload!(ToolResult { call: Object, message: Object, result_status: ResultStatus, execution_status: ExecutionStatus });
+/// Non-empty string required on core protocol fields.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(transparent)]
+pub struct NonEmptyString(String);
+
+impl NonEmptyString {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for NonEmptyString {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for NonEmptyString {
+    type Target = str;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for NonEmptyString {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty() { Err("string must be non-empty") } else { Ok(Self(value)) }
+    }
+}
+
+impl<'de> Deserialize<'de> for NonEmptyString {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::try_from(value).map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for NonEmptyString {
+    fn inline_schema() -> bool {
+        true
+    }
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "NonEmptyString".into()
+    }
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        serde_json::json!({
+            "type": "string",
+            "minLength": 1
+        })
+        .try_into()
+        .expect("valid non-empty string schema")
+    }
+}
+
+/// Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ToolResultCall {
+    pub id: NonEmptyString,
+    pub name: NonEmptyString,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Role of the model-visible message submitted on `agent/tool-result`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ToolResultRole {
+    #[serde(rename = "tool_result")]
+    ToolResult,
+}
+
+/// Model-visible tool result message on `agent/tool-result`; extra fields remain open to plugins.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ToolResultMessage {
+    pub role: ToolResultRole,
+    pub tool_call_id: NonEmptyString,
+    pub content: Vec<Value>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Terminal `agent/tool-result` event payload enforcing call/message shape and ID correspondence.
+#[derive(Debug, Clone, Serialize, JsonSchema)]
+pub struct ToolResult {
+    pub call: ToolResultCall,
+    pub message: ToolResultMessage,
+    pub result_status: ResultStatus,
+    pub execution_status: ExecutionStatus,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl<'de> Deserialize<'de> for ToolResult {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            call: ToolResultCall,
+            message: ToolResultMessage,
+            result_status: ResultStatus,
+            execution_status: ExecutionStatus,
+            #[serde(flatten)]
+            extra: Extra,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        if raw.message.tool_call_id != raw.call.id {
+            return Err(serde::de::Error::custom(format!(
+                "agent/tool-result message.tool_call_id ({:?}) must match call.id ({:?})",
+                raw.message.tool_call_id.as_str(),
+                raw.call.id.as_str(),
+            )));
+        }
+        Ok(Self {
+            call: raw.call,
+            message: raw.message,
+            result_status: raw.result_status,
+            execution_status: raw.execution_status,
+            extra: raw.extra,
+        })
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ResultStatus {
@@ -220,7 +339,227 @@ pub fn validate_builtin(name: &str, data: &Value) -> Result<(), serde_json::Erro
 }
 
 #[cfg(test)]
+pub(crate) mod test_fixtures {
+    use serde_json::{Value, json};
+
+    pub(crate) fn valid_tool_result_with(status: &str, content: Value) -> Value {
+        json!({
+            "call": {
+                "type": "tool_call",
+                "id": "call_1",
+                "name": "read",
+                "arguments": { "path": "a.txt" },
+                "plugin_call_tag": "ext"
+            },
+            "message": {
+                "role": "tool_result",
+                "tool_call_id": "call_1",
+                "tool_name": "read",
+                "content": content,
+                "is_error": status != "success",
+                "plugin_msg_tag": 1
+            },
+            "result_status": status,
+            "execution_status": "unknown",
+            "plugin_top_tag": true
+        })
+    }
+
+    pub(crate) fn valid_tool_result_cases() -> Vec<(String, Value)> {
+        let mut cases: Vec<(String, Value)> = ["success", "error", "denied", "cancelled", "persist-failed"]
+            .into_iter()
+            .map(|status| {
+                (
+                    format!("status_{status}"),
+                    valid_tool_result_with(status, json!([{ "type": "text", "text": "ok" }])),
+                )
+            })
+            .collect();
+        cases.push(("empty_content_array".into(), valid_tool_result_with("success", json!([]))));
+        cases
+    }
+
+    /// `(label, payload, schema_rejects)`. `mismatched_tool_call_id` is enforced in Rust
+    /// deserialization (`ToolResult`) because JSON Schema cannot express cross-field equality.
+    pub(crate) fn invalid_tool_result_cases() -> Vec<(&'static str, Value, bool)> {
+        vec![
+            (
+                "empty_call_and_message",
+                json!({
+                    "call": {},
+                    "message": {},
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "missing_call_id",
+                json!({
+                    "call": { "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "empty_call_id",
+                json!({
+                    "call": { "id": "", "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "missing_call_name",
+                json!({
+                    "call": { "id": "call_1" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "empty_call_name",
+                json!({
+                    "call": { "id": "call_1", "name": "" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "missing_message_role",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "tool_call_id": "call_1", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "wrong_message_role_assistant",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "assistant", "tool_call_id": "call_1", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "wrong_message_role_camel",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "toolResult", "tool_call_id": "call_1", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "missing_message_content",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1" },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "object_message_content",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1", "content": {} },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "string_message_content",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1", "content": "ok" },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "null_message_content",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1", "content": null },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "missing_tool_call_id",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "tool_result", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "empty_tool_call_id",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "mismatched_tool_call_id",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_2", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "unknown"
+                }),
+                false,
+            ),
+            (
+                "invalid_result_status",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1", "content": [] },
+                    "result_status": "not-a-status",
+                    "execution_status": "unknown"
+                }),
+                true,
+            ),
+            (
+                "invalid_execution_status",
+                json!({
+                    "call": { "id": "call_1", "name": "read" },
+                    "message": { "role": "tool_result", "tool_call_id": "call_1", "content": [] },
+                    "result_status": "success",
+                    "execution_status": "completed"
+                }),
+                true,
+            ),
+        ]
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_fixtures::{invalid_tool_result_cases, valid_tool_result_cases};
     use super::*;
     use serde_json::json;
 
@@ -237,33 +576,25 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_statuses_match_the_v2_contract() {
-        for status in ["success", "error", "denied", "cancelled", "persist-failed"] {
+    fn tool_result_enforces_nested_contract_and_id_correspondence() {
+        for (label, payload) in valid_tool_result_cases() {
+            validate_builtin("agent/tool-result", &payload)
+                .unwrap_or_else(|e| panic!("{label} must validate: {e}"));
+            let parsed: ToolResult = serde_json::from_value(payload.clone())
+                .unwrap_or_else(|e| panic!("{label} must deserialize: {e}"));
+            assert_eq!(parsed.call.id, parsed.message.tool_call_id, "{label}");
+            assert_eq!(serde_json::to_value(&parsed).unwrap(), payload, "{label} roundtrip");
+        }
+
+        for (label, payload, _) in invalid_tool_result_cases() {
             assert!(
-                validate_builtin(
-                    "agent/tool-result",
-                    &json!({
-                        "call": {},
-                        "message": {},
-                        "result_status": status,
-                        "execution_status": "unknown"
-                    }),
-                )
-                .is_ok(),
-                "status {status} must validate"
+                validate_builtin("agent/tool-result", &payload).is_err(),
+                "{label} must be rejected by validate_builtin"
+            );
+            assert!(
+                serde_json::from_value::<ToolResult>(payload).is_err(),
+                "{label} must be rejected by ToolResult::deserialize"
             );
         }
-        assert!(
-            validate_builtin(
-                "agent/tool-result",
-                &json!({
-                    "call": {},
-                    "message": {},
-                    "result_status": "not-a-status",
-                    "execution_status": "unknown"
-                }),
-            )
-            .is_err()
-        );
     }
 }

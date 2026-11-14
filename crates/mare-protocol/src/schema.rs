@@ -1,0 +1,371 @@
+//! Protocol JSON Schema catalog generation, snapshot verification, and validation helpers.
+
+use crate::{
+    AbortResult, ApprovalRequestParams, ApprovalRequestResult, CancelRequestParams, CompactParams,
+    CommandRunParams, EmptyParams, EventParams, EventsSubscribeParams, HookCallParams, HookCallResult,
+    HooksSubscribeParams, InitializeParams, InitializeResult, Message, ModelsListResult, OkResult,
+    OptionsGetParams, OptionsSetParams, OutputBackendInfo, OutputReadBytesParams, OutputReadBytesResult,
+    OutputReadParams, OutputReadResult, OutputReleaseParams, OutputSpillBytesParams, OutputSpillParams,
+    OutputSpillResult, PeerIdleParams, PeerInfo, PeerMessageParams, PeerMessageResult,
+    PeerMessageStatus, PromptParams, PromptResult, PROTOCOL_VERSION, SessionEntriesResult, SessionForkParams,
+    SessionInfo, SessionListParams, SessionMessagesResult, SessionNewParams, SessionResumeParams, StatusParams,
+    StreamFailedParams, TextParams, ToolCallParams, ToolCallResult, ToolsRegisterParams, UiConfirmParams,
+    UiConfirmResult, UiInputParams, UiInputResult, UiNotifyParams, UiSelectParams, UiSelectResult, codes, events,
+    headless, methods,
+};
+use schemars::JsonSchema;
+use serde_json::Value;
+
+fn s<T: JsonSchema>() -> Value {
+    serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null)
+}
+
+/// A discriminator-bound schema: extensions stay open but cannot match an invalid built-in.
+fn event_line_schema(headless: bool) -> Value {
+    let mut builtin = s::<events::BuiltinEvent>();
+    let mut variants = builtin.get_mut("oneOf").and_then(Value::as_array_mut).map(std::mem::take).unwrap_or_default();
+    let mut excluded: Vec<&str> = headless::PUBLIC_EVENTS.to_vec();
+    if headless {
+        excluded.extend(["session", "turn.failed", "settled", "lagged"]);
+        for (name, data) in [
+            ("session", s::<headless::SessionRecord>()),
+            ("turn.failed", s::<headless::TurnFailed>()),
+            ("lagged", s::<headless::Lagged>()),
+            ("settled", s::<headless::Settled>()),
+        ] {
+            variants.push(serde_json::json!({"type":"object", "properties":{"type":{"const":name}, "data":data}, "required":["type","data"]}));
+        }
+    }
+    variants.push(serde_json::json!({"type":"object", "properties":{"type":{"type":"string", "not":{"enum":excluded}}, "data":{}}, "required":["type","data"]}));
+    builtin["oneOf"] = Value::Array(variants);
+    builtin
+}
+
+fn rpc_event_schema() -> Value {
+    let mut line = event_line_schema(false);
+    let variants = line.as_object_mut().and_then(|o| o.remove("oneOf")).unwrap_or(Value::Null);
+    let mut base = s::<EventParams>();
+    base["allOf"] = serde_json::json!([{ "oneOf": variants }]);
+    if let Some(defs) = line.as_object_mut().and_then(|o| o.remove("$defs")) {
+        base["$defs"] = defs;
+    }
+    base
+}
+
+/// The whole protocol as one JSON document: version, host→mare methods (params/result),
+/// mare→host notifications and callbacks. Printed by `mare rpc schema`.
+pub fn schema() -> Value {
+    use methods::*;
+    let m = |params: Value, result: Value| serde_json::json!({ "params": params, "result": result });
+    let mut catalog = serde_json::json!({
+        "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
+        "protocolVersion": PROTOCOL_VERSION,
+        "envelope": s::<Message>(),
+        "methods": {
+            INITIALIZE: m(s::<InitializeParams>(), s::<InitializeResult>()),
+            SESSION_NEW: m(s::<SessionNewParams>(), s::<SessionInfo>()),
+            SESSION_RESUME: m(s::<SessionResumeParams>(), s::<SessionInfo>()),
+            SESSION_FORK: m(s::<SessionForkParams>(), s::<SessionInfo>()),
+            SESSION_LIST: m(s::<SessionListParams>(), serde_json::json!({ "type": "array", "items": { "type": "object" } })),
+            PROMPT: m(s::<PromptParams>(), s::<PromptResult>()),
+            STEER: m(s::<TextParams>(), s::<OkResult>()),
+            FOLLOW_UP: m(s::<TextParams>(), s::<OkResult>()),
+            ABORT: m(s::<EmptyParams>(), s::<AbortResult>()),
+            OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" })),
+            OPTIONS_SET: m(s::<OptionsSetParams>(), s::<OkResult>()),
+            COMMAND_RUN: m(s::<CommandRunParams>(), s::<OkResult>()),
+            STATE_GET: m(s::<EmptyParams>(), serde_json::json!({ "type": "object" })),
+            COMPACT: m(s::<CompactParams>(), s::<OkResult>()),
+            SHUTDOWN: m(s::<EmptyParams>(), s::<OkResult>()),
+            EVENTS_SUBSCRIBE: m(s::<EventsSubscribeParams>(), s::<OkResult>()),
+            TOOLS_REGISTER: m(s::<ToolsRegisterParams>(), s::<OkResult>()),
+            HOOKS_SUBSCRIBE: m(s::<HooksSubscribeParams>(), s::<OkResult>()),
+            SESSION_MESSAGES: m(s::<EmptyParams>(), s::<SessionMessagesResult>()),
+            SESSION_ENTRIES: m(s::<EmptyParams>(), s::<SessionEntriesResult>()),
+            MODELS_LIST: m(s::<EmptyParams>(), s::<ModelsListResult>()),
+            PEER_INFO: m(s::<EmptyParams>(), s::<PeerInfo>()),
+            OUTPUT_BACKENDS: m(s::<EmptyParams>(), s::<Vec<OutputBackendInfo>>()),
+            OUTPUT_SPILL: m(s::<OutputSpillParams>(), s::<OutputSpillResult>()),
+            OUTPUT_SPILL_BYTES: m(s::<OutputSpillBytesParams>(), s::<OutputSpillResult>()),
+            OUTPUT_READ_BYTES: m(s::<OutputReadBytesParams>(), s::<OutputReadBytesResult>()),
+            OUTPUT_READ: m(s::<OutputReadParams>(), s::<OutputReadResult>()),
+            OUTPUT_RELEASE: m(s::<OutputReleaseParams>(), s::<OkResult>()),
+            STATUS_GET: m(s::<EmptyParams>(), s::<StatusParams>()),
+            PEER_MESSAGE: m(s::<PeerMessageParams>(), s::<PeerMessageResult>()),
+            PEER_NOTIFY_WHEN_IDLE: m(s::<EmptyParams>(), s::<OkResult>()),
+        },
+        "notifications": {
+            CANCEL_REQUEST: s::<CancelRequestParams>(),
+            EVENT: rpc_event_schema(),
+            STREAM_FAILED: s::<StreamFailedParams>(),
+            UI_NOTIFY: s::<UiNotifyParams>(),
+            STATUS_CHANGED: s::<StatusParams>(),
+            PEER_IDLE: s::<PeerIdleParams>(),
+            PEER_MESSAGE_STATUS: s::<PeerMessageStatus>(),
+        },
+        "callbacks": {
+            TOOL_CALL: m(s::<ToolCallParams>(), s::<ToolCallResult>()),
+            HOOK_CALL: m(s::<HookCallParams>(), s::<HookCallResult>()),
+            APPROVAL_REQUEST: m(s::<ApprovalRequestParams>(), s::<ApprovalRequestResult>()),
+            UI_SELECT: m(s::<UiSelectParams>(), s::<UiSelectResult>()),
+            UI_INPUT: m(s::<UiInputParams>(), s::<UiInputResult>()),
+            UI_CONFIRM: m(s::<UiConfirmParams>(), s::<UiConfirmResult>()),
+        },
+        "headless": {
+            "$comment": "mare --json: first line session, public events, turn.failed on failure, settled last",
+            "line": event_line_schema(true),
+            "builtinEvent": s::<events::BuiltinEvent>(),
+            "session": s::<headless::SessionRecord>(),
+            "turnFailed": s::<headless::TurnFailed>(),
+            "lagged": s::<headless::Lagged>(),
+            "settled": s::<headless::Settled>(),
+            "publicEvents": headless::PUBLIC_EVENTS,
+        },
+        "errors": {
+            "parseError": codes::PARSE_ERROR,
+            "invalidRequest": codes::INVALID_REQUEST,
+            "methodNotFound": codes::METHOD_NOT_FOUND,
+            "invalidParams": codes::INVALID_PARAMS,
+            "internalError": codes::INTERNAL_ERROR,
+            "busy": codes::BUSY,
+            "unsupportedVersion": codes::UNSUPPORTED_VERSION,
+            "requestIdConflict": codes::REQUEST_ID_CONFLICT,
+        },
+    });
+    catalog_references(&mut catalog, "", "");
+    catalog
+}
+
+// Schemars emits document-relative references. Each generated document is embedded in our
+// catalog, so retain its original resource root while making those references catalog-relative.
+fn catalog_references(value: &mut Value, path: &str, schema_path: &str) {
+    match value {
+        Value::Object(object) => {
+            let schema_path = if object.get("$schema").is_some_and(Value::is_string) { path } else { schema_path };
+            if let Some(Value::String(reference)) = object.get_mut("$ref")
+                && let Some(suffix) = reference.strip_prefix("#/$defs/")
+            {
+                *reference = format!("#{schema_path}/$defs/{suffix}");
+            }
+            for (key, child) in object {
+                // These keywords contain instance data, not schemas.
+                if matches!(key.as_str(), "default" | "examples" | "const" | "enum") {
+                    continue;
+                }
+                let escaped = key.replace('~', "~0").replace('/', "~1");
+                catalog_references(child, &format!("{path}/{escaped}"), schema_path);
+            }
+        }
+        Value::Array(array) => {
+            for (index, child) in array.iter_mut().enumerate() {
+                catalog_references(child, &format!("{path}/{index}"), schema_path);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Pretty-printed schema text (stable key order via serde_json's BTreeMap-backed maps).
+pub fn schema_text() -> String {
+    let mut s = serde_json::to_string_pretty(&schema()).unwrap_or_default();
+    s.push('\n');
+    s
+}
+
+/// Validate a JSON instance against a schema entry inside the generated protocol catalog.
+#[doc(hidden)]
+pub fn validate_schema_at(catalog: &Value, pointer: &str, value: &Value) -> Result<(), String> {
+    let root = resolve_pointer(catalog, pointer)?;
+    validate_node(catalog, root, value, "$", 0)
+}
+
+fn resolve_pointer<'a>(catalog: &'a Value, reference: &str) -> Result<&'a Value, String> {
+    let ptr = reference.strip_prefix('#').ok_or_else(|| format!("non-local schema ref {reference}"))?;
+    catalog.pointer(ptr).ok_or_else(|| format!("unresolved schema ref {reference}"))
+}
+
+fn validate_node(catalog: &Value, schema: &Value, value: &Value, path: &str, depth: usize) -> Result<(), String> {
+    if depth > 64 {
+        return Err(format!("{path}: schema recursion limit exceeded"));
+    }
+    match schema {
+        Value::Bool(true) => return Ok(()),
+        Value::Bool(false) => return Err(format!("{path}: schema is false")),
+        Value::Object(_) => {}
+        _ => return Err(format!("{path}: invalid schema node")),
+    }
+    let obj = schema.as_object().expect("checked object");
+    if let Some(Value::String(reference)) = obj.get("$ref") {
+        let target = resolve_pointer(catalog, reference)?;
+        validate_node(catalog, target, value, path, depth + 1)?;
+    }
+    if let Some(t) = obj.get("type") {
+        let matches = |name: &str| match name {
+            "object" => value.is_object(),
+            "array" => value.is_array(),
+            "string" => value.is_string(),
+            "number" => value.is_number(),
+            "integer" => {
+                value.as_i64().is_some()
+                    || value.as_u64().is_some()
+                    || value.as_f64().is_some_and(|n| n.fract() == 0.0)
+            }
+            "boolean" => value.is_boolean(),
+            "null" => value.is_null(),
+            _ => false,
+        };
+        let ok = match t {
+            Value::String(name) => matches(name),
+            Value::Array(names) => names.iter().filter_map(Value::as_str).any(matches),
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("{path}: expected type {t}"));
+        }
+    }
+    if let Some(min) = obj.get("minLength").and_then(Value::as_u64)
+        && let Some(s) = value.as_str()
+        && (s.chars().count() as u64) < min
+    {
+        return Err(format!("{path}: string length below minLength {min}"));
+    }
+    if let Some(expected) = obj.get("const")
+        && value != expected
+    {
+        return Err(format!("{path}: expected const {expected}"));
+    }
+    if let Some(Value::Array(variants)) = obj.get("enum")
+        && !variants.iter().any(|v| v == value)
+    {
+        return Err(format!("{path}: value {value} not in enum"));
+    }
+    if let Some(Value::Array(branches)) = obj.get("allOf") {
+        for branch in branches {
+            validate_node(catalog, branch, value, path, depth + 1)?;
+        }
+    }
+    if let Some(Value::Array(branches)) = obj.get("oneOf") {
+        let matches =
+            branches.iter().filter(|branch| validate_node(catalog, branch, value, path, depth + 1).is_ok()).count();
+        if matches != 1 {
+            return Err(format!("{path}: oneOf matched {matches} branches"));
+        }
+    }
+    if let Some(disallowed) = obj.get("not")
+        && validate_node(catalog, disallowed, value, path, depth + 1).is_ok()
+    {
+        return Err(format!("{path}: matched disallowed `not` schema"));
+    }
+    if let Some(map) = value.as_object() {
+        if let Some(Value::Array(required)) = obj.get("required") {
+            for key in required.iter().filter_map(Value::as_str) {
+                if !map.contains_key(key) {
+                    return Err(format!("{path}: missing required key {key:?}"));
+                }
+            }
+        }
+        let props = obj.get("properties").and_then(Value::as_object);
+        for (key, child) in map {
+            let child_path = format!("{path}/{key}");
+            if let Some(prop_schema) = props.and_then(|p| p.get(key)) {
+                validate_node(catalog, prop_schema, child, &child_path, depth + 1)?;
+            } else if let Some(additional) = obj.get("additionalProperties") {
+                validate_node(catalog, additional, child, &child_path, depth + 1)?;
+            }
+        }
+    }
+    if let (Some(items_value), Some(item_schema)) = (value.as_array(), obj.get("items")) {
+        for (i, child) in items_value.iter().enumerate() {
+            validate_node(catalog, item_schema, child, &format!("{path}/{i}"), depth + 1)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::test_fixtures::{invalid_tool_result_cases, valid_tool_result_cases};
+
+    #[test]
+    fn schema_catalog_local_references_resolve() {
+        fn check(node: &Value, catalog: &Value, count: &mut usize) {
+            match node {
+                Value::Object(object) => {
+                    if let Some(Value::String(reference)) = object.get("$ref") {
+                        let pointer = reference.strip_prefix('#').expect("expected a local reference");
+                        assert!(catalog.pointer(pointer).is_some(), "unresolved schema reference {reference}");
+                        *count += 1;
+                    }
+                    for child in object.values() {
+                        check(child, catalog, count);
+                    }
+                }
+                Value::Array(array) => {
+                    for child in array {
+                        check(child, catalog, count);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let catalog = schema();
+        let mut count = 0;
+        check(&catalog, &catalog, &mut count);
+        assert!(count > 0);
+    }
+
+    #[test]
+    fn schema_catalog_references_escape_paths_and_preserve_instance_data() {
+        let mut catalog = serde_json::json!({"a/b~c": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {"value": {"$ref": "#/$defs/Foo"}},
+            "$defs": {"Foo": {"type": "string"}},
+            "default": {"$schema": "custom", "$ref": "#/$defs/instance"}
+        }});
+        catalog_references(&mut catalog, "", "");
+        assert_eq!(catalog["a/b~c"]["properties"]["value"]["$ref"], "#/a~1b~0c/$defs/Foo");
+        assert_eq!(catalog["a/b~c"]["default"]["$ref"], "#/$defs/instance");
+        assert!(catalog.pointer("/a~1b~0c/$defs/Foo").is_some());
+    }
+
+    /// Snapshot: the protocol must not change silently. After an intentional change, update the
+    /// protocol version as required and run `UPDATE_SCHEMA=1 cargo test -p mare-protocol`.
+    #[test]
+    fn schema_snapshot() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("schema.json");
+        let now = schema_text();
+        if std::env::var_os("UPDATE_SCHEMA").is_some() {
+            std::fs::write(&path, &now).unwrap();
+        }
+        // compare values, not text: key order depends on serde_json's `preserve_order`, which
+        // feature unification may switch on in workspace builds
+        let snap: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
+        assert!(snap == schema(), "protocol schema changed — review, bump PROTOCOL_VERSION, then UPDATE_SCHEMA=1");
+    }
+
+    #[test]
+    fn tool_result_schema_matches_shared_positive_and_negative_cases() {
+        let catalog = schema();
+        let targets = ["#/notifications/event", "#/headless/line", "#/headless/builtinEvent"];
+        for (label, payload) in valid_tool_result_cases() {
+            let envelope = serde_json::json!({ "type": "agent/tool-result", "data": payload });
+            for target in targets {
+                validate_schema_at(&catalog, target, &envelope)
+                    .unwrap_or_else(|e| panic!("{label} failed {target}: {e}"));
+            }
+        }
+        for (label, payload, schema_rejects) in invalid_tool_result_cases() {
+            let envelope = serde_json::json!({ "type": "agent/tool-result", "data": payload });
+            for target in targets {
+                let res = validate_schema_at(&catalog, target, &envelope);
+                if schema_rejects {
+                    assert!(res.is_err(), "{label} should be rejected by {target}");
+                } else {
+                    assert!(res.is_ok(), "{label} is a cross-field check beyond JSON Schema on {target}: {res:?}");
+                }
+            }
+        }
+    }
+}

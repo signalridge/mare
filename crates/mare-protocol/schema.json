@@ -2411,15 +2411,14 @@
           "additionalProperties": true
         },
         "ToolResult": {
+          "description": "Terminal `agent/tool-result` event payload enforcing call/message shape and ID correspondence.",
           "type": "object",
           "properties": {
             "call": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/notifications/event/$defs/ToolResultCall"
             },
             "message": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/notifications/event/$defs/ToolResultMessage"
             },
             "result_status": {
               "$ref": "#/notifications/event/$defs/ResultStatus"
@@ -2435,6 +2434,55 @@
             "execution_status"
           ],
           "additionalProperties": true
+        },
+        "ToolResultCall": {
+          "description": "Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "additionalProperties": true
+        },
+        "ToolResultMessage": {
+          "description": "Model-visible tool result message on `agent/tool-result`; extra fields remain open to plugins.",
+          "type": "object",
+          "properties": {
+            "role": {
+              "$ref": "#/notifications/event/$defs/ToolResultRole"
+            },
+            "tool_call_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "content": {
+              "type": "array",
+              "items": true
+            }
+          },
+          "required": [
+            "role",
+            "tool_call_id",
+            "content"
+          ],
+          "additionalProperties": true
+        },
+        "ToolResultRole": {
+          "description": "Role of the model-visible message submitted on `agent/tool-result`.",
+          "type": "string",
+          "enum": [
+            "tool_result"
+          ]
         },
         "ResultStatus": {
           "type": "string",
@@ -4721,15 +4769,14 @@
           "additionalProperties": true
         },
         "ToolResult": {
+          "description": "Terminal `agent/tool-result` event payload enforcing call/message shape and ID correspondence.",
           "type": "object",
           "properties": {
             "call": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/headless/line/$defs/ToolResultCall"
             },
             "message": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/headless/line/$defs/ToolResultMessage"
             },
             "result_status": {
               "$ref": "#/headless/line/$defs/ResultStatus"
@@ -4745,6 +4792,55 @@
             "execution_status"
           ],
           "additionalProperties": true
+        },
+        "ToolResultCall": {
+          "description": "Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "additionalProperties": true
+        },
+        "ToolResultMessage": {
+          "description": "Model-visible tool result message on `agent/tool-result`; extra fields remain open to plugins.",
+          "type": "object",
+          "properties": {
+            "role": {
+              "$ref": "#/headless/line/$defs/ToolResultRole"
+            },
+            "tool_call_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "content": {
+              "type": "array",
+              "items": true
+            }
+          },
+          "required": [
+            "role",
+            "tool_call_id",
+            "content"
+          ],
+          "additionalProperties": true
+        },
+        "ToolResultRole": {
+          "description": "Role of the model-visible message submitted on `agent/tool-result`.",
+          "type": "string",
+          "enum": [
+            "tool_result"
+          ]
         },
         "ResultStatus": {
           "type": "string",
@@ -6076,15 +6172,14 @@
           "additionalProperties": true
         },
         "ToolResult": {
+          "description": "Terminal `agent/tool-result` event payload enforcing call/message shape and ID correspondence.",
           "type": "object",
           "properties": {
             "call": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/headless/builtinEvent/$defs/ToolResultCall"
             },
             "message": {
-              "type": "object",
-              "additionalProperties": true
+              "$ref": "#/headless/builtinEvent/$defs/ToolResultMessage"
             },
             "result_status": {
               "$ref": "#/headless/builtinEvent/$defs/ResultStatus"
@@ -6100,6 +6195,55 @@
             "execution_status"
           ],
           "additionalProperties": true
+        },
+        "ToolResultCall": {
+          "description": "Core call identity on `agent/tool-result`; additional fields remain open to providers/plugins.",
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "id",
+            "name"
+          ],
+          "additionalProperties": true
+        },
+        "ToolResultMessage": {
+          "description": "Model-visible tool result message on `agent/tool-result`; extra fields remain open to plugins.",
+          "type": "object",
+          "properties": {
+            "role": {
+              "$ref": "#/headless/builtinEvent/$defs/ToolResultRole"
+            },
+            "tool_call_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "content": {
+              "type": "array",
+              "items": true
+            }
+          },
+          "required": [
+            "role",
+            "tool_call_id",
+            "content"
+          ],
+          "additionalProperties": true
+        },
+        "ToolResultRole": {
+          "description": "Role of the model-visible message submitted on `agent/tool-result`.",
+          "type": "string",
+          "enum": [
+            "tool_result"
+          ]
         },
         "ResultStatus": {
           "type": "string",

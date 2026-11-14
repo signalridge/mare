@@ -1,0 +1,90 @@
+use super::*;
+
+#[test]
+fn host_tool_results_require_typed_content() {
+    for invalid in [
+        r#"{}"#,
+        "null",
+        r#"{"content":null}"#,
+        r#"{"content":42}"#,
+        r#"{"content":{}}"#,
+        r#"{"content":[{}]}"#,
+        r#"{"content":[{"type":"text"}]}"#,
+        r#"{"content":[{"type":"text","text":3}]}"#,
+        r#"{"content":true}"#,
+        r#"{"content":[null]}"#,
+        r#"{"content":[{"type":"unknown","text":"x"}]}"#,
+        r#"{"content":[{"type":"image","data":"AA=="}]}"#,
+        r#"{"content":[{"type":"image","data":3,"mime":"image/png"}]}"#,
+        r#"{"content":"ok","isError":"false"}"#,
+    ] {
+        assert!(serde_json::from_str::<ToolCallResult>(invalid).is_err(), "accepted {invalid}");
+    }
+    for valid in [
+        r#"{"content":""}"#,
+        r#"{"content":"ok"}"#,
+        r#"{"content":[]}"#,
+        r#"{"content":[{"type":"text","text":"ok"}]}"#,
+        r#"{"content":[{"type":"image","data":"AA==","mime":"image/png"}]}"#,
+    ] {
+        assert!(serde_json::from_str::<ToolCallResult>(valid).is_ok(), "rejected {valid}");
+    }
+}
+
+#[test]
+fn envelopes_roundtrip() {
+    let line = r#"{"jsonrpc":"2.0","id":7,"method":"prompt","params":{"text":"hi"}}"#;
+    let m: Message = serde_json::from_str(line).unwrap();
+    assert_eq!(m.id, Some(RequestId::Number(7)));
+    let p: PromptParams = serde_json::from_value(m.params.unwrap()).unwrap();
+    assert_eq!(p.text, "hi");
+    assert!(compatible("2.0") && compatible("2.1") && !compatible("1.6"));
+}
+
+#[test]
+fn protocol_version_requires_strict_major_minor() {
+    assert_eq!(parse_version("2.0"), Some((2, 0)));
+    assert_eq!(parse_version("2.12"), Some((2, 12)));
+    assert!(compatible("2.0"));
+    assert!(compatible("2.5"));
+    for bad in [
+        "1.7",
+        "3.0",
+        "2",
+        "2.",
+        ".0",
+        "2.invalid",
+        "2.0.1",
+        "",
+        " ",
+        " 2.0",
+        "2.0 ",
+        "2. 0",
+        "+2.0",
+        "-2.0",
+        "2.-1",
+        "999999999999999999999999.0",
+    ] {
+        assert!(!compatible(bad), "unexpectedly accepted {bad:?}");
+    }
+}
+
+#[test]
+fn partial_permission_answers_are_typed_and_explicit_null_is_not_full_approval() {
+    let full: ApprovalRequestResult = serde_json::from_value(serde_json::json!({"decision":"allow"})).unwrap();
+    assert!(full.permissions.is_none());
+    let empty: ApprovalRequestResult =
+        serde_json::from_value(serde_json::json!({"decision":"allow", "permissions":{}, "scope":"turn"})).unwrap();
+    assert!(empty.permissions.is_some());
+    assert_eq!(empty.scope.unwrap().as_str(), "turn");
+    for bad in [
+        serde_json::json!({"decision":"allow", "permissions":null}),
+        serde_json::json!({"decision":"allow", "scope":null}),
+        serde_json::json!({"decision":"allow", "permissions":{"write":"all"}}),
+        serde_json::json!({"decision":"allow", "permissions":{"all":true}}),
+        serde_json::json!({"decision":"allow", "scope":"forever"}),
+        serde_json::json!({"decision":"allow", "permission":{}}),
+    ] {
+        assert!(serde_json::from_value::<ApprovalRequestResult>(bad.clone()).is_err(), "{bad}");
+    }
+}

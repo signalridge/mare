@@ -384,6 +384,14 @@ def main():
         assert len(invalid_results) == len(MALFORMED_RESULTS), invalid_results
         assert all(m.get("is_error") for m in invalid_results), invalid_results
         assert any(e["type"] == "agent/tool-end" for e in c.events), "no tool-end event"
+        tool_results = [e["data"] for e in c.events if e["type"] == "agent/tool-result"]
+        assert tool_results, "no agent/tool-result events"
+        for tr in tool_results:
+            assert isinstance(tr["call"]["id"], str) and tr["call"]["id"], tr
+            assert isinstance(tr["call"]["name"], str) and tr["call"]["name"], tr
+            assert tr["message"]["role"] == "tool_result", tr
+            assert isinstance(tr["message"]["content"], list), tr
+            assert tr["message"]["tool_call_id"] == tr["call"]["id"], tr
         # every event of the run carries the prompt's turnId; seq strictly increases
         turn = r["turnId"]
         run_events = [e for e in c.events if e.get("turnId") == turn]

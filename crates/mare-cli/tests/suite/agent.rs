@@ -1043,10 +1043,14 @@ async fn real_faux_tool_events_can_be_strictly_serialized() {
         let res = h.prompt("go", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         assert!(failure.borrow().is_none(), "{:?}", *failure.borrow());
+        let catalog = mare_protocol::schema();
         let mut names = Vec::new();
         while let Ok(ev) = rx.try_recv() {
             mare_protocol::events::validate_builtin(&ev.event.name, &ev.event.payload)
                 .unwrap_or_else(|e| panic!("{}: {e}: {}", ev.event.name, ev.event.payload));
+            if ev.event.name == "agent/tool-result" {
+                crate::suite::tool_result_schema::assert_valid_tool_result_payload(&catalog, &ev.event.payload);
+            }
             names.push(ev.event.name);
         }
         for name in [
