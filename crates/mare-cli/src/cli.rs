@@ -219,7 +219,7 @@ pub(crate) enum SandboxCmd {
     },
     /// Show the installed setup and run the self-test
     Status {
-        /// Exit non-zero unless the enhanced tier passes its self-test (for CI)
+        /// Exit non-zero unless all sandbox isolation capabilities are fully enforced
         #[arg(long)]
         require_full: bool,
     },

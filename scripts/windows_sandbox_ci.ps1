@@ -40,12 +40,15 @@ if ($LASTEXITCODE -ne 0) { throw "mare build failed ($LASTEXITCODE)" }
 try {
     ./target/debug/mare.exe sandbox setup
     if ($LASTEXITCODE -ne 0) { throw "enhanced sandbox setup failed ($LASTEXITCODE)" }
-    ./target/debug/mare.exe sandbox status --require-full
-    if ($interactive -and $LASTEXITCODE -ne 0) {
-        throw "enhanced sandbox self-test failed ($LASTEXITCODE) in WinSta0"
+    $status = ./target/debug/mare.exe sandbox status --require-full 2>&1 | Out-String
+    $statusExit = $LASTEXITCODE
+    Write-Host $status
+    if ($statusExit -eq 0) { throw 'Partial per-call network isolation incorrectly satisfied --require-full' }
+    if ($interactive -and $status -notmatch 'self-test: passed') {
+        throw "enhanced sandbox self-test failed in WinSta0: $status"
     }
-    if (!$interactive -and $LASTEXITCODE -eq 0) {
-        throw "unsupported station $station incorrectly passed the enhanced self-test"
+    if (!$interactive -and $status -notmatch 'enhanced sandbox requires WinSta0; parent window station is ') {
+        throw "unsupported station $station lacked the explicit unavailable diagnosis: $status"
     }
     # Required selectors make missing setup fail on either path. The test checks
     # the exact unavailable diagnostic and no payload execution outside WinSta0.

@@ -419,33 +419,32 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     // confinement and must never satisfy the dedicated interactive-session CI step.
     let status = Command::new(mare_bin()).args(["sandbox", "status", "--require-full"]).output().unwrap();
     let status_text = format!("{}{}", String::from_utf8_lossy(&status.stdout), String::from_utf8_lossy(&status.stderr));
-    match wsu::gate() {
-        wsu::Gate::Fallback(why) if why.contains("enhanced sandbox requires WinSta0; parent window station is ") => {
-            if let Some(station) = &unavailable_station {
-                assert!(why.contains(&format!("parent window station is {station};")), "{why}");
-            }
-            assert!(!status.status.success(), "unavailable enhanced tier reported success: {status_text}");
-            assert!(status_text.contains(why.as_str()), "{status_text}");
-            let marker = ws.join("enhanced-must-not-run.txt");
-            for pty in [None, Some((120, 40))] {
-                let (code, out) = run_with_pty(&["cmd.exe", "/c", "echo ran> enhanced-must-not-run.txt"], pty);
-                assert_ne!(code, 0, "enhanced runner ran in an unsupported station: {out}");
-                assert!(out.contains("enhanced sandbox requires WinSta0; parent window station is "), "{out}");
-                assert!(!marker.exists(), "payload ran despite unavailable tier: {out}");
-            }
-            assert!(!required, "enhanced CI requires an interactive WinSta0 session: {why}");
-            eprintln!(
-                "verified enhanced tier unavailable in this station: {why}; pipe/ConPTY confinement requires WinSta0"
-            );
-            return;
+    // Run the production binary's gate: this test harness has a different executable hash.
+    // A passed self-test still cannot satisfy --require-full while per-call network is partial.
+    assert!(!status.status.success(), "partial network isolation satisfied --require-full: {status_text}");
+    if status_text.contains("enhanced sandbox requires WinSta0; parent window station is ") {
+        let why = status_text.as_str();
+        if let Some(station) = &unavailable_station {
+            assert!(why.contains(&format!("parent window station is {station};")), "{why}");
         }
-        wsu::Gate::Full(_) => {
-            assert!(unavailable_station.is_none(), "expected unavailable tier on {unavailable_station:?}");
-            assert!(status.status.success(), "enhanced self-test passed but --require-full failed: {status_text}");
-            assert!(status_text.contains("self-test: passed"), "{status_text}");
+        assert!(!status.status.success(), "unavailable enhanced tier reported success: {status_text}");
+        assert!(status_text.contains("using the default tier (enforcement: partial)"), "{status_text}");
+        let marker = ws.join("enhanced-must-not-run.txt");
+        for pty in [None, Some((120, 40))] {
+            let (code, out) = run_with_pty(&["cmd.exe", "/c", "echo ran> enhanced-must-not-run.txt"], pty);
+            assert_ne!(code, 0, "enhanced runner ran in an unsupported station: {out}");
+            assert!(out.contains("enhanced sandbox requires WinSta0; parent window station is "), "{out}");
+            assert!(!marker.exists(), "payload ran despite unavailable tier: {out}");
         }
-        other => panic!("enhanced setup did not pass its self-test: {other:?}; {status_text}"),
+        assert!(!required, "enhanced CI requires an interactive WinSta0 session: {why}");
+        eprintln!(
+            "verified enhanced tier unavailable in this station: {why}; pipe/ConPTY confinement requires WinSta0"
+        );
+        return;
     }
+    assert!(unavailable_station.is_none(), "expected unavailable tier on {unavailable_station:?}");
+    assert!(status_text.contains("self-test: passed"), "production mare self-test failed: {status_text}");
+    assert!(status_text.contains("enforcement: partial"), "{status_text}");
     // Query the actual confined process's desktop, twice across separate logins. This
     // exercises the complete outer runner → account runner → restricted child chain.
     let desktop_script = r#"
@@ -487,7 +486,9 @@ Write-Output ('MARE-DESKTOP=' + [MareDesktop]::Name([MareDesktop]::GetProcessWin
     // Exercise a real payload larger than CreateProcessWithLogonW's 1024-character limit.
     // The account-runner transport must carry it intact, including Unicode environment values.
     let expected = "mare-ipc-世界-".repeat(256);
-    let long_script = format!("Write-Output '{expected}'; Write-Output $env:MARE_IPC_ENV_TEST");
+    let long_script = format!(
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Write-Output '{expected}'; Write-Output $env:MARE_IPC_ENV_TEST"
+    );
     assert!(long_script.encode_utf16().count() > 1024);
     let (code, out) = run(&["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &long_script]);
     assert_eq!(code, 0, "enhanced long payload failed: {out}");
