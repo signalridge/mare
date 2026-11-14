@@ -648,6 +648,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
   - **排查用的干净启动**：`mare --clean`（`nvim --clean`、`wezterm --skip-config`）不读用户和项目配置、不加载用户插件和包；`--no-plugins` 同样只用内置插件。启动失败的提示都指向它；
   - **失败一直可见**：所有失败及其 traceback 留在 `/plugins`、`mare doctor` 里，`/status` 和状态栏显示摘要，直到一次完整的 `/reload` 成功才清掉（重载本身仍失败的会重新报告）；
 - **看门狗只保证 Lua 计算**：同步死循环或长时间不让出的 Lua 代码，由指令钩子加进度戳检查（单次回调 10 秒；`watchdog_ms` 只能用 `--set watchdog_ms=…` 或环境变量 `MARE_WATCHDOG_MS` 设置，因为看门狗在 init.lua 之前装好，写在 init.lua 里会警告）中止，该插件被标记为出错；**它中断不了阻塞的 Rust/C 调用**，所以核心原语一律不能在 Lua 所在的线程上阻塞：阻塞的工作放进 `spawn_blocking` 或单独的线程，原语对 Lua 都是可取消的异步调用；
+- **内存上限和慢回调告警**（照 Maki `maki-lua/src/runtime.rs:133,202`）：每个 Lua VM 设内存上限（mlua `set_memory_limit`，默认 512 MiB，`lua_memory_mb` 和 `watchdog_ms` 一样只能用 `--set` 或环境变量设置），超出时当前回调报错、插件标记为出错，不拖垮进程；单次回调超过 1 秒但没到看门狗时限时，记一条带插件名和位置的警告进 `/profile` 和日志，同一回调每轮只记一次；
 - **看门狗触发后锁定**：一旦触发，在运行时真正推进之前，这个协程的每次调用都抛错，`while true do pcall(死循环) end` 不能靠 `pcall` 把它吞掉继续转；
 - **policy 监听者默认超时 30 秒**（`timeout_ms = 0` 或 `false` 表示不设超时），超时按拒绝处理；
 - **内核事件通道有界**：容量 4096；`policy`、`tool/rewrite`、审批、`session/*`、轮次结束、`shutdown`、`trust/changed` 这些关键事件在通道满时阻塞，最多等 5 秒；其余事件满了就丢弃，合并成一条 `kernel/tap-dropped` 事件；
@@ -2328,6 +2329,7 @@ end
 | **Cordis** | `~/ghq/github.com/cordiverse/cordis` | MIT | 插件内核：ctx、服务、inject、生命周期、事件分发 |
 | **Yazi** | `~/ghq/github.com/sxyazi/yazi` | MIT | 暴露给 Lua 的 UI API（组件树和命名）、mlua 的异步插件、插件目录结构、`ya pkg`（锁文件、`=` 精确锁定、部署前哈希校验）、主题包、界面外壳、release 构建配置 |
 | **lazygit** | `~/ghq/github.com/jesseduffield/lazygit` | MIT | 界面外壳：面板、焦点高亮、按键提示行 |
+| **Maki** | `~/ghq/github.com/tontinton/maki` | MIT，可以移植（Rust + Luau） | 同类项目（Rust 核心 + Lua 插件），只取三处：配置项一处声明生成默认值、校验和文档（`maki-config-macro/src/lib.rs:361-373`）；参考文档由代码生成并在 CI 检查漂移（`maki-docgen/src/main.rs:27-36,86-95`）；Lua VM 内存上限和慢回调告警（`maki-lua/src/runtime.rs:133,202`）。不取的见第 11 节 |
 | **Neovim** | `~/ghq/github.com/neovim/neovim` | Apache 2.0 / Vim | `runtime/lua/vim` 的 Lua API 命名风格、`vim.system` / `vim.uv` 的异步原语、`vim.loader` 字节码缓存、intro 画面的时机 |
 | **lazy.nvim** | `~/ghq/github.com/folke/lazy.nvim` | Apache 2.0 | 包管理的配置体验：声明式写法、`opts` 合并、`config`、`enabled`、`dependencies`、`dir`、`import`、自动安装、`:Lazy` 管理面板、`sync`/`restore`、lock 文件（**不照**它的按需加载、`build`、`cond`、`priority`、`dev`、`checker`） |
 | **WezTerm** | `~/ghq/github.com/wezterm/wezterm` | MIT | 直接用 git URL 引用插件；Rust 宿主加 mlua 的配置 API |
@@ -2435,6 +2437,7 @@ end
 - 多代理编排做 workflow（脚本编排），不单独做 swarm 工具：swarm 只能“一个模板配 N 个 item”单层扇出，workflow 能做多阶段、反驳验证和循环，而且 mare 的编排脚本天然就是 Lua；机制、工具接口、记录全部照 dsh；另外加了 `/workflow on|off` 开关，默认关闭，不靠关键词触发；单层扇出用 workflow 的 `parallel` 写，不做 `/swarm` 命令，只借用 Kimi 的进度面板。
 - 权限插件内置并默认启用，预设名照 Codex（`read-only` / `auto` / `full-access`），不信任的项目默认只读：mare 不只自己用，默认完全放开对别人不安全；`safe` 会被误解成没有风险，`yolo` 是俚语。
 - 核心照 pi / dsh 的风格精简：内置 6 个工具，grep、find 等由用户自己注册（第 5.6 节）、核心不决定权限偏好（策略由内置的 permissions 插件决定，核心强制执行）、除权限插件里一份小的危险命令询问清单外没有风险分级、配置不做 schema 校验、token 存文件不接钥匙串。省下的精力放在 UI 的渲染质量上。
+- 借鉴 Maki 的范围（2026-11-14，对照源码 @70d8213 逐项核对后决定）。**采用**：① 配置选项只在选项注册表（`mare-config/preset/config_api.lua`）声明一次，Rust 侧的 `CORE_OPTIONS`、LuaLS 的 `mare.SetupOpts` 和文档的选项参考页都由它生成，生成结果入库，测试比对防止漂移（第 9 节）；② 文档站的参考页（选项、键位、斜杠命令、CLI、RPC 方法、Lua API）一律由代码生成，`just docs-check` 比对，不手写；③ Lua VM 内存上限和慢回调告警（第 3.6 节第五部分）；④ Anthropic 的 `defer_loading`：`deferred` 级别的 MCP 工具在 Anthropic 线路上用原生延迟加载，加载时不改工具数组、不失效缓存，其他线路保持现状（第 5.5 节“对缓存友好”）；⑤ `read` 工具单行超过 2000 字节时截断并注明。**以后再做**：按插件的能力清单（`plugin.toml` 声明文件、网络、执行等权限，安装和升级时只确认新增项，`maki-lua/src/plugin_permissions.rs`）——现在插件和 `init.lua` 同等受信任（Neovim、Yazi、WezTerm、pi、dsh 都如此），等第三方包生态出现后再评估；`compact` 的跳过和选择钩子。**不做**：Luau 和 JIT（插件只做调度，先用 `/profile` 实测）；编辑时自动重排缩进的模糊匹配和按行号编辑（保持“提示差在哪、让模型重发”，`apply_patch` 已覆盖多处修改）；符号骨架 `index` 工具（需要核心带多种语言的 tree-sitter 语法，属于第三方插件的范围）；模型可写的记忆工具、websearch 插件（用 MCP）；兼容 Claude Code 的 stream-json 模式（mare 的 RPC 已是它的超集）；远程脚本自更新；slot 包裹链、`LayerCost` 和 `Ceiling`。
 
 RPC自动传输断连只取消活动回合，已确认输入保留在持久队列，重启后继续；显式 `abort` 返回完整删除项，成功后重复调用返回空数组，不重复归还。客户端须保留原始输入：成功的显式 `abort` 若在传输中丢失回执，不承诺跨断连重放（照 dsh discard/Codex本地pending steer边界）。
 持久图片引用：写入图片原始字节时复用 `mare.fs.write(...,{atomic=true,sync_boundary=持久目录})`，先同步文件与目录项，再确认日志引用。`sync_boundary` 必须是目标祖先，工具内经过写权限检查且与目标位于同一受控可写根；未指定时只同步文件直接父目录与此次新建父链。已有附件路径不证明完整性，必须以原始字节原子替换；目录同步失败阻止确认。
