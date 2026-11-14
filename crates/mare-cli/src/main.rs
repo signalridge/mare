@@ -89,8 +89,6 @@ pub fn main() -> Result<()> {
     hardening::apply();
     mare_shared::ui::install_hooks(mare_tui::hooks());
     mare_shared::profile::start();
-    // sandbox capability probes (child processes) run while the rest of startup proceeds
-    mare_binding::ossandbox::warm();
     let cli = parse_cli();
     mare_shared::profile::mark("cli parsed");
     init_logging();

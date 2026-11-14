@@ -62,6 +62,9 @@ impl Host {
         };
         mare_shared::profile::mark("host: before lua install");
         let mare = lua::install(&lua, &env)?;
+        // Overlap capability probes with host initialization while retaining their temp/process
+        // ownership through the same blocking scope drained by shutdown.
+        mare_binding::blocking::spawn(&lua, mare_binding::ossandbox::warm)?;
         if let Some(ceiling) = ceiling {
             mare_binding::ossandbox::set_inherited_ceiling(&lua, ceiling);
         }

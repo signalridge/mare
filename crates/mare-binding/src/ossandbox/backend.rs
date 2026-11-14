@@ -37,13 +37,10 @@ impl Backend {
     }
 }
 
-/// Start probing the backend and its capabilities on a background thread, so the first caller
-/// (the permissions plugin, at load) usually finds the result ready instead of paying for the
-/// probe processes on the startup path. Same probes, same once-per-process cache.
+/// Probe the backend and its capabilities using the same once-per-process cache as callers.
+/// The Host schedules this synchronous body in its owned blocking scope during startup.
 pub fn warm() {
-    let _ = std::thread::Builder::new().name("sandbox-probe".into()).spawn(|| {
-        let _ = backend().caps();
-    });
+    let _ = backend().caps();
 }
 
 /// The usable backend, probed once per process. `MARE_SANDBOX_BACKEND=none` forces "none"
@@ -147,6 +144,12 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
     caps
 }
 
+#[cfg(all(test, target_os = "linux"))]
+type ProtectionProbeEntered = Box<dyn FnOnce(&std::path::Path) + Send>;
+
+#[cfg(all(test, target_os = "linux"))]
+static PROTECTION_PROBE_ENTERED: std::sync::Mutex<Option<ProtectionProbeEntered>> = std::sync::Mutex::new(None);
+
 /// Verify bubblewrap can mask a missing metadata directory without allowing writes through it.
 #[cfg(target_os = "linux")]
 fn bwrap_protect_probe() -> bool {
@@ -155,6 +158,10 @@ fn bwrap_protect_probe() -> bool {
     let target = dir.path().join(".mare");
     if std::fs::create_dir(&target).is_err() {
         return false;
+    }
+    #[cfg(test)]
+    if let Some(entered) = PROTECTION_PROBE_ENTERED.lock().unwrap().take() {
+        entered(dir.path());
     }
     let target = target.to_string_lossy().into_owned();
     let mut args: Vec<&str> = BWRAP_BASE.to_vec();
@@ -313,5 +320,63 @@ impl SandboxBackend for Host {
         } else {
             crate::ossandbox::Backend::None
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod probe_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn process_exit_does_not_leave_protection_probe_files() {
+        const CHILD: &str = "MARE_TEST_PROTECTION_PROBE_EXIT";
+        if std::env::var_os(CHILD).is_some() {
+            let (send, entered) = std::sync::mpsc::channel();
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            *PROTECTION_PROBE_ENTERED.lock().unwrap() = Some(Box::new(move |path| {
+                send.send(path.to_path_buf()).unwrap();
+                released.recv().unwrap();
+            }));
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                let lua = mlua::Lua::new();
+                let worker = crate::blocking::spawn(&lua, warm).unwrap();
+                let path = tokio::task::spawn_blocking(move || entered.recv().unwrap()).await.unwrap();
+                println!("PROTECTION_PROBE_DIRECTORY={}", path.display());
+                let shutdown = crate::blocking::close_and_wait(&lua);
+                tokio::pin!(shutdown);
+                assert!(
+                    futures_util::poll!(shutdown.as_mut()).is_pending(),
+                    "shutdown must wait for the real active probe"
+                );
+                release.send(()).unwrap();
+                shutdown.await;
+                worker.await.unwrap();
+                assert!(!path.exists(), "probe TempDir must be removed before owned shutdown returns");
+            });
+            std::process::exit(0);
+        }
+        if backend() != Backend::Bwrap {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ossandbox::backend::probe_lifecycle_tests::process_exit_does_not_leave_protection_probe_files",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("TMPDIR", root.path())
+            .env("TEMP", root.path())
+            .env("TMP", root.path())
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "probe child failed: {result:?}");
+        let entries = std::fs::read_dir(root.path()).unwrap().map(|entry| entry.unwrap().path()).collect::<Vec<_>>();
+        assert!(
+            entries.is_empty(),
+            "normal process exit left a live warm worker's real TempDir: {entries:?}; {result:?}"
+        );
+        root.close().unwrap();
     }
 }
