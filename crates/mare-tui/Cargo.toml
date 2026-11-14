@@ -27,6 +27,7 @@ tracing.workspace = true
 quantette.workspace = true
 image = { workspace = true, default-features = false, features = ["png"] }
 base64.workspace = true
+mare-edit.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -37,6 +38,5 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage
 [dev-dependencies]
 tempfile.workspace = true
 insta.workspace = true
-mare-edit.workspace = true
 syntect = { workspace = true, features = ["default-syntaxes", "default-themes", "dump-create", "yaml-load"] }
 

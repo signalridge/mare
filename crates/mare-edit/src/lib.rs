@@ -54,7 +54,6 @@ pub fn unified_edit(old: &str, new: &str, context: usize, path: &str) -> Unified
     use similar::{ChangeTag, TextDiff};
     use std::fmt::Write as _;
     let d = TextDiff::from_lines(old, new);
-    let (mut added, mut removed) = (0, 0);
     let mut text = String::new();
     for (i, hunk) in d.unified_diff().context_radius(context).iter_hunks().enumerate() {
         if i == 0 {
@@ -77,27 +76,28 @@ pub fn unified_edit(old: &str, new: &str, context: usize, path: &str) -> Unified
             }
         }
     }
-    for c in d.iter_all_changes() {
+    let (added, removed) = text_diff_stats(&d);
+    UnifiedEdit { text, added, removed, lines: old.lines().count().max(new.lines().count()) }
+}
+
+/// (added, removed) line counts from an existing [`similar::TextDiff`].
+pub fn text_diff_stats<'old, 'new, T>(diff: &similar::TextDiff<'old, 'new, T>) -> (usize, usize)
+where
+    T: similar::DiffableStr + ?Sized,
+{
+    use similar::ChangeTag;
+    let (mut added, mut removed) = (0, 0);
+    for c in diff.iter_all_changes() {
         match c.tag() {
             ChangeTag::Insert => added += 1,
             ChangeTag::Delete => removed += 1,
             ChangeTag::Equal => {}
         }
     }
-    UnifiedEdit { text, added, removed, lines: old.lines().count().max(new.lines().count()) }
+    (added, removed)
 }
 
 /// (added, removed) line counts between two texts.
 pub fn diff_stats(old: &str, new: &str) -> (usize, usize) {
-    use similar::{ChangeTag, TextDiff};
-    let d = TextDiff::from_lines(old, new);
-    let (mut a, mut r) = (0, 0);
-    for c in d.iter_all_changes() {
-        match c.tag() {
-            ChangeTag::Insert => a += 1,
-            ChangeTag::Delete => r += 1,
-            ChangeTag::Equal => {}
-        }
-    }
-    (a, r)
+    text_diff_stats(&similar::TextDiff::from_lines(old, new))
 }

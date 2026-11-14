@@ -153,7 +153,7 @@ fn stats_line(adds: usize, dels: usize, theme: &Theme) -> Line {
 pub fn render_diff(old: &str, new: &str, path: Option<&str>, width: usize, theme: &Theme) -> Vec<Line> {
     let diff = TextDiff::from_lines(old, new);
     let gutter = digits(old.lines().count().max(new.lines().count()));
-    let (adds, dels) = diff_stats(old, new);
+    let (adds, dels) = mare_edit::text_diff_stats(&diff);
     let mut out = vec![stats_line(adds, dels, theme)];
     for (gi, group) in diff.grouped_ops(CONTEXT).iter().enumerate() {
         if gi > 0 {
@@ -323,21 +323,6 @@ pub fn render_unified(
     out
 }
 
-/// (added, removed) line counts.
-pub fn diff_stats(old: &str, new: &str) -> (usize, usize) {
-    let diff = TextDiff::from_lines(old, new);
-    let mut add = 0;
-    let mut del = 0;
-    for c in diff.iter_all_changes() {
-        match c.tag() {
-            ChangeTag::Insert => add += 1,
-            ChangeTag::Delete => del += 1,
-            ChangeTag::Equal => {}
-        }
-    }
-    (add, del)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -375,7 +360,7 @@ mod tests {
         assert!(p.iter().any(|l| l.trim() == "⋮"));
         assert!(lines.iter().all(|l| l.width() <= 40));
         assert!(lines.iter().any(|l| l.fill_bg == Some(t.get("diff_add_bg"))));
-        assert_eq!(diff_stats(&old, &new), (2, 2));
+        assert_eq!(mare_edit::diff_stats(&old, &new), (2, 2));
     }
 
     #[test]
@@ -426,7 +411,7 @@ mod tests {
                 let want = render_diff(&old, &new, path, 50, &t);
                 assert_eq!(render_unified(&e.text, path, Some(e.lines), 50, &t), want, "{old:?} -> {new:?}");
             }
-            assert_eq!((e.added, e.removed), diff_stats(&old, &new));
+            assert_eq!((e.added, e.removed), mare_edit::diff_stats(&old, &new));
         }
     }
 
