@@ -3,6 +3,7 @@
 //! standard library. `preset/` holds the built-in Lua plugins, UI components and `types/`.
 
 pub mod config_load;
+mod config_origin;
 pub mod loader;
 pub mod pkg_binding;
 pub mod runtime;
@@ -200,6 +201,7 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
             Ok(z.strftime(fmt.as_deref().unwrap_or("%Y-%m-%d %H:%M:%S")).to_string())
         })?,
     )?;
+    config_origin::install(lua, &mare)?;
     // small std additions used by plugins (documented in types/mare/std.lua)
     lua.load(
         "function table.copy(t) local o = {} for k, v in pairs(t) do o[k] = v end return o end\n\

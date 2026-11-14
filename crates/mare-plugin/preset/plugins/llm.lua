@@ -75,7 +75,7 @@ return {
 			for k, v in pairs(rule) do
 				r[k] = v
 			end
-			r._layer = mare._layer == "project" and "project" or "user"
+			r._layer = mare.config_origin().layer == "project" and "project" or "user"
 			r._where = mare._where and mare._where(1) or nil
 			C.param_rules = C.param_rules or {}
 			C.param_rules[#C.param_rules + 1] = r

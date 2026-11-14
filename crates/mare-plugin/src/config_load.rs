@@ -190,13 +190,6 @@ async fn run_init_layers(
             resolver(lua, project_root, used.clone())?,
             config_view.cloned(),
         ))?;
-    // Mark the actual Lua coroutine executing a config layer. Other coroutines may register
-    // runtime UI components while a yielding init.lua is in progress; those must not become
-    // owned by the config transaction.
-    let run_layer: mlua::Function = lua
-        .load("return function(f, mare) mare._config_coroutine = coroutine.running(); return f() end")
-        .set_name("@core/config_layer")
-        .eval()?;
     for (f, layer) in files.iter().filter(|(f, _)| f.exists()) {
         mare.set("_layer", *layer)?;
         let run = async {
@@ -216,7 +209,9 @@ async fn run_init_layers(
                 .set_name(format!("@{}", f.display()))
                 .set_environment(env)
                 .into_function()?;
-            run_layer.call_async::<()>((chunk, mare.clone())).await?;
+            let thread = lua.create_thread(chunk)?;
+            let _origin = crate::config_origin::Scope::enter(lua, mare, &thread, layer, f)?;
+            thread.into_async::<()>(())?.await?;
             anyhow::Ok(())
         };
         if let Err(e) = run.await {
@@ -226,7 +221,6 @@ async fn run_init_layers(
             }
         }
     }
-    mare.set("_config_coroutine", mlua::Value::Nil)?;
     Ok(())
 }
 

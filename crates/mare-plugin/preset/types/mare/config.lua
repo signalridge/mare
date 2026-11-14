@@ -217,6 +217,12 @@ function mare.params(rule) end
 ---@param opts mare.ProviderOpts
 function mare.provider(name, opts) end
 
+--- The currently executing config layer and its root file. An unrelated coroutine or
+--- ordinary plugin/runtime call returns {layer="runtime"}, even while init.lua yields.
+--- Host-owned, detached metadata; changing this table cannot change config provenance.
+---@return {layer: "user"|"project"|"runtime", file?: string}
+function mare.config_origin() end
+
 --- Where each effective config value came from: `{ [key] = {layer, file?, line?} }`.
 ---@return table<string, {layer: string, file?: string, line?: integer}>
 function mare.config_sources() end

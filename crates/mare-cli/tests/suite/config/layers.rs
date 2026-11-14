@@ -3,6 +3,34 @@
 use super::*;
 
 #[tokio::test]
+async fn public_config_origin_tracks_user_project_and_runtime_calls() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let h = setup(&mut env).await;
+        for (path, layer) in [(env.config_dir().join("init.lua"), "user"), (env.cwd.join(".mare/init.lua"), "project")]
+        {
+            std::fs::write(
+                path,
+                format!(
+                    "local source = mare.config_origin()\n\
+                     assert(source.layer == '{layer}', source.layer)\n\
+                     assert(source.file and source.file:sub(-8) == 'init.lua')\n\
+                     mare.params {{ match = 'faux/*' }}\n"
+                ),
+            )
+            .unwrap();
+        }
+        h.reload_config().await.unwrap();
+        let (layer, absent): (String, bool) =
+            eval(&h, "local source = mare.config_origin(); return source.layer, source.file == nil").await;
+        assert_eq!(layer, "runtime");
+        assert!(absent);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn layers_apply_in_precedence_order_and_record_sources() {
     local(async {
         let mut env = TestEnv::new().await;
