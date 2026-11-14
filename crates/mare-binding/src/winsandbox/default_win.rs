@@ -1,4 +1,4 @@
-//! Based on Codex codex-rs/windows-sandbox-rs/src/token.rs and process.rs@5548c95d66e29aeb994a982db8a378d9453694b0; modified for mare.
+//! Based on Codex codex-rs/windows-sandbox-rs/src/{token,process,acl}.rs@5548c95d66e29aeb994a982db8a378d9453694b0; modified for mare.
 //! OpenAI Codex — Copyright 2025 OpenAI. Apache-2.0; see licenses/Codex-Apache-2.0.txt.
 //! Default tier, Win32 side: restricted token, ACL grants, the runner and its ConPTY.
 
@@ -28,7 +28,7 @@ use windows_sys::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessAsUserW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
     GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, OpenProcess, OpenProcessToken,
     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, STARTF_USESTDHANDLES,
     STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
@@ -530,6 +530,93 @@ unsafe fn restricted_token(caps: &[LocalSid], account: Option<&str>) -> Result<H
     }
 }
 
+/// Codex acl.rs::allow_null_device: best-effort access to the null device for
+/// capability-restricted processes that open NUL for redirection. Preserve its
+/// existing DACL and grant only the selected capability SIDs, without inheritance.
+fn allow_null_device(caps: &[LocalSid]) {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT, SET_ACCESS, SetSecurityInfo};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
+    if caps.is_empty() {
+        return;
+    }
+    unsafe {
+        // READ_CONTROL | WRITE_DAC; no broad file access or ambient SID grants.
+        let handle = CreateFileW(
+            wide(r"\\.\NUL").as_ptr(),
+            0x0002_0000 | 0x0004_0000,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        );
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let handle = OwnedHandle::from_raw_handle(handle);
+        let mut sd = std::ptr::null_mut();
+        let mut dacl = std::ptr::null_mut();
+        let code = GetSecurityInfo(
+            handle.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            DACL_SECURITY_INFORMATION,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut dacl,
+            std::ptr::null_mut(),
+            &mut sd,
+        );
+        if code == 0 {
+            let entries: Vec<_> = caps
+                .iter()
+                .map(|cap| {
+                    explicit(cap.0, SET_ACCESS, FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE, 0)
+                })
+                .collect();
+            let mut updated = std::ptr::null_mut();
+            if SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), dacl, &mut updated) == 0 {
+                let _ = SetSecurityInfo(
+                    handle.as_raw_handle(),
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    updated,
+                    std::ptr::null_mut(),
+                );
+            }
+            if !updated.is_null() {
+                LocalFree(updated.cast());
+            }
+        }
+        if !sd.is_null() {
+            LocalFree(sd);
+        }
+    }
+}
+
+/// Serialize the runner environment as UTF-16, preserving non-ASCII values and
+/// private TEMP/proxy settings. CreateProcessAsUserW requires the Unicode flag.
+fn environment_block(mut entries: Vec<(std::ffi::OsString, std::ffi::OsString)>) -> Vec<u16> {
+    entries.sort_by_cached_key(|(key, _)| key.to_string_lossy().to_uppercase());
+    let mut block = Vec::new();
+    for (key, value) in entries {
+        block.extend(key.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
 /// Owns the attribute storage through process creation. Missing or unusable stdio is
 /// fatal: TRUE inheritance must always be paired with an explicit handle allowlist.
 struct PipeStdio {
@@ -592,8 +679,10 @@ impl Drop for PipeStdio {
 /// its exit code. With `--pty` the command gets a ConPTY instead ([`run_pty`]).
 pub fn run(a: &RunnerArgs) -> Result<i32, String> {
     let caps: Vec<LocalSid> = a.sids.iter().map(|s| LocalSid::parse(s)).collect::<Result<_, _>>()?;
+    allow_null_device(&caps);
+    let environment = environment_block(std::env::vars_os().collect());
     if let Some(size) = a.pty {
-        return run_pty(a, &caps, size);
+        return run_pty(a, &caps, size, &environment);
     }
     unsafe {
         // Ctrl+C belongs to the confined child; the runner stays to mirror its exit code
@@ -625,7 +714,7 @@ pub fn run(a: &RunnerArgs) -> Result<i32, String> {
         let mut cmdline = wide(argv_to_command_line(&a.argv));
         let cwd = wide(&a.cwd);
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
-        // environment: inherited from the runner (proxy variables, TEMP/TMP → private temp)
+        // Match Codex ConsoleMode::Inherit for ordinary pipe launches.
         let ok = CreateProcessAsUserW(
             token,
             std::ptr::null(),
@@ -633,8 +722,8 @@ pub fn run(a: &RunnerArgs) -> Result<i32, String> {
             std::ptr::null(),
             std::ptr::null(),
             1,
-            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-            std::ptr::null(),
+            CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            environment.as_ptr().cast(),
             cwd.as_ptr(),
             &si.StartupInfo,
             &mut pi,
@@ -657,7 +746,7 @@ pub fn run(a: &RunnerArgs) -> Result<i32, String> {
 /// command can't attach to a console mare owns, so the runner creates the ConPTY, starts the
 /// command on it under the confined token, and bridges it over its own stdio — framed input
 /// and resizes in ([`crate::ptybridge`]), the terminal's raw output out.
-fn run_pty(a: &RunnerArgs, caps: &[LocalSid], (cols, rows): (u16, u16)) -> Result<i32, String> {
+fn run_pty(a: &RunnerArgs, caps: &[LocalSid], (cols, rows): (u16, u16), environment: &[u16]) -> Result<i32, String> {
     use std::io::{Read, Write};
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::System::Console::{
@@ -764,8 +853,8 @@ fn run_pty(a: &RunnerArgs, caps: &[LocalSid], (cols, rows): (u16, u16)) -> Resul
             std::ptr::null(),
             std::ptr::null(),
             0,
-            EXTENDED_STARTUPINFO_PRESENT,
-            std::ptr::null(),
+            CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+            environment.as_ptr().cast(),
             cwd.as_ptr(),
             &si.StartupInfo,
             &mut pi,
@@ -894,6 +983,66 @@ mod pipe_handle_tests {
     }
 
     #[test]
+    fn null_device_grants_only_noninheritable_capability_aces() {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_SHARE_READ,
+            FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        let caps = [LocalSid::parse("S-1-4-918271-123457").unwrap(), LocalSid::parse("S-1-4-918271-123458").unwrap()];
+        allow_null_device(&caps);
+        allow_null_device(&caps); // SET_ACCESS remains idempotent.
+        unsafe {
+            let handle = CreateFileW(
+                wide(r"\\.\NUL").as_ptr(),
+                0x0002_0000,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            );
+            assert!(!handle.is_null() && handle != INVALID_HANDLE_VALUE, "{}", last("open NUL ACL"));
+            let handle = OwnedHandle::from_raw_handle(handle);
+            let mut dacl = std::ptr::null_mut();
+            let mut sd = std::ptr::null_mut();
+            assert_eq!(
+                GetSecurityInfo(
+                    handle.as_raw_handle(),
+                    SE_KERNEL_OBJECT,
+                    DACL_SECURITY_INFORMATION,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut dacl,
+                    std::ptr::null_mut(),
+                    &mut sd,
+                ),
+                0
+            );
+            let grants = caps.iter().all(|cap| {
+                has_exact(
+                    dacl,
+                    ACCESS_ALLOWED_ACE_TYPE,
+                    0,
+                    FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE,
+                    cap.0,
+                )
+            });
+            LocalFree(sd);
+            assert!(grants, "NUL must grant every capability read/write/execute without inheritance");
+        }
+    }
+
+    #[test]
+    fn unicode_environment_is_sorted_and_double_terminated() {
+        let block =
+            environment_block(vec![("z_key".into(), "日本語 🦀".into()), ("A_key".into(), "c:\\私用\\作業".into())]);
+        assert_eq!(String::from_utf16(&block).unwrap(), "A_key=c:\\私用\\作業\0z_key=日本語 🦀\0\0");
+        assert_eq!(environment_block(Vec::new()), [0, 0]);
+    }
+
+    #[test]
     fn pipe_stdio_rejects_missing_and_unusable_handles() {
         use std::os::windows::io::AsRawHandle;
         let (read, write) = pipe();
@@ -939,12 +1088,15 @@ mod pipe_handle_tests {
             // Compare kernel object identity: PowerShell can reuse the absent sentinel's
             // numeric handle slot during startup. A different object is not inheritance.
             let script = format!(
-                r#"Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Native {{ [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetHandleInformation(IntPtr h, out uint f); [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr OpenEventW(uint a, bool inherit, string name); [DllImport("kernel32.dll")] public static extern bool CompareObjectHandles(IntPtr a, IntPtr b); }}'; $expected=@({},{},{}); $kinds=@(-10,-11,-12); for($i=0;$i -lt 3;$i++) {{ $h=[Native]::GetStdHandle($kinds[$i]); $flags=0; if($h.ToInt64() -ne $expected[$i] -or ![Native]::GetHandleInformation($h,[ref]$flags)) {{ exit 41 }} }}; $event=[Native]::OpenEventW(0x100000,$false,'{}'); if($event -eq [IntPtr]::Zero) {{ exit 43 }}; if([Native]::CompareObjectHandles([IntPtr]{},$event)) {{ exit 42 }}; exit 0"#,
+                r#"if($env:MARE_PIPE_UNICODE -ne '日本語 🦀') {{ exit 44 }}; Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class Native {{ [DllImport("kernel32.dll")] public static extern IntPtr GetStdHandle(int n); [DllImport("kernel32.dll", SetLastError=true)] public static extern bool GetHandleInformation(IntPtr h, out uint f); [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr OpenEventW(uint a, bool inherit, string name); [DllImport("kernel32.dll")] public static extern bool CompareObjectHandles(IntPtr a, IntPtr b); }}'; $expected=@({},{},{}); $kinds=@(-10,-11,-12); for($i=0;$i -lt 3;$i++) {{ $h=[Native]::GetStdHandle($kinds[$i]); $flags=0; if($h.ToInt64() -ne $expected[$i] -or ![Native]::GetHandleInformation($h,[ref]$flags)) {{ exit 41 }} }}; $event=[Native]::OpenEventW(0x100000,$false,'{}'); if($event -eq [IntPtr]::Zero) {{ exit 43 }}; if([Native]::CompareObjectHandles([IntPtr]{},$event)) {{ exit 42 }}; exit 0"#,
                 stdio[0] as usize, stdio[1] as usize, stdio[2] as usize, event_name, sentinel as usize,
             );
             let argv =
                 vec!["powershell.exe".into(), "-NoProfile".into(), "-NonInteractive".into(), "-Command".into(), script];
             let mut command = wide(argv_to_command_line(&argv));
+            let mut entries: Vec<_> = std::env::vars_os().filter(|(key, _)| key != "MARE_PIPE_UNICODE").collect();
+            entries.push(("MARE_PIPE_UNICODE".into(), "日本語 🦀".into()));
+            let environment = environment_block(entries);
             let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
             unsafe {
                 assert_ne!(
@@ -954,8 +1106,8 @@ mod pipe_handle_tests {
                         std::ptr::null(),
                         std::ptr::null(),
                         1,
-                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-                        std::ptr::null(),
+                        CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+                        environment.as_ptr().cast(),
                         std::ptr::null(),
                         &si.StartupInfo,
                         &mut pi,
