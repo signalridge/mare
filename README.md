@@ -18,14 +18,18 @@
 At its core, mare is a small kernel that confines processes, keeps sessions durable and runs
 plugins. Everything else is a plugin.
 
+Use it interactively in the terminal, automate it with `mare -p` or a `--json` event stream,
+drive it from your own program over JSON-RPC, or run it inside an editor through the Agent
+Client Protocol. mare ships with working defaults; anything else comes as a package or a few
+lines in your config.
+
 **If it can be a plugin, it is one** — the agent loop, the tools, the model providers,
 compaction, the permission policy and the interface included. They ship with mare, use the same
 API as yours, and can be wrapped or replaced.
 
 - Your config lives in `init.lua`.
 - The API is documented and typed, and it is the API the built-in plugins are written with.
-- JSON-RPC exposes the same capabilities to any language, and the Agent Client Protocol and a
-  headless JSON stream reach the same session.
+- JSON-RPC gives programs in any language sessions, tools, approvals and plugin services.
 - One native binary for macOS, Linux and Windows.
 
 ## Quick start
