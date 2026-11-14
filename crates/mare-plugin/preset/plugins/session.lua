@@ -50,6 +50,7 @@ return {
 			id = nil,
 			entries = {}, -- id -> entry
 			list = {}, -- append order
+			operations = {}, -- stable request_id -> committed generic operation receipt
 			leaf = nil,
 			name = nil,
 			ids = setmetatable({}, { __mode = "k" }), -- message table -> entry id
@@ -84,6 +85,7 @@ return {
 			return path and path:match("^(.*)[/\\][^/\\]+$") or dir
 		end
 		D.store = require("session.store")(D)
+		D.operations = require("session.operations")(D)
 		D.history = require("session.history")(D)
 		require("session.queries")(D)
 		require("session.children")(D)
@@ -116,6 +118,7 @@ return {
 			entry_id = true,
 			id_of = true,
 			records = true,
+			release_operation = true, -- lifecycle cleanup must wake duplicates even after publication poisoning
 			list = true,
 			children = true,
 			file_changes = true,

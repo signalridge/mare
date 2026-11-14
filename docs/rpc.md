@@ -137,7 +137,7 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `session.entries` | `{}` | `{entries, leaf?}`: every session entry (tree: `id` / `parent`) |
 | `models.list` | `{}` | `{models: [{ref, …}], current?}` |
 | `steer` / `follow_up` | `{text}` | inject into the running turn / queue for after it |
-| `abort` | `{}` | interrupt; a pending `tool.call` is cancelled |
+| `abort` | `{requestId?}` | interrupt; returns `{ok, cancelled}`; a pending `tool.call` is cancelled. With `requestId`, commits a durable `session/operation` receipt atomically with the inbox clear so retrying the same `requestId` after output loss or restart replays the complete cancelled inputs without cancelling a newer turn or clearing newer queue entries; clients must still preserve raw input in case a call fails before commit or omits `requestId` |
 | `options.get` / `options.set` | `{keys?, describe?}` / `{values: {model: "…", effort: "…"}}` | same as `mare.o.<name>`; `options.get` always redacts sensitive fields (`config_sensitive`, `providers` keys/headers/query, credentials) matching `/config`; `describe: true` returns `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}` per key |
 | `config.describe` | `{keys?}` | `{options: {<key>: OptionDescriptor}, warnings?}`: redacted config metadata, provenance, and redacted warnings |
 | `command.run` | `{text: "/compact"}` | slash commands |

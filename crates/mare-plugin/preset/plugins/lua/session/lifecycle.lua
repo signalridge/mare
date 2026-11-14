@@ -472,6 +472,7 @@ return function(D)
 				true
 			)
 			S.queue = inbox.queue
+			S.operations = inbox.operations or {}
 		end
 
 		if not opened and not stable then

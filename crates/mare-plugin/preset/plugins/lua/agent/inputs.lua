@@ -81,12 +81,12 @@ return function(D)
 		local info = ctx.session:info()
 		return { session_id = info.id, generation = info.generation, turn_id = turn_id }
 	end
-	local function try_commit(q, messages, cancel, expected)
+	local function try_commit(q, messages, cancel, expected, operation)
 		expected.cancel = cancel
-		return ctx.session:commit({ version = 1, inbox = q, messages = messages }, expected)
+		return ctx.session:commit({ version = 1, inbox = q, messages = messages, operation = operation }, expected)
 	end
-	local function commit(q, messages, cancel, expected)
-		local result, err = try_commit(q, messages, cancel, expected)
+	local function commit(q, messages, cancel, expected, operation)
+		local result, err = try_commit(q, messages, cancel, expected, operation)
 		if not result then
 			error(err, 0)
 		end
@@ -127,10 +127,10 @@ return function(D)
 				error("input owner changed before queue admission", 0)
 			end
 			local q = snapshot()
-			local changed
-			result, changed = change(q)
-			if changed ~= false then
-				commit(q, {}, nil, expected)
+			local changed, operation
+			result, changed, operation = change(q)
+			if changed ~= false or operation ~= nil then
+				commit(q, {}, nil, expected, operation)
 			end
 			enqueue_pub(snapshot())
 		end

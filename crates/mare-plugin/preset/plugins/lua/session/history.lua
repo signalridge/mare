@@ -178,6 +178,13 @@ return function(D)
 			elseif e.type == "custom" and e.kind == "agent/queue" then
 				require("mare_lib").validate_inbox(e.data)
 				S.queue = e.data
+			elseif e.type == "custom" and e.kind == "session/operation" then
+				require("session.operation_shape")(e.data)
+				if e.data.session_id == S.id then
+					S.operations = S.operations or {}
+					assert(not S.operations[e.data.request_id], "duplicate session operation receipt")
+					S.operations[e.data.request_id] = mare.json.decode(mare.json.encode(e.data))
+				end
 			elseif e.type == "custom" and e.kind == "agent/request" then
 				S.pending_request = e.data
 			elseif e.type == "custom" and e.kind == "agent/request-end" then
@@ -250,6 +257,7 @@ return function(D)
 		S.entries, S.list = source.entries, source.list
 		S.labels, S.model_recs, S.prunes, S.tool_states =
 			source.labels, source.model_recs, source.prunes, source.tool_states
+		S.operations = source.operations or {}
 		S.leaf = leaf
 		S.partial = false
 	end

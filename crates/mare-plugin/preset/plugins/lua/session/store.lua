@@ -227,6 +227,7 @@ return function(D)
 			planned = ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(id, -8)),
 			entries = {},
 			list = {},
+			operations = {},
 			labels = {},
 			tool_states = {},
 			model_recs = {},
@@ -538,6 +539,7 @@ return function(D)
 		S.model_recs = {}
 		S.prunes = {} -- entry id -> replacement content (pruned tool outputs)
 		S.queue = nil
+		S.operations = {}
 		S.pending_request = nil -- the last request marker without a reply (SPEC §3.6 part four)
 		S.last_state = nil -- the last {type="state"} record read: "running" | "closed"
 		S.crashed = nil -- the run that wrote this session last ended without a clean close

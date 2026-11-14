@@ -99,8 +99,21 @@ impl Host {
 
     /// Return the complete durable inputs removed by cancellation.
     pub async fn abort_with_inputs(&self) -> Result<serde_json::Value> {
-        let reply = self.frontend("frontend/abort", serde_json::json!({})).await?;
+        self.abort_with_inputs_for(None).await
+    }
+
+    /// Return the complete durable inputs removed by cancellation, optionally keyed by a
+    /// stable caller `request_id` for idempotent retry across output loss or restart.
+    pub async fn abort_with_inputs_for(&self, request_id: Option<&str>) -> Result<serde_json::Value> {
+        let payload = match request_id.filter(|r| !r.is_empty()) {
+            Some(rid) => serde_json::json!({ "request_id": rid }),
+            None => serde_json::json!({}),
+        };
+        let reply = self.frontend("frontend/abort", payload).await?;
         if let Some(error) = reply.get("error") {
+            if reply.get("conflict").and_then(serde_json::Value::as_bool) == Some(true) {
+                anyhow::bail!("REQUEST_ID_CONFLICT: {error}");
+            }
             anyhow::bail!("frontend/abort: {error}");
         }
         let Some(entries) = reply.get("cancelled").and_then(serde_json::Value::as_array) else {

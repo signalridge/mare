@@ -1,11 +1,11 @@
 //! Protocol JSON Schema catalog generation, snapshot verification, and validation helpers.
 
 use crate::{
-    services, AbortResult, ApprovalRequestParams, ApprovalRequestResult, CancelRequestParams, CompactParams,
-    CommandRunParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams, EventsSubscribeParams, HookCallParams, HookCallResult,
-    HooksSubscribeParams, HistoryEvent, HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams,
-    HistorySessionTrace, HistoryTraceEventParams, HistoryTraceSessionParams, InitializeParams, InitializeResult,
-    Message, ModelsListResult, OkResult,
+    services, AbortParams, AbortResult, ApprovalRequestParams, ApprovalRequestResult, CancelRequestParams,
+    CompactParams, CommandRunParams, ConfigDescribeParams, ConfigDescribeResult, EmptyParams, EventParams,
+    EventsSubscribeParams, HistoryEvent, HistoryEventTrace, HistoryPage, HistoryReadParams, HistorySearchParams,
+    HistorySessionTrace, HistoryTraceEventParams, HistoryTraceSessionParams, HookCallParams, HookCallResult,
+    HooksSubscribeParams, InitializeParams, InitializeResult, Message, ModelsListResult, OkResult,
     OptionsGetParams, OptionsSetParams, OutputBackendInfo, OutputReadBytesParams, OutputReadBytesResult,
     OutputReadParams, OutputReadResult, OutputReleaseParams, OutputSpillBytesParams, OutputSpillParams,
     OutputSpillResult, PeerIdleParams, PeerInfo, PeerMessageParams, PeerMessageResult,
@@ -86,7 +86,7 @@ pub fn schema() -> Value {
             PROMPT: m(s::<PromptParams>(), s::<PromptResult>()),
             STEER: m(s::<TextParams>(), s::<OkResult>()),
             FOLLOW_UP: m(s::<TextParams>(), s::<OkResult>()),
-            ABORT: m(s::<EmptyParams>(), s::<AbortResult>()),
+            ABORT: m(s::<AbortParams>(), s::<AbortResult>()),
             OPTIONS_GET: m(s::<OptionsGetParams>(), serde_json::json!({ "type": "object" })),
             OPTIONS_SET: m(s::<OptionsSetParams>(), s::<OkResult>()),
             CONFIG_DESCRIBE: m(s::<ConfigDescribeParams>(), s::<ConfigDescribeResult>()),

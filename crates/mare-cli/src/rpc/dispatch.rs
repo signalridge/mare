@@ -408,8 +408,26 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             Ok(ok())
         }
         methods::ABORT => {
-            conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
-            host.abort_with_inputs().await.map_err(internal)
+            let ap: proto::AbortParams = params(p).map_err(invalid)?;
+            let mut reply = host
+                .abort_with_inputs_for(ap.request_id.as_deref())
+                .await
+                .map_err(|e| {
+                    let msg = e.to_string();
+                    if let Some(rest) = msg.strip_prefix("REQUEST_ID_CONFLICT: ") {
+                        (codes::REQUEST_ID_CONFLICT, rest.to_string())
+                    } else {
+                        internal(e)
+                    }
+                })?;
+            let replayed = reply.get("replayed").and_then(J::as_bool) == Some(true);
+            if let Some(obj) = reply.as_object_mut() {
+                obj.remove("replayed");
+            }
+            if !replayed {
+                conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
+            }
+            Ok(reply)
         }
         methods::OPTIONS_GET => {
             let gp: proto::OptionsGetParams = params(p).map_err(invalid)?;

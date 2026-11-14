@@ -785,3 +785,108 @@ fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
         let _ = child.wait();
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and_preserves_newer_queue() {
+    let home = tempfile::tempdir().unwrap();
+    let spawn = |resume: Option<&str>| {
+        let mut command = Command::new(mare_bin());
+        command.args(["--rpc", "--model", "faux/echo"]);
+        if let Some(path) = resume {
+            command.args(["--resume", path]);
+        }
+        command
+            .env("MARE_HOME", home.path())
+            .current_dir(home.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let allow = |_: &Value| json!({"value":{"decision":"allow"}});
+    let mut child = spawn(None);
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    rpc.call(
+        "hooks.subscribe",
+        json!({"hooks":[
+            {"event":"request/ready","mode":"policy"},
+            {"event":"session/commit-ready","mode":"policy"},
+            {"event":"agent/queue","mode":"observe"}
+        ]}),
+        |_| json!(null),
+    );
+    rpc.call("prompt", json!({"text":"hold before model","wait":false}), allow);
+    let held = loop {
+        let frame = rpc.read();
+        if frame["method"] == "hook.call" {
+            break frame;
+        }
+    };
+    let accepted = rpc.call(
+        "prompt",
+        json!({"text":"abort receipt image","attachments":[{"mime":"image/png","data":"AQIDBA=="}]}),
+        allow,
+    );
+    assert_eq!(accepted["result"]["queued"], true, "{accepted}");
+    let sessions = rpc.call("session.list", json!({}), allow);
+    let path = sessions["result"].as_array().unwrap()[0]["path"].as_str().unwrap().to_owned();
+    let abort_req = rpc.request("abort", json!({"requestId":"abort-req-1"}));
+    rpc.send(json!({"jsonrpc":"2.0","id":held["id"],"result":allow(&held)}));
+    loop {
+        let frame = rpc.read();
+        assert!(frame["id"] != abort_req, "abort returned unexpectedly early: {frame}");
+        if frame["method"] == "hook.call" {
+            let is_abort_commit = frame["params"]["event"] == "session/commit-ready"
+                && frame["params"]["args"][0]["inbox"]["follow"].as_array().is_some_and(|f| f.is_empty())
+                && frame["params"]["args"][0]["messages"].as_array().is_some_and(|m| m.is_empty());
+            rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":allow(&frame)}));
+            if is_abort_commit {
+                break;
+            }
+        }
+    }
+    // Wait for `agent/queue` hook.call (emitted synchronously right after `session:commit` returns)
+    // so the receipt is guaranteed durable on disk, then SIGKILL before `abort` response leaves.
+    loop {
+        let frame = rpc.read();
+        if frame["method"] == "hook.call" && frame["params"]["event"] == "agent/queue" {
+            break;
+        }
+        if frame["method"] == "hook.call" {
+            rpc.send(json!({"jsonrpc":"2.0","id":frame["id"],"result":allow(&frame)}));
+        }
+    }
+    child.kill().unwrap();
+    let _ = child.wait();
+    drop(rpc);
+
+    let mut child = spawn(Some(&path));
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({"capabilities":{"hooks":true},"callbackTimeoutMs":60000}), |_| json!(null));
+    rpc.call("hooks.subscribe", json!({"hooks":[{"event":"request/ready","mode":"policy"}]}), |_| json!(null));
+    rpc.call("prompt", json!({"text":"newer turn","wait":false}), allow);
+    let held_new = loop {
+        let frame = rpc.read();
+        if frame["method"] == "hook.call" {
+            break frame;
+        }
+    };
+    let newer = rpc.call("prompt", json!({"text":"newer queued item"}), allow);
+    assert_eq!(newer["result"]["queued"], true, "{newer}");
+
+    let replay = rpc.call("abort", json!({"requestId":"abort-req-1"}), allow);
+    assert_eq!(replay["result"]["ok"], true, "{replay}");
+    assert_eq!(replay["result"]["cancelled"][0]["text"], "abort receipt image", "{replay}");
+    assert_eq!(replay["result"]["cancelled"][0]["images"][0]["data"], "AQIDBA==", "{replay}");
+
+    let state = rpc.call("state.get", json!({}), allow);
+    assert_eq!(state["result"]["queued"], 1, "replay must not clear newer queue items: {state}");
+    assert_eq!(state["result"]["busy"], true, "replay must not cancel a newer turn: {state}");
+
+    rpc.send(json!({"jsonrpc":"2.0","id":held_new["id"],"result":allow(&held_new)}));
+    rpc.call("shutdown", json!({}), allow);
+    assert!(child.wait().unwrap().success());
+}

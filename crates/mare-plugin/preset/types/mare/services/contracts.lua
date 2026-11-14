@@ -205,7 +205,7 @@ return {
 			"append_compaction",
 			"append_prune",
 		},
-		optional = { "rewind_conversation", "set_default_sandbox_mode", "live_snapshot" },
+		optional = { "rewind_conversation", "set_default_sandbox_mode", "live_snapshot", "claim_operation", "release_operation" },
 	},
 	["status"] = { required = { "get" }, optional = {} },
 	["tools"] = {

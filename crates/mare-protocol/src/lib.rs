@@ -451,6 +451,16 @@ pub struct CompactParams {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+pub struct AbortParams {
+    /// Idempotency key: a repeated `abort` with the same `requestId` in the same session
+    /// returns the original cancelled inputs without cancelling a newer turn or clearing
+    /// newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct OkResult {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

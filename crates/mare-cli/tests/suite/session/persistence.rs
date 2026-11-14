@@ -1394,3 +1394,97 @@ async fn failed_image_staging_cannot_remove_a_concurrent_committed_message() {
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn generic_operation_receipt_is_atomic_detached_and_restored_before_a_compaction_tail() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().build().await;
+        expose(&h);
+        let (replayed,queued,path):(bool,i64,String)=eval(&h,r#"
+            A:follow_up(nil,'cancelled image',{images={{type='image',mime='image/png',data='AQIDBA=='}}})
+            local identity={request_id='operation-1',kind='test/clear',fingerprint=mare.crypto.sha256('{}')}
+            local claim=assert(S:claim_operation(nil,identity,mare.task.token()))
+            assert(claim.status=='claimed')
+            local input=A:queued(nil).follow
+            local result={ok=true,cancelled=mare.json.array(input)}
+            local operation={request_id=identity.request_id,kind=identity.kind,fingerprint=identity.fingerprint,claim_id=claim.claim_id,result=result}
+            assert(S:commit(nil,{version=1,messages={},inbox={steer={},follow={}},operation=operation},{}))
+            local first=assert(S:claim_operation(nil,identity,mare.task.token()))
+            assert(first.status=='replayed' and first.receipt.result.cancelled[1].images[1].data=='AQIDBA==')
+            first.receipt.result.cancelled[1].text='mutated receipt snapshot'
+            local second=assert(S:claim_operation(nil,identity,mare.task.token()))
+            assert(second.receipt.result.cancelled[1].text=='cancelled image')
+            A:follow_up(nil,'newer pending input')
+            local conflict,err=S:claim_operation(nil,{request_id=identity.request_id,kind='different',fingerprint=identity.fingerprint},mare.task.token())
+            assert(not conflict and err:find('conflict',1,true))
+            assert(S:append_compaction(nil,'receipt recovery summary',nil,1,{}, {method='local'}))
+            return second.status=='replayed',#A:queued(nil).follow,S:info(nil).path
+        "#).await;
+        assert!(replayed);
+        assert_eq!(queued,1,"replaying a result cannot clear a newer input");
+        h.shutdown().await;
+        let h=env.host().build().await;
+        expose(&h);
+        global(&h,"SESSION_PATH",path);
+        let partial:bool=eval(&h,r#"
+            local ro=mare.store.open(SESSION_PATH,{existing=true,defer_activation=true})
+            local tail=mare.store.read_tail_snapshot(ro)
+            ro:close()
+            return tail.partial
+        "#).await;
+        assert!(partial,"the receipt must precede the actual partial-restore boundary");
+        h.shutdown().await;
+        let h=env.host().resume().build().await;
+        expose(&h);
+        let (text,data,queued):(String,String,i64)=eval(&h,r#"
+            local replay=assert(S:claim_operation(nil,{request_id='operation-1',kind='test/clear',fingerprint=mare.crypto.sha256('{}')},mare.task.token()))
+            assert(replay.status=='replayed')
+            local input=replay.receipt.result.cancelled[1]
+            return input.text,input.images[1].data,#A:queued(nil).follow
+        "#).await;
+        assert_eq!((text,data,queued),("cancelled image".into(),"AQIDBA==".into(),1));
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn generic_operation_claim_coordinates_duplicates_and_caller_cancellation() {
+    local(async {
+        let env=TestEnv::new().await;
+        let h=env.host().build().await;
+        expose(&h);
+        let (waited,retried):(bool,bool)=eval(&h,r#"
+            local identity={request_id='duplicate-1',kind='test/operation',fingerprint=mare.crypto.sha256('input')}
+            local leader_cancel=mare.task.token()
+            local leader=assert(S:claim_operation(nil,identity,leader_cancel))
+            local started_tx,started_rx=mare.task.channel()
+            local result_tx,result_rx=mare.task.channel()
+            local duplicate=mare.task.spawn(function()
+                started_tx:send(true)
+                result_tx:send(table.pack(S:claim_operation(nil,identity,mare.task.token())))
+            end)
+            started_rx:recv()
+            local result={value='one committed result'}
+            assert(S:commit(nil,{version=1,messages={},inbox={steer={},follow={}},operation={
+                request_id=identity.request_id,kind=identity.kind,fingerprint=identity.fingerprint,claim_id=leader.claim_id,result=result,
+            }},{}))
+            local answer=result_rx:recv();duplicate:wait()
+            assert(answer[1] and answer[1].status=='replayed')
+            local failed={request_id='cancelled-claim',kind='test/operation',fingerprint=identity.fingerprint}
+            local cancelled=mare.task.token()
+            local pending=assert(S:claim_operation(nil,failed,cancelled))
+            cancelled:cancel()
+            local accepted=S:commit(nil,{version=1,messages={},inbox={steer={},follow={}},operation={
+                request_id=failed.request_id,kind=failed.kind,fingerprint=failed.fingerprint,claim_id=pending.claim_id,result={should_not_commit=true},
+            }},{})
+            assert(not accepted)
+            S:release_operation(nil,pending,'cancelled')
+            local retry=assert(S:claim_operation(nil,failed,mare.task.token()))
+            S:release_operation(nil,retry,'test complete')
+            return answer[1].receipt.result.value=='one committed result',retry.status=='claimed'
+        "#).await;
+        assert!(waited && retried);
+        h.shutdown().await;
+    }).await
+}

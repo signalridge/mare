@@ -2194,8 +2194,17 @@
     "abort": {
       "params": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "EmptyParams",
-        "type": "object"
+        "title": "AbortParams",
+        "type": "object",
+        "properties": {
+          "requestId": {
+            "description": "Idempotency key: a repeated `abort` with the same `requestId` in the same session\nreturns the original cancelled inputs without cancelling a newer turn or clearing\nnewer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

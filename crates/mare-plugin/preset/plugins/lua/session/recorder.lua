@@ -183,6 +183,14 @@ return function(D)
 			return nil, "input owner changed before commit"
 		end
 		return D.store.run_host(function(active)
+			local operation
+			if batch.operation then
+				local err
+				operation, err = D.operations.prepare(batch.operation)
+				if not operation then
+					return nil, err
+				end
+			end
 			local vote = ctx:policy("session/commit-ready", { inbox = batch.inbox, messages = batch.messages })
 			if not vote or vote.decision ~= "allow" then
 				return nil, (vote and vote.reason) or "input commit refused"
@@ -204,8 +212,12 @@ return function(D)
 			end
 			entries[#entries + 1] =
 				{ type = "custom", kind = "agent/queue", data = batch.inbox, timestamp = mare.task.now() }
+			if operation then
+				entries[#entries + 1] = operation.entry
+			end
 			local function valid()
-				return (not active or active())
+				return (not operation or operation.valid())
+					and (not active or active())
 					and S.id == owner
 					and S.generation == generation
 					and S.leaf == leaf
@@ -221,12 +233,18 @@ return function(D)
 					end
 				end
 				S.msg_count = S.msg_count + #messages
+				if operation then
+					operation.install()
+				end
 				publication()
+				if operation then
+					operation.complete()
+				end
 			end)
 			if not ok then
 				return nil, "input commit failed: " .. tostring(err)
 			end
-			return { messages = messages, inbox = batch.inbox }
+			return { messages = messages, inbox = batch.inbox, operation = operation and operation.receipt or nil }
 		end, { id = owner, generation = generation })
 	end
 end

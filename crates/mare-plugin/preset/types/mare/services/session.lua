@@ -320,3 +320,35 @@ function SessionService:append_prune(map, meta) end
 --- Detached live snapshot of the active session for step-bounded history queries.
 ---@return {path: string, entries: table[], step_boundary?: integer}|nil
 function SessionService:live_snapshot() end
+
+---@class mare.OperationIdentity
+---@field request_id string Stable caller identity, independent of the transport request id.
+---@field kind string Host-assigned operation kind; never an authorization grant.
+---@field fingerprint string Canonical input SHA256.
+---@field session_id? string Expected actual session owner.
+---@field generation? string Expected actual owner generation.
+
+---@class mare.OperationReceipt: mare.OperationIdentity
+---@field version 1
+---@field session_id string
+---@field result table Complete detached semantic result.
+
+---@class mare.OperationClaim
+---@field status "claimed"|"replayed"
+---@field request_id? string
+---@field session_id? string
+---@field generation? string
+---@field claim_id? string Lifecycle correlation only, not an authorization token.
+---@field receipt? mare.OperationReceipt
+
+--- Claim or replay one generic operation; concurrent duplicates wait on the same writer.
+---@async
+---@param identity mare.OperationIdentity
+---@param cancel mare.Token Actual caller cancellation, not a client JSON field.
+---@return mare.OperationClaim|nil, string? error
+function SessionService:claim_operation(identity, cancel) end
+--- Release an uncommitted claim and wake duplicates. Never changes durable state.
+---@param claim mare.OperationClaim
+---@param reason? string
+---@return boolean released
+function SessionService:release_operation(claim, reason) end

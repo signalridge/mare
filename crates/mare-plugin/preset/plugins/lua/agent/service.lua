@@ -315,6 +315,32 @@ return function(D)
 	end
 	--- Abort returns the complete queued inputs; the editor receives the same attachments.
 	function agent.abort(_, _, opts)
+		local request_id = opts and type(opts.request_id) == "string" and opts.request_id ~= "" and opts.request_id or nil
+		local claim, identity
+		local committed = false
+		if request_id and ctx.session and ctx.session.claim_operation then
+			identity = {
+				request_id = request_id,
+				kind = "agent/abort",
+				fingerprint = mare.crypto.sha256("{}"),
+			}
+			local err
+			claim, err = ctx.session:claim_operation(identity, mare.task.token())
+			if not claim then
+				return nil, err, tostring(err):find("conflict", 1, true) ~= nil
+			end
+			if claim.status == "replayed" then
+				local result = claim.receipt and claim.receipt.result
+				return (result and result.cancelled) or {}, nil, false, true
+			end
+		end
+		local release_guard <close> = setmetatable({}, {
+			__close = function()
+				if claim and not committed and ctx.session and ctx.session.release_operation then
+					pcall(ctx.session.release_operation, ctx.session, claim, "aborted before commit")
+				end
+			end,
+		})
 		-- Cancelling active work is independent of whether the inbox can be written.
 		if A.token then
 			A.token:cancel()
@@ -330,8 +356,19 @@ return function(D)
 				end
 				q[kind] = {}
 			end
-			return all, #all > 0
+			local operation
+			if claim and identity then
+				operation = {
+					request_id = identity.request_id,
+					kind = identity.kind,
+					fingerprint = identity.fingerprint,
+					claim_id = claim.claim_id,
+					result = { ok = true, cancelled = mare.json.array(all) },
+				}
+			end
+			return all, #all > 0, operation
 		end)
+		committed = true
 		local texts, images, markers, text_offset = {}, {}, {}, 0
 		for _, q in ipairs(queued) do
 			local text, shift = q.text or "", 0
@@ -629,9 +666,13 @@ return function(D)
 	ctx:on("frontend/follow-up", function(req)
 		return answer(agent.follow_up, agent, ctx, req.text, req.opts)
 	end)
-	ctx:on("frontend/abort", function()
+	ctx:on("frontend/abort", function(req)
 		return answer(function()
-			return { ok = true, cancelled = mare.json.array(agent.abort(agent, ctx)) }
+			local cancelled, err, conflict, replayed = agent.abort(agent, ctx, req)
+			if not cancelled then
+				return { error = tostring(err), conflict = conflict or nil }
+			end
+			return { ok = true, cancelled = mare.json.array(cancelled), replayed = replayed or nil }
 		end)
 	end)
 	-- The ID check prevents a disconnect from cancelling a different, newer turn.
