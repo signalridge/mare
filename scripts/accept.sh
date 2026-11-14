@@ -160,6 +160,11 @@ if have stylua; then
 else
 	skip "stylua --check" "stylua not installed"
 fi
+if have lua-language-server && have ast-grep; then
+	step "lua public API selftest" python3 scripts/check_lua_public_api.py --self-test
+else
+	skip "lua public API selftest" "lua-language-server or ast-grep not installed"
+fi
 step "acceptance selftests" python3 scripts/test_accept.py
 case "$(uname -s)" in
 	MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "PTY cleanup selftests" "Unix PTY only" ;;

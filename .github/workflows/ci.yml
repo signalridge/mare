@@ -75,7 +75,7 @@ jobs:
       # licenses, advisories (accepted exceptions listed with reasons), bans, sources: deny.toml
       - run: cargo deny check
   lua:
-    name: stylua
+    name: stylua · public-api-lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -84,3 +84,10 @@ jobs:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: 2.6.0 # pinned to the local stylua: no "latest" lookup on every run, same formatter as local
           args: --check crates/mare-plugin/preset
+      - name: Run Lua public API lint self-test (when tools are available)
+        run: |
+          if command -v lua-language-server >/dev/null 2>&1 && command -v ast-grep >/dev/null 2>&1; then
+            python3 scripts/check_lua_public_api.py --self-test
+          else
+            echo "lua-language-server or ast-grep not installed on runner; skipping"
+          fi

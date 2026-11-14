@@ -300,3 +300,18 @@ function SessionService:switching() end
 ---@param opts? {cancel?:mare.Token,session_id?:string,generation?:string,turn_id?:string}
 ---@return {messages:table[],inbox:table}|nil, string? error
 function SessionService:commit(batch, opts) end
+
+--- Record a compaction entry and return the updated context.
+---@param summary string
+---@param first_kept_msg? mare.Message
+---@param tokens_before integer
+---@param details? table
+---@param extra? {method?: string, range?: mare.Message[], tokens_after?: integer, preserved?: table[], remote?: table, projections?: table<mare.Message, any>, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}
+---@return mare.Message[]|nil, string? error
+function SessionService:append_compaction(summary, first_kept_msg, tokens_before, details, extra) end
+
+--- Record a message-content prune entry and return the updated context.
+---@param map table<mare.Message, any>
+---@param meta? {method?: string, tokens_before?: integer, tokens_after?: integer, model?: mare.Model, validate?: (fun(): boolean), publish?: fun(new: mare.Message[])}
+---@return mare.Message[]|nil, string? error
+function SessionService:append_prune(map, meta) end

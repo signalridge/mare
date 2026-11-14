@@ -71,3 +71,23 @@ local PkgService = {}
 --- Show NEWS.md sections for mare / enabled extras whose version changed since last seen.
 ---@return string[] titles shown
 function PkgService:news() end
+
+---@class ImagesService
+local ImagesService = {}
+---@param content table[]
+function ImagesService:show(content) end
+
+---@class McpService
+local McpService = {}
+---@return {servers: table[], errors: table[]}
+function McpService:status() end
+
+---@class ReviewService
+local ReviewService = {}
+---@async
+---@param target? table
+---@return table|nil, string|nil
+function ReviewService:run(target) end
+---@async
+---@param only? string
+function ReviewService:viewer(only) end

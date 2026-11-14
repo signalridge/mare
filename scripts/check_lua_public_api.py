@@ -29,6 +29,35 @@ BOUNDARY_DIAGNOSTICS = {
     "redundant-parameter",
     "luadoc-miss-symbol",
 }
+BOUNDARY_IDENTS = (
+    "require",
+    "rawget",
+    "rawset",
+    "load",
+    "loadstring",
+    "_G",
+    "_ENV",
+    "package",
+)
+
+
+def _unwrap_parens(expr: str) -> str:
+    expr = expr.strip()
+    while expr.startswith("(") and expr.endswith(")"):
+        depth = 0
+        wrapped = True
+        for index, ch in enumerate(expr):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and index < len(expr) - 1:
+                    wrapped = False
+                    break
+        if not wrapped or depth != 0:
+            break
+        expr = expr[1:-1].strip()
+    return expr
 
 
 def diagnose(workspace: Path) -> dict:
@@ -66,7 +95,7 @@ def workspace_at(path: Path) -> None:
 
 
 def module_violations(workspace: Path, owner: str) -> list[dict]:
-    """Check imports with ast-grep's Lua parser, including bare/long-string calls."""
+    """Check imports and dynamic/raw loader bypasses with ast-grep's Lua parser."""
     public = {
         match[1]
         for path in (workspace / "types").rglob("*.lua")
@@ -77,6 +106,8 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
     sources += [
         str(path.relative_to(workspace)) for path in (workspace / "lua").rglob("*.lua")
     ]
+    if not sources:
+        return []
 
     def parsed(pattern: str, selector: str | None = None) -> list[dict]:
         command = [
@@ -102,43 +133,142 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
             raise RuntimeError(f"Lua import parser failed: {result.stderr}")
         return json.loads(result.stdout or "[]")
 
+    def scanned(rules_yaml: str) -> list[dict]:
+        result = subprocess.run(
+            ["ast-grep", "scan", "--inline-rules", rules_yaml, "--json=compact", *sources],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if result.returncode not in (0, 1):
+            raise RuntimeError(f"Lua AST scanner failed: {result.stderr}")
+        return json.loads(result.stdout or "[]")
+
+    blocks_by_file: dict[str, list[tuple[int, int]]] = {}
+    for match in scanned("id: block\nlanguage: lua\nrule:\n  kind: block"):
+        offset = match["range"]["byteOffset"]
+        blocks_by_file.setdefault(match["file"], []).append(
+            (offset["start"], offset["end"])
+        )
+
+    local_load_scopes: dict[str, list[tuple[int, int]]] = {}
+    for pattern in (
+        "local function load($$$ARGS) $$$BODY end",
+        "local load = function($$$ARGS) $$$BODY end",
+    ):
+        for match in parsed(pattern):
+            rel = match["file"]
+            offset = match["range"]["byteOffset"]
+            decl_start, decl_end = offset["start"], offset["end"]
+            enclosing = [
+                (b_start, b_end)
+                for b_start, b_end in blocks_by_file.get(rel, ())
+                if b_start <= decl_start and decl_end <= b_end
+            ]
+            if enclosing:
+                _, scope_end = min(enclosing, key=lambda span: span[1] - span[0])
+            else:
+                scope_end = (workspace / rel).stat().st_size
+            local_load_scopes.setdefault(rel, []).append((decl_start, scope_end))
+
     calls = parsed("require $ARG")
     direct = {(match["file"], match["range"]["byteOffset"]["start"]) for match in calls}
-    fields = set()
-    for pattern, selector, at_end in [
-        ("$TABLE.require", None, True),
-        ("$TABLE:require()", "method_index_expression", True),
-        ("{require = $VALUE}", "field", False),
-    ]:
-        for match in parsed(pattern, selector):
-            table = match["metaVariables"]["single"].get("TABLE", {}).get("text")
-            if table in {"_ENV", "_G"}:
-                continue
-            offset = match["range"]["byteOffset"]
-            fields.add(
-                (
-                    match["file"],
-                    offset["end"] - len("require") if at_end else offset["start"],
-                )
-            )
-    errors = []
-    for match in parsed("require"):
-        identity = (match["file"], match["range"]["byteOffset"]["start"])
-        if identity in direct or identity in fields:
-            continue
-        start = match["range"]["start"]
+    errors: list[dict] = []
+    reported_positions: set[tuple[str, int, int]] = set()
+
+    def add_error(rel: str, start: dict, message: str) -> None:
+        pos = (rel, start["line"] + 1, start["column"] + 1)
+        if pos in reported_positions:
+            return
+        reported_positions.add(pos)
         errors.append(
             {
-                "file": Path(match["file"]),
-                "line": start["line"] + 1,
-                "column": start["column"] + 1,
-                "message": "require must be a direct checked call; storing/passing the loader cannot be resolved",
+                "file": Path(rel),
+                "line": pos[1],
+                "column": pos[2],
+                "message": message,
             }
         )
+
+    for match in parsed("$TABLE[$KEY]", "bracket_index_expression"):
+        table = _unwrap_parens(match["metaVariables"]["single"].get("TABLE", {}).get("text", ""))
+        if table in {"_ENV", "_G"}:
+            add_error(
+                match["file"],
+                match["range"]["start"],
+                "dynamic global/loader access via _G/_ENV is forbidden",
+            )
+        elif table == "package":
+            add_error(
+                match["file"],
+                match["range"]["start"],
+                "dynamic loader access via package is forbidden",
+            )
+
+    for name in BOUNDARY_IDENTS:
+        fields: set[tuple[str, int]] = set()
+        for pattern, selector, at_end in [
+            (f"$TABLE.{name}", "dot_index_expression", True),
+            (f"$TABLE:{name}()", "method_index_expression", True),
+            (f"{{{name} = $VALUE}}", "field", False),
+        ]:
+            for match in parsed(pattern, selector):
+                table = match["metaVariables"]["single"].get("TABLE", {}).get("text", "")
+                if _unwrap_parens(table) in {"_ENV", "_G", "package"}:
+                    continue
+                offset = match["range"]["byteOffset"]
+                fields.add(
+                    (
+                        match["file"],
+                        offset["end"] - len(name) if at_end else offset["start"],
+                    )
+                )
+        for match in parsed(name, "identifier"):
+            rel = match["file"]
+            byte_start = match["range"]["byteOffset"]["start"]
+            if (rel, byte_start) in fields:
+                continue
+            if name == "require":
+                if (rel, byte_start) in direct:
+                    continue
+                add_error(
+                    rel,
+                    match["range"]["start"],
+                    "require must be a direct checked call; storing/passing the loader cannot be resolved",
+                )
+            elif name in {"rawget", "rawset"}:
+                add_error(
+                    rel,
+                    match["range"]["start"],
+                    "rawget/rawset bypasses public API type and metatable checks",
+                )
+            elif name in {"load", "loadstring"}:
+                if name == "load" and any(
+                    s <= byte_start <= e for s, e in local_load_scopes.get(rel, ())
+                ):
+                    continue
+                add_error(
+                    rel,
+                    match["range"]["start"],
+                    "dynamic code loading via load/loadstring is forbidden",
+                )
+            elif name in {"_G", "_ENV"}:
+                add_error(
+                    rel,
+                    match["range"]["start"],
+                    "dynamic global/loader access via _G/_ENV is forbidden",
+                )
+            elif name == "package":
+                add_error(
+                    rel,
+                    match["range"]["start"],
+                    "dynamic loader access via package is forbidden",
+                )
+
     for match in calls:
-        argument = match["metaVariables"]["single"]["ARG"]["text"].strip()
-        if argument.startswith("(") and argument.endswith(")"):
-            argument = argument[1:-1].strip()
+        argument = _unwrap_parens(match["metaVariables"]["single"]["ARG"]["text"])
         literal = re.fullmatch(r"(['\"])([\w.-]+)\1", argument)
         long_literal = re.fullmatch(r"\[(=*)\[([\w.-]+)\]\1\]", argument)
         module = literal[2] if literal else long_literal[2] if long_literal else None
@@ -151,16 +281,10 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
             exists = path.with_suffix(".lua").is_file() or (path / "init.lua").is_file()
         if module in public or (owned and exists):
             continue
-        start = match["range"]["start"]
-        errors.append(
-            {
-                "file": Path(match["file"]),
-                "line": start["line"] + 1,
-                "column": start["column"] + 1,
-                "message": f"undeclared import {module!r}"
-                if module
-                else "unresolved dynamic import",
-            }
+        add_error(
+            match["file"],
+            match["range"]["start"],
+            f"undeclared import {module!r}" if module else "unresolved dynamic import",
         )
     return errors
 
@@ -170,30 +294,72 @@ def self_test() -> None:
     with tempfile.TemporaryDirectory(prefix="mare-public-api-test-") as directory:
         workspace = Path(directory) / "workspace"
         workspace_at(workspace)
-        (workspace / "probe.lua").write_text(
-            "local own = {_private = true}; print(own._private)\n"
-            "mare.plugins.failures()\n"
-            "local keys = mare.keymap; keys._remove({})\n"
-            "---@param req mare.LlmRequest\n"
-            "local function run(req) req._rebuild_tool_declarations() end\n"
-            "mare._where(1)\n"
-            "---@type mare.PluginDef\n"
-            'local plugin = {name="probe",apply=function(ctx) ctx.agent:not_in_contract() end}\n'
-            'local own_module = require("probe.private")\n'
-            "local public_module = require [[mare_lib]]\n"
-            'local forbidden = require "agent.queue_shape"\n'
-            'local name = "agent.queue_shape"; require(name)\n'
-            'local loader = require; loader("agent.queue_shape")\n'
-            "local saved = {loader = require}\n"
-            "local own = {require = true}; assert(own.require)\n"
-            "local object = {}; function object:require() return true end; assert(object:require())\n"
-        )
+        probe_lines = [
+            "local own = {_private = true}; print(own._private)",  # 1: ok
+            "mare.plugins.failures()",  # 2: ok
+            "local keys = mare.keymap; keys._remove({})",  # 3: undefined-field
+            "---@param req mare.LlmRequest",  # 4: ok
+            "local function run(req) req._rebuild_tool_declarations() end",  # 5: undefined-field
+            "mare._where(1)",  # 6: ok (declared in types/mare.lua)
+            "---@type mare.PluginDef",  # 7: ok
+            'local plugin = {name="probe",apply=function(ctx)',  # 8: ok
+            "  ctx.agent:not_in_contract()",  # 9: undefined-field
+            '  local a = ctx:inject("agent"); if a then a:queued(); a:not_in_contract() end',  # 10: undefined-field
+            '  local s = ctx:inject("session"); if s then s:append_prune({}); s:not_in_contract() end',  # 11: undefined-field
+            '  local u = ctx:inject("undeclared"); if u then u:secret() end',  # 12: undefined-field
+            '  local dyn = tostring(1); local d = ctx:inject(dyn); if d then d:secret() end',  # 13: undefined-field
+            "end}",  # 14: ok
+            'local own_module = require("probe.private"); own_module.ok(); own_module.missing()',  # 15: undefined-field
+            "local public_module = require [[mare_lib]]; local _, _ = public_module.parse_args('{}'); public_module.undeclared()",  # 16: undefined-field
+            'local rev = require("mare_lib.table_revision"); rev.snapshot({}); rev.undeclared()',  # 17: undefined-field
+            'local forbidden = require "agent.queue_shape"',  # 18: import
+            'local name = "agent.queue_shape"; require(name)',  # 19: import
+            'local concat_req = require("mare_" .. "lib")',  # 20: import
+            'local loader = require; loader("agent.queue_shape")',  # 21: import
+            "local saved = {loader = require}",  # 22: import
+            'local g_idx = _G["require"]("agent.queue_shape")',  # 23: import (_G)
+            'local e_idx = _ENV["require"]("mare_lib")',  # 24: import (_ENV)
+            'local g_dot = (_G).require("mare_lib")',  # 25: import (_G + require)
+            'local r_req = rawget(_G, "require")("agent.queue_shape")',  # 26: import (rawget + _G)
+            'local r_priv = rawget(mare, "_stream_buffer")()',  # 27: import (rawget)
+            'rawset(mare, "_injected", true)',  # 28: import (rawset)
+            'local ls = loadstring("return 1")',  # 29: import (loadstring)
+            'local gl = load("return 1")',  # 30: import (global load before local shadow)
+            "local p_load = package.loaders",  # 31: import (package.loaders)
+            "local p_search = package.searchers",  # 32: import (package.searchers)
+            'local p_idx = package["searchers"]',  # 33: import (package bracket index)
+            "local function load() return {} end; assert(load())",  # 34: ok (local load)
+            "local own = {require = true, rawget = true, rawset = true, load = true, loadstring = true, package = true}; assert(own.require and own.rawget and own.load and own.package)",  # 35: ok
+            "local object = {}; function object:require() return true end; assert(object:require())",  # 36: ok
+        ]
+        (workspace / "probe.lua").write_text("\n".join(probe_lines) + "\n")
         owned = workspace / "lua/probe/private.lua"
         owned.parent.mkdir(parents=True)
-        owned.write_text("return {}\n")
+        owned.write_text(
+            "---@class probe.Private\nlocal M = {}\nfunction M.ok() return true end\nreturn M\n"
+        )
+        bad_helper = workspace / "lua/probe/bad_helper.lua"
+        bad_helper.write_text(
+            'local function bad() return rawget(mare, "_secret"), mare._undeclared end\nreturn bad\n'
+        )
         imports = module_violations(workspace, "probe")
-        if {error["line"] for error in imports} != {11, 12, 13, 14}:
-            raise RuntimeError(f"import boundary regression: {imports}")
+        probe_import_lines = {
+            error["line"] for error in imports if error["file"] == Path("probe.lua")
+        }
+        expected_probe_imports = {18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33}
+        if probe_import_lines != expected_probe_imports:
+            raise RuntimeError(
+                f"import boundary regression: expected {sorted(expected_probe_imports)}, got {sorted(probe_import_lines)} ({imports})"
+            )
+        helper_import_lines = {
+            error["line"]
+            for error in imports
+            if error["file"] == Path("lua/probe/bad_helper.lua")
+        }
+        if helper_import_lines != {1}:
+            raise RuntimeError(
+                f"submodule import boundary regression: {imports}"
+            )
         reports = diagnose(workspace)
         malformed_docs = [
             (uri, diagnostic)
@@ -212,9 +378,21 @@ def self_test() -> None:
             for diagnostic in diagnostics
             if diagnostic["code"] == "undefined-field"
         }
-        if fields != {3, 5, 8}:
+        expected_fields = {3, 5, 9, 10, 11, 12, 13, 15, 16, 17}
+        if fields != expected_fields:
             raise RuntimeError(
-                f"boundary checker regression: expected lines 3,5,8, got {fields}"
+                f"boundary checker regression: expected lines {sorted(expected_fields)}, got {sorted(fields)}"
+            )
+        helper_fields = {
+            diagnostic["range"]["start"]["line"] + 1
+            for uri, diagnostics in reports.items()
+            if uri.endswith("/lua/probe/bad_helper.lua")
+            for diagnostic in diagnostics
+            if diagnostic["code"] == "undefined-field"
+        }
+        if helper_fields != {1}:
+            raise RuntimeError(
+                f"submodule boundary checker regression: expected {{1}}, got {sorted(helper_fields)}"
             )
     print("public Lua type isolation: positive and negative fixtures passed")
 
@@ -243,6 +421,10 @@ def audit(name: str) -> int:
         modules = PRESET / "plugins/lua" / name
         if modules.is_dir():
             shutil.copytree(modules, workspace / "lua" / name)
+        single_module = PRESET / "plugins/lua" / f"{name}.lua"
+        if single_module.is_file():
+            (workspace / "lua").mkdir(exist_ok=True)
+            shutil.copy2(single_module, workspace / "lua" / f"{name}.lua")
         imports = module_violations(workspace, name)
         reports = diagnose(workspace)
         count = len(imports)

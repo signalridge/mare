@@ -12,6 +12,10 @@
 ---@field jobs mare.JobsService
 ---@field context mare.ContextService
 ---@field approvals mare.ApprovalsService
+---@field permissions mare.PermissionsService
+---@field images ImagesService
+---@field mcp McpService
+---@field review ReviewService
 ---@field changes ChangesService
 ---@field copy CopyService
 ---@field pkg PkgService
@@ -21,6 +25,8 @@
 ---@field theme mare.ThemeService
 ---@field ui mare.UiService
 ---@field status mare.StatusService
+--- Closed marker type for unresolved service names returned by `ctx:inject(name)`.
+---@class mare.InjectedService
 --- Custom injected services declare a caller-visible class extension and a service contract;
 --- unresolved service fields must not silently become an untyped API.
 ---@class mare.PolicyVote
@@ -141,8 +147,29 @@ function Ctx:waterfall(event, value, ...) end
 ---@param name string
 ---@param impl table
 function Ctx:provide(name, impl) end
+---@overload fun(self: mare.Ctx, name: "theme"): mare.ThemeService|nil
+---@overload fun(self: mare.Ctx, name: "agent"): mare.AgentService|nil
+---@overload fun(self: mare.Ctx, name: "approvals"): mare.ApprovalsService|nil
+---@overload fun(self: mare.Ctx, name: "changes"): ChangesService|nil
+---@overload fun(self: mare.Ctx, name: "commands"): mare.CommandsService|nil
+---@overload fun(self: mare.Ctx, name: "compact"): mare.CompactService|nil
+---@overload fun(self: mare.Ctx, name: "context"): mare.ContextService|nil
+---@overload fun(self: mare.Ctx, name: "copy"): CopyService|nil
+---@overload fun(self: mare.Ctx, name: "images"): ImagesService|nil
+---@overload fun(self: mare.Ctx, name: "jobs"): mare.JobsService|nil
+---@overload fun(self: mare.Ctx, name: "llm"): mare.LlmService|nil
+---@overload fun(self: mare.Ctx, name: "mcp"): McpService|nil
+---@overload fun(self: mare.Ctx, name: "permissions"): mare.PermissionsService|nil
+---@overload fun(self: mare.Ctx, name: "pkg"): PkgService|nil
+---@overload fun(self: mare.Ctx, name: "review"): ReviewService|nil
+---@overload fun(self: mare.Ctx, name: "session"): mare.SessionService|nil
+---@overload fun(self: mare.Ctx, name: "status"): mare.StatusService|nil
+---@overload fun(self: mare.Ctx, name: "tools"): mare.ToolsService|nil
+---@overload fun(self: mare.Ctx, name: "ui"): mare.UiService|nil
+---@overload fun(self: mare.Ctx, name: "update-check"): UpdateCheckService|nil
+---@overload fun(self: mare.Ctx, name: "usage"): mare.UsageService|nil
 ---@param name string
----@return table|nil proxy
+---@return mare.InjectedService|nil proxy
 function Ctx:inject(name) end
 ---@param name string
 --- Return the current provider without binding a caller. For `agent`, this is a
