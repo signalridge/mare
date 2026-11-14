@@ -3,6 +3,7 @@
 -- manifest before plugins run and validates each provided implementation.
 return {
 	["theme"] = {
+		read_only = { "inspect", "list", "get" },
 		required = {
 			"inspect",
 			"list",

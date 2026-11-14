@@ -55,9 +55,6 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             ),
         ));
     }
-    if method.starts_with("theme.") {
-        return super::themes::handle(conn, method, p).await.map_err(|e| (codes::INVALID_PARAMS, e.to_string()));
-    }
     match method {
         methods::INITIALIZE => {
             let ip: proto::InitializeParams = params(p).map_err(invalid)?;
