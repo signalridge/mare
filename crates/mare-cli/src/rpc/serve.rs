@@ -158,7 +158,9 @@ async fn serve_inner<R, W>(
         ctx_id,
         saved_ui: RefCell::new(vec![]),
         initialized: Cell::new(false),
+        shutdown_requested: Cell::new(false),
         shutdown: Cell::new(false),
+        shutdown_notify: tokio::sync::Notify::new(),
         closed: Cell::new(false),
         overflowed: Cell::new(false),
         overflow_notify: tokio::sync::Notify::new(),
@@ -166,6 +168,7 @@ async fn serve_inner<R, W>(
         event_barrier,
         output_lost: Cell::new(false),
         inflight: Cell::new(0),
+        inflight_notify: tokio::sync::Notify::new(),
         primary,
         peer_pid,
         idle_waiters: Cell::new(0),
@@ -325,6 +328,7 @@ async fn serve_inner<R, W>(
                 }
                 break;
             }
+            _ = conn.shutdown_notify.notified() => break,
         };
         if line.trim().is_empty() {
             continue;
@@ -360,6 +364,10 @@ async fn serve_inner<R, W>(
             }
             // request: handled concurrently so callbacks can be answered meanwhile
             (Some(method), Some(id)) => {
+                if conn.shutdown_requested.get() && method != methods::SHUTDOWN {
+                    conn.send(&Message::error(Some(id), codes::INVALID_REQUEST, "server is shutting down"));
+                    continue;
+                }
                 if conn.inflight.get() >= MAX_INFLIGHT {
                     conn.send(&Message::error(
                         Some(id),
@@ -379,12 +387,17 @@ async fn serve_inner<R, W>(
                 let params = msg.params.clone();
                 tokio::task::spawn_local(async move {
                     let guard = RequestGuard { connection: c.clone(), id: id.clone() };
+                    let is_shutdown = method == methods::SHUTDOWN;
                     let reply = match REQUEST_CANCEL.scope(cancel, handle(&c, &method, &params)).await {
                         Ok(v) => Message::response(id.clone(), v),
                         Err(e) => Message::rpc_error(Some(id.clone()), e),
                     };
                     if !c.closed.get() && c.flush_events().await {
                         c.send(&reply);
+                    }
+                    if is_shutdown {
+                        c.shutdown.set(true);
+                        c.shutdown_notify.notify_one();
                     }
                     drop(guard);
                 });
@@ -427,6 +440,8 @@ async fn serve_inner<R, W>(
         for cancel in conn.requests.borrow().values() {
             cancel.cancel();
         }
+        // Let cancelled pre-start request tasks observe closure before checking host state.
+        tokio::task::yield_now().await;
     }
     services::withdraw_all(&conn).await;
     // Stdio input EOF/read failure closes the primary connection and stops its active run. A peer
@@ -893,6 +908,178 @@ mod tests {
                 assert_eq!(msg["result"]["ok"], true, "{msg}");
                 server_task.await.unwrap();
                 host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn rpc_stdin_eof_cancels_pre_start_request_before_prompt_runs() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let dir = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "agent": { "enabled": false }, "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let entered_busy = Arc::new(tokio::sync::Notify::new());
+                let release_busy = Arc::new(tokio::sync::Notify::new());
+                let prompt_started = Arc::new(AtomicBool::new(false));
+                {
+                    let lua = host.lua();
+                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                    let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+                    let entered = entered_busy.clone();
+                    let release = release_busy.clone();
+                    let busy_fn = lua
+                        .create_async_function(move |_, _: mlua::MultiValue| {
+                            let entered = entered.clone();
+                            let release = release.clone();
+                            async move {
+                                entered.notify_one();
+                                release.notified().await;
+                                Ok(false)
+                            }
+                        })
+                        .unwrap();
+                    host.kernel.on(ctx_id, "frontend/busy", busy_fn, 0).unwrap();
+
+                    let abort_turn_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
+                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn_fn, 0).unwrap();
+
+                    let started = prompt_started.clone();
+                    let prompt_fn = lua
+                        .create_function(move |lua, _: mlua::MultiValue| {
+                            started.store(true, Ordering::SeqCst);
+                            mare_shared::lua::json_to_lua(lua, &json!({ "text": "unexpected" }))
+                        })
+                        .unwrap();
+                    host.kernel.on(ctx_id, "frontend/prompt", prompt_fn, 0).unwrap();
+                }
+
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let h = host.clone();
+                let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                loop {
+                    if rpc_read(&mut cr).await["id"] == 1 {
+                        break;
+                    }
+                }
+
+                // Send prompt (wait=false) and wait until it is paused inside host.is_busy()
+                // before any turn ID exists.
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
+                )
+                .await;
+                tokio::select! {
+                    _ = entered_busy.notified() => {}
+                    msg = rpc_read(&mut cr) => panic!("prompt returned early instead of entering pre-start: {msg}"),
+                }
+
+                // Close stdin (EOF) while the prompt request is still in its pre-start phase.
+                cw.shutdown().await.unwrap();
+                drop(cw);
+                release_busy.notify_one();
+
+                tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
+                assert!(!prompt_started.load(Ordering::SeqCst), "pre-start prompt ran after stdin EOF");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn rpc_shutdown_delivers_prior_events_and_response_before_closing() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let dir = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let h = host.clone();
+                let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                loop {
+                    if rpc_read(&mut cr).await["id"] == 1 {
+                        break;
+                    }
+                }
+
+                // Queue a burst of events that flush_events() must drain before shutdown replies.
+                let total_notices = 25usize;
+                for i in 0..total_notices {
+                    let payload = mare_shared::lua::json_to_lua(
+                        host.lua(),
+                        &json!({ "level": "info", "text": format!("notice-{i}") }),
+                    )
+                    .unwrap();
+                    let _ = host.kernel.emit("agent/notice", mlua::MultiValue::from_vec(vec![payload])).await;
+                }
+
+                // Send shutdown; flush_events() must drain all prior notices before replying.
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}})).await;
+                cw.flush().await.unwrap();
+
+                let mut notices = Vec::new();
+                let mut replies = Vec::new();
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let n = tokio::time::timeout(Duration::from_secs(5), cr.read_line(&mut line)).await.unwrap().unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    let msg: J = serde_json::from_str(&line).unwrap();
+                    if msg.get("method").and_then(J::as_str) == Some("event")
+                        && msg["params"]["type"] == "agent/notice"
+                    {
+                        assert!(replies.is_empty(), "notice arrived after shutdown reply: {msg}");
+                        notices.push(msg["params"]["data"]["text"].as_str().unwrap().to_string());
+                    } else if msg.get("id").and_then(J::as_i64) == Some(2) {
+                        assert_eq!(msg["result"]["ok"], true, "{msg}");
+                        replies.push(2);
+                    }
+                }
+
+                assert_eq!(notices.len(), total_notices);
+                assert_eq!(replies, vec![2]);
+                tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
             })
             .await;
     }

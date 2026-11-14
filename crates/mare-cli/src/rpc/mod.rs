@@ -57,6 +57,14 @@ fn request_cancel() -> tokio_util::sync::CancellationToken {
 
 pub use serve::{run, serve_peer};
 
+tokio::task_local! {
+    static REQUEST_CANCEL: tokio_util::sync::CancellationToken;
+}
+
+pub(super) fn request_cancel() -> tokio_util::sync::CancellationToken {
+    REQUEST_CANCEL.try_with(Clone::clone).unwrap_or_default()
+}
+
 struct PendingRequest {
     method: String,
     tool_call_id: Option<String>,
@@ -71,7 +79,11 @@ struct RequestGuard {
 impl Drop for RequestGuard {
     fn drop(&mut self) {
         self.connection.requests.borrow_mut().remove(&self.id);
-        self.connection.inflight.set(self.connection.inflight.get().saturating_sub(1));
+        let remaining = self.connection.inflight.get().saturating_sub(1);
+        self.connection.inflight.set(remaining);
+        if remaining == 0 {
+            self.connection.inflight_notify.notify_waiters();
+        }
     }
 }
 
@@ -117,7 +129,9 @@ struct Conn {
     saved_ui: RefCell<Vec<(&'static str, Value)>>,
     /// true after a successful `initialize` handshake (admission gate for other methods)
     initialized: Cell<bool>,
+    shutdown_requested: Cell<bool>,
     shutdown: Cell<bool>,
+    shutdown_notify: tokio::sync::Notify,
     /// the host disconnected: new callbacks fail at once
     closed: Cell<bool>,
     /// the outgoing queue filled up (the host stopped reading): the connection is dropped
@@ -129,6 +143,7 @@ struct Conn {
     output_lost: Cell<bool>,
     /// requests being handled right now (bounded by [`MAX_INFLIGHT`])
     inflight: Cell<usize>,
+    inflight_notify: tokio::sync::Notify,
     /// the session's own frontend (stdio `--rpc`); peer socket connections are secondary
     primary: bool,
     /// peer socket: the connecting process's pid from the socket credentials (SO_PEERCRED /

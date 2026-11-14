@@ -272,7 +272,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             call_service(host, "session", "list", vec![J::Bool(lp.all)]).await.map_err(internal)
         }
         methods::PROMPT => {
+            let cancel = super::request_cancel();
             let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
+            let check_open = || {
+                if conn.closed.get() || cancel.is_cancelled() {
+                    Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"))
+                } else {
+                    Ok(())
+                }
+            };
+            check_open()?;
             // A replacement agent must support conditional abort before this connection may own
             // a turn; falling back to a global abort could cancel an unrelated peer's turn.
             if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
@@ -281,21 +290,32 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of
             // holding them or running them in a silent new session (SPEC §3.3, §5.3.2); the
             // block lifts with `session.new` / `session.resume`
-            if let Some(err) = crate::headless::resume_error(host).await {
+            let resume_err = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
+                err = crate::headless::resume_error(host) => err,
+            };
+            if let Some(err) = resume_err {
                 return Err(rpc_err(
                     codes::INTERNAL_ERROR,
                     format!("startup blocked: {err} — session.new or session.resume can fix it"),
                 ));
             }
+            check_open()?;
             // idempotency (SPEC §5.8): the same `requestId` in the same session returns the first
             // answer's turn instead of starting another turn
             let dedupe_key = match pp.request_id.as_deref().filter(|r| !r.is_empty()) {
                 Some(rid) => {
-                    let sid = call_service(host, "session", "info", vec![])
-                        .await
+                    let info_res = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
+                        info = call_service(host, "session", "info", vec![]) => info,
+                    };
+                    let sid = info_res
                         .ok()
                         .and_then(|i| i.get("id").and_then(J::as_str).map(str::to_string))
                         .unwrap_or_default();
+                    check_open()?;
                     let content = serde_json::to_string(
                         &json!({ "text": pp.text, "attachments": pp.attachments, "content": pp.content }),
                     )
@@ -334,7 +354,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let video_supported = supports_video(host).await;
             let (extra, images) = attachments(&pp.attachments, &pp.content, &host.cwd, video_supported)?;
             let text = format!("{}{extra}", pp.text);
-            if host.is_busy().await {
+            let busy = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
+                busy = host.is_busy() => busy,
+            };
+            check_open()?;
+            if busy {
                 host.follow_up_with(&text, json!({ "images": images })).await.map_err(internal)?;
                 let v =
                     serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null);
@@ -347,7 +373,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // record before running: a retry while this turn is still going is a duplicate too
             remember(&json!({ "started": true, "queued": false, "turnId": turn_id }));
             if pp.wait {
-                if conn.output_lost.get() {
+                if conn.output_lost.get() || conn.closed.get() || cancel.is_cancelled() {
                     return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
                 }
                 let r = host.prompt(&text, opts).await.map_err(internal)?;
@@ -356,7 +382,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let h = host.clone();
             let c = conn.clone();
             tokio::task::spawn_local(async move {
-                if !c.output_lost.get() {
+                if !c.closed.get() && !c.output_lost.get() {
                     let _ = h.prompt(&text, opts).await;
                 }
             });
@@ -390,6 +416,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             config_describe(host, dp.keys).await.map_err(internal)
         }
         methods::COMMAND_RUN => {
+            let cancel = super::request_cancel();
             let cp: proto::CommandRunParams = params_req(p).map_err(invalid)?;
             if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
                 return Err(rpc_err(codes::INTERNAL_ERROR, "agent does not support turn-scoped cancellation"));
@@ -399,11 +426,15 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             // TUI-only commands (e.g. /lua runs code in mare's Lua state) are never reachable
             // over RPC or a peer connection (SPEC §5.2 lua-console)
-            let local_only = call_service(host, "commands", "local_only", vec![J::String(cp.text.clone())])
-                .await
-                .ok()
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
+            let local_res = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
+                res = call_service(host, "commands", "local_only", vec![J::String(cp.text.clone())]) => res,
+            };
+            let local_only = local_res.ok().and_then(|v| v.as_bool()).unwrap_or(false);
+            if conn.closed.get() || cancel.is_cancelled() {
+                return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"));
+            }
             if local_only {
                 return Err(invalid("this command is only available in the terminal UI".into()));
             }
@@ -448,7 +479,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::SHUTDOWN => {
             conn.cancel_pending(None, "shutdown");
-            conn.shutdown.set(true);
+            conn.shutdown_requested.set(true);
             Ok(ok())
         }
         methods::EVENTS_SUBSCRIBE => {
