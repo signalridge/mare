@@ -20,11 +20,7 @@ return function(deps)
 		local out = {}
 		for _, kind in ipairs({ "steer", "follow" }) do
 			local list = q[kind] or {}
-			for i, e in ipairs(list) do
-				if type(e) ~= "table" then
-					e = { text = e }
-					list[i] = e
-				end
+			for _, e in ipairs(list) do
 				out[#out + 1] = { kind = kind, entry = e, list = list }
 			end
 		end

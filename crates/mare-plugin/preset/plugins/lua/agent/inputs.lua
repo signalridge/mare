@@ -33,6 +33,7 @@ return function(D)
 				q[target][#q[target] + 1] = e
 			end
 		end
+		require("agent.queue_shape")(q)
 		local r = ctx:bail("agent/queue", q)
 		if type(r) == "table" and r.error then
 			error(r.error, 0)
@@ -47,10 +48,6 @@ return function(D)
 		while #queue > 0 do
 			local e = table.remove(queue, 1)
 			if queue == A.steer or queue == A.follow then
-				if type(e) == "string" then
-					e = { id = mare.crypto.random_hex(16), text = e }
-				end
-				e.id = e.id or mare.crypto.random_hex(16)
 				A.claimed[e.id] = e
 				A.claim_order[#A.claim_order + 1] = { id = e.id, target = queue == A.steer and "steer" or "follow" }
 			end
@@ -78,14 +75,11 @@ return function(D)
 		return ctx:waterfall("input/transform", msg) or msg
 	end
 
-	-- queued entries are strings or {text=, images=}
+	-- All queued inputs carry their stable durable identity.
 	local function build_queued(e)
-		if type(e) == "table" then
-			local msg = build_user(e.text, e.images)
-			msg._queue_id = e.id
-			return msg
-		end
-		return build_user(e)
+		local msg = build_user(e.text, e.images)
+		msg._queue_id = e.id
+		return msg
 	end
 
 	--- one user message carrying notifications (not user input: no input/transform)

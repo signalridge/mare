@@ -1925,7 +1925,7 @@ async fn in_place_agent_state_mutation_invalidates_prepared_switch() {
             let h = env.host().faux(json!([{ "text": "SEED" }])).build().await;
             expose(&h);
             h.prompt("BEFORE", json!({})).await.unwrap();
-            exec(&h, "A:set_queued(nil, {follow={{text='QUEUED'}}})").await;
+            exec(&h, "A:set_queued(nil, {follow={{id='queued-id',text='QUEUED'}}})").await;
             let id: String = eval(&h, "return S:info(nil).id").await;
             global(&h, "TARGET", target.to_string_lossy().to_string());
             exec(&h, r#"

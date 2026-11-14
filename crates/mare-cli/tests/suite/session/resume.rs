@@ -1627,33 +1627,41 @@ async fn cancelling_an_outer_select_cannot_leave_a_background_session_switch() {
 
 #[tokio::test]
 async fn malformed_queued_inputs_cannot_partially_adopt_a_session() {
-    local(async {
-        let env = TestEnv::new().await;
-        let target = env.write_session(
-            "bad-queue.jsonl",
-            &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"agent/queue", "data":{"steer":42}})],
-        );
-        let body = std::fs::read_to_string(&target).unwrap();
-        let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "AFTER" }])).build().await;
-        expose(&h);
-        h.prompt("ORIGINAL", json!({})).await.unwrap();
-        let (id, before): (String, String) = eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
-        global(&h, "TARGET", target.to_string_lossy().to_string());
-        let (ok, err, after_id, after): (bool, String, String, String) = eval(
-            &h,
-            r#"
+    for queue in [
+        json!({"steer":42}),
+        json!({"follow":["legacy text"]}),
+        json!({"follow":[{"text":"missing identity"}]}),
+        json!({"follow":[{"id":"same","text":"one"},{"id":"same","text":"two"}]}),
+    ] {
+        local(async {
+            let env = TestEnv::new().await;
+            let target = env.write_session(
+                "bad-queue.jsonl",
+                &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"agent/queue", "data":queue})],
+            );
+            let body = std::fs::read_to_string(&target).unwrap();
+            let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "AFTER" }])).build().await;
+            expose(&h);
+            h.prompt("ORIGINAL", json!({})).await.unwrap();
+            let (id, before): (String, String) =
+                eval(&h, "return S:info(nil).id, mare.json.encode(A:messages(nil))").await;
+            global(&h, "TARGET", target.to_string_lossy().to_string());
+            let (ok, err, after_id, after): (bool, String, String, String) = eval(
+                &h,
+                r#"
             local ok, e = pcall(S.load, S, nil, TARGET)
             return ok, tostring(e), S:info(nil).id, mare.json.encode(A:messages(nil))
         "#,
-        )
+            )
+            .await;
+            assert!(!ok, "malformed queue unexpectedly accepted: {err}");
+            assert_eq!((after_id, after), (id, before), "failed adoption changed live state: {err}");
+            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "AFTER");
+            h.shutdown().await;
+            assert_eq!(std::fs::read_to_string(target).unwrap(), body);
+        })
         .await;
-        assert!(!ok, "malformed queue unexpectedly accepted: {err}");
-        assert_eq!((after_id, after), (id, before), "failed adoption changed live state: {err}");
-        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "AFTER");
-        h.shutdown().await;
-        assert_eq!(std::fs::read_to_string(target).unwrap(), body);
-    })
-    .await
+    }
 }
 
 #[tokio::test]
@@ -1758,7 +1766,7 @@ async fn completion_notification_failure_still_delivers_commit_events() {
             "completion-notification-error.jsonl",
             &[
                 msg("m1", None, "user", "TARGET"),
-                json!({"type":"custom", "kind":"agent/queue", "data":{"follow":["queued"]}}),
+                json!({"type":"custom", "kind":"agent/queue", "data":{"follow":[{"id":"queued-id","text":"queued"}]}}),
             ],
         );
         let h = env.host().build().await;
@@ -1784,7 +1792,7 @@ async fn completion_notification_failure_still_delivers_commit_events() {
         assert_eq!(active, path.to_string_lossy());
         assert!(!switching);
         assert_eq!(events, "messages,changed,loaded");
-        assert_eq!(eval::<String>(&h, "return A:queued(nil).follow[1]").await, "queued");
+        assert_eq!(eval::<String>(&h, "return A:queued(nil).follow[1].text").await, "queued");
         h.shutdown().await;
     })
     .await

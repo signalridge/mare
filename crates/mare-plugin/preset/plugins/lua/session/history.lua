@@ -176,6 +176,7 @@ return function(D)
 			elseif e.type == "custom" and e.kind == "sandbox/mode" then
 				S.sandbox_mode = e.data
 			elseif e.type == "custom" and e.kind == "agent/queue" then
+				require("agent.queue_shape")(e.data)
 				S.queue = e.data
 			elseif e.type == "custom" and e.kind == "agent/request" then
 				S.pending_request = e.data
@@ -207,7 +208,7 @@ return function(D)
 			local q = { steer = {}, follow = {} }
 			for _, target in ipairs({ "steer", "follow" }) do
 				for _, e in ipairs(S.queue[target] or {}) do
-					if type(e) ~= "table" or not consumed[e.id] then
+					if not consumed[e.id] then
 						q[target][#q[target] + 1] = e
 					end
 				end

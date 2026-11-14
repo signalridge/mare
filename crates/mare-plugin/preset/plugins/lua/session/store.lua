@@ -287,16 +287,8 @@ return function(D)
 			if not target_matches() or not source_matches() then
 				error("Cannot switch sessions: the file changed while it was being prepared", 0)
 			end
-			local queue = snapshot.queue
-			if
-				queue ~= nil
-				and (
-					type(queue) ~= "table"
-					or (queue.steer ~= nil and type(queue.steer) ~= "table")
-					or (queue.follow ~= nil and type(queue.follow) ~= "table")
-				)
-			then
-				error("invalid session queue", 0)
+			if snapshot.queue ~= nil then
+				require("agent.queue_shape")(snapshot.queue)
 			end
 			-- Provider lookup and revision checking can execute arbitrary Lua. A throw or
 			-- yield here is ambiguous, so the Rust guard poisons before returning it.

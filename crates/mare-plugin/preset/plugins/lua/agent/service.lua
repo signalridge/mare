@@ -246,8 +246,8 @@ return function(D)
 		for _, list in ipairs({ A.steer, A.follow }) do
 			for _, q in ipairs(list) do
 				queued[#queued + 1] = q
-				local text = type(q) == "table" and q.text or q
-				local blocks = type(q) == "table" and q.images or {}
+				local text = q.text
+				local blocks = q.images or {}
 				local offset, count = #images, 0
 				-- Each submitted draft numbers its own attachments. Rebase before joining;
 				-- set_editor then resolves collisions with anything typed since submission.
@@ -453,6 +453,7 @@ return function(D)
 	end
 	--- restore queued inputs (session resume after a crash): they run as follow-ups
 	function agent.set_queued(_, _, q)
+		require("agent.queue_shape")(q)
 		A.claimed, A.claim_order = {}, {}
 		A.steer, A.follow = {}, {}
 		for _, t in ipairs(q and q.steer or {}) do
