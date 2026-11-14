@@ -154,17 +154,17 @@ impl Profile {
         t.set("readable", read.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>())?;
         if valid.network == J::Bool(true) {
             t.set("network", true)?;
-        } else if let J::Array(ref hosts) = valid.network {
-            if !matches!(base.network, Network::Open) {
-                let mut net = lua_to_json(lua, t.get("network")?)?;
-                if !net.is_object() {
-                    net = json!({ "default": "deny", "allow": [] });
-                }
-                let mut allow = net["allow"].as_array().cloned().unwrap_or_default();
-                allow.extend(hosts.iter().cloned());
-                net["allow"] = J::Array(allow);
-                t.set("network", json_to_lua(lua, &net)?)?;
+        } else if let J::Array(ref hosts) = valid.network
+            && !matches!(base.network, Network::Open)
+        {
+            let mut net = lua_to_json(lua, t.get("network")?)?;
+            if !net.is_object() {
+                net = json!({ "default": "deny", "allow": [] });
             }
+            let mut allow = net["allow"].as_array().cloned().unwrap_or_default();
+            allow.extend(hosts.iter().cloned());
+            net["allow"] = J::Array(allow);
+            t.set("network", json_to_lua(lua, &net)?)?;
         }
         Policy::from_lua(lua, &Value::Table(t), &base.root)?
             .ok_or_else(|| mlua::Error::runtime("permission grant removed sandbox"))
