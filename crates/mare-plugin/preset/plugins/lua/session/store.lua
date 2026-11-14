@@ -785,6 +785,50 @@ return function(D)
 		return true
 	end
 
+	-- Stage yielding work before the final guard. Native append_batch and publication below
+	-- are synchronous, so no observer can interleave validation, journal commit and publish.
+	local function add_batch(entries, validate, publication)
+		local failure = poison_reason()
+		if failure then
+			return nil, failure
+		end
+		if S.readonly then
+			return nil, "cannot commit to a read-only session"
+		end
+		local ok, err = pcall(ensure_file, validate)
+		if not ok then
+			return nil, err
+		end
+		local stored = {}
+		for i, entry in ipairs(entries) do
+			stored[i] = stored_form(entry, nil, nil, validate)
+			if not stored[i] then
+				return nil, "session transaction became stale"
+			end
+		end
+		return call_sync(function()
+			if validate and not validate() then
+				return nil, "session transaction became stale"
+			end
+			if S.file then
+				ok, err = pcall(S.file.append_batch, S.file, stored, { sync = true })
+				if not ok then
+					return nil, err
+				end
+			end
+			for _, entry in ipairs(entries) do
+				S.list[#S.list + 1] = entry
+				if entry.id then
+					S.entries[entry.id] = entry
+				end
+			end
+			if publication then
+				publication()
+			end
+			return true
+		end)
+	end
+
 	-- Session-owned file operations sometimes originate in a sandboxed tool (for example a
 	-- shell cwd change). This private worker starts with the plugin, outside tool context; it
 	-- accepts only closures constructed by session's own modules, never a public escape API.
@@ -917,6 +961,7 @@ return function(D)
 		ensure_file = ensure_file,
 		hydrate = hydrate,
 		add = add,
+		add_batch = add_batch,
 		run_host = run_host,
 		defer_host = defer_host,
 		copy_from_tool = copy_from_tool,
