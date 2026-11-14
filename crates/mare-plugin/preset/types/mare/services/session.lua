@@ -150,6 +150,17 @@ function ContextService:invalidate() end
 
 ---@alias mare.CommandAvailability "always"|"idle"|"session"|"main"
 
+---@class mare.CommandDefinition
+---@field name? string populated by registration
+---@field description? string
+---@field run fun(args: string): any
+---@field complete? fun(prefix: string): table[]
+---@field local_only? boolean
+---@field availability? mare.CommandAvailability|mare.CommandAvailability[]
+---@field args? string
+---@field auto_execute? boolean
+---@field alias_of? string target command name for an alias
+
 ---@class mare.CommandsService
 local CommandsService = {}
 ---@param name string
@@ -173,6 +184,11 @@ function CommandsService:alias(name, target) end
 function CommandsService:run(line) end
 ---@return table[]
 function CommandsService:list() end
+--- Current registered definition, or nil. This is the same definition identity returned
+--- by list; use run for command invocation so availability and input handling apply.
+---@param name string
+---@return mare.CommandDefinition|nil
+function CommandsService:get(name) end
 
 --- Staged compaction (SPEC §5.5.1): stages from `stages` (default prune, offload, remote, local),
 --- re-measured after each; auto runs stop once below the threshold, manual / overflow runs stop

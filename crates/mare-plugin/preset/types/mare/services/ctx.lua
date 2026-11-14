@@ -12,6 +12,9 @@
 ---@field jobs mare.JobsService
 ---@field context mare.ContextService
 ---@field approvals mare.ApprovalsService
+---@field changes ChangesService
+---@field copy CopyService
+---@field pkg PkgService
 ---@field commands mare.CommandsService
 ---@field compact mare.CompactService
 ---@field usage mare.UsageService

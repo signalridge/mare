@@ -42,8 +42,26 @@ function UpdateCheckService.check() end
 
 ---@class ChangesService
 local ChangesService = {}
----@return {turn: string, label: string, shell: boolean, files: table[]}[]
+---@class mare.ChangeFile
+---@field path string
+---@field before? string|false backup hash before this turn
+---@field after? string|false backup hash after this turn
+---@field missing? boolean the backup was trimmed
+---@field old? string content before this turn (diffs only)
+---@field new? string content after this turn (diffs only)
+---@field adds? integer added lines (diffs only)
+---@field dels? integer removed lines (diffs only)
+---@class mare.ChangeTurn
+---@field turn string
+---@field label string
+---@field shell boolean
+---@field files mare.ChangeFile[]
+---@return mare.ChangeTurn[]
 function ChangesService:turns() end
+--- Each turn's own before/after content, oldest first. Missing backups omit content and
+--- counts. The final change for a file uses its current on-disk content.
+---@return mare.ChangeTurn[]
+function ChangesService:diffs() end
 ---@param turn string
 ---@param opts? {force?: boolean}
 function ChangesService:rewind(turn, opts) end
