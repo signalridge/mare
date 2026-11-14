@@ -189,6 +189,50 @@ async fn theme_palette_is_extendable_and_hookable() {
     .await
 }
 
+/// Auto chooses a configured pair; runtime changes and unknown names share fixed-flavor behavior.
+#[tokio::test]
+async fn theme_auto_uses_configured_pair_and_tracks_runtime_changes() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(serde_json::json!({
+                "flavor_dark": "night", "flavor_light": "day",
+                "plugins": { "theme-default": { "flavors": {
+                    "night": { "MareAccent": { "fg": "#123456" } },
+                    "day": { "MareAccent": { "fg": "#abcdef" } }
+                } } }
+            }))
+            .no_session()
+            .build()
+            .await;
+        let accent =
+            async || -> String { eval(&h, r#"return tostring(mare.ui.style("MareAccent").fg):lower()"#).await };
+        assert_eq!(accent().await, "#123456", "unknown background uses the dark side");
+        h.emit_json("ui/background", serde_json::json!({ "dark": false })).await;
+        assert_eq!(accent().await, "#abcdef");
+        exec(&h, r#"mare.o.flavor_light = "night""#).await;
+        wait_until(WAIT_SECS, "pair change", async || accent().await == "#123456").await;
+        exec(&h, r#"mare.o.flavor_light = "auto""#).await;
+        wait_until(WAIT_SECS, "invalid pair restores prior choice", async || {
+            eval::<String>(&h, r#"return mare.o.flavor_light"#).await == "night"
+        })
+        .await;
+        expose(&h);
+        exec(&h, r#"C:inject("theme"):select("day")"#).await;
+        assert_eq!(accent().await, "#abcdef", "fixed selection ignores the pair");
+        exec(&h, r#"assert(not pcall(function() C:inject("theme"):select("missing") end))"#).await;
+        assert_eq!(accent().await, "#abcdef", "unknown selection is rejected without changing styles");
+        exec(&h, r#"mare.o.flavor_dark = "day"; C:inject("theme"):select("auto")"#).await;
+        h.emit_json("ui/background", serde_json::json!({ "dark": true })).await;
+        assert_eq!(accent().await, "#abcdef");
+        exec(&h, r##"mare.ui.style("MareAccent", { fg = "#987654" }); mare.o.flavor_dark = "night""##).await;
+        wait_until(WAIT_SECS, "explicit override survives switching", async || accent().await == "#987654").await;
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// WCAG 2 contrast ratio of two #rrggbb colors.
 fn contrast(a: &str, b: &str) -> f64 {
     fn lum(h: &str) -> f64 {
@@ -288,4 +332,53 @@ async fn the_spinner_glyphs_are_theme_data_with_a_braille_default() {
         h.shutdown().await;
     })
     .await
+}
+
+#[tokio::test]
+async fn theme_registry_preview_cancel_and_owned_layers() {
+    local(async {
+        let env = TestEnv::new().await;
+        let themes = env.home.path().join("config/themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("custom syntax.tmTheme"), r#"<?xml version="1.0"?><plist version="1.0"><dict><key>settings</key><array><dict><key>settings</key><dict><key>foreground</key><string>#123456</string></dict></dict></array></dict></plist>"#).unwrap();
+        let h = env.host().user_plugins().no_session().build().await;
+        expose(&h);
+        exec(&h, r##"
+            local theme = C:inject("theme")
+            assert(theme, "public theme contract available")
+            local discovered = false
+            for _, d in ipairs(theme:list()) do if d.name == "custom syntax" then discovered = true end end
+            assert(discovered, "valid custom tmTheme discovered in public config directory")
+            theme:preview("custom syntax")
+            theme:cancel_preview()
+            local before = theme:get()
+            local remove = theme:register({name="test-custom", base="dark", icons={file="F"}, styles={TestOnly={fg="#123456"}}})
+            local snapshot = theme:preview("test-custom")
+            assert(snapshot.preference == before.preference and snapshot.active == "test-custom")
+            assert(mare.ui.icon("file") == "F")
+            snapshot.styles.TestOnly.fg = "#ffffff"
+            assert(theme:get().styles.TestOnly.fg == "#123456", "snapshots must be immutable copies")
+            theme:cancel_preview()
+            assert(theme:get().active == before.active)
+            assert(mare.ui.style("TestOnly").fg == nil, "preview-only styles withdrawn")
+            assert(not pcall(function() theme:select("does-not-exist") end))
+            assert(theme:get().preference == before.preference)
+            assert(not pcall(function() theme:register({name="test-custom", palette={}}) end))
+            local old = theme:override("test-layer", {OverrideOnly={fg="#abcdef"}})
+            local new = theme:override("test-layer", {OverrideOnly={fg="#fedcba"}})
+            old()
+            assert(mare.ui.style("OverrideOnly").fg == "#fedcba")
+            local found = false
+            for _, token in ipairs(theme:inspect()) do if token.name == "OverrideOnly" then found = true end end
+            assert(found, "override-only tokens remain inspectable")
+            new()
+            theme:select("test-custom")
+            remove()
+            assert(theme:get().preference == "auto" and theme:get().active ~= "test-custom")
+            assert(mare.ui.icon("file") ~= "F", "glyph replacement withdrawn with theme")
+            assert(not pcall(function() theme:register({name="bad-syntax", palette={}, syntax="invalid xml"}) end))
+            for _, d in ipairs(theme:list()) do assert(d.name ~= "bad-syntax", "invalid theme was never published") end
+        "##).await;
+        h.shutdown().await;
+    }).await
 }

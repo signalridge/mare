@@ -72,6 +72,12 @@ impl ReflowState {
         self.repaint_at = Some(now + DEBOUNCE);
     }
 
+    /// Content styling changed at the current width. Coalesce a burst of style updates
+    /// into one history replay, using the same bounded reflow path as a resize.
+    pub fn invalidated(&mut self, now: Instant) {
+        self.rebuild_at = Some(now + DEBOUNCE);
+    }
+
     /// Record the width the first frame was drawn at (no rebuild for it).
     pub fn initial(&mut self, width: usize) {
         self.rebuilt_width.get_or_insert(width);
@@ -105,6 +111,19 @@ impl ReflowState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn style_changes_replay_at_the_same_width_once_per_burst() {
+        let now = Instant::now();
+        let mut state = ReflowState::default();
+        state.initial(80);
+        state.invalidated(now);
+        state.invalidated(now + DEBOUNCE / 2);
+        assert_eq!(state.take_due(now + DEBOUNCE, 80), None);
+        assert_eq!(state.take_due(now + DEBOUNCE * 2, 80), Some(Due::Rebuild));
+        assert_eq!(state.take_due(now + DEBOUNCE * 3, 80), Some(Due::Repaint));
+        assert_eq!(state.next(), None);
+    }
 
     #[test]
     fn a_drag_rebuilds_once_at_the_final_width_then_repaints_once_more() {

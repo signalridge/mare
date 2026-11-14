@@ -108,6 +108,13 @@ fn render_row(row: &Row, gutter: usize, path: Option<&str>, width: usize, theme:
         Kind::Add => ("+", theme.fg("diff_add_fg"), Some(theme.get("diff_add_bg"))),
         Kind::Del => ("-", theme.fg("diff_del_fg"), Some(theme.get("diff_del_bg"))),
     };
+    let scopes: &[&str] = match row.kind {
+        Kind::Add => &["markup.inserted", "diff.inserted"],
+        Kind::Del => &["markup.deleted", "diff.deleted"],
+        Kind::Ctx => &[],
+    };
+    let sign_st = crate::highlight::scope_style(theme, scopes, sign_st);
+    let bg = sign_st.bg.or(bg);
     let mut line = Line::new(vec![
         Span::styled(format!("{:>gutter$} ", row.num), theme.fg("dim")),
         Span::styled(format!("{sign} "), sign_st),

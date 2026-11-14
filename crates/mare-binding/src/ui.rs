@@ -771,6 +771,27 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             Ok(lines.iter().map(|l| l.plain()).collect::<Vec<_>>().join("\n"))
         })?,
     )?;
+    // Validate before publishing; malformed syntax documents leave the active theme intact.
+    let s = sh!();
+    ui.set(
+        "syntax_theme",
+        lua.create_function(move |_, (document, validate_only): (Option<String>, Option<bool>)| {
+            if let Some(ref text) = document {
+                if text.len() > 1024 * 1024 {
+                    return Err(mlua::Error::runtime("syntax theme exceeds 1 MiB"));
+                }
+                syntect::highlighting::ThemeSet::load_from_reader(&mut std::io::Cursor::new(text.as_bytes()))
+                    .map_err(mlua::Error::external)?;
+            }
+            if validate_only.unwrap_or(false) {
+                return Ok(());
+            }
+            s.theme.write().unwrap().syntax = document;
+            mare_shared::style::theme_changed();
+            s.send(UiCmd::ThemeChanged);
+            Ok(())
+        })?,
+    )?;
     mare.set("ui", ui)?;
     Ok(())
 }

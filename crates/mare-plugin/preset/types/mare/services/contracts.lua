@@ -2,6 +2,21 @@
 -- Service contracts are independent of individual implementations. The kernel loads this
 -- manifest before plugins run and validates each provided implementation.
 return {
+	["theme"] = {
+		required = {
+			"inspect",
+			"list",
+			"get",
+			"register",
+			"unregister",
+			"select",
+			"preview",
+			"cancel_preview",
+			"override",
+			"reset",
+		},
+		optional = {},
+	},
 	["agent"] = {
 		required = {
 			"prompt",

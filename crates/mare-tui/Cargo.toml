@@ -19,7 +19,7 @@ nucleo-matcher.workspace = true
 mare-shared.workspace = true
 termina.workspace = true
 pulldown-cmark.workspace = true
-syntect.workspace = true
+syntect = { workspace = true, features = ["plist-load"] }
 unicode-segmentation.workspace = true
 similar.workspace = true
 tokio.workspace = true
