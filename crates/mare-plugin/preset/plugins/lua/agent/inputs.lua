@@ -81,9 +81,12 @@ return function(D)
 		local info = ctx.session:info()
 		return { session_id = info.id, generation = info.generation, turn_id = turn_id }
 	end
-	local function commit(q, messages, cancel, expected)
+	local function try_commit(q, messages, cancel, expected)
 		expected.cancel = cancel
-		local result, err = ctx.session:commit({ version = 1, inbox = q, messages = messages }, expected)
+		return ctx.session:commit({ version = 1, inbox = q, messages = messages }, expected)
+	end
+	local function commit(q, messages, cancel, expected)
+		local result, err = try_commit(q, messages, cancel, expected)
 		if not result then
 			error(err, 0)
 		end
@@ -173,7 +176,14 @@ return function(D)
 			if cancel:is_cancelled() then
 				return nil, "aborted"
 			end
-			result = commit(q, messages, cancel, expected)
+			local err
+			result, err = try_commit(q, messages, cancel, expected)
+			if not result then
+				if cancel:is_cancelled() then
+					return nil, "aborted"
+				end
+				error(err, 0)
+			end
 		end
 		ctx:emit("agent/queue", snapshot())
 		for _, message in ipairs(result.messages) do

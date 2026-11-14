@@ -83,6 +83,10 @@ return function(D)
 		-- one provider cache invalidation, recorded in /profile; never inside a request
 		local tool_defs, tool_defs_model, tool_defs_gen = nil, nil, nil
 		while not run_error do
+			if token:is_cancelled() then
+				run_error = "aborted"
+				break
+			end
 			turns = turns + 1
 			if turns > cfg.max_turns then
 				run_error = "max turns exceeded"
@@ -512,6 +516,10 @@ return function(D)
 					-- agent/turn-stopping (bail): a listener may keep the loop going (goal / Ralph loop)
 					-- by returning a message (string or {message=}) that is appended as a user message
 					local cont = ctx:bail("agent/turn-stopping", { message = msg, turn = turns })
+					if token:is_cancelled() then
+						run_error = "aborted"
+						break
+					end
 					if type(cont) == "table" then
 						cont = cont.message
 					end

@@ -1425,3 +1425,140 @@ async fn malformed_attachment_marker_identity_is_rejected_before_queue_acceptanc
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn abort_keep_queued_during_consume_retains_queued_followup_across_restart() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"text": "first turn"},
+                {"text": "should not run"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (delivered, follow_len, follow_text): (i64, usize, String) = eval(
+            &h,
+            r#"
+            local at_commit_tx, at_commit_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local started_tx, started_rx = mare.task.channel()
+            local done_tx, done_rx = mare.task.channel()
+            local delivered = 0
+            C:on("agent/turn-start", function()
+                delivered = delivered + 1
+            end)
+            C:on("session/commit-ready", function(ev)
+                for _, m in ipairs(ev.messages or {}) do
+                    if m._queue_id then
+                        at_commit_tx:send(true)
+                        release_rx:recv()
+                        break
+                    end
+                end
+            end)
+            assert(A:follow_up(nil, "keep me"))
+            local run_task = mare.task.spawn(function()
+                done_tx:send(A:prompt(nil, "go"))
+            end)
+            assert(at_commit_rx:recv())
+            local abort_task = mare.task.spawn(function()
+                started_tx:send(true)
+                assert(A:abort(nil, { keep_queued = true }))
+            end)
+            assert(started_rx:recv())
+            release_tx:send(true)
+            abort_task:wait()
+            run_task:wait()
+            local res = done_rx:recv()
+            assert(res.error == "aborted", tostring(res.error))
+            local q = A:queued(nil)
+            return delivered, #(q.follow or {}), q.follow and q.follow[1] and q.follow[1].text or ""
+        "#,
+        )
+        .await;
+        assert_eq!(delivered, 1);
+        assert_eq!(follow_len, 1);
+        assert_eq!(follow_text, "keep me");
+        h.shutdown().await;
+
+        let h2 = env.host().resume().build().await;
+        expose(&h2);
+        let (follow_len2, follow_text2): (usize, String) = eval(
+            &h2,
+            r#"
+            local q = A:queued(nil)
+            return #(q.follow or {}), q.follow and q.follow[1] and q.follow[1].text or ""
+        "#,
+        )
+        .await;
+        assert_eq!(follow_len2, 1);
+        assert_eq!(follow_text2, "keep me");
+        h2.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn abort_keep_queued_during_turn_stopping_stops_before_next_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"text": "first turn"},
+                {"text": "should not run"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let (turns, has_continue): (i64, bool) = eval(
+            &h,
+            r#"
+            local stopping_tx, stopping_rx = mare.task.channel()
+            local release_tx, release_rx = mare.task.channel()
+            local started_tx, started_rx = mare.task.channel()
+            local done_tx, done_rx = mare.task.channel()
+            local turns = 0
+            C:on("agent/turn-start", function()
+                turns = turns + 1
+            end)
+            C:on("agent/turn-stopping", function()
+                stopping_tx:send(true)
+                release_rx:recv()
+                return "continue"
+            end)
+            local run_task = mare.task.spawn(function()
+                done_tx:send(A:prompt(nil, "go"))
+            end)
+            assert(stopping_rx:recv())
+            local abort_task = mare.task.spawn(function()
+                started_tx:send(true)
+                assert(A:abort(nil, { keep_queued = true }))
+            end)
+            assert(started_rx:recv())
+            release_tx:send(true)
+            abort_task:wait()
+            run_task:wait()
+            local res = done_rx:recv()
+            assert(res.error == "aborted", tostring(res.error))
+            local has_continue = false
+            for _, m in ipairs(A:messages(nil)) do
+                for _, block in ipairs(m.content or {}) do
+                    if block.text == "continue" then
+                        has_continue = true
+                    end
+                end
+            end
+            return turns, has_continue
+        "#,
+        )
+        .await;
+        assert_eq!(turns, 1);
+        assert!(!has_continue);
+        h.shutdown().await;
+    })
+    .await
+}
