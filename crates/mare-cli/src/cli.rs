@@ -93,11 +93,12 @@ pub(crate) struct Cli {
     /// Override config values: --set plugins.tools.edit_mode=replace
     #[arg(long = "set", value_name = "KEY=VALUE", global = true, value_parser = mare_config::parse_override)]
     pub(crate) set: Vec<(String, serde_json::Value)>,
-    /// Refuse to start when the configuration has warnings (unknown options, type errors,
-    /// unparseable MARE_* values) instead of printing them
+    /// In headless (`-p`/`--json`) and `--rpc` modes, refuse to start when the configuration
+    /// has warnings (unknown options, type errors, unparseable MARE_* values) instead of
+    /// printing them
     #[arg(long, global = true)]
     pub(crate) strict_config: bool,
-    /// Skip packages, user and project plugins (builtins only)
+    /// Skip user/project config, user plugins, and packages (builtins only; same as `--clean`)
     #[arg(long, global = true)]
     pub(crate) no_plugins: bool,
     /// Trust this project for this run (load its plugins, skills, prompts, system prompt);
@@ -111,7 +112,7 @@ pub(crate) struct Cli {
     /// configuration hash) without asking — for headless runs (SPEC §5.2.1)
     #[arg(long, global = true)]
     pub(crate) approve_mcps: bool,
-    /// Like `nvim --clean`: no user/project config, no user plugins, no packages, no state.json
+    /// Like `nvim --clean`: no user/project config, no user plugins, no packages (same as `--no-plugins`)
     #[arg(long, global = true)]
     pub(crate) clean: bool,
     /// Write startup timing to a file (like Neovim's --startuptime)
@@ -280,7 +281,7 @@ pub(crate) enum RpcCmd {
 pub(crate) enum PkgCmd {
     /// Install packages declared in init.lua (respects mare-lock.json)
     Sync,
-    /// Update packages to their latest revision and rewrite mare.lock
+    /// Update packages to their latest revision and rewrite mare-lock.json
     Upgrade { name: Option<String> },
     /// Check every package out at the commit recorded in mare-lock.json (the lock is unchanged)
     Restore,

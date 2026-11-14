@@ -33,6 +33,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "perf",
     "permission",
     "pkg",
+    "policy_timeout_ms",
     "prompt",
     "providers",
     "public_events",

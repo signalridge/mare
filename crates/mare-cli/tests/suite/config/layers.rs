@@ -318,6 +318,27 @@ async fn lua_memory_mb_config_limits_host_vm_cleanly() {
 }
 
 #[tokio::test]
+async fn policy_timeout_ms_is_registered_without_warnings() {
+    assert!(mare_config::CONFIG_API.contains("policy_timeout_ms"), "CONFIG_API missing policy_timeout_ms");
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(env.config_dir().join("init.lua"), "mare.setup({ policy_timeout_ms = 5000 })").unwrap();
+        let h = env.host().user_config(true).no_session().build().await;
+        assert!(
+            eval::<bool>(&h, "return mare.options.policy_timeout_ms ~= nil").await,
+            "mare.options missing policy_timeout_ms"
+        );
+        let warnings = eval::<Vec<String>>(&h, "return mare.config_warnings()").await;
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(h.kernel.config()["policy_timeout_ms"], 5000);
+        assert_eq!(eval::<i64>(&h, "return mare.o.policy_timeout_ms").await, 5000);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn valid_invocation_layers_keep_precedence_and_share_runtime_checks() {
     local(async {
         let mut env = TestEnv::new().await;

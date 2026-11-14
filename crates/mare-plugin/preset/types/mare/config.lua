@@ -36,6 +36,7 @@
 ---@field perf? table cache sizes (entries, SPEC §6.7) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 }
 ---@field permission? string permission preset: read-only|auto|full-access (default: the permissions plugin's `preset`)
 ---@field pkg? table packages (SPEC §3.3): { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { "owner/repo", … } (more extras catalogs) }
+---@field policy_timeout_ms? integer default timeout for policy/rewrite listeners without explicit timeout_ms (ms)
 ---@field prompt? string input prompt symbol
 ---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy }
 ---@field public_events? table extra event names (or prefix*) added to the public headless/RPC event stream
@@ -97,7 +98,7 @@ mare.options = {}
 mare.o = {}
 
 ---@class mare.builtins
----@field profile? "minimal" only agent, llm, the current provider, tools, session, context, ui, statusline, commands, theme-default
+---@field profile? "minimal" only agent, llm, tools, session, context, ui, statusline, commands, theme-default, permissions, approvals, approval-review-model, agent-approvals, and built-ins tagged "provider"
 mare.builtins = {}
 --- Don't load these built-in plugins (a user plugin of the same name may replace them).
 ---@param names string[]

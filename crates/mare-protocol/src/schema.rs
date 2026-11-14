@@ -28,12 +28,13 @@ use crate::{
     SessionInfo, SessionLabelParams, SessionLabelResult, SessionListParams, SessionMessagesResult, SessionNewParams,
     SessionRecordParams, SessionRecordResult, SessionRecordsParams, SessionRenameParams, SessionResumeParams,
     SessionRewindParams, SessionUnarchiveParams, SessionUnarchiveResult, StateCompareExchangeRequest,
-    StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams, TextParams,
-    ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams, TryPromptParams, TryPromptResult,
-    UiConfirmParams, UiConfirmResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams, UiEditorResult,
-    UiInputParams, UiInputResult, UiNotifyParams, UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams,
-    UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult, UiSelectUpdateParams,
-    UiSetEditorParams, UiStatusParams, UiWidgetParams, codes, events, headless, methods, mutation, services,
+    StateCompareExchangeResult, StateSnapshotRequest, StateSnapshotResult, StatusParams, StreamFailedParams,
+    TextParams, ToolCallParams, ToolCallResult, ToolUpdateParams, ToolsRegisterParams, TryPromptParams,
+    TryPromptResult, UiConfirmParams, UiConfirmResult, UiEditorConfigParams, UiEditorHintParams, UiEditorParams,
+    UiEditorResult, UiInputParams, UiInputResult, UiNotifyParams, UiQuestionsParams, UiQuestionsResult,
+    UiSelectCloseParams, UiSelectHighlightParams, UiSelectHighlightResult, UiSelectParams, UiSelectResult,
+    UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams, codes, events, headless, methods,
+    mutation, services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;

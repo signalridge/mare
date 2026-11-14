@@ -65,6 +65,7 @@ mare.options = mare.options or {
   trust_default = { type = "string", default = "ask", desc = "project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust" },
   watchdog_ms = { invocation_only = true, invocation_note = "the watchdog starts before init.lua", type = "number", luals_type = "integer", default = 10000, desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)" },
   lua_memory_mb = { type = "number", luals_type = "integer", default = 512, desc = "Lua VM memory limit in MiB (0 disables the limit)" },
+  policy_timeout_ms = { type = "number", luals_type = "integer", default = 30000, desc = "default timeout for policy/rewrite listeners without explicit timeout_ms (ms)" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {

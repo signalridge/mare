@@ -364,6 +364,21 @@ mod tests {
         assert!(!builtin_enabled("bedrock", &provider, &off), "an explicit disable still wins");
     }
 
+    /// `preset/types/mare/config.lua`'s `profile? "minimal"` doc must list every built-in in
+    /// `loader::MINIMAL` (plus `"provider"`-tagged built-ins).
+    #[test]
+    fn minimal_profile_type_doc_lists_every_minimal_builtin() {
+        let doc = include_str!("../preset/types/mare/config.lua");
+        let line = doc
+            .lines()
+            .find(|l| l.contains("---@field profile? \"minimal\""))
+            .expect("profile? \"minimal\" doc line in config.lua");
+        for name in crate::loader::MINIMAL {
+            assert!(line.contains(name), "config.lua minimal profile doc is missing {name:?}: {line}");
+        }
+        assert!(line.contains("provider"), "config.lua minimal profile doc should mention provider tag: {line}");
+    }
+
     /// `types_texts()` ships exactly the files in `preset/types/` (a new namespace file must be
     /// listed, a removed one dropped), and each listed text is that file.
     #[test]
