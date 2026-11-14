@@ -231,9 +231,9 @@ impl App {
         self.interrupted.is_some() && (self.working.is_some() || mare_binding::stopping::active())
     }
 
-    fn dispatch(&mut self, text: String, images: Vec<serde_json::Value>) {
+    fn dispatch(&mut self, text: String, images: Vec<serde_json::Value>, image_markers: Vec<serde_json::Value>) {
         let h = self.host.clone();
-        tokio::task::spawn_local(async move { h.submit_with(&text, images).await });
+        tokio::task::spawn_local(async move { h.submit_draft(&text, images, image_markers).await });
     }
 
     /// The width layout uses for a terminal `w` cells wide (the tmux / screen margin taken off).

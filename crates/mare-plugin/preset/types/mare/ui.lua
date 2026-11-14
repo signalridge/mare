@@ -402,7 +402,7 @@ function ui.transcript_close(title) end
 ---@param text string
 --- `prepend = true` restores before any newer draft. `images` contains attachment blocks in
 --- marker order; colliding image markers are remapped while preserving the newer draft.
----@param opts? {keep_draft?: boolean, prepend?: boolean, images?: table[]}
+---@param opts? {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
 function ui.set_editor(text, opts) end
 --- Frontend display switch: "show_thinking" (full thinking instead of "Thought for N s"),
 --- "expand_all" (the Ctrl+O compact/expanded view).

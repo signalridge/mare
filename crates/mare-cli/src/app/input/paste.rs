@@ -6,55 +6,76 @@ impl App {
     /// Images live in the input as an atomic `[Image #N]` marker; deleting the marker drops the
     /// attachment (SPEC §6.8). The marker stays in the text so the model can refer to it.
     pub(super) fn attach(&mut self, img: mare_binding::image::Encoded) {
-        self.image_counter += 1;
-        let token = format!("[Image #{}]", self.image_counter);
+        let token = loop {
+            self.image_counter += 1;
+            let token = format!("[Image #{}]", self.image_counter);
+            if !self.editor.text().contains(&token) && !self.attachments.iter().any(|(marker, _)| marker == &token) {
+                break token;
+            }
+        };
         let block = serde_json::json!({ "type": "image", "data": img.data, "mime": img.mime });
         self.editor.insert_token(&token, &token);
         self.attachments.push((token, block));
     }
 
     /// Attachments whose marker is still in `text` (the rest were deleted by the user).
-    pub(super) fn take_images(&mut self, text: &str) -> Vec<serde_json::Value> {
+    pub(super) fn take_images(&mut self, text: &str) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
         let all = std::mem::take(&mut self.attachments);
-        if all.is_empty() {
-            return vec![];
+        let mut selected: Vec<_> = all
+            .into_iter()
+            .filter_map(|(token, image)| text.find(&token).map(|position| (position, token, image)))
+            .collect();
+        selected.sort_by_key(|(position, _, _)| *position);
+        let mut images = Vec::new();
+        let mut markers = Vec::new();
+        for (position, token, image) in selected {
+            images.push(image);
+            markers.push(serde_json::json!({"text":token,"offset":position}));
         }
-        let mut selected: Vec<_> =
-            all.into_iter().filter_map(|(token, image)| text.find(&token).map(|position| (position, image))).collect();
-        selected.sort_by_key(|(position, _)| *position);
-        selected.into_iter().map(|(_, image)| image).collect()
+        (images, markers)
     }
 
     /// Reclaim image ownership on a rejected submission. Marker IDs are never reused,
     /// so attachments pasted during preparation remain distinct from the returned draft.
-    pub(in crate::app) fn restore_images(&mut self, text: &str, images: Vec<serde_json::Value>) -> String {
+    pub(in crate::app) fn restore_images(
+        &mut self,
+        text: &str,
+        images: Vec<serde_json::Value>,
+        markers: Vec<serde_json::Value>,
+    ) -> String {
         let mut restored = String::new();
         let mut rest = text;
-        for image in images {
-            let found = rest.find("[Image #").and_then(|start| {
-                let end = start + rest[start..].find(']')? + 1;
-                let id = rest[start + 8..end - 1].parse::<usize>().ok()?;
-                Some((start, end, id))
+        let mut consumed = 0;
+        for (index, image) in images.into_iter().enumerate() {
+            // Attachment identity comes from submission, never from a lookalike in prose.
+            let found = markers.get(index).and_then(|identity| {
+                let marker = identity.get("text")?.as_str()?;
+                let offset = usize::try_from(identity.get("offset")?.as_u64()?).ok()?;
+                if offset < consumed || text.get(offset..offset + marker.len())? != marker {
+                    return None;
+                }
+                Some((offset - consumed, offset - consumed + marker.len(), marker.to_owned()))
             });
-            let marker = if let Some((start, end, id)) = found {
+            let marker = if let Some((start, end, marker)) = found {
                 restored.push_str(&rest[..start]);
-                let marker = rest[start..end].to_owned();
                 rest = &rest[end..];
-                self.image_counter = self.image_counter.max(id);
+                consumed += end;
                 marker
             } else {
                 restored.push_str(rest);
+                consumed = text.len();
                 rest = "";
                 self.image_counter += 1;
                 restored.push(' ');
                 format!("[Image #{}]", self.image_counter)
             };
-            let marker = if self.attachments.iter().any(|(token, _)| token == &marker) {
-                self.image_counter += 1;
-                format!("[Image #{}]", self.image_counter)
-            } else {
-                marker
-            };
+            let marker =
+                if self.attachments.iter().any(|(token, _)| token == &marker) || self.editor.text().contains(&marker) {
+                    self.image_counter += 1;
+                    format!("[Image #{}]", self.image_counter)
+                } else {
+                    marker
+                };
             restored.push_str(&marker);
             self.attachments.push((marker, image));
         }

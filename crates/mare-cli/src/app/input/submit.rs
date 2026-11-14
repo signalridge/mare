@@ -19,8 +19,8 @@ impl App {
         // a completion request still on its way is for the text just sent: it must not reopen
         // the menu over the empty input (where Esc would only close it, SPEC §6.8.1 row 7)
         self.completion.invalidate();
-        let images = self.take_images(&text);
-        self.dispatch(text, images);
+        let (images, image_markers) = self.take_images(&text);
+        self.dispatch(text, images, image_markers);
     }
 
     /// Ctrl+S / Alt+Enter: `event` (`input/steer` or `input/follow-up`) with the input and its
@@ -37,7 +37,7 @@ impl App {
         self.history.record(&text);
         self.history.reset();
         self.completion.invalidate();
-        let images = self.take_images(&text);
-        self.emit(event, serde_json::json!({ "text": text, "images": images }));
+        let (images, image_markers) = self.take_images(&text);
+        self.emit(event, serde_json::json!({ "text": text, "images": images, "image_markers":image_markers }));
     }
 }

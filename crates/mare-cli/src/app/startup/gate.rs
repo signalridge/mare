@@ -88,7 +88,7 @@ impl App {
         if self.startup.starting || self.startup.error.is_some() {
             self.startup.prompt = Some(prompt);
         } else {
-            self.dispatch(prompt, Vec::new());
+            self.dispatch(prompt, Vec::new(), Vec::new());
         }
     }
 
@@ -96,7 +96,7 @@ impl App {
     pub(in crate::app) fn startup_ready(&mut self) {
         self.startup.starting = false;
         if let Some(prompt) = self.startup.prompt.take() {
-            self.dispatch(prompt, Vec::new());
+            self.dispatch(prompt, Vec::new(), Vec::new());
         }
     }
 

@@ -320,6 +320,8 @@ pub enum UiCmd {
         text: String,
         /// Image blocks restored with the text, in marker order.
         images: Vec<serde_json::Value>,
+        /// Exact submitted marker identities and byte offsets, parallel to images.
+        image_markers: Vec<serde_json::Value>,
         /// leave a non-empty input alone (pi interactive-mode.ts: /tree, /fork and /undo never
         /// overwrite a draft)
         keep_draft: bool,

@@ -306,9 +306,9 @@ async fn refused_image_submission_restores_text_and_attachment_for_retry() {
         .await;
         let path = t._env.cwd.join("retry.png");
         std::fs::write(&path, TINY_PNG).unwrap();
-        t.vt.type_str("inspect ");
+        t.vt.type_str("[Image #99] inspect ");
         t.vt.paste(&path.display().to_string());
-        assert_eq!(t.vt.editor_text(), "inspect [Image #1]");
+        assert_eq!(t.vt.editor_text(), "[Image #99] inspect [Image #1]");
         tokio::time::sleep(Duration::from_millis(200)).await;
         t.ended = t.vt.turns_ended();
         t.key(KeyCode::Enter, Modifiers::NONE);
@@ -317,7 +317,7 @@ async fn refused_image_submission_restores_text_and_attachment_for_retry() {
         t.vt.paste(&path.display().to_string());
         t.idle().await;
         t.until("the image refusal", |s| s.contains("not sent: image veto")).await;
-        assert_eq!(t.vt.editor_text(), "inspect [Image #1]\n\nnew draft [Image #2]");
+        assert_eq!(t.vt.editor_text(), "[Image #99] inspect [Image #1]\n\nnew draft [Image #2]");
         let messages: String = eval(&t.vt.host, "return mare.json.encode(A:messages(nil))").await;
         assert!(!messages.contains("inspect"), "a refused draft must not enter conversation: {messages}");
         exec(&t.vt.host, "mare._veto = false").await;
@@ -341,4 +341,96 @@ async fn refused_image_submission_restores_text_and_attachment_for_retry() {
         assert_eq!(count, 2, "both original and new image bytes survive rejection and retry");
     })
     .await
+}
+
+/// Enter, Ctrl+S and Alt+Enter all retain draft ownership through a real journal failure.
+/// Explicit policy gates cover the async window while a second draft/image is being typed.
+#[tokio::test]
+async fn failed_queued_image_submission_restores_old_and_new_drafts_for_every_send_key() {
+    local(async {
+        for (code,modifiers) in [
+            (KeyCode::Enter,Modifiers::NONE),
+            (KeyCode::Char('s'),Modifiers::CONTROL),
+            (KeyCode::Enter,Modifiers::ALT),
+        ] {
+            let mut t=Term::new(json!([{"text":"accepted retry"}]),100,32).await;
+            expose(&t.vt.host);
+            exec(&t.vt.host,r#"
+                A:append(nil,{role='user',content={{type='text',text='session seed'}}})
+                local initial_tx,initial_rx=mare.task.channel()
+                local initial_release,initial_wait=mare.task.channel()
+                local queue_tx,queue_rx=mare.task.channel()
+                local queue_release,queue_wait=mare.task.channel()
+                INITIAL_RX,INITIAL_RELEASE,QUEUE_RX,QUEUE_RELEASE=initial_rx,initial_release,queue_rx,queue_release
+                local first=true
+                C:on('request/ready',function()
+                    if first then first=false;initial_tx:send(true);initial_wait:recv() end
+                end)
+                local queue_first=true
+                C:on('session/commit-ready',function()
+                    if queue_first then queue_first=false;queue_tx:send(true);queue_wait:recv() end
+                end)
+            "#).await;
+            t.submit("held initial turn").await;
+            exec(&t.vt.host,"INITIAL_RX:recv()").await;
+            let path:String=eval(&t.vt.host,"return S:info(nil).path").await;
+            let image=t._env.cwd.join("draft.png");
+            std::fs::write(&image,TINY_PNG).unwrap();
+            t.vt.type_str("[Image #99] old draft ");
+            t.vt.paste(&image.display().to_string());
+            t.key(KeyCode::End,Modifiers::NONE); // clear the paste guard through a real navigation key
+            t.key(code,modifiers);
+            exec(&t.vt.host,"QUEUE_RX:recv()").await;
+            t.vt.type_str("new draft ");
+            t.vt.paste(&image.display().to_string());
+            let backup=std::path::PathBuf::from(format!("{path}.saved"));
+            std::fs::rename(&path,&backup).unwrap();
+            std::fs::write(&path,b"replacement journal").unwrap();
+            exec(&t.vt.host,"QUEUE_RELEASE:send(true)").await;
+            t.until_vt("both draft owners restored",|t|t.vt.editor_text()=="[Image #99] old draft [Image #1]\n\nnew draft [Image #2]").await;
+            let queued:i64=eval(&t.vt.host,"return #A:queued(nil).follow+#A:queued(nil).steer").await;
+            assert_eq!(queued,0,"failed queue write must not create hidden accepted input");
+            std::fs::remove_file(&path).unwrap();
+            std::fs::rename(&backup,&path).unwrap();
+            t.key(KeyCode::Escape,Modifiers::NONE);
+            exec(&t.vt.host,"INITIAL_RELEASE:send(true)").await;
+            t.until_vt("initial work cancelled",|t|!t.vt.busy()).await;
+            t.ended=t.vt.turns_ended();
+            t.key(KeyCode::End,Modifiers::NONE);
+            t.key(KeyCode::Enter,Modifiers::NONE);
+            t.idle().await;
+            let count:i64=eval(&t.vt.host,"local n=0;for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then n=n+1 end end end;return n").await;
+            assert_eq!(count,2,"the original and newer attachment both survive refusal and retry");
+        }
+    }).await
+}
+
+#[tokio::test]
+async fn deleting_the_actual_restored_image_marker_does_not_bind_to_lookalike_prose() {
+    local(async {
+        let mut t=Term::new(json!([{"text":"text only after marker deletion"}]),100,30).await;
+        expose(&t.vt.host);
+        exec(&t.vt.host,r#"
+            REFUSE_MARKER=true
+            C:on('request/ready',function() if REFUSE_MARKER then return {decision='deny',reason='marker refusal'} end end)
+        "#).await;
+        let image=t._env.cwd.join("marker.png");
+        std::fs::write(&image,TINY_PNG).unwrap();
+        t.vt.type_str("ordinary [Image #99] inspect ");
+        t.vt.paste(&image.display().to_string());
+        t.key(KeyCode::End,Modifiers::NONE);
+        t.ended=t.vt.turns_ended();
+        t.key(KeyCode::Enter,Modifiers::NONE);
+        t.idle().await;
+        assert_eq!(t.vt.editor_text(),"ordinary [Image #99] inspect [Image #1]");
+        t.key(KeyCode::End,Modifiers::NONE);
+        t.key(KeyCode::Backspace,Modifiers::NONE);
+        assert_eq!(t.vt.editor_text(),"ordinary [Image #99] inspect ","the real attachment marker is one atomic editor element");
+        exec(&t.vt.host,"REFUSE_MARKER=false").await;
+        t.ended=t.vt.turns_ended();
+        t.key(KeyCode::Enter,Modifiers::NONE);
+        t.idle().await;
+        let count:i64=eval(&t.vt.host,"local n=0;for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then n=n+1 end end end;return n").await;
+        assert_eq!(count,0,"ordinary image-like prose must never inherit a deleted attachment");
+    }).await
 }

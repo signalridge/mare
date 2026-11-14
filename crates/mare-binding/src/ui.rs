@@ -560,7 +560,15 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 .map(|v| lua.from_value(v))
                 .transpose()?
                 .unwrap_or_default();
-            s.send(UiCmd::SetEditor { text, images, keep_draft, prepend });
+            let image_markers = opts
+                .as_ref()
+                .map(|o| o.get::<Option<Value>>("image_markers"))
+                .transpose()?
+                .flatten()
+                .map(|v| lua.from_value(v))
+                .transpose()?
+                .unwrap_or_default();
+            s.send(UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend });
             Ok(())
         })?,
     )?;

@@ -66,7 +66,10 @@ return function(D)
 	local function queue_input(method, ev)
 		local ok, err =
 			pcall(ctx.agent[method], ctx.agent, ev.text, { images = ev.images, image_markers = ev.image_markers })
-		if not ok then
+		if not ok or err ~= true then
+			if ok then
+				err = "input acceptance was not acknowledged"
+			end
 			U.set_editor(ev.text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
 			U.notify("Input was not queued: " .. tostring(err), "error")
 		end
