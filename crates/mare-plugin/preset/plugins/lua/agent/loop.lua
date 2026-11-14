@@ -375,7 +375,7 @@ return function(D)
 				-- image blocks can't go in every provider's tool result: keep the text there and
 				-- attach the images in a user message right after this turn's results
 				local rm = result_message(calls[k], res)
-				local kept = {}
+				local kept = mare.json.array()
 				for _, b in ipairs(rm.content) do
 					if b.type == "image" then
 						images[#images + 1] = b

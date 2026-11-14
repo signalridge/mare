@@ -114,7 +114,7 @@ return function(D)
 			if not ok then
 				return { content = ("MCP %s: %s"):format(tostring(a.server), tostring(r)), is_error = true }
 			end
-			local parts = {}
+			local parts = mare.json.array()
 			for _, c in ipairs(type(r.contents) == "table" and r.contents or {}) do
 				if c.text then
 					parts[#parts + 1] = { type = "text", text = limit_text(c.text) }

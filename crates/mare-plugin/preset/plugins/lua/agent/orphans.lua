@@ -37,7 +37,7 @@ return function(D)
 			role = "tool_result",
 			tool_call_id = call.id,
 			tool_name = call.name,
-			content = { { type = "text", text = M.text(call) } },
+			content = mare.json.array({ { type = "text", text = M.text(call) } }),
 			is_error = true,
 		}
 	end

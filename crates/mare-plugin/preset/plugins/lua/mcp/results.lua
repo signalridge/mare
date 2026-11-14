@@ -32,7 +32,7 @@ return function(D)
 	end
 
 	local function content_of(server, result)
-		local parts = {}
+		local parts = mare.json.array()
 		local images = images_supported()
 		for _, c in ipairs(type(result.content) == "table" and result.content or {}) do
 			if c.type == "text" then

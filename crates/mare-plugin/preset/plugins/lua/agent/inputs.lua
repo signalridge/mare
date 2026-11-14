@@ -3,7 +3,7 @@ return function(D)
 	local ctx, A = D.ctx, D.A
 
 	local function text_msg(role, text)
-		return { role = role, content = { { type = "text", text = text } }, timestamp = mare.task.now() }
+		return { role = role, content = mare.json.array({ { type = "text", text = text } }), timestamp = mare.task.now() }
 	end
 
 	local revision = 0

@@ -246,6 +246,123 @@ def queued_image_prompt(mare, env, work, crash=False):
         server.server_close()
 
 
+def empty_and_image_only_tool_results(mare, env, work):
+    """Empty {"content": []} and image-only host tool results emit JSON arrays in RPC events."""
+    png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+    with tempfile.TemporaryDirectory() as tmp:
+        script = os.path.join(tmp, "faux.json")
+        with open(script, "w") as f:
+            json.dump(
+                [
+                    {
+                        "tool_calls": [
+                            {"name": "empty_tool", "arguments": {}},
+                            {"name": "image_only_tool", "arguments": {}},
+                        ]
+                    },
+                    {"text": "done"},
+                ],
+                f,
+            )
+        rpc_env = dict(env, MARE_HOME=os.path.join(tmp, "home"), MARE_FAUX_SCRIPT=script)
+        c = Client([mare, "--rpc", "--yolo", "--model", "faux/echo"], rpc_env, work)
+        try:
+            c.call(
+                "initialize",
+                {
+                    "protocolVersion": "2.0",
+                    "client": {"name": "rpc_client.py"},
+                    "capabilities": {"tools": True},
+                    "callbackTimeoutMs": 10000,
+                },
+            )
+            c.call(
+                "tools.register",
+                {
+                    "tools": [
+                        {
+                            "name": "empty_tool",
+                            "description": "Returns an empty content array",
+                            "parameters": {"type": "object", "properties": {}},
+                            "readonly": True,
+                        },
+                        {
+                            "name": "image_only_tool",
+                            "description": "Returns an image-only content array",
+                            "parameters": {"type": "object", "properties": {}},
+                            "readonly": True,
+                        },
+                    ]
+                },
+            )
+
+            def on_tool(m):
+                if m["params"]["name"] == "empty_tool":
+                    return {"content": []}
+                if m["params"]["name"] == "image_only_tool":
+                    return {"content": [{"type": "image", "data": png_b64, "mime": "image/png"}]}
+                return {"content": "unexpected"}
+
+            c.on_tool = on_tool
+            r = c.call("prompt", {"text": "go", "wait": True})
+            c.wait_status("idle")
+            assert r["result"].get("text") == "done", r
+
+            tool_msg_events = [
+                e for e in c.events
+                if e["type"] == "agent/message" and e["data"]["message"].get("role") == "tool_result"
+            ]
+            assert [e["data"]["message"]["tool_name"] for e in tool_msg_events] == [
+                "empty_tool",
+                "image_only_tool",
+            ], tool_msg_events
+            for ev in tool_msg_events:
+                content = ev["data"]["message"]["content"]
+                assert isinstance(content, list) and content == [], ev
+
+            tool_result_events = [e for e in c.events if e["type"] == "agent/tool-result"]
+            assert [e["data"]["call"]["name"] for e in tool_result_events] == [
+                "empty_tool",
+                "image_only_tool",
+            ], tool_result_events
+            for ev in tool_result_events:
+                assert ev["data"]["result_status"] == "success", ev
+                content = ev["data"]["message"]["content"]
+                assert isinstance(content, list) and content == [], ev
+
+            empty_end = next(
+                e for e in c.events
+                if e["type"] == "agent/tool-end" and e["data"]["call"]["name"] == "empty_tool"
+            )
+            assert isinstance(empty_end["data"]["result"]["content"], list), empty_end
+            assert empty_end["data"]["result"]["content"] == [], empty_end
+
+            image_user_msgs = [
+                e for e in c.events
+                if e["type"] == "agent/message"
+                and e["data"]["message"].get("role") == "user"
+                and any(
+                    b.get("type") == "image" and b.get("data") == png_b64
+                    for b in e["data"]["message"].get("content", [])
+                )
+            ]
+            assert len(image_user_msgs) == 1, c.events
+
+            for msg_source in (r["result"]["messages"], c.call("session.messages")["messages"]):
+                tr = [m for m in msg_source if m.get("role") == "tool_result"]
+                assert [m["tool_name"] for m in tr] == ["empty_tool", "image_only_tool"], tr
+                for m in tr:
+                    assert isinstance(m["content"], list) and m["content"] == [], m
+
+            assert c.call("shutdown")["ok"]
+            c.p.stdin.close()
+            assert c.p.wait(timeout=20) == 0
+        finally:
+            if c.p.poll() is None:
+                c.p.kill()
+                c.p.wait(timeout=10)
+
+
 def main():
     mare = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "target/debug/mare")
     with tempfile.TemporaryDirectory() as tmp:
@@ -522,6 +639,7 @@ def main():
         queued_image_prompt(mare, env, work)
         with tempfile.TemporaryDirectory() as recovery_home:
             queued_image_prompt(mare, dict(env, MARE_HOME=recovery_home), work, crash=True)
+        empty_and_image_only_tool_results(mare, env, work)
     print("rpc_client: ok")
 
 

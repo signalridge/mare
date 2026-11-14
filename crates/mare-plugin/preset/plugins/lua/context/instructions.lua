@@ -240,7 +240,7 @@ return function(D)
 		if type(res.content) == "string" then
 			res.content = res.content .. "\n\n" .. note
 		else
-			res.content = res.content or {}
+			res.content = mare.json.array(type(res.content) == "table" and res.content or nil)
 			table.insert(res.content, { type = "text", text = note })
 		end
 		return res

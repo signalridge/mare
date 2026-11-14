@@ -11,6 +11,7 @@ mod copy;
 mod deny_read;
 mod firstrun;
 mod frontends;
+mod headless_tool_results;
 mod kernel;
 mod live;
 mod login;

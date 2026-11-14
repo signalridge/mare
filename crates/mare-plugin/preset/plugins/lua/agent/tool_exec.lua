@@ -15,16 +15,29 @@ return function(D)
 		return out
 	end
 
-	local function result_message(call, res)
-		local content = res.content
+	local function array_content(content)
 		if type(content) == "string" then
-			content = { { type = "text", text = content } }
+			return mare.json.array({ { type = "text", text = content } })
 		end
+		if type(content) ~= "table" then
+			return mare.json.array()
+		end
+		if mare.json.is_array(content) then
+			return content
+		end
+		local out = mare.json.array()
+		for i, b in ipairs(content) do
+			out[i] = b
+		end
+		return out
+	end
+
+	local function result_message(call, res)
 		return {
 			role = "tool_result",
 			tool_call_id = call.id,
 			tool_name = call.name,
-			content = content or {},
+			content = array_content(res.content),
 			is_error = res.is_error or false,
 			details = res.details,
 			timestamp = mare.task.now(),
@@ -124,6 +137,9 @@ return function(D)
 					return sok, serr
 				end,
 				on_update = function(partial)
+					if type(partial) == "table" and type(partial.content) == "table" then
+						partial.content = array_content(partial.content)
+					end
 					ctx:emit("agent/tool-update", { call = call, partial = partial })
 				end,
 			})
@@ -145,6 +161,9 @@ return function(D)
 		local cancelled = res.cancelled == true
 		res = ctx:waterfall("tool/after", res, call) or res
 		res = apply_truncation_policy(res)
+		if type(res.content) == "table" then
+			res.content = array_content(res.content)
+		end
 		if cancelled or res.cancelled then
 			res._mare_result_status = "cancelled"
 		else

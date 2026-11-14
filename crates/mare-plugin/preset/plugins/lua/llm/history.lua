@@ -96,7 +96,7 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 			local same = (m.provider == nil or m.provider == model.provider)
 				and (m.model == nil or m.model == model.id)
 				and (route == nil or (m.route or default_route) == route)
-			local content = {}
+			local content = mare.json.array()
 			for _, b in ipairs(m.content or {}) do
 				if b.type == "thinking" then
 					if same then
@@ -163,7 +163,7 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 				end
 				c.tool_call_id = map[m.tool_call_id] or m.tool_call_id
 				if no_images then
-					local content = {}
+					local content = mare.json.array()
 					for _, b in ipairs(m.content or {}) do
 						content[#content + 1] = b.type == "image" and image_text(b) or b
 					end
@@ -172,7 +172,7 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 				out[#out + 1] = c
 			end
 		elseif m.role == "user" and no_images then
-			local content = {}
+			local content = mare.json.array()
 			for _, b in ipairs(m.content or {}) do
 				content[#content + 1] = b.type == "image" and image_text(b) or b
 			end

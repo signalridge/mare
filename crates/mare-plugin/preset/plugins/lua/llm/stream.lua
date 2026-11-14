@@ -126,7 +126,7 @@ return function(D)
 		if missing then
 			return {
 				role = "assistant",
-				content = {},
+				content = mare.json.array(),
 				stop_reason = "error",
 				error = missing,
 				error_kind = "auth",
@@ -138,7 +138,7 @@ return function(D)
 		if route_error then
 			return {
 				role = "assistant",
-				content = {},
+				content = mare.json.array(),
 				stop_reason = "error",
 				error = route_error,
 				error_kind = "invalid",
@@ -186,7 +186,7 @@ return function(D)
 			if sel.error then
 				return {
 					role = "assistant",
-					content = {},
+					content = mare.json.array(),
 					stop_reason = "error",
 					error = sel.error,
 					error_kind = "invalid",
@@ -207,7 +207,7 @@ return function(D)
 		-- kept (unsigned thinking / cut-off arguments can't be replayed).
 		local partial = {}
 		local function partial_content()
-			local out = {}
+			local out = mare.json.array()
 			for _, b in ipairs(partial) do
 				local text = b.buffer and b.buffer:snapshot() or b.text
 				if text ~= "" then
