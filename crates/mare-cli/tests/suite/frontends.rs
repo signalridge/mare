@@ -1938,3 +1938,62 @@ fn first_signal_starts_shutdown_deadline_when_stdout_is_already_blocked() {
 fn second_signal_exits_when_stdout_was_blocked_before_the_first_signal() {
     signal_after_stdout_is_already_blocked(true);
 }
+
+/// A graceful RPC signal path requests code zero. If its shutdown hook blocks the
+/// runtime, the native deadline must mark the forced/truncated exit as a failure.
+#[cfg(unix)]
+#[test]
+fn rpc_forced_shutdown_deadline_cannot_report_success() {
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    let started = home.path().join("shutdown-started");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("block-shutdown.lua"),
+        format!(
+            r#"return {{
+        name = "block-shutdown", apply = function(ctx)
+            ctx:on("app/shutdown", function()
+                local file = assert(io.open({started:?}, "w"))
+                file:write("started"); file:close()
+                io.write(string.rep("blocked shutdown output", 1024 * 1024))
+                io.flush()
+            end)
+        end,
+    }}"#
+        ),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session", "--yolo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let ready = rpc.call("initialize", json!({"protocolVersion":"2.0"}), |_| json!(null));
+    assert_eq!(ready["result"]["protocolVersion"], "2.0", "{ready}");
+    let signaled = Instant::now();
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if signaled.elapsed() >= Duration::from_secs(7) {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("RPC shutdown exceeded the native five-second deadline");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    // Hold both transport handles through process exit; neither EOF nor EPIPE may be
+    // responsible for releasing the shutdown hook's blocked write.
+    assert!(started.exists(), "RPC must enter the graceful shutdown hook before forcing exit");
+    assert!(signaled.elapsed() >= Duration::from_secs(4), "must exercise the native deadline");
+    assert_eq!(status.code(), Some(1), "forced zero-code drain must fail: {status}");
+    drop(rpc);
+}

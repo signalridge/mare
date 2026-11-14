@@ -82,8 +82,18 @@ fn native_signal(code: i32) {
     EXIT_CODE.store(code, Ordering::SeqCst);
 }
 
+// Normal completion may legitimately return zero; crossing the force-exit boundary
+// means graceful shutdown did not complete and must never report success.
+fn forced_exit_code(code: i32) -> i32 {
+    // Unix exposes only the low eight exit-status bits. Normalize before testing zero.
+    #[cfg(unix)]
+    let code = code & 0xff;
+    if code == 0 { 1 } else { code }
+}
+
 /// Force exit without flushing stdio or waiting for Tokio's blocking pool.
 pub fn force_exit_now(code: i32) -> ! {
+    let code = forced_exit_code(code);
     #[cfg(unix)]
     // SAFETY: _exit is async-signal-safe and deliberately skips destructors and stdio flushing.
     unsafe {
@@ -286,6 +296,20 @@ mod tests {
 
 #[cfg(test)]
 mod shutdown_tests {
+    #[test]
+    fn forced_exit_never_maps_a_success_code_to_success() {
+        assert_eq!(super::forced_exit_code(0), 1);
+        for code in [1, 130, 143] {
+            assert_eq!(super::forced_exit_code(code), code);
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!(super::forced_exit_code(256), 1);
+            assert_eq!(super::forced_exit_code(-256), 1);
+            assert_eq!(super::forced_exit_code(-1), 255);
+        }
+    }
+
     use super::*;
 
     #[test]
