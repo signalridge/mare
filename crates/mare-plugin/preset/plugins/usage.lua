@@ -123,7 +123,44 @@ return {
 			end
 			return s
 		end
-		ctx:provide("usage", usage)
+		local function usage_exports()
+			local function object(properties, required)
+				return {
+					type = "object",
+					properties = properties or {},
+					required = mare.json.array(required or {}),
+					additionalProperties = false,
+				}
+			end
+			local string_value = { type = "string" }
+			local any_object = { type = "object" }
+			local function method(parameters, result, handler)
+				return { parameters = parameters, result = result, handler = handler }
+			end
+			return {
+				totals = method(object(), any_object, function(service)
+					return table.copy(service.totals())
+				end),
+				rate_limits = method(object({ provider = string_value }), any_object, function(service, _, arguments)
+					local all = service.rate_limits()
+					local out = {}
+					if arguments.provider then
+						if all[arguments.provider] ~= nil then
+							out[arguments.provider] = table.copy(all[arguments.provider])
+						end
+					else
+						for k, v in pairs(all) do
+							out[k] = table.copy(v)
+						end
+					end
+					return { limits = out }
+				end),
+				cost_text = method(object({ format = string_value }), any_object, function(service, _, arguments)
+					return { text = service.cost_text(service, nil, arguments.format) }
+				end),
+			}
+		end
+		ctx:provide("usage", usage, { exports = usage_exports() })
 
 		ctx:on("agent/message", function(ev)
 			local m = ev.message

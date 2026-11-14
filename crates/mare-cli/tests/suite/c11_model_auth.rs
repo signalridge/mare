@@ -1,0 +1,282 @@
+//! C11: model, auth, capability discovery, scoped selection, and usage/rate-limit JSON exports.
+use crate::common::*;
+use serde_json::{Value, json};
+
+#[tokio::test]
+async fn c11_llm_and_usage_exports_discoverable_and_never_expose_raw_auth() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+
+        let exports = host.kernel.service_exports();
+        let llm = exports.iter().find(|e| e["name"] == "llm").expect("llm service exported");
+        let llm_methods = llm["methods"].as_object().expect("llm methods object");
+        for name in ["capabilities", "set_model", "set_effort", "auth_status", "auth_login", "auth_logout"] {
+            assert!(llm_methods.contains_key(name), "missing llm export {name}");
+        }
+        assert!(!llm_methods.contains_key("auth_get"), "auth_get must never be exported");
+        assert!(!llm_methods.contains_key("auth_set"), "auth_set must never be exported");
+
+        let usage = exports.iter().find(|e| e["name"] == "usage").expect("usage service exported");
+        let usage_methods = usage["methods"].as_object().expect("usage methods object");
+        for name in ["totals", "rate_limits", "cost_text"] {
+            assert!(usage_methods.contains_key(name), "missing usage export {name}");
+        }
+
+        host.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn c11_capabilities_detach_param_functions_and_report_unavailable_models() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env
+            .host()
+            .config(json!({
+                "model": "probe/ready-model",
+                "plugins": { "provider-faux": false }
+            }))
+            .build()
+            .await;
+        expose(&host);
+        global(&host, "LLM", host.service_table("llm").unwrap());
+
+        exec(
+            &host,
+            r#"
+            LLM:register_provider(C, {
+                name = "probe",
+                label = "Probe",
+                no_key = true,
+                models = {
+                    {
+                        id = "ready-model",
+                        name = "Ready Model",
+                        context_window = 64000,
+                        max_output = 4096,
+                        reasoning = true,
+                        images = false,
+                        video = true,
+                        realtime = true,
+                        efforts = { "low", "custom_max" },
+                    },
+                    {
+                        id = "down-model",
+                        name = "Down Model",
+                        unavailable = "maintenance window",
+                    },
+                },
+                stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
+            })
+            LLM:define_params(C, {
+                provider = "probe",
+                define = {
+                    effort = {
+                        options = {
+                            { value = "low", name = "Low" },
+                            { value = "custom_max", name = "Custom Max", wire = { chat = function() end } },
+                        },
+                        only = { "low", "custom_max" },
+                        default = "custom_max",
+                        wire = { chat = function() end },
+                    },
+                },
+            })
+            "#,
+        )
+        .await;
+
+        let cap_json: String = eval(
+            &host,
+            r#"return mare.json.encode(C:call_service("llm", "capabilities", { ref = "probe/ready-model" }))"#,
+        )
+        .await;
+        let cap: Value = serde_json::from_str(&cap_json).unwrap();
+        assert_eq!(cap["ref"], "probe/ready-model");
+        assert_eq!(cap["available"], true);
+        assert_eq!(cap["ready"], true);
+        assert_eq!(cap["reasoning"], true);
+        assert_eq!(cap["images"], false);
+        assert_eq!(cap["video"], true);
+        assert_eq!(cap["realtime"], true);
+        assert_eq!(cap["default_effort"], "custom_max");
+        assert_eq!(cap["efforts"], json!(["low", "custom_max"]));
+        let params = cap["parameters"].as_array().unwrap();
+        assert_eq!(params[0]["id"], "effort");
+        assert_eq!(params[0]["values"], json!(["low", "custom_max"]));
+
+        let down_json: String = eval(
+            &host,
+            r#"return mare.json.encode(C:call_service("llm", "capabilities", { ref = "probe/down-model" }))"#,
+        )
+        .await;
+        let down: Value = serde_json::from_str(&down_json).unwrap();
+        assert_eq!(down["available"], false);
+        assert_eq!(down["unavailable_reason"], "maintenance window");
+        assert_eq!(down["ready"], false);
+
+        let unknown_ok: bool =
+            eval(&host, r#"return pcall(C.call_service, C, "llm", "capabilities", { ref = "nonexistent/missing" })"#)
+                .await;
+        assert!(!unknown_ok, "unknown model ref must fail");
+
+        host.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defaults() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().config(json!({ "model": "probe/m1" })).build().await;
+        expose(&host);
+        global(&host, "LLM", host.service_table("llm").unwrap());
+
+        exec(
+            &host,
+            r#"
+            LLM:register_provider(C, {
+                name = "probe",
+                no_key = true,
+                models = {
+                    { id = "m1", reasoning = true, efforts = { "low", "medium", "high" } },
+                    { id = "m2", reasoning = true, efforts = { "low", "medium", "high" } },
+                },
+                stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
+            })
+            LLM:set_model(nil, "probe/m1", { scope = "global" })
+            LLM:set_effort(nil, "high", { persistence = "global" })
+
+            -- Invalid scopes / conflicting flags must fail.
+            assert(not pcall(LLM.set_model, LLM, nil, "probe/m2", { scope = "invalid" }))
+            assert(not pcall(LLM.set_model, LLM, nil, "probe/m2", { scope = "session", save = true }))
+            assert(not pcall(LLM.set_effort, LLM, nil, "low", { persistence = "invalid" }))
+            assert(not pcall(LLM.set_effort, LLM, nil, "low", { persistence = "session", save = true }))
+
+            -- Session-scoped model & effort via C8 exports do not overwrite state.json defaults.
+            local m_res = C:call_service("llm", "set_model", { ref = "probe/m2", scope = "session" })
+            assert(m_res.ref == "probe/m2" and m_res.scope == "session")
+            local e_res = C:call_service("llm", "set_effort", { effort = "low", scope = "session" })
+            assert(e_res.effort == "low" and e_res.scope == "session")
+            "#,
+        )
+        .await;
+
+        let (state_model, state_m2_effort, current_ref): (Option<String>, Option<String>, String) = eval(
+            &host,
+            r#"
+            local st = mare.state.read()
+            local m2_eff = st.model_params and st.model_params["probe/m2"] and st.model_params["probe/m2"].effort
+            return st.model, m2_eff, LLM:current(nil).ref
+            "#,
+        )
+        .await;
+        assert_eq!(state_model.as_deref(), Some("probe/m1"));
+        assert_eq!(state_m2_effort, None);
+        assert_eq!(current_ref, "probe/m2");
+
+        // Global scope updates state.json.
+        exec(
+            &host,
+            r#"
+            local m_res = C:call_service("llm", "set_model", { ref = "probe/m2", scope = "global" })
+            assert(m_res.scope == "global")
+            local e_res = C:call_service("llm", "set_effort", { effort = "low", scope = "global" })
+            assert(e_res.effort == "low" and e_res.scope == "global")
+            "#,
+        )
+        .await;
+        let (state_model2, state_m2_effort2): (Option<String>, Option<String>) = eval(
+            &host,
+            r#"
+            local st = mare.state.read()
+            local m2_eff = st.model_params and st.model_params["probe/m2"] and st.model_params["probe/m2"].effort
+            return st.model, m2_eff
+            "#,
+        )
+        .await;
+        assert_eq!(state_model2.as_deref(), Some("probe/m2"));
+        assert_eq!(state_m2_effort2.as_deref(), Some("low"));
+
+        host.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn c11_auth_status_login_logout_and_usage_rate_limits_exports() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        global(&host, "LLM", host.service_table("llm").unwrap());
+
+        exec(
+            &host,
+            r#"
+            local fake_secret = "sk-fake-secret-9876543210"
+            LLM:register_provider(C, {
+                name = "fakeauth",
+                label = "Fake Auth",
+                models = { { id = "m1" } },
+                is_configured = function()
+                    return LLM:auth_get(nil, "fakeauth") ~= nil
+                end,
+                login = function(io)
+                    LLM:login_api_key(nil, "fakeauth", "Fake API key", io)
+                end,
+                stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
+            })
+
+            local st0 = mare.json.encode(C:call_service("llm", "auth_status", { provider = "fakeauth" }))
+            assert(not st0:find(fake_secret, 1, true))
+
+            local login_res = C:call_service("llm", "auth_login", {
+                provider = "fakeauth",
+                method = "api_key",
+                key = fake_secret,
+            })
+            assert(login_res.ok == true and login_res.status.logged_in == true)
+            local login_json = mare.json.encode(login_res)
+            assert(not login_json:find(fake_secret, 1, true), "auth_login leaked secret")
+            assert(login_res.status.account == "sk-…3210")
+
+            local st1_json = mare.json.encode(C:call_service("llm", "auth_status", { provider = "fakeauth" }))
+            assert(not st1_json:find(fake_secret, 1, true), "auth_status leaked secret")
+
+            -- Interactive login without key in RPC mode without capabilities.ui must fail closed.
+            local prev_mode = mare.mode
+            mare.mode = "rpc"
+            local ok_rpc, err_rpc = pcall(C.call_service, C, "llm", "auth_login", { provider = "fakeauth" })
+            mare.mode = prev_mode
+            assert(not ok_rpc and tostring(err_rpc):find("capabilities.ui", 1, true))
+
+            local out = C:call_service("llm", "auth_logout", { provider = "fakeauth" })
+            assert(#out.removed == 1 and out.removed[1] == "fakeauth")
+            local st2 = C:call_service("llm", "auth_status", { provider = "fakeauth" })
+            assert(st2.providers[1].logged_in == false)
+
+            -- Usage & rate_limits exports reflect session-owned usage state.
+            C:emit("llm/rate-limits", {
+                provider = "fakeauth",
+                limits = { primary = { used_percent = 42, window_minutes = 60 }, credits = "unlimited" },
+            })
+            local rl = C:call_service("usage", "rate_limits", { provider = "fakeauth" })
+            assert(rl.limits.fakeauth.primary.used_percent == 42)
+            assert(rl.limits.fakeauth.credits == "unlimited")
+            local tot = C:call_service("usage", "totals", {})
+            assert(tot.requests == 0)
+            local ct = C:call_service("usage", "cost_text", {})
+            assert(type(ct.text) == "string")
+            "#,
+        )
+        .await;
+
+        host.shutdown().await;
+    })
+    .await
+}

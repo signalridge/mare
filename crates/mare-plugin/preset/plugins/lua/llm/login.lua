@@ -28,6 +28,10 @@ return function(D)
 		end
 		out.say = out.say
 			or function(text)
+				if mare.mode == "rpc" and mare.ui.connected() then
+					mare.ui.notify(tostring(text), "info")
+					return
+				end
 				local lines = {}
 				for l in (tostring(text) .. "\n"):gmatch("(.-)\n") do
 					lines[#lines + 1] = mare.ui.Line({ mare.ui.Span(l) })

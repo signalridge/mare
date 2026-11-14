@@ -196,5 +196,42 @@ return function(D)
 		return p ~= nil and (p.no_key == true or not p.login)
 	end
 
+	--- auth_status(provider?) -> JSON-safe masked credential status without secrets
+	function llm.auth_status(self, caller, provider_name)
+		if provider_name ~= nil and (type(provider_name) ~= "string" or provider_name == "") then
+			error("provider must be a non-empty string", 0)
+		end
+		local rows = {}
+		local matched = false
+		for _, r in ipairs(self:login_status(caller)) do
+			if provider_name == nil or r.provider == provider_name then
+				matched = true
+				local overridden = {}
+				for _, s in ipairs(r.overridden or {}) do
+					overridden[#overridden + 1] = s
+				end
+				rows[#rows + 1] = {
+					provider = r.provider,
+					label = r.label,
+					logged_in = r.logged_in == true,
+					no_key = r.no_key,
+					method = r.method,
+					account = r.account,
+					expires = r.expires,
+					source = r.source,
+					overridden = mare.json.array(overridden),
+					hint = r.hint,
+				}
+			end
+		end
+		if provider_name ~= nil and not matched then
+			error("unknown provider: " .. provider_name, 0)
+		end
+		return {
+			providers = mare.json.array(rows),
+			has_credentials = self:has_credentials(caller) == true,
+		}
+	end
+
 	return { auth_keys = auth_keys }
 end

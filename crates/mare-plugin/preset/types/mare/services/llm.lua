@@ -154,6 +154,10 @@ function LlmService:models() end
 function LlmService:resolve(ref) end
 ---@return mare.Model|nil
 function LlmService:current() end
+--- Detached JSON-safe capability descriptor for `ref` (default: current model).
+---@param ref? string|mare.Model
+---@return table|nil, string|nil
+function LlmService:capabilities(ref) end
 --- Synchronous readiness of this model (default current): provider availability, route and
 --- credentials, and any refusal from request/prepare. Does not send a request or refresh auth.
 ---@param model? mare.Model
@@ -175,7 +179,7 @@ function LlmService:prepare(model, opts) end
 --- Admit the target budget before changing model/defaults; a compaction error preserves the old selection.
 ---@async
 ---@param ref string
----@param opts? {save?: boolean}
+---@param opts? {save?: boolean, scope?: "session"|"global", restoring?: boolean}
 ---@return mare.Model
 function LlmService:set_model(ref, opts) end
 ---@return string|nil effort clamped to the current model (including active_scope override if set)
@@ -187,8 +191,9 @@ function LlmService:global_effort(model) end
 function LlmService:raw_effort() end
 --- Sets effort for the current model (`save ~= false` persists to state.json; `save = false` is session-only).
 --- With `scope`, stores a scoped override (`scoped_model_params[scope][ref].effort`); `also_global = true` also updates the global per-model selection.
+--- `persistence` ("session"|"global") validates session-only vs state.json persistence.
 ---@param effort string
----@param opts? {save?: boolean, scope?: string, also_global?: boolean, checked?: boolean}
+---@param opts? {save?: boolean, scope?: string, persistence?: "session"|"global", also_global?: boolean, checked?: boolean}
 function LlmService:set_effort(effort, opts) end
 ---@param scope string
 ---@param model? mare.Model|string
@@ -402,6 +407,10 @@ function LlmService:credential_sources(provider) end
 --- One line per provider (method, masked account, OAuth expiry) plus warnings for overridden sources.
 ---@return {text: string, provider: string, logged_in?: boolean, warning?: boolean}[]
 function LlmService:status_lines() end
+--- JSON-safe masked credential status for all providers (or one provider).
+---@param provider? string
+---@return {providers: table[], has_credentials: boolean}
+function LlmService:auth_status(provider) end
 --- Some provider has a usable credential (or the current model needs none).
 ---@return boolean
 function LlmService:has_credentials() end

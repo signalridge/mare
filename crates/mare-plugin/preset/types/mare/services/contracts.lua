@@ -158,7 +158,14 @@ return {
 			"has_api_key",
 			"base_url",
 		},
-		optional = { "cancel_side_requests", "side_requests_pending" },
+		optional = {
+			"cancel_side_requests",
+			"side_requests_pending",
+			"capabilities",
+			"auth_status",
+			"auth_login",
+			"auth_logout",
+		},
 	},
 	["mcp"] = {
 		required = { "status" },

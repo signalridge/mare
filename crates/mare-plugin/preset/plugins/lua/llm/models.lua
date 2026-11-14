@@ -274,9 +274,25 @@ return function(D)
 		})
 	end
 
-	--- set_model(ref, opts?) — opts.save = false: this session only (restored on resume), the
-	--- default in state.json stays as it is
+	local function resolve_save(opts, field, label)
+		if opts and opts[field] ~= nil then
+			local v = opts[field]
+			if v ~= "session" and v ~= "global" then
+				error(label .. " must be 'session' or 'global'", 0)
+			end
+			local save = v == "global"
+			if opts.save ~= nil and opts.save ~= save then
+				error("conflicting " .. label .. " and save options", 0)
+			end
+			return save
+		end
+		return not (opts and opts.save == false)
+	end
+
+	--- set_model(ref, opts?) — opts.save = false (or scope = "session"): this session only
+	--- (restored on resume), the default in state.json stays as it is
 	function llm.set_model(self, caller, ref, opts)
+		local save = resolve_save(opts, "scope", "model scope")
 		local failure = mare.task.session_error()
 		if failure then
 			error(failure, 0)
@@ -310,7 +326,7 @@ return function(D)
 		-- an alias with pinned parameters (`mare.model{ alias =, params = { effort = "deep" } }`)
 		-- sets them for this session
 		apply_pinned(ref, m)
-		if not (opts and opts.save == false) then
+		if save then
 			state.default_model = m.ref
 			lib.save_state(ctx, "model", m.ref, true)
 			-- most recent first, at most 8 (the model-cycle key's list without favorites)
@@ -452,6 +468,7 @@ return function(D)
 		return m
 	end
 	function llm.set_effort(self, caller, e, opts)
+		local save = resolve_save(opts, "persistence", "effort persistence")
 		local m = self:current(caller)
 		if not m then
 			error("no model selected")
@@ -475,7 +492,7 @@ return function(D)
 			if state.scoped_cleared and state.scoped_cleared[scope] then
 				state.scoped_cleared[scope][m.ref] = nil
 			end
-			if not (opts and opts.save == false) then
+			if save then
 				self:remember_scoped_param(caller, scope, m.ref, "effort", e)
 			end
 		end
@@ -483,7 +500,7 @@ return function(D)
 		if updates_global then
 			state.params[m.ref] = state.params[m.ref] or {}
 			state.params[m.ref].effort = e
-			if not (opts and opts.save == false) then
+			if save then
 				self:remember_param(caller, m.ref, "effort", e)
 			end
 		end
@@ -551,6 +568,125 @@ return function(D)
 
 	function llm.active_scope(_, _)
 		return state.active_scope
+	end
+
+	local function copy_cost(cost)
+		if type(cost) ~= "table" then
+			return nil
+		end
+		local out = {}
+		for _, k in ipairs({ "input", "output", "cache_read", "cache_write" }) do
+			if type(cost[k]) == "number" then
+				out[k] = cost[k]
+			end
+		end
+		return next(out) and out or nil
+	end
+
+	local function detach_param_options(options)
+		local out = {}
+		for _, o in ipairs(options or {}) do
+			local item = { value = o.value }
+			if type(o.name) == "string" then
+				item.name = o.name
+			end
+			if type(o.tooltip) == "string" then
+				item.tooltip = o.tooltip
+			end
+			if type(o.cost) == "number" then
+				item.cost = o.cost
+			elseif type(o.cost) == "table" then
+				item.cost = copy_cost(o.cost)
+			end
+			out[#out + 1] = item
+		end
+		return mare.json.array(out)
+	end
+
+	--- capabilities(ref?) -> detached JSON-safe model and parameter capability descriptor
+	function llm.capabilities(self, caller, ref)
+		local m
+		if ref == nil then
+			m = self:current(caller)
+			if not m then
+				return nil, "no model selected"
+			end
+		elseif type(ref) == "string" then
+			m = self:resolve(caller, ref)
+			if not m then
+				return nil, "unknown model: " .. ref
+			end
+		elseif type(ref) == "table" and type(ref.ref) == "string" then
+			m = self:resolve(caller, ref.ref) or ref
+		else
+			return nil, "model reference must be a string"
+		end
+
+		local route, _, wire_route, route_err = self:route_of(caller, m)
+		local p = providers[m.provider]
+		local unavailable_reason
+		if type(m.unavailable) == "string" then
+			unavailable_reason = m.unavailable
+		elseif m.unavailable then
+			unavailable_reason = "model is unavailable"
+		elseif not p then
+			unavailable_reason = provider_failure(m.provider)
+				or ("provider " .. tostring(m.provider) .. " is not available")
+		elseif p.unavailable_for then
+			unavailable_reason = p.unavailable_for(m)
+		end
+		if not unavailable_reason and route_err then
+			unavailable_reason = route_err
+		end
+
+		local ready, ready_reason = self:ready(caller, m)
+		local effort_def = params.defs(m).effort
+		local efforts = (effort_def and effort_def.list) or self:effort_options(caller, m) or {}
+		local default_effort = effort_def and self:clamp_effort(caller, m, effort_def.default) or nil
+		local parameters = {}
+		for _, d in ipairs(self:param_list(caller, m)) do
+			local values = {}
+			for _, v in ipairs(d.list or {}) do
+				values[#values + 1] = v
+			end
+			parameters[#parameters + 1] = {
+				id = d.id,
+				name = d.name,
+				type = d.type,
+				default = d.default,
+				tooltip = d.tooltip,
+				cycleable = d.cycleable,
+				statusline = d.statusline,
+				visible = d.visible,
+				values = mare.json.array(values),
+				options = detach_param_options(d.options),
+			}
+		end
+
+		return {
+			ref = m.ref,
+			id = m.id,
+			provider = m.provider,
+			name = m.name,
+			context_window = m.context_window,
+			max_output = m.max_output,
+			reasoning = m.reasoning == true,
+			images = m.images ~= false,
+			video = m.video == true,
+			realtime = m.realtime == true,
+			edit_tool = m.edit_tool,
+			cost = copy_cost(m.cost),
+			route = route,
+			wire_route = wire_route,
+			route_error = route_err,
+			available = unavailable_reason == nil,
+			unavailable_reason = unavailable_reason,
+			ready = ready == true,
+			ready_reason = ready_reason,
+			efforts = mare.json.array({ table.unpack(efforts) }),
+			default_effort = default_effort,
+			parameters = mare.json.array(parameters),
+		}
 	end
 
 	return { provider_failure = provider_failure }

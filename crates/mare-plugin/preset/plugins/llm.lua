@@ -273,6 +273,6 @@ return {
 			end
 		end)
 
-		ctx:provide("llm", llm)
+		ctx:provide("llm", llm, { exports = require("llm.exports")() })
 	end,
 }
