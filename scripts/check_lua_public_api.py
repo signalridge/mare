@@ -77,27 +77,65 @@ def module_violations(workspace: Path, owner: str) -> list[dict]:
     sources += [
         str(path.relative_to(workspace)) for path in (workspace / "lua").rglob("*.lua")
     ]
-    result = subprocess.run(
-        [
+
+    def parsed(pattern: str, selector: str | None = None) -> list[dict]:
+        command = [
             "ast-grep",
             "run",
             "--lang",
             "lua",
             "--pattern",
-            "require $ARG",
+            pattern,
             "--json=compact",
-            *sources,
-        ],
-        cwd=workspace,
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    if result.returncode not in (0, 1):
-        raise RuntimeError(f"Lua import parser failed: {result.stderr}")
+        ]
+        if selector:
+            command += ["--selector", selector]
+        result = subprocess.run(
+            [*command, *sources],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if result.returncode not in (0, 1):
+            raise RuntimeError(f"Lua import parser failed: {result.stderr}")
+        return json.loads(result.stdout or "[]")
+
+    calls = parsed("require $ARG")
+    direct = {(match["file"], match["range"]["byteOffset"]["start"]) for match in calls}
+    fields = set()
+    for pattern, selector, at_end in [
+        ("$TABLE.require", None, True),
+        ("$TABLE:require()", "method_index_expression", True),
+        ("{require = $VALUE}", "field", False),
+    ]:
+        for match in parsed(pattern, selector):
+            table = match["metaVariables"]["single"].get("TABLE", {}).get("text")
+            if table in {"_ENV", "_G"}:
+                continue
+            offset = match["range"]["byteOffset"]
+            fields.add(
+                (
+                    match["file"],
+                    offset["end"] - len("require") if at_end else offset["start"],
+                )
+            )
     errors = []
-    for match in json.loads(result.stdout or "[]"):
+    for match in parsed("require"):
+        identity = (match["file"], match["range"]["byteOffset"]["start"])
+        if identity in direct or identity in fields:
+            continue
+        start = match["range"]["start"]
+        errors.append(
+            {
+                "file": Path(match["file"]),
+                "line": start["line"] + 1,
+                "column": start["column"] + 1,
+                "message": "require must be a direct checked call; storing/passing the loader cannot be resolved",
+            }
+        )
+    for match in calls:
         argument = match["metaVariables"]["single"]["ARG"]["text"].strip()
         if argument.startswith("(") and argument.endswith(")"):
             argument = argument[1:-1].strip()
@@ -145,12 +183,16 @@ def self_test() -> None:
             "local public_module = require [[mare_lib]]\n"
             'local forbidden = require "agent.queue_shape"\n'
             'local name = "agent.queue_shape"; require(name)\n'
+            'local loader = require; loader("agent.queue_shape")\n'
+            "local saved = {loader = require}\n"
+            "local own = {require = true}; assert(own.require)\n"
+            "local object = {}; function object:require() return true end; assert(object:require())\n"
         )
         owned = workspace / "lua/probe/private.lua"
         owned.parent.mkdir(parents=True)
         owned.write_text("return {}\n")
         imports = module_violations(workspace, "probe")
-        if {error["line"] for error in imports} != {11, 12}:
+        if {error["line"] for error in imports} != {11, 12, 13, 14}:
             raise RuntimeError(f"import boundary regression: {imports}")
         reports = diagnose(workspace)
         malformed_docs = [
