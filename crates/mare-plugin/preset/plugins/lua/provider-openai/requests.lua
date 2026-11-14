@@ -167,6 +167,31 @@ return function(D)
 		local tools = M.convert_tools(req.tools, function(name)
 			return ctx.tools and ctx.tools:get(name)
 		end, { custom = prov.custom_tools ~= false })
+		local ws_mode = req.web_search
+		if ws_mode == nil then
+			ws_mode = prov.web_search
+		end
+		if ws_mode == nil and prov.name == "openai" then
+			ws_mode = cfg.web_search
+		end
+		if req.tool_choice ~= "none" and ws_mode ~= nil and ws_mode ~= "disabled" then
+			local has_ws = false
+			for _, t in ipairs(tools) do
+				if t.type == "web_search" or t.name == "web_search" then
+					has_ws = true
+					break
+				end
+			end
+			if not has_ws then
+				local ws_cfg = req.web_search_config
+					or prov.web_search_config
+					or (prov.name == "openai" and cfg.web_search_config or nil)
+				local ws_tool = M.hosted_web_search_tool(ws_mode, ws_cfg)
+				if ws_tool then
+					tools[#tools + 1] = ws_tool
+				end
+			end
+		end
 		if #tools > 0 then
 			body.tools = tools
 		end

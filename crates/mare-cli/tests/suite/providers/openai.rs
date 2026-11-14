@@ -82,3 +82,284 @@ async fn openai_incomplete_response_reports_its_reason() {
     })
     .await
 }
+
+#[tokio::test]
+async fn openai_hosted_web_search_is_opt_in_and_passes_policy_without_affecting_other_providers() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("MYRESP_KEY", "test-myresp");
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(responses_text("ok")); 4]);
+        server.route("/myresp", vec![Resp::sse(responses_text("ok"))]);
+
+        // 1. Default: hosted web_search is disabled when not explicitly configured.
+        let h_default = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "myresp": { "wire_api": "responses", "base_url": format!("{}/myresp", server.base), "api_key_env": "MYRESP_KEY" }
+                }
+            }),
+        )
+        .await;
+        exec(
+            &h_default,
+            r#"
+            local m = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            LLM:stream(nil, {
+                model = m, system = "S",
+                messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                tools = { { name = "read", description = "Read", parameters = { type = "object", properties = {} } } },
+            }, function() end)
+            "#,
+        )
+        .await;
+        let reqs = server.requests();
+        let default_tools = reqs[0].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(default_tools.len(), 1);
+        assert_eq!(default_tools[0]["type"], "function");
+        assert_eq!(default_tools[0]["name"], "read");
+        h_default.shutdown().await;
+
+        // 2. Explicit opt-in on provider-openai: passes mode + policy config, keeps function tools,
+        // respects per-request overrides, and does not leak to non-OpenAI Responses providers.
+        let h_enabled = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "myresp": { "wire_api": "responses", "base_url": format!("{}/myresp", server.base), "api_key_env": "MYRESP_KEY" }
+                },
+                "plugins": {
+                    "provider-openai": {
+                        "web_search": "live",
+                        "web_search_config": {
+                            "filters": { "allowed_domains": ["example.com"] },
+                            "user_location": { "country": "US", "timezone": "America/Los_Angeles" },
+                            "search_context_size": "low",
+                            "search_content_types": ["text", "image"]
+                        }
+                    }
+                }
+            }),
+        )
+        .await;
+        exec(
+            &h_enabled,
+            r#"
+            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local other = assert(LLM:resolve(nil, "myresp/some-model"))
+            local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+            local fn_tools = { { name = "read", description = "Read", parameters = { type = "object", properties = {} } } }
+            -- (a) OpenAI with configured live + policy
+            LLM:stream(nil, { model = oa, system = "S", messages = msgs, tools = fn_tools }, function() end)
+            -- (b) OpenAI with per-request cached override
+            LLM:stream(nil, { model = oa, system = "S", messages = msgs, web_search = "cached" }, function() end)
+            -- (c) OpenAI with per-request disabled override
+            LLM:stream(nil, { model = oa, system = "S", messages = msgs, tools = fn_tools, web_search = "disabled" }, function() end)
+            -- (d) Non-OpenAI Responses provider must not receive provider-openai's web_search
+            LLM:stream(nil, { model = other, system = "S", messages = msgs, tools = fn_tools }, function() end)
+            "#,
+        )
+        .await;
+
+        let all_reqs = server.requests();
+        assert_eq!(all_reqs.len(), 5, "1 default + 4 enabled requests");
+
+        let oa_live_tools = all_reqs[1].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(oa_live_tools.len(), 2, "{oa_live_tools:?}");
+        assert_eq!(oa_live_tools[0]["type"], "function");
+        assert_eq!(oa_live_tools[1]["type"], "web_search");
+        assert_eq!(oa_live_tools[1]["external_web_access"], true);
+        assert!(oa_live_tools[1].get("indexed_web_access").is_none());
+        assert_eq!(oa_live_tools[1]["filters"], json!({ "allowed_domains": ["example.com"] }));
+        assert_eq!(
+            oa_live_tools[1]["user_location"],
+            json!({ "type": "approximate", "country": "US", "timezone": "America/Los_Angeles" })
+        );
+        assert_eq!(oa_live_tools[1]["search_context_size"], "low");
+        assert_eq!(oa_live_tools[1]["search_content_types"], json!(["text", "image"]));
+
+        let oa_cached_tools = all_reqs[2].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(oa_cached_tools.len(), 1);
+        assert_eq!(oa_cached_tools[0]["type"], "web_search");
+        assert_eq!(oa_cached_tools[0]["external_web_access"], false);
+
+        let oa_disabled_tools = all_reqs[3].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(oa_disabled_tools.len(), 1);
+        assert_eq!(oa_disabled_tools[0]["type"], "function");
+
+        let other_tools = all_reqs[4].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(other_tools.len(), 1);
+        assert_eq!(other_tools[0]["type"], "function");
+        assert_eq!(other_tools[0]["name"], "read");
+
+        h_enabled.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn openai_hosted_web_search_streams_events_preserves_citations_and_replays_history() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+        let sse_search = [
+            ev(
+                "response.output_item.added",
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "id": "ws_1", "type": "web_search_call", "status": "in_progress" }
+                }),
+            ),
+            ev(
+                "response.web_search_call.searching",
+                json!({ "type": "response.web_search_call.searching", "item_id": "ws_1", "output_index": 0 }),
+            ),
+            ev(
+                "response.output_item.done",
+                json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": {
+                        "id": "ws_1",
+                        "type": "web_search_call",
+                        "status": "completed",
+                        "action": { "type": "search", "query": "mare web search" }
+                    }
+                }),
+            ),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "delta": "See the docs." })),
+            ev(
+                "response.output_text.annotation.added",
+                json!({
+                    "type": "response.output_text.annotation.added",
+                    "item_id": "msg_1",
+                    "content_index": 0,
+                    "annotation_index": 0,
+                    "annotation": {
+                        "type": "url_citation",
+                        "url": "https://example.com/docs",
+                        "title": "Example Docs",
+                        "start_index": 4,
+                        "end_index": 12
+                    }
+                }),
+            ),
+            ev(
+                "response.output_item.done",
+                json!({
+                    "type": "response.output_item.done",
+                    "output_index": 1,
+                    "item": {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{
+                            "type": "output_text",
+                            "text": "See the docs.",
+                            "annotations": [{
+                                "type": "url_citation",
+                                "url": "https://example.com/docs",
+                                "title": "Example Docs",
+                                "start_index": 4,
+                                "end_index": 12
+                            }]
+                        }]
+                    }
+                }),
+            ),
+            ev(
+                "response.completed",
+                json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 10, "output_tokens": 5 } } }),
+            ),
+        ]
+        .concat();
+
+        server.route("/openai", vec![Resp::sse(sse_search), Resp::sse(responses_text("follow-up"))]);
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": { "web_search": "cached" } } }),
+        )
+        .await;
+
+        let out_json: String = eval(
+            &h,
+            r#"
+            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local ant = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local events = {}
+            local m1 = LLM:stream(nil, {
+                model = oa, system = "S",
+                messages = { { role = "user", content = { { type = "text", text = "search docs" } } } },
+            }, function(e) events[#events + 1] = e end)
+            local history = {
+                { role = "user", content = { { type = "text", text = "search docs" } } },
+                m1,
+                { role = "user", content = { { type = "text", text = "summarize" } } },
+            }
+            LLM:stream(nil, { model = oa, system = "S", messages = history }, function() end)
+            LLM:stream(nil, { model = ant, system = "S", messages = history }, function() end)
+            return mare.json.encode({ msg = m1, events = events })
+            "#,
+        )
+        .await;
+        let out: Value = serde_json::from_str(&out_json).unwrap();
+
+        let event_types: Vec<&str> = out["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["type"].as_str())
+            .collect();
+        assert_eq!(
+            event_types,
+            vec!["web_search_start", "web_search_update", "web_search_done", "text_delta", "annotation"],
+            "{event_types:?}"
+        );
+
+        let content = out["msg"]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "provider_raw");
+        assert_eq!(content[0]["provider"], "openai");
+        assert_eq!(content[0]["raw"]["type"], "web_search_call");
+        assert_eq!(content[0]["raw"]["id"], "ws_1");
+        assert_eq!(content[0]["raw"]["action"]["query"], "mare web search");
+
+        assert_eq!(content[1]["type"], "text");
+        assert_eq!(content[1]["text"], "See the docs.");
+        assert_eq!(content[1]["citations"][0]["url"], "https://example.com/docs");
+        assert_eq!(content[1]["citations"][0]["title"], "Example Docs");
+        assert_eq!(content[1]["citations"][0]["start_index"], 4);
+        assert_eq!(content[1]["citations"][0]["end_index"], 12);
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 3);
+        let replay_input = reqs[1].json()["input"].as_array().unwrap().clone();
+        assert_eq!(replay_input[1]["type"], "web_search_call", "{replay_input:?}");
+        assert_eq!(replay_input[1]["id"], "ws_1", "{replay_input:?}");
+        assert_eq!(
+            replay_input[2]["content"][0]["annotations"][0]["url"],
+            "https://example.com/docs",
+            "{replay_input:?}"
+        );
+        assert_eq!(
+            replay_input[2]["content"][0]["annotations"][0]["title"],
+            "Example Docs",
+            "{replay_input:?}"
+        );
+
+        // Anthropic replay drops OpenAI provider_raw and succeeds cleanly.
+        let ant_messages = reqs[2].json()["messages"].as_array().unwrap().clone();
+        assert_eq!(ant_messages[1]["role"], "assistant");
+        assert_eq!(ant_messages[1]["content"][0]["text"], "See the docs.");
+
+        h.shutdown().await;
+    })
+    .await
+}

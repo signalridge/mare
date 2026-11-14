@@ -141,11 +141,17 @@ function M.convert_messages(messages, model_id, provider)
 						end
 					end
 				elseif b.type == "text" then
+					local annotations = same_provider and type(b.annotations) == "table" and b.annotations
+						or mare.json.array()
 					input[#input + 1] = {
 						type = "message",
 						role = "assistant",
-						content = { { type = "output_text", text = b.text, annotations = mare.json.array() } },
+						content = { { type = "output_text", text = b.text, annotations = annotations } },
 					}
+				elseif b.type == "provider_raw" then
+					if same_provider and b.provider == "openai" and type(b.raw) == "table" then
+						input[#input + 1] = table.copy(b.raw)
+					end
 				elseif b.type == "tool_call" and b.custom then
 					-- freeform (custom) tool call: raw input, no JSON (Codex custom_tool_call)
 					input[#input + 1] = {
@@ -195,7 +201,7 @@ local CALL_TYPES = { function_call = "function_call_output", custom_tool_call = 
 local OUTPUT_TYPES = { function_call_output = true, custom_tool_call_output = true }
 -- server-issued item id prefixes that may be sent back (Codex prepare_response_items_for_request
 -- drops ids that aren't server-prefixed)
-local SERVER_ID_PREFIXES = { "rs_", "msg_", "fc_", "ctc_" }
+local SERVER_ID_PREFIXES = { "rs_", "msg_", "fc_", "ctc_", "ws_" }
 
 --- Codex context_manager/normalize.rs: every call gets an output (missing → "aborted"),
 --- outputs without a matching call are dropped, outputs take the call's kind, and non-server
@@ -243,6 +249,53 @@ function M.normalize(items)
 	return out
 end
 
+--- Build an OpenAI hosted `web_search` tool declaration from mode + optional policy config
+--- (Codex core/src/tools/hosted_spec.rs, tools/src/tool_spec.rs). Returns nil when disabled.
+function M.hosted_web_search_tool(mode, ws_cfg)
+	if mode == nil or mode == "disabled" then
+		return nil
+	end
+	local external_web_access, indexed_web_access
+	if mode == "cached" then
+		external_web_access = false
+	elseif mode == "indexed" then
+		external_web_access, indexed_web_access = true, true
+	elseif mode == "live" then
+		external_web_access = true
+	else
+		error("provider-openai: invalid web_search mode: " .. tostring(mode))
+	end
+	local tool = {
+		type = "web_search",
+		external_web_access = external_web_access,
+	}
+	if indexed_web_access ~= nil then
+		tool.indexed_web_access = indexed_web_access
+	end
+	if type(ws_cfg) == "table" then
+		if type(ws_cfg.filters) == "table" then
+			tool.filters = table.copy(ws_cfg.filters)
+		end
+		if type(ws_cfg.user_location) == "table" then
+			local loc = table.copy(ws_cfg.user_location)
+			loc.type = loc.type or "approximate"
+			tool.user_location = loc
+		end
+		if ws_cfg.search_context_size ~= nil then
+			local scs = ws_cfg.search_context_size
+			assert(
+				scs == "low" or scs == "medium" or scs == "high",
+				"provider-openai: search_context_size must be low, medium or high"
+			)
+			tool.search_context_size = scs
+		end
+		if type(ws_cfg.search_content_types) == "table" then
+			tool.search_content_types = table.copy(ws_cfg.search_content_types)
+		end
+	end
+	return tool
+end
+
 --- lookup(name) -> tool definition (for its `freeform` grammar, if any). Responses supports
 --- custom tools, so grammar tools are declared as `type = "custom"` (Codex apply_patch_spec.rs).
 --- opts.custom = false: the endpoint rejects custom tools (opencode Go: "custom tools are not
@@ -252,23 +305,27 @@ function M.convert_tools(tools, lookup, opts)
 	local custom_ok = not (opts and opts.custom == false)
 	local out = {}
 	for _, t in ipairs(tools or {}) do
-		local def = lookup and lookup(t.name)
-		local ff = custom_ok and def and def.freeform
-		if ff then
-			out[#out + 1] = {
-				type = "custom",
-				name = t.name,
-				description = ff.description or t.description,
-				format = { type = "grammar", syntax = ff.syntax or "lark", definition = ff.definition },
-			}
+		if t.type == "web_search" then
+			out[#out + 1] = table.copy(t)
 		else
-			out[#out + 1] = {
-				type = "function",
-				name = t.name,
-				description = t.description,
-				parameters = t.parameters,
-				strict = false,
-			}
+			local def = lookup and lookup(t.name)
+			local ff = custom_ok and def and def.freeform
+			if ff then
+				out[#out + 1] = {
+					type = "custom",
+					name = t.name,
+					description = ff.description or t.description,
+					format = { type = "grammar", syntax = ff.syntax or "lark", definition = ff.definition },
+				}
+			else
+				out[#out + 1] = {
+					type = "function",
+					name = t.name,
+					description = t.description,
+					parameters = t.parameters,
+					strict = false,
+				}
+			end
 		end
 	end
 	return out
@@ -431,6 +488,28 @@ function M.new_parser(sink)
 					{ "args" }
 				)
 				sink({ type = "tool_call_start", id = item.call_id, name = item.name })
+			elseif item.type == "web_search_call" then
+				sink({ type = "web_search_start", id = item.id, status = item.status, action = item.action })
+			end
+		elseif
+			t == "response.web_search_call.in_progress"
+			or t == "response.web_search_call.searching"
+			or t == "response.web_search_call.completed"
+		then
+			sink({
+				type = "web_search_update",
+				id = d.item_id,
+				status = string.sub(t, #"response.web_search_call." + 1),
+			})
+		elseif t == "response.output_text.annotation.added" then
+			if type(d.annotation) == "table" then
+				sink({
+					type = "annotation",
+					id = d.item_id,
+					content_index = d.content_index,
+					annotation_index = d.annotation_index,
+					annotation = d.annotation,
+				})
 			end
 		elseif t == "response.output_text.delta" then
 			sink({ type = "text_delta", delta = d.delta })
@@ -458,15 +537,52 @@ function M.new_parser(sink)
 					{ type = "thinking", text = table.concat(parts, "\n\n"), signature = mare.json.encode(item) }
 				)
 			elseif item.type == "message" then
-				local parts = {}
+				local parts, citations, annotations, offset = {}, {}, {}, 0
 				for _, c in ipairs(item.content or {}) do
 					if c.type == "output_text" then
-						parts[#parts + 1] = c.text
+						local t = c.text or ""
+						parts[#parts + 1] = t
+						if type(c.annotations) == "table" then
+							for _, ann in ipairs(c.annotations) do
+								if type(ann) == "table" then
+									local copy = table.copy(ann)
+									if type(copy.start_index) == "number" then
+										copy.start_index = offset + copy.start_index
+									end
+									if type(copy.end_index) == "number" then
+										copy.end_index = offset + copy.end_index
+									end
+									annotations[#annotations + 1] = copy
+									if copy.type == "url_citation" or type(copy.url) == "string" then
+										citations[#citations + 1] = {
+											type = copy.type or "url_citation",
+											url = copy.url,
+											title = copy.title,
+											start_index = copy.start_index,
+											end_index = copy.end_index,
+										}
+									end
+								end
+							end
+						end
+						offset = offset + #t
 					elseif c.type == "refusal" then
-						parts[#parts + 1] = c.refusal
+						local r = c.refusal or ""
+						parts[#parts + 1] = r
+						offset = offset + #r
 					end
 				end
-				table.insert(P.content, { type = "text", text = table.concat(parts) })
+				local block = { type = "text", text = table.concat(parts) }
+				if #annotations > 0 then
+					block.annotations = annotations
+				end
+				if #citations > 0 then
+					block.citations = citations
+				end
+				table.insert(P.content, block)
+			elseif item.type == "web_search_call" then
+				table.insert(P.content, { type = "provider_raw", provider = "openai", raw = item })
+				sink({ type = "web_search_done", id = item.id, status = item.status, action = item.action })
 			elseif item.type == "function_call" then
 				local args, perr = require("mare_lib").parse_args(item.arguments)
 				table.insert(P.content, {

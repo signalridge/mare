@@ -16,7 +16,7 @@ return {
 	tags = { "provider" },
 	-- the llm wire it registers (llm:register_wire), known even while this plugin is off
 	wires = { "openai-responses" },
-	config_types = { base_url = "string", verbosity = "string", session_header = "string" },
+	config_types = { base_url = "string", verbosity = "string", session_header = "string", web_search = "string" },
 	config = {
 		base_url = nil, -- API-key endpoint override (default https://api.openai.com/v1)
 		codex_base_url = "https://chatgpt.com/backend-api",
@@ -36,9 +36,36 @@ return {
 		-- request header carrying the session id on every request of a session (main and
 		-- auxiliary: compaction, summaries), for endpoints that require one; nil = none
 		session_header = nil,
+		-- OpenAI hosted web_search tool (Codex hosted_spec.rs / tool_spec.rs):
+		-- nil / "disabled" = off (explicit opt-in);
+		-- "cached" | "indexed" | "live" = declare `{ type = "web_search", ... }` on OpenAI requests.
+		web_search = nil,
+		-- Optional policy/config passthrough: { filters = { allowed_domains = ... },
+		-- user_location = { type = "approximate", country?, region?, city?, timezone? },
+		-- search_context_size = "low"|"medium"|"high", search_content_types = { "text", "image" } }
+		web_search_config = nil,
 	},
 	M = M,
 	apply = function(ctx, cfg)
+		if cfg.web_search ~= nil then
+			assert(
+				cfg.web_search == "disabled"
+					or cfg.web_search == "cached"
+					or cfg.web_search == "indexed"
+					or cfg.web_search == "live",
+				"provider-openai: web_search must be disabled, cached, indexed or live"
+			)
+		end
+		if cfg.web_search_config ~= nil then
+			assert(type(cfg.web_search_config) == "table", "provider-openai: web_search_config must be a table")
+			local scs = cfg.web_search_config.search_context_size
+			if scs ~= nil then
+				assert(
+					scs == "low" or scs == "medium" or scs == "high",
+					"provider-openai: web_search_config.search_context_size must be low, medium or high"
+				)
+			end
+		end
 		-- structural submodules (plugins/lua/provider-openai/), loaded here in dependency order;
 		-- the definition's `M` becomes the wire module's own table here (empty before apply)
 		require("provider-openai.wire")(M)

@@ -195,6 +195,25 @@ return function(D)
 		return ok and node or nil
 	end
 
+	local function append_citations(text, citations)
+		if type(citations) ~= "table" or #citations == 0 then
+			return text
+		end
+		local seen, lines = {}, {}
+		for _, c in ipairs(citations) do
+			if type(c) == "table" and type(c.url) == "string" and c.url ~= "" and not seen[c.url] then
+				seen[c.url] = true
+				local label = (type(c.title) == "string" and c.title ~= "") and c.title or c.url
+				lines[#lines + 1] = ("- [%s](%s)"):format(label, c.url)
+			end
+		end
+		if #lines == 0 then
+			return text
+		end
+		local sep = (text == "" or text:sub(-1) == "\n") and "\n" or "\n\n"
+		return text .. sep .. "Sources:\n" .. table.concat(lines, "\n")
+	end
+
 	local function finish_text()
 		if not cur.text then
 			return
@@ -329,6 +348,17 @@ return function(D)
 		elseif m.role == "custom" then
 			render_custom_message(m)
 		elseif m.role == "assistant" then
+			local citations = {}
+			for _, b in ipairs(m.content or {}) do
+				if b.type == "text" and type(b.citations) == "table" then
+					for _, c in ipairs(b.citations) do
+						citations[#citations + 1] = c
+					end
+				end
+			end
+			if cur.text and #citations > 0 then
+				cur.text.text = append_citations(cur.text.text, citations)
+			end
 			finish_thinking()
 			finish_text()
 			if m.stop_reason == "error" then
@@ -395,6 +425,8 @@ return function(D)
 			finish_text()
 		elseif ev.type == "tool_call_delta" then
 			cur.out_chars = cur.out_chars + #(ev.delta or "")
+		elseif ev.type == "web_search_start" or ev.type == "web_search_update" then
+			working(W.verb("exploring", "Searching"))
 		end
 		local now = mare.task.clock()
 		if now - cur.last_working > cfg.working_interval_ms then
@@ -701,7 +733,7 @@ return function(D)
 			elseif m.role == "assistant" then
 				for _, b in ipairs(m.content or {}) do
 					if b.type == "text" and b.text ~= "" then
-						local md = U.transform_markdown(b.text, {
+						local md = U.transform_markdown(append_citations(b.text, b.citations), {
 							message_type = "assistant",
 							is_streaming = false,
 							available_width = U.width(),

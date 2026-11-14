@@ -80,11 +80,13 @@
 ---@field sse_max_event_bytes? integer
 ---@field sse_max_line_bytes? integer
 ---@field fresh_connection? boolean
+---@field web_search? "disabled"|"cached"|"indexed"|"live"
+---@field web_search_config? table
 
 --- Incremental provider output. A tool_call_start carries id and name; a tool_call_delta
 --- carries id and delta; text_delta and thinking_delta carry delta.
 ---@class mare.StreamEvent
----@field type "text_delta"|"thinking_delta"|"tool_call_start"|"tool_call_delta"
+---@field type "text_delta"|"thinking_delta"|"tool_call_start"|"tool_call_delta"|"web_search_start"|"web_search_update"|"web_search_done"|"annotation"|string
 ---@field delta? string
 ---@field id? string
 ---@field name? string
