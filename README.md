@@ -2,7 +2,7 @@
   <img src="website/src/assets/mare-wordmark.svg" alt="mare" height="56">
 </p>
 
-<p align="center"><strong>A terminal coding agent you can rewrite in Lua.</strong></p>
+<p align="center"><strong>A hyperextensible coding agent for the terminal.</strong></p>
 
 <p align="center">
   <a href="https://signalridge.github.io/mare/en/">Documentation</a> ·
@@ -15,25 +15,18 @@
   <img src="docs/assets/screenshots/main-dark.svg" alt="mare fixing a failing test in the terminal" width="820">
 </p>
 
-mare is a small Rust core and a set of Lua 5.5 plugins. The agent loop, the tools, the model
-providers, compaction, the permission policy and the terminal interface are all plugins: they
-ship inside the binary, and you can read, wrap or replace any of them from your own
-configuration, the way you configure Neovim or Yazi.
+At its core, mare is a small kernel that confines processes, keeps sessions durable and runs
+plugins. Everything else is a plugin.
 
-## Why mare
+**If it can be a plugin, it is one** — the agent loop, the tools, the model providers,
+compaction, the permission policy and the interface included. They ship with mare, use the same
+API as yours, and can be wrapped or replaced.
 
-mare takes the plugin architecture of
-[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), where every part of the
-agent is a replaceable service, and puts it on a native core with Lua for everything else.
-
-- **Every part is a plugin.** Built-in plugins use only the public API.
-  Whatever they do, yours can do.
-- **The core enforces what the policy decides.** The OS sandbox, crash-safe sessions and project
-  trust live in Rust. Tool calls run under the active permission policy (the built-in
-  `permissions` plugin, or one you replace it with); plugin code itself is trusted, like Neovim's.
-- **One native binary** for macOS, Linux and Windows.
-- **Same power from outside.** JSON-RPC (`mare --rpc`), the Agent Client Protocol
-  (`mare acp`) and a headless JSON stream (`mare --json`) reach the same session as the TUI.
+- Your config lives in `init.lua`.
+- The API is documented and typed, and it is the API the built-in plugins are written with.
+- JSON-RPC exposes the same capabilities to any language, and the Agent Client Protocol and a
+  headless JSON stream reach the same session.
+- One native binary for macOS, Linux and Windows.
 
 ## Quick start
 
@@ -74,6 +67,13 @@ just run     # debug builds load crates/mare-plugin/preset from disk; /reload pi
 
 The design and its decisions are in [SPEC.md](SPEC.md) (Chinese). Third-party code is listed in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## Acknowledgements
+
+The plugin architecture follows [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+and [Cordis](https://github.com/cordiverse/cordis); the configuration model follows
+[Neovim](https://neovim.io/) and [Yazi](https://yazi-rs.github.io/). The name comes from the
+lunar maria: the core is the moon, and plugins are the seas on its surface.
 
 ## License
 
