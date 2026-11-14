@@ -276,33 +276,28 @@ fn open_sync_directory(path: &Path, root: Option<&Path>) -> std::io::Result<std:
     #[cfg(target_os = "linux")]
     {
         let relative = if relative.as_os_str().is_empty() { Path::new(".") } else { relative };
-        return open_beneath_fd(
-            directory.as_raw_fd(),
-            relative,
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-            0,
-        )
-        .map(std::fs::File::from);
+        open_beneath_fd(directory.as_raw_fd(), relative, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+            .map(std::fs::File::from)
     }
     #[cfg(not(target_os = "linux"))]
-    let mut directory = directory;
-    #[cfg(not(target_os = "linux"))]
-    for component in relative.components() {
-        let name = std::ffi::CString::new(component.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
-        let fd = unsafe {
-            libc::openat(
-                directory.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(std::io::Error::last_os_error());
+    {
+        let mut directory = directory;
+        for component in relative.components() {
+            let name = std::ffi::CString::new(component.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+            let fd = unsafe {
+                libc::openat(
+                    directory.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            directory = unsafe { std::fs::File::from_raw_fd(fd) };
         }
-        directory = unsafe { std::fs::File::from_raw_fd(fd) };
+        Ok(directory)
     }
-    #[cfg(not(target_os = "linux"))]
-    return Ok(directory);
 }
 
 fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> std::io::Result<()> {
@@ -342,16 +337,17 @@ fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> std::io:
     Ok(())
 }
 
-fn write_file(
-    path: &Path,
-    data: &[u8],
+#[derive(Default)]
+struct WriteOptions<'a> {
     append: bool,
     atomic: bool,
     create_new: bool,
     mode: Option<u32>,
-    beneath: &Beneath,
-    sync_boundary: Option<&Path>,
-) -> std::io::Result<()> {
+    sync_boundary: Option<&'a Path>,
+}
+
+fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: &Beneath) -> std::io::Result<()> {
+    let WriteOptions { append, atomic, create_new, mode, sync_boundary } = options;
     let physical = crate::ossandbox::resolve(path);
     let boundary = match sync_boundary {
         Some(boundary) => {
@@ -359,13 +355,13 @@ fn write_file(
             if !physical.parent().is_some_and(|parent| parent.starts_with(&boundary)) {
                 return Err(std::io::Error::other("sync boundary must be a parent directory"));
             }
-            if let Some(roots) = beneath {
-                if !roots.iter().any(|root| physical.starts_with(root) && boundary.starts_with(root)) {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "sync boundary is outside the write target's controlled root",
-                    ));
-                }
+            if let Some(roots) = beneath
+                && !roots.iter().any(|root| physical.starts_with(root) && boundary.starts_with(root))
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "sync boundary is outside the write target's controlled root",
+                ));
             }
             boundary
         }
@@ -717,8 +713,12 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
                     if let Some(call) = &snap {
                         crate::snapshot::capture(&path, call.as_deref());
                     }
-                    let r =
-                        write_file(&path, &data, append, atomic, create_new, mode, &beneath, sync_boundary.as_deref());
+                    let r = write_file(
+                        &path,
+                        &data,
+                        WriteOptions { append, atomic, create_new, mode, sync_boundary: sync_boundary.as_deref() },
+                        &beneath,
+                    );
                     if r.is_ok() && snap.is_some() {
                         crate::snapshot::after(&path);
                     }
@@ -996,21 +996,45 @@ mod tests {
         let path = objects.join("image.bin");
         let other = root.path().join("other");
         std::fs::create_dir(&other).unwrap();
-        assert!(write_file(&path, b"bytes", false, true, false, None, &None, Some(&other)).is_err());
+        assert!(
+            write_file(
+                &path,
+                b"bytes",
+                WriteOptions { atomic: true, sync_boundary: Some(&other), ..Default::default() },
+                &None
+            )
+            .is_err()
+        );
         assert!(!path.exists(), "invalid boundary is rejected before writing");
         assert!(
-            write_file(&path, b"bytes", false, true, false, None, &Some(vec![objects.clone()]), Some(&boundary))
-                .is_err()
+            write_file(
+                &path,
+                b"bytes",
+                WriteOptions { atomic: true, sync_boundary: Some(&boundary), ..Default::default() },
+                &Some(vec![objects.clone()])
+            )
+            .is_err()
         );
         // The object directory already exists, possibly created by a concurrent first saver.
         // A write can succeed with execute/write permission while directory fsync cannot open
         // the vouched boundary. Publication must report that real OS error.
         std::fs::set_permissions(&boundary, std::fs::Permissions::from_mode(0o300)).unwrap();
-        let result = write_file(&path, b"complete", false, true, false, None, &None, Some(&boundary));
+        let result = write_file(
+            &path,
+            b"complete",
+            WriteOptions { atomic: true, sync_boundary: Some(&boundary), ..Default::default() },
+            &None,
+        );
         std::fs::set_permissions(&boundary, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(result.is_err(), "directory sync failure must prevent acknowledgement");
         assert_eq!(std::fs::read(&path).unwrap(), b"complete");
-        write_file(&path, b"retry", false, true, false, None, &None, Some(&boundary)).unwrap();
+        write_file(
+            &path,
+            b"retry",
+            WriteOptions { atomic: true, sync_boundary: Some(&boundary), ..Default::default() },
+            &None,
+        )
+        .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"retry");
     }
 
