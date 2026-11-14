@@ -365,6 +365,8 @@ pub struct Resp {
     /// send the body in pieces split at these byte offsets, pausing this many ms between them
     /// (frames cut mid-line, characters split across chunks, heartbeats between gaps)
     pub chunks: Option<(Vec<usize>, u64)>,
+    /// Explicit test barrier after request capture and before writing the response.
+    pub release: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl Resp {
@@ -376,6 +378,7 @@ impl Resp {
             cut_after: None,
             stall: None,
             chunks: None,
+            release: None,
         }
     }
     pub fn status(status: u16, body: impl Into<String>) -> Self {
@@ -386,7 +389,12 @@ impl Resp {
             cut_after: None,
             stall: None,
             chunks: None,
+            release: None,
         }
+    }
+    pub fn hold(mut self, release: Arc<tokio::sync::Notify>) -> Self {
+        self.release = Some(release);
+        self
     }
     pub fn header(mut self, k: &str, v: &str) -> Self {
         self.headers.push((k.into(), v.into()));
@@ -509,6 +517,9 @@ async fn handle(mut sock: tokio::net::TcpStream, routes: Routes, requests: Arc<M
             _ => Resp::status(404, "{}"),
         }
     };
+    if let Some(release) = &resp.release {
+        release.notified().await;
+    }
     let mut out = format!("HTTP/1.1 {} X\r\nconnection: close\r\n", resp.status);
     for (k, v) in &resp.headers {
         let _ = write!(out, "{k}: {v}\r\n");
