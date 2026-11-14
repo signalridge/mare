@@ -83,8 +83,6 @@ pub struct PluginDef {
     pub env: Table,
     pub inject: Vec<String>,
     pub optional: Vec<String>,
-    /// Runtime-only dependencies, used for diagnostics and never for ordering.
-    pub runtime_inject: Vec<String>,
     /// Service contracts declared by this definition, independently of provide/apply.
     pub contracts: BTreeMap<String, ServiceContract>,
     pub provide: Vec<String>,

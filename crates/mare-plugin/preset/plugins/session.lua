@@ -18,7 +18,6 @@
 
 return {
 	name = "session",
-	_runtime_inject = { "compact" },
 	inject = { "agent" },
 	optional = { "commands", "llm" },
 	provide = { "session" },
