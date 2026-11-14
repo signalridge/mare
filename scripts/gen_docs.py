@@ -238,7 +238,7 @@ def gen_slash(data: dict, lang: str) -> str:
         usage = f"/{d['name']}" + (f" {d['args']}" if d.get("args") else "")
         extra = ", ".join(f"`/{a}`" for a in sorted(aliases.get(d["name"], [])))
         out.append(
-            f"| `{usage.replace("|", "\\|")}` | {cell(d.get('description') or '')} | {extra} |"
+            f"| `{usage.replace('|', '\\|')}` | {cell(d.get('description') or '')} | {extra} |"
         )
     return "\n".join(out) + "\n"
 
@@ -333,9 +333,14 @@ def gen_lua_api(lang: str) -> str:
                     summary = " ".join(doc).strip()
                     if len(summary) > 220:
                         summary = summary[:217].rsplit(" ", 1)[0] + "…"
-                    groups.setdefault(namespace, []).append(
-                        (f"{full}({params})", summary, rel)
-                    )
+                    entries = groups.setdefault(namespace, [])
+                    sig = f"{full}({params})"
+                    # the same function declared in two type files: keep one row, prefer a description
+                    dup = next((i for i, e in enumerate(entries) if e[0] == sig), None)
+                    if dup is None:
+                        entries.append((sig, summary, rel))
+                    elif summary and not entries[dup][1]:
+                        entries[dup] = (sig, summary, rel)
             doc = []
     out = header(lang, "lua")
     for namespace in sorted(groups):

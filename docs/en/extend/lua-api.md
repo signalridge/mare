@@ -378,7 +378,6 @@ Defined in `types/mare/schema.lua`, `types/mare/text.lua`.
 |---|---|
 | `mare.schema.compile(schema)` |  |
 | `mare.schema.compile_value(schema)` | Canonical outputs may be any JSON type; does not relax argument-schema validation. |
-| `mare.schema.compile(schema)` |  |
 | `mare.schema.compile_output(schema)` |  |
 
 ## mare.snapshot
