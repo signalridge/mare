@@ -136,6 +136,56 @@ async fn dispose_reclaims_everything_inner() {
 }
 
 #[tokio::test]
+async fn waterfall_checked_stops_on_listener_error() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let err_def = k
+                .load_def(&src(
+                    "fail_wf",
+                    r#"return { name = "fail_wf", apply = function(ctx)
+                        ctx:on("ok_wf", function(v) return v .. "+ok" end)
+                        ctx:on("fail_wf", function() error("boom") end)
+                        ctx:on_local("fail_wf_local", function() error("local_boom") end)
+                    end }"#,
+                ))
+                .unwrap();
+            k.set_defs(vec![err_def]);
+            k.start().await.unwrap();
+            let lua = k.lua().clone();
+            let ok = k
+                .waterfall_checked("ok_wf", mlua::Value::String(lua.create_string("x").unwrap()), mlua::MultiValue::new())
+                .await
+                .unwrap();
+            assert_eq!(ok.as_string().unwrap().to_str().unwrap(), "x+ok");
+            let open = k
+                .waterfall("fail_wf", mlua::Value::String(lua.create_string("orig").unwrap()), mlua::MultiValue::new())
+                .await;
+            assert_eq!(open.as_string().unwrap().to_str().unwrap(), "orig");
+            assert!(
+                k.waterfall_checked(
+                    "fail_wf",
+                    mlua::Value::String(lua.create_string("orig").unwrap()),
+                    mlua::MultiValue::new()
+                )
+                .await
+                .is_err()
+            );
+            assert!(
+                k.waterfall_checked_local(
+                    "fail_wf_local",
+                    mlua::Value::String(lua.create_string("orig").unwrap()),
+                    mlua::MultiValue::new()
+                )
+                .await
+                .is_err()
+            );
+            k.shutdown().await;
+        })
+        .await
+}
+
+#[tokio::test]
 async fn shadowing_and_cycles() {
     // Lua is !Send: everything touching the VM runs on a LocalSet (actor model)
     tokio::task::LocalSet::new().run_until(shadowing_and_cycles_inner()).await

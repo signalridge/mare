@@ -102,6 +102,11 @@ function Ctx:bail_local(event, ...) end
 ---@param value any
 ---@return any
 function Ctx:waterfall_local(event, value, ...) end
+---@async
+---@param event string
+---@param value any
+---@return any
+function Ctx:waterfall_checked_local(event, value, ...) end
 
 ---@async
 ---@param event string
@@ -143,6 +148,13 @@ function Ctx:profile_mark(label) end
 ---@param value any
 ---@return any
 function Ctx:waterfall(event, value, ...) end
+--- Like `waterfall`, but stops and raises when any listener fails instead of keeping the
+--- pre-hook value.
+---@async
+---@param event string
+---@param value any
+---@return any
+function Ctx:waterfall_checked(event, value, ...) end
 --- Provide a service. Methods are called as impl.method(impl, caller_ctx, ...).
 --- Options add explicitly declared JSON exports to this same provider registration.
 --- A runtime contract must match an already declared contract; it cannot replace that ABI.

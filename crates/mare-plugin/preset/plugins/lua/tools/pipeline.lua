@@ -698,11 +698,20 @@ return function(D)
 				end
 				local session = ctx:inject("session")
 				local sinfo = session and session:info()
-				result = ctx:waterfall("tool/result", result, frozen, {
+				local wf_ok, wf_res = pcall(ctx.waterfall_checked, ctx, "tool/result", result, frozen, {
 					max_bytes = max_bytes,
 					max_lines = MAX_LINES,
 					session_id = sinfo and sinfo.id,
-				}) or result
+				})
+				if not wf_ok then
+					return true,
+						{
+							content = ("Tool result post-processing failed: %s"):format(tostring(wf_res)),
+							is_error = true,
+							error_code = "tool_result_failed",
+						}
+				end
+				result = wf_res or result
 				return true, result
 			end)
 			if entered then

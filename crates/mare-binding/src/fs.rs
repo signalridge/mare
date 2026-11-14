@@ -943,36 +943,40 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
             }
         })?,
     )?;
-    // list(dir) -> { {name, kind}, ... } sorted
+    // list(dir, {strict=false}) -> { {name, kind}, ... } sorted | nil, err (when strict)
     let c = cwdc!();
     t.set(
         "list",
-        lua.create_async_function(move |lua, p: String| {
+        lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
             let dir = resolve(&c, &p);
             let denied = crate::exec_ctx::check(&lua, "read", &dir.to_string_lossy());
             let policy = crate::exec_ctx::active(&lua).map(|a| a.map(|a| a.policy));
+            let strict = opts
+                .as_ref()
+                .map(|o| o.get::<Option<bool>>("strict"))
+                .transpose()
+                .map(|v| v.flatten().unwrap_or(false));
             async move {
                 denied?;
                 let policy = policy?;
-                let mut v: Vec<(String, bool)> = tokio::task::spawn_blocking(move || match std::fs::read_dir(dir) {
-                    Ok(rd) => rd
-                        .flatten()
-                        .filter(|e| policy.as_ref().is_none_or(|p| p.can_read(&e.path())))
-                        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir()))
-                        .collect(),
-                    Err(_) => vec![],
-                })
-                .await
-                .map_err(rt_err)?;
-                v.sort();
-                let t = lua.create_table()?;
-                for (i, (n, d)) in v.into_iter().enumerate() {
-                    let e = lua.create_table()?;
-                    e.set("name", n)?;
-                    e.set("kind", if d { "dir" } else { "file" })?;
-                    t.set(i + 1, e)?;
+                let strict = strict?;
+                let r = tokio::task::spawn_blocking(move || list_dir_entries(&dir, policy.as_ref(), strict))
+                    .await
+                    .map_err(rt_err)?;
+                match r {
+                    Ok(mut v) => {
+                        v.sort();
+                        let t = lua.create_table()?;
+                        for (i, (n, d)) in v.into_iter().enumerate() {
+                            let e = lua.create_table()?;
+                            e.set("name", n)?;
+                            e.set("kind", if d { "dir" } else { "file" })?;
+                            t.set(i + 1, e)?;
+                        }
+                        Ok(MultiValue::from_vec(vec![Value::Table(t)]))
+                    }
+                    Err(e) => nil_err(&lua, e),
                 }
-                Ok(t)
             }
         })?,
     )?;
@@ -1032,6 +1036,38 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     t.set("sep", std::path::MAIN_SEPARATOR.to_string())?;
     mare.set("fs", t)?;
     Ok(())
+}
+
+fn list_dir_entries(
+    dir: &Path,
+    policy: Option<&crate::ossandbox::Policy>,
+    strict: bool,
+) -> std::io::Result<Vec<(String, bool)>> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if strict => return Err(e),
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut v = Vec::new();
+    for entry in rd {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) if strict => return Err(e),
+            Err(_) => continue,
+        };
+        let path = entry.path();
+        if policy.is_some_and(|p| !p.can_read(&path)) {
+            if strict {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("read_dir blocked by policy for {}", path.display()),
+                ));
+            }
+            continue;
+        }
+        v.push((entry.file_name().to_string_lossy().into_owned(), path.is_dir()));
+    }
+    Ok(v)
 }
 
 #[cfg(all(test, unix))]
@@ -1144,5 +1180,28 @@ mod tests {
         let e = read_capped(&fifo, Some(64), "p").unwrap_err().to_string();
         assert!(e.contains("the content exceeds") && e.contains("(too_large)"), "{e}");
         t.join().unwrap();
+    }
+
+    #[test]
+    fn list_dir_entries_strict_surfaces_missing_and_unreadable_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        assert_eq!(list_dir_entries(&empty, None, true).unwrap(), vec![]);
+
+        let missing = dir.path().join("missing");
+        assert!(list_dir_entries(&missing, None, false).unwrap().is_empty());
+        assert_eq!(list_dir_entries(&missing, None, true).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("a.txt"), "hi").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let non_strict = list_dir_entries(&locked, None, false);
+        let strict = list_dir_entries(&locked, None, true);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(non_strict.unwrap().is_empty());
+        assert_eq!(strict.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
     }
 }

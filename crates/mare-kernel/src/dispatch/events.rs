@@ -365,15 +365,33 @@ impl Kernel {
 
     /// Each listener receives the current value (plus extra args) and may return a replacement.
     pub async fn waterfall(&self, event: &str, value: Value, extra: MultiValue) -> Value {
-        self.waterfall_dispatch(event, value, extra, false).await
+        self.waterfall_dispatch(event, value, extra, false, false).await.unwrap_or(Value::Nil)
     }
 
     /// Dispatch only to in-process listeners; values never enter frontend event streams.
     pub async fn waterfall_local(&self, event: &str, value: Value, extra: MultiValue) -> Value {
-        self.waterfall_dispatch(event, value, extra, true).await
+        self.waterfall_dispatch(event, value, extra, true, false).await.unwrap_or(Value::Nil)
     }
 
-    async fn waterfall_dispatch(&self, event: &str, mut value: Value, extra: MultiValue, local_only: bool) -> Value {
+    /// Like `waterfall`, but stop and return an error when a listener fails so callers can fail
+    /// closed instead of keeping a pre-hook value.
+    pub async fn waterfall_checked(&self, event: &str, value: Value, extra: MultiValue) -> mlua::Result<Value> {
+        self.waterfall_dispatch(event, value, extra, false, true).await
+    }
+
+    /// Dispatch only to in-process listeners, failing closed when any listener errors.
+    pub async fn waterfall_checked_local(&self, event: &str, value: Value, extra: MultiValue) -> mlua::Result<Value> {
+        self.waterfall_dispatch(event, value, extra, true, true).await
+    }
+
+    async fn waterfall_dispatch(
+        &self,
+        event: &str,
+        mut value: Value,
+        extra: MultiValue,
+        local_only: bool,
+        checked: bool,
+    ) -> mlua::Result<Value> {
         record_event(event);
         let mut tapped = MultiValue::new();
         tapped.push_back(value.clone());
@@ -408,10 +426,15 @@ impl Kernel {
             match r {
                 Ok(Value::Nil) => {}
                 Ok(v) => value = v,
-                Err(e) => self.report(event, &plugin, &e),
+                Err(e) => {
+                    self.report(event, &plugin, &e);
+                    if checked {
+                        return Err(mlua::Error::runtime(format!("{event} listener {plugin} failed: {e}")));
+                    }
+                }
             }
         }
-        value
+        Ok(value)
     }
 
     /// Convenience for Rust frontends: emit with a JSON payload.

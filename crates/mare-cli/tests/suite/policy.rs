@@ -224,6 +224,8 @@ async fn deny_read_applies_to_tool_entries_and_preserves_trusted_calls() {
                     local names = {}
                     for _, e in ipairs(mare.fs.list(".")) do names[e.name] = true end
                     out[#out + 1] = "list=" .. tostring(not names.private and names.sibling)
+                    local strict_entries, strict_err = mare.fs.list(".", { strict = true })
+                    out[#out + 1] = "list_strict=" .. tostring(strict_entries == nil and type(strict_err) == "string")
                     out[#out + 1] = "sibling=" .. tostring(mare.fs.read("sibling") == "visible")
                     return table.concat(out, ",")
                 end,
@@ -235,7 +237,7 @@ async fn deny_read_applies_to_tool_entries_and_preserves_trusted_calls() {
         for name in ["read", "io", "stat", "walk", "index", "refresh", "snapshot", "loader", "rename"] {
             assert!(dump.contains(&format!("{name}=false")), "{dump}");
         }
-        assert!(dump.contains("list=true") && dump.contains("sibling=true"), "{dump}");
+        assert!(dump.contains("list=true") && dump.contains("list_strict=true") && dump.contains("sibling=true"), "{dump}");
         assert_eq!(std::fs::read_to_string(private.join("secret")).unwrap(), "secret");
         let trusted: String = eval(&h, "return mare.fs.read('private/secret')").await;
         assert_eq!(trusted, "secret");

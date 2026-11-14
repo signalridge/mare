@@ -198,6 +198,43 @@ async fn result_waterfall_observes_full_text_before_truncation() {
 }
 
 #[tokio::test]
+async fn result_waterfall_checked_fails_closed_when_listener_throws() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (is_error, error_code, leaked): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local secret_marker = "SECRET_OVERSIZED_TOKEN"
+            local body = secret_marker .. "\n" .. string.rep("line\n", 20000)
+            C:on("tool/result", function(result, call)
+                if call.name == "spill-fail-closed" then
+                    error("spill budget exhausted")
+                end
+                return result
+            end)
+            C.tools:register("spill-fail-closed", {
+                description = "test",
+                parameters = { type = "object", properties = {} },
+                side_effect = "read",
+                idempotent = true,
+                execute = function() return { content = body } end,
+            })
+            local r = C.tools:execute({ id = "spill-fail", name = "spill-fail-closed", arguments = {} }, {})
+            return r.is_error == true, tostring(r.error_code), r.content:find(secret_marker, 1, true) ~= nil
+        "#,
+        )
+        .await;
+        assert!(is_error, "throwing in tool/result must fail closed");
+        assert_eq!(error_code, "tool_result_failed");
+        assert!(!leaked, "oversized raw content must not leak when tool/result throws");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn spill_storage_honors_deny_read_and_restrict_read() {
     local(async {
         let env = TestEnv::new().await;

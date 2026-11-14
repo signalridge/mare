@@ -92,6 +92,18 @@ impl UserData for Ctx {
                 Ok(k.waterfall_local(&event, value, rest).await)
             },
         );
+        m.add_async_method(
+            "waterfall_checked",
+            |_, this, (event, value, rest): (String, Value, MultiValue)| async move {
+                this.k()?.waterfall_checked(&event, value, rest).await
+            },
+        );
+        m.add_async_method(
+            "waterfall_checked_local",
+            |_, this, (event, value, rest): (String, Value, MultiValue)| async move {
+                this.k()?.waterfall_checked_local(&event, value, rest).await
+            },
+        );
         m.add_method("provide", |lua, this, (name, value, options): (String, Value, Option<Table>)| {
             let kernel = this.k()?;
             let owner = this.id;
