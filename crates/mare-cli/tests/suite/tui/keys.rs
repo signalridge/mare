@@ -583,7 +583,7 @@ async fn queue_menu_moves_and_sends_original_identities_through_the_durable_inbo
                 t.until("both steering entries",|screen|screen.matches("(steering)").count()==2).await;
                 let after:String=eval(&t.vt.host,"local q=A:queued(nil);assert(#q.follow==0 and #q.steer==2);return q.steer[1].id..','..q.steer[2].id").await;
                 assert_eq!(after,before,"Steer now must move the whole batch without replacing identities");
-                exec(&t.vt.host,"A:abort(nil,{keep_queued=true});RELEASE:send(true)").await;
+                exec(&t.vt.host,"A:abort(nil,{keep_inbox=true});RELEASE:send(true)").await;
                 t.until_vt("cancelled held turn",|t|!t.vt.busy()).await;
             } else {
                 exec(&t.vt.host,"RELEASE:send(true);CONSUME:recv()").await;

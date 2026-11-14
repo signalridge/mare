@@ -131,7 +131,7 @@ function AgentService:follow_up(text, opts) end
 --- Cancel the active run and durably remove queued input. Connected editors receive the full
 --- drafts above any newer draft; callers receive the original entries, including attachments.
 ---@return mare.QueuedInput[]
----@param opts? {keep_queued?: boolean} cancel work while retaining the durable inbox for send-now
+---@param opts? {keep_inbox?: boolean} cancel work while retaining the durable inbox for send-now
 function AgentService:abort(opts) end
 --- A detached deep snapshot; mutations use edit_queued or move_queued.
 ---@return {steer: mare.QueuedInput[], follow: mare.QueuedInput[]}

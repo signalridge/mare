@@ -313,7 +313,7 @@ return function(D)
 		if A.token then
 			A.token:cancel()
 		end
-		if opts and opts.keep_queued then
+		if opts and opts.keep_inbox then
 			return {}
 		end
 		local queued = D.inputs.mutate(function(q)

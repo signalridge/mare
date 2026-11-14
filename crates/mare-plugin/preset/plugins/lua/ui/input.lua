@@ -43,7 +43,7 @@ return function(D)
 				else
 					-- Keep every stable identity durably queued while the current turn stops.
 					ctx.agent:move_queued("follow")
-					ctx.agent:abort({ keep_queued = true })
+					ctx.agent:abort({ keep_inbox = true })
 					while ctx.agent:busy() do
 						mare.task.sleep(20)
 					end
