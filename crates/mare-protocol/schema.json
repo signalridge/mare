@@ -594,7 +594,7 @@
         ],
         "$defs": {
           "CancelledInput": {
-            "description": "`peer.info` result.\nComplete durable input transferred back to an RPC caller by cancellation.",
+            "description": "Complete durable input transferred back to an RPC caller by cancellation.",
             "type": "object",
             "properties": {
               "id": {
@@ -1078,6 +1078,7 @@
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "PeerInfo",
+        "description": "`peer.info` result.",
         "type": "object",
         "properties": {
           "name": {

@@ -393,11 +393,6 @@ pub struct OkResult {
     pub message: Option<String>,
 }
 
-// ---------------------------------------------------------------------------
-// peer socket (SPEC §5.11)
-// ---------------------------------------------------------------------------
-
-/// `peer.info` result.
 /// Complete durable input transferred back to an RPC caller by cancellation.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct CancelledInput {
@@ -415,6 +410,11 @@ pub struct AbortResult {
     pub cancelled: Vec<CancelledInput>,
 }
 
+// ---------------------------------------------------------------------------
+// peer socket (SPEC §5.11)
+// ---------------------------------------------------------------------------
+
+/// `peer.info` result.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerInfo {
