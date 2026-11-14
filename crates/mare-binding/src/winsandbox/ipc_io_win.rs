@@ -6,8 +6,8 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::windows::io::{AsRawHandle, RawHandle};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
@@ -31,14 +31,18 @@ pub(super) struct Pipe {
 }
 
 pub(super) struct Cancellation {
-    handle: Arc<File>,
+    // A controller must not keep a finished write endpoint alive: that would suppress EOF.
+    // Upgrade only during cancellation so the HANDLE cannot be closed/reused under CancelIoEx.
+    handle: Weak<File>,
     stopped: Arc<AtomicBool>,
 }
 
 impl Cancellation {
     pub fn cancel(&self) {
         self.stopped.store(true, Ordering::SeqCst);
-        unsafe { CancelIoEx(self.handle.as_raw_handle().cast(), std::ptr::null()) };
+        if let Some(handle) = self.handle.upgrade() {
+            unsafe { CancelIoEx(handle.as_raw_handle().cast(), std::ptr::null()) };
+        }
     }
 }
 
@@ -60,7 +64,7 @@ impl Pipe {
         self.deadline = None;
     }
     pub fn cancellation(&self) -> Cancellation {
-        Cancellation { handle: Arc::clone(&self.handle), stopped: Arc::clone(&self.stopped) }
+        Cancellation { handle: Arc::downgrade(&self.handle), stopped: Arc::clone(&self.stopped) }
     }
     fn operation(&self, start: impl FnOnce(*mut OVERLAPPED, *mut u32) -> i32, connect: bool) -> io::Result<u32> {
         if self.stopped.load(Ordering::SeqCst) {

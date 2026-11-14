@@ -520,4 +520,15 @@ mod tests {
             LocalFree(descriptor);
         }
     }
+    #[test]
+    fn relay_cancellation_controller_does_not_suppress_input_eof() {
+        if !enabled() {
+            return;
+        }
+        let (server, mut input, _output) = local_pair();
+        let cancellation = server.input.cancellation();
+        drop(server.input);
+        assert_eq!(input.read(&mut [0]).unwrap(), 0);
+        cancellation.cancel();
+    }
 }
