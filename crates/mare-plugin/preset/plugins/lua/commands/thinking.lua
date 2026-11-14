@@ -6,7 +6,7 @@ return function(ctx, args)
 	local E = require("commands.effort")
 	if not ctx.llm then
 		ui.notify("No model service", "warning")
-		return
+		return false, "No model service"
 	end
 	local session = false
 	local a = args
@@ -18,6 +18,7 @@ return function(ctx, args)
 		local _, err = E.set(ctx, a, { session = session })
 		if err then
 			ui.notify(err, "warning")
+			return false, err
 		end
 		return
 	end

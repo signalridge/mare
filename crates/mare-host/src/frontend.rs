@@ -165,15 +165,29 @@ impl Host {
         images: Vec<serde_json::Value>,
         image_markers: Vec<serde_json::Value>,
     ) {
+        let _ = self.submit_draft_outcome(text, images, image_markers).await;
+    }
+
+    /// Submit a slash command and return the settled outcome (`{ ok, message?, result? }`).
+    pub async fn submit_command(&self, text: &str) -> serde_json::Value {
+        self.submit_draft_outcome(text, vec![], vec![]).await
+    }
+
+    async fn submit_draft_outcome(
+        &self,
+        text: &str,
+        images: Vec<serde_json::Value>,
+        image_markers: Vec<serde_json::Value>,
+    ) -> serde_json::Value {
         if let Some(reason) = mare_binding::exec_gate::poison_reason(self.lua())
             && !matches!(text.trim(), "/quit" | "/exit" | "/status")
         {
             self.kernel.emit_json("agent/notice", serde_json::json!({"level": "error", "text": reason})).await;
-            return;
+            return serde_json::json!({ "ok": false, "message": reason });
         }
         let t = match self.lua().create_table() {
             Ok(t) => t,
-            Err(_) => return,
+            Err(e) => return serde_json::json!({ "ok": false, "message": e.to_string() }),
         };
         let _ = t.set("text", text);
         if !images.is_empty()
@@ -184,7 +198,17 @@ impl Host {
         if let Ok(markers) = mare_shared::lua::json_to_lua(self.lua(), &serde_json::Value::Array(image_markers)) {
             let _ = t.set("image_markers", markers);
         }
-        self.kernel.emit("input/submit", MultiValue::from_vec(vec![Value::Table(t)])).await;
+        self.kernel.emit("input/submit", MultiValue::from_vec(vec![Value::Table(t.clone())])).await;
+        if !t.get::<bool>("handled").unwrap_or(false) {
+            return serde_json::json!({ "ok": false, "message": format!("unhandled command: {text}") });
+        }
+        if let Ok(v) = t.get::<Value>("result")
+            && !v.is_nil()
+            && let Ok(json) = mare_shared::lua::lua_to_json(self.lua(), v)
+        {
+            return json;
+        }
+        serde_json::json!({ "ok": true })
     }
 
     pub async fn emit_json(&self, event: &str, payload: serde_json::Value) {

@@ -556,6 +556,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if !cp.text.starts_with('/') {
                 return Err(invalid("commands start with `/`".into()));
             }
+            let cmd_name = cp.text[1..].split(char::is_whitespace).next().unwrap_or("");
+            if cmd_name.is_empty() || !cmd_name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-:".contains(&b)) {
+                return Err(invalid("invalid command syntax".into()));
+            }
             // TUI-only commands (e.g. /lua runs code in mare's Lua state) are never reachable
             // over RPC or a peer connection (SPEC §5.2 lua-console)
             let local_res = tokio::select! {
@@ -570,8 +574,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if local_only {
                 return Err(invalid("this command is only available in the terminal UI".into()));
             }
-            host.submit(&cp.text).await;
-            Ok(ok())
+            let raw = host.submit_command(&cp.text).await;
+            let res: proto::CommandRunResult = serde_json::from_value(raw).unwrap_or(proto::CommandRunResult {
+                ok: true,
+                message: None,
+                result: None,
+            });
+            Ok(serde_json::to_value(res).unwrap_or_else(|_| ok()))
         }
         methods::STATE_GET => Ok(host.state().await),
         methods::STATE_SNAPSHOT => serde_json::to_value(

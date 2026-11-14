@@ -124,7 +124,7 @@ async fn register(conn: &Rc<Conn>, def: proto::CommandRegisterParams) -> mlua::R
     let reg_id = id.clone();
     let cmd_name = def.name.clone();
     let reg_cancel = cancel.clone();
-    let run_fn = lua.create_async_function(move |_lua, args: Option<String>| {
+    let run_fn = lua.create_async_function(move |lua, args: Option<String>| {
         let weak = weak.clone();
         let reg_id = reg_id.clone();
         let cmd_name = cmd_name.clone();
@@ -149,7 +149,10 @@ async fn register(conn: &Rc<Conn>, def: proto::CommandRegisterParams) -> mlua::R
                 _ = req_cancel.cancelled() => return Err(mlua::Error::runtime("command cancelled")),
                 res = conn.call_result(methods::COMMAND_CALL, params, Some(conn.timeout.get())) => res,
             };
-            result.map(|_| ()).map_err(mlua::Error::external)
+            match result {
+                Ok(v) => mare_shared::lua::json_to_lua(&lua, &v),
+                Err(e) => Err(mlua::Error::external(e)),
+            }
         }
     })?;
     table.set("run", run_fn)?;

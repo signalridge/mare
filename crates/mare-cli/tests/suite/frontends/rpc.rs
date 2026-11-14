@@ -1096,3 +1096,125 @@ fn rpc_jobs_list_read_background_and_kill() {
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+#[test]
+fn rpc_command_run_returns_real_outcome() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("cmd_outcomes.lua"),
+        r#"return {
+    name = "cmd-outcomes",
+    optional = { "commands" },
+    apply = function(ctx)
+        if not ctx.commands then return end
+        ctx.commands:register("boom", {
+            run = function()
+                error("boom-reason")
+            end,
+        })
+        ctx.commands:register("fail-tuple", {
+            run = function()
+                return false, "bad args"
+            end,
+        })
+        ctx.commands:register("rich-ok", {
+            run = function()
+                return { ok = true, message = "done", count = 42 }
+            end,
+        })
+        ctx.commands:register("ok-nil", {
+            run = function() end,
+        })
+    end,
+}"#,
+    )
+    .unwrap();
+
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({ "capabilities": { "commands": true } }), |_| json!(null));
+
+    // Unknown command
+    let r = rpc.call("command.run", json!({ "text": "/nonexistent" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert!(r["result"]["message"].as_str().unwrap_or("").contains("Unknown command: /nonexistent"), "{r}");
+
+    // Refused by availability (--no-session refuses /resume)
+    let r = rpc.call("command.run", json!({ "text": "/resume" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert!(r["result"]["message"].as_str().unwrap_or("").contains("isn't available"), "{r}");
+
+    // Thrown error in Lua command
+    let r = rpc.call("command.run", json!({ "text": "/boom" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert!(r["result"]["message"].as_str().unwrap_or("").contains("boom-reason"), "{r}");
+
+    // Lua (false, msg) return
+    let r = rpc.call("command.run", json!({ "text": "/fail-tuple" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert_eq!(r["result"]["message"], "bad args", "{r}");
+
+    // Rich table return
+    let r = rpc.call("command.run", json!({ "text": "/rich-ok" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], true, "{r}");
+    assert_eq!(r["result"]["message"], "done", "{r}");
+    assert_eq!(r["result"]["result"]["count"], 42, "{r}");
+
+    // Void Lua command
+    let r = rpc.call("command.run", json!({ "text": "/ok-nil" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], true, "{r}");
+    assert!(r["result"].get("message").is_none(), "{r}");
+
+    // Built-in /thinking with invalid effort
+    let r = rpc.call("command.run", json!({ "text": "/thinking bogus" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert!(r["result"]["message"].as_str().unwrap_or("").contains("unknown effort"), "{r}");
+
+    // Host-registered command returning { ok = false } and { ok = true, ... }
+    let reg =
+        rpc.call("commands.register", json!({ "name": "hostoutcome", "description": "Host outcome" }), |_| json!(null));
+    assert!(reg.get("error").is_none(), "{reg}");
+
+    let r = rpc.call("command.run", json!({ "text": "/hostoutcome reject" }), |cb| {
+        assert_eq!(cb["method"], "command.call", "{cb}");
+        json!({ "ok": false, "message": "host rejected" })
+    });
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert_eq!(r["result"]["message"], "host rejected", "{r}");
+
+    let r = rpc.call("command.run", json!({ "text": "/hostoutcome accept" }), |cb| {
+        assert_eq!(cb["method"], "command.call", "{cb}");
+        json!({ "ok": true, "message": "host ok", "extra": 7 })
+    });
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], true, "{r}");
+    assert_eq!(r["result"]["message"], "host ok", "{r}");
+    assert_eq!(r["result"]["result"]["extra"], 7, "{r}");
+
+    // Invalid command syntax
+    let r = rpc.call("command.run", json!({ "text": "/foo/bar" }), |_| json!(null));
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}

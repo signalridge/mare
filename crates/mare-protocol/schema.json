@@ -5296,7 +5296,7 @@
       },
       "result": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "title": "OkResult",
+        "title": "CommandRunResult",
         "type": "object",
         "properties": {
           "ok": {
@@ -5307,7 +5307,8 @@
               "string",
               "null"
             ]
-          }
+          },
+          "result": true
         },
         "required": [
           "ok"

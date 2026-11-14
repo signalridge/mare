@@ -89,10 +89,65 @@ return {
 		local function refuse(name, def)
 			local why = refusal(def)
 			if why then
-				ui.notify(("/%s isn't available %s"):format(name, why), "warning")
-				return true
+				local msg = ("/%s isn't available %s"):format(name, why)
+				ui.notify(msg, "warning")
+				return msg
+			end
+			return nil
+		end
+		local function has_extra_keys(t, skip)
+			for k in pairs(t) do
+				if not skip[k] then
+					return true
+				end
 			end
 			return false
+		end
+		local function normalize_result(res, extra)
+			if res == nil then
+				return { ok = true }
+			end
+			if res == false then
+				return { ok = false, message = extra ~= nil and tostring(extra) or nil }
+			end
+			if res == true then
+				if extra == nil then
+					return { ok = true }
+				end
+				if type(extra) == "string" then
+					return { ok = true, message = extra }
+				end
+				return { ok = true, result = extra }
+			end
+			if type(res) == "table" then
+				local ok_val
+				if res.ok ~= nil then
+					ok_val = res.ok == true
+				elseif res.kind == "error" then
+					ok_val = false
+				else
+					ok_val = true
+				end
+				local msg
+				if res.message ~= nil then
+					msg = tostring(res.message)
+				elseif res.error ~= nil then
+					msg = tostring(res.error)
+				elseif res.text ~= nil then
+					msg = tostring(res.text)
+				end
+				local out = { ok = ok_val, message = msg }
+				if res.ok == nil and res.kind == nil then
+					out.result = res
+				elseif has_extra_keys(res, { ok = true, kind = true, message = true, error = true, text = true }) then
+					out.result = res
+				end
+				return out
+			end
+			if type(res) == "string" then
+				return { ok = true, message = res }
+			end
+			return { ok = true, result = res }
 		end
 		--- register(name, {description, run=function(args_string), complete=function(prefix) -> items,
 		---   availability = "always"|"idle"|"session"|"main" or a list of them})
@@ -144,8 +199,9 @@ return {
 					if not d then
 						error("unknown command /" .. target)
 					end
-					if refuse(name, d) then
-						return
+					local why = refuse(name, d)
+					if why then
+						return { ok = false, message = why }
 					end
 					return d.run(args)
 				end,
@@ -167,7 +223,7 @@ return {
 			end)
 			return out
 		end
-		--- run("/name args") -> true if handled
+		--- run("/name args") -> true if handled, plus settled result table when handled
 		function commands.run(self, caller, line)
 			local name, args = string.match(line, "^/([%w%-_:]+)(.*)$")
 			if not name or not (args == "" or string.find(args, "^%s")) then
@@ -178,17 +234,21 @@ return {
 			args = string.match(args, "^%s*(.-)%s*$")
 			local def = registry[name]
 			if not def then
-				ui.notify("Unknown command: /" .. name, "warning")
-				return true
+				local msg = "Unknown command: /" .. name
+				ui.notify(msg, "warning")
+				return true, { ok = false, message = msg }
 			end
-			if refuse(name, def) then
-				return true
+			local why = refuse(name, def)
+			if why then
+				return true, { ok = false, message = why }
 			end
-			local ok, err = pcall(def.run, args)
+			local ok, res, extra = pcall(def.run, args)
 			if not ok then
-				ui.notify("/" .. name .. ": " .. tostring(err), "error")
+				local msg = "/" .. name .. ": " .. tostring(res)
+				ui.notify(msg, "error")
+				return true, { ok = false, message = msg }
 			end
-			return true
+			return true, normalize_result(res, extra)
 		end
 		--- local_only(line) -> true when the command must only run from the TUI's own input
 		--- (`def.local_only`, e.g. /lua): RPC `command.run` and peer connections refuse it
@@ -203,7 +263,11 @@ return {
 		ctx:on("input/submit", function(ev)
 			local text = ev.text or ""
 			if string.sub(text, 1, 1) == "/" and not string.find(string.sub(text, 1, 40), "^/%S*/") then
-				ev.handled = commands.run(commands, ctx, text)
+				local handled, res = commands.run(commands, ctx, text)
+				ev.handled = handled
+				if res ~= nil then
+					ev.result = res
+				end
 			end
 		end, { priority = 100 })
 

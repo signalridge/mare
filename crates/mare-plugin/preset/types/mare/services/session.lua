@@ -211,7 +211,7 @@ function CommandsService:local_only(line) end
 ---@param target string
 function CommandsService:alias(name, target) end
 ---@param line string "/name args"
----@return boolean handled
+---@return boolean handled, {ok: boolean, message?: string, result?: any}|nil result
 function CommandsService:run(line) end
 ---@return table[]
 function CommandsService:list() end

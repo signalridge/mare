@@ -565,7 +565,7 @@ return {
 				run = function(args)
 					if ctx.agent:busy() then
 						ui.notify("Wait for the current run to finish", "warning")
-						return
+						return false, "Wait for the current run to finish"
 					end
 					local session = ctx:inject("session")
 					local owner = session and session.info and session:info().id or nil
