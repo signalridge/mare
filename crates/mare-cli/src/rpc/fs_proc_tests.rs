@@ -500,20 +500,52 @@ async fn rpc_process_piped_pty_sandbox_and_cleanup() {
             let exited = next_notification(&mut cr, "process/exited").await;
             assert_eq!(exited["processHandle"], "p-kill");
 
-            // 5. Disconnect kills lingering processes cleanly.
+            // 5. Disconnect kills and reaps lingering processes cleanly.
             let linger = call_rpc(
                 &mut cw,
                 &mut cr,
                 10,
                 "process.spawn",
-                json!({"processHandle": "p-linger", "command": ["cat"], "tty": false}),
+                json!({"processHandle": "p-linger", "command": ["sh", "-c", "echo ready; exec cat"], "tty": false}),
             )
             .await;
             assert!(linger.get("error").is_none(), "{linger}");
+            let linger_pid = proc_rpc::last_spawned_pid();
+            assert_ne!(linger_pid, 0);
+            assert_eq!(proc_rpc::active_proc_count(), 1);
+            let mut linger_out = String::new();
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg.get("method").and_then(J::as_str) == Some("process/outputDelta")
+                    && msg["params"]["processHandle"] == "p-linger"
+                {
+                    let bytes = STANDARD.decode(msg["params"]["dataBase64"].as_str().unwrap()).unwrap();
+                    linger_out.push_str(&String::from_utf8_lossy(&bytes));
+                    if linger_out.contains("ready") {
+                        break;
+                    }
+                }
+            }
+            #[cfg(unix)]
+            assert!(
+                std::process::Command::new("kill").args(["-0", &linger_pid.to_string()]).status().unwrap().success(),
+                "lingering process {linger_pid} should be alive before disconnect"
+            );
 
             drop(cr);
             drop(cw);
             server_task.await.unwrap();
+            assert_eq!(proc_rpc::active_proc_count(), 0, "process task must be gone after disconnect");
+            #[cfg(unix)]
+            assert!(
+                !std::process::Command::new("kill").args(["-0", &linger_pid.to_string()]).status().unwrap().success(),
+                "lingering process {linger_pid} must be dead after disconnect"
+            );
+            #[cfg(target_os = "linux")]
+            assert!(
+                !std::path::Path::new(&format!("/proc/{linger_pid}")).exists(),
+                "lingering process {linger_pid} must be reaped (not zombie) after disconnect"
+            );
             host.shutdown().await;
         })
         .await;
@@ -664,6 +696,127 @@ async fn rpc_fs_watch_signals_truncation_over_max_entries() {
             drop(cr);
             drop(cw);
             server_task.await.unwrap();
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_fs_watch_cleans_up_on_disconnect() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            std::fs::write(ws.path().join("a.txt"), "1").unwrap();
+
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            let watch = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "."})).await;
+            assert!(watch.get("error").is_none(), "{watch}");
+            assert_eq!(fs_rpc::active_watch_count(), 1);
+
+            std::fs::write(ws.path().join("a.txt"), "2").unwrap();
+            let changed = next_notification(&mut cr, "fs/changed").await;
+            assert_eq!(changed["watchId"], watch["result"]["watchId"]);
+
+            // Disconnect without calling fs.unwatch; watch task must be aborted and reaped.
+            drop(cr);
+            drop(cw);
+            server_task.await.unwrap();
+            assert_eq!(fs_rpc::active_watch_count(), 0, "watch task must be gone after disconnect");
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rpc_fs_watch_reports_unreadable_dir_and_does_not_claim_untruncated() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let unreadable = ws.path().join("unreadable");
+            std::fs::create_dir_all(&unreadable).unwrap();
+            std::fs::write(unreadable.join("hidden.txt"), "secret").unwrap();
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o111)).unwrap();
+
+            let parent = ws.path().join("parent");
+            let sub = parent.join("sub");
+            std::fs::create_dir_all(&sub).unwrap();
+            std::fs::write(sub.join("ok.txt"), "ok").unwrap();
+
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model": "faux/echo", "plugins": {"permissions": {"enabled": false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let _ = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+
+            // 1. Direct fs.watch on an unreadable 0111 directory must fail with an error.
+            let direct = call_rpc(&mut cw, &mut cr, 2, "fs.watch", json!({"path": "unreadable"})).await;
+            assert!(direct.get("error").is_some(), "unreadable root must not succeed: {direct}");
+
+            // 2. Watching "." containing a 0111 subdirectory must report truncated: true.
+            let root_watch = call_rpc(&mut cw, &mut cr, 3, "fs.watch", json!({"path": "."})).await;
+            assert!(root_watch.get("error").is_none(), "{root_watch}");
+            assert_eq!(
+                root_watch["result"]["truncated"], true,
+                "unreadable subdir must mark watch truncated: {root_watch}"
+            );
+            let root_id = root_watch["result"]["watchId"].as_str().unwrap().to_string();
+            let _ = call_rpc(&mut cw, &mut cr, 4, "fs.unwatch", json!({"watchId": root_id})).await;
+
+            // 3. A subdirectory becoming 0111 during watch emits fs/changed with truncated: true.
+            let parent_watch = call_rpc(&mut cw, &mut cr, 5, "fs.watch", json!({"path": "parent"})).await;
+            assert!(parent_watch["result"].get("truncated").is_none(), "{parent_watch}");
+            let parent_id = parent_watch["result"]["watchId"].as_str().unwrap().to_string();
+            std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o111)).unwrap();
+            loop {
+                let note = next_notification(&mut cr, "fs/changed").await;
+                if note["watchId"] == parent_id && note.get("truncated").and_then(J::as_bool) == Some(true) {
+                    break;
+                }
+            }
+
+            std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            drop(cr);
+            drop(cw);
+            server_task.await.unwrap();
+            assert_eq!(fs_rpc::active_watch_count(), 0);
             host.shutdown().await;
         })
         .await;

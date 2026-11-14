@@ -500,8 +500,8 @@ async fn serve_inner<R, W>(
         }
     }
     conn.cancel_pending(None, "disconnected");
-    fs_rpc::cleanup_watches(&conn);
-    proc_rpc::cleanup_procs(&conn);
+    fs_rpc::cleanup_watches(&conn).await;
+    proc_rpc::cleanup_procs(&conn).await;
     restore_ui(&conn);
     host.kernel.dispose_ctx(conn.ctx_id).await;
     events.abort();

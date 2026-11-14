@@ -15,6 +15,39 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use super::fs_rpc::{active_policy, check_policy};
 use super::*;
 
+#[cfg(test)]
+static ACTIVE_PROCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static LAST_SPAWNED_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(test)]
+pub(super) fn active_proc_count() -> usize {
+    ACTIVE_PROCS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+pub(super) fn last_spawned_pid() -> u32 {
+    LAST_SPAWNED_PID.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+struct ProcDropGuard;
+
+#[cfg(test)]
+impl ProcDropGuard {
+    fn new() -> Self {
+        ACTIVE_PROCS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for ProcDropGuard {
+    fn drop(&mut self) {
+        ACTIVE_PROCS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
 pub(super) enum ProcEntry {
     Piped {
         pid: Option<u32>,
@@ -113,6 +146,8 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         let p_conn = conn.clone();
         let p_handle = handle.clone();
         let task = tokio::task::spawn_local(async move {
+            #[cfg(test)]
+            let _guard = ProcDropGuard::new();
             while let Some(chunk) = pty_task.read_chunk().await {
                 emit_delta(&p_conn, &p_handle, proto::ProcessOutputStream::Pty, &chunk);
             }
@@ -134,6 +169,10 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         let mut raw = proc::spawn_confined(prog, args, &cwd_str, &env, true, policy, owner)
             .map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
         let pid = raw.pid;
+        #[cfg(test)]
+        if let Some(p) = pid {
+            LAST_SPAWNED_PID.store(p, std::sync::atomic::Ordering::SeqCst);
+        }
         let stdin = Arc::new(AsyncMutex::new(raw.stdin.take()));
         let stdout = raw.stdout.take();
         let stderr = raw.stderr.take();
@@ -141,6 +180,8 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         let p_conn = conn.clone();
         let p_handle = handle.clone();
         let task = tokio::task::spawn_local(async move {
+            #[cfg(test)]
+            let _guard = ProcDropGuard::new();
             let out_task = stdout.map(|out| {
                 let c = p_conn.clone();
                 let h = p_handle.clone();
@@ -252,11 +293,13 @@ pub(super) async fn handle_resize(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (
     Ok(serde_json::to_value(proto::ProcessResizeResult {}).unwrap_or(J::Null))
 }
 
-pub(super) fn cleanup_procs(conn: &Conn) {
-    for (_, mut entry) in conn.procs.borrow_mut().drain() {
+pub(super) async fn cleanup_procs(conn: &Conn) {
+    let entries: Vec<_> = conn.procs.borrow_mut().drain().collect();
+    for (_, mut entry) in entries {
         entry.kill();
-        match entry {
-            ProcEntry::Piped { task, .. } | ProcEntry::Pty { task, .. } => task.abort(),
-        }
+        let task = match entry {
+            ProcEntry::Piped { task, .. } | ProcEntry::Pty { task, .. } => task,
+        };
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), task).await;
     }
 }

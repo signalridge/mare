@@ -154,10 +154,17 @@ impl Pty {
 
     fn spawn_from_spec(s: &Spec, sandbox: Option<Prepared>, owner: Option<super::trees::Owner>) -> mlua::Result<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let inner = match &sandbox {
-            None => spawn_native(s, &s.cmd, &s.args, &[], None, tx, None)?,
+        let (inner, _tree) = match &sandbox {
+            None => {
+                let inner = spawn_native(s, &s.cmd, &s.args, &[], None, tx, None)?;
+                let pid = match &inner {
+                    Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
+                    Inner::Bridged { pid, .. } => *pid,
+                };
+                (inner, super::trees::Tree::new(pid, owner))
+            }
             Some(p) => match p.backend {
-                Backend::WinAcl | Backend::WinUser => spawn_bridged(s, p, tx)?,
+                Backend::WinAcl | Backend::WinUser => spawn_bridged(s, p, tx, owner)?,
                 // Seatbelt / bubblewrap: the wrapper runs in the PTY and execs the command confined;
                 // Landlock: the command itself, restricted in the terminal's pre-exec step
                 _ => {
@@ -169,16 +176,15 @@ impl Pty {
                         g.rw.push("/dev/tty".into());
                     }
                     let restrict = pre_exec_restrict(&w)?;
-                    spawn_native(s, &w.prog, &w.args, &w.env, restrict, tx, Some(p))?
+                    let inner = spawn_native(s, &w.prog, &w.args, &w.env, restrict, tx, Some(p))?;
+                    let pid = match &inner {
+                        Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
+                        Inner::Bridged { pid, .. } => *pid,
+                    };
+                    (inner, super::trees::Tree::new(pid, owner))
                 }
             },
         };
-        let pid = match &inner {
-            Inner::Native { term, .. } => Some(term.lock().unwrap().pid()),
-            Inner::Bridged { pid, .. } => *pid,
-        };
-        // the child leads its own group (setsid in [`Terminal`] / `isolate`): registered from the start
-        let _tree = super::trees::Tree::new(pid, owner);
         Ok(Self { inner, rx: AsyncMutex::new(rx), _sandbox: sandbox, _tree })
     }
 }
@@ -387,7 +393,7 @@ fn spawn_bridged(
     s: &Spec,
     p: &Prepared,
     tx: mpsc::UnboundedSender<Vec<u8>>,
-    owner: super::trees::Owner,
+    owner: Option<super::trees::Owner>,
 ) -> mlua::Result<(Inner, super::trees::Tree)> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let w = p.wrap_with(&s.cmd, &s.args, Some((s.cols, s.rows)));
@@ -405,7 +411,7 @@ fn spawn_bridged(
     <platform::Process as platform::ProcessBackend>::isolate(&mut cmd);
     let mut child = platform::spawn(&mut cmd).map_err(|e| rt_err(format!("spawn {}: {e}", w.prog)))?;
     let pid = child.id();
-    let tree = super::trees::Tree::new(pid, Some(owner));
+    let tree = super::trees::Tree::new(pid, owner);
     let (input, mut input_rx) = mpsc::unbounded_channel::<Vec<u8>>();
     let mut stdin = child.stdin.take().ok_or_else(|| rt_err("runner stdin"))?;
     tokio::spawn(async move {

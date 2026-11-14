@@ -60,31 +60,77 @@ struct TreeSnapshot {
     truncated: bool,
 }
 
-fn snapshot_tree(root: &Path, policy: Option<&ossandbox::Policy>) -> TreeSnapshot {
+#[cfg(test)]
+static ACTIVE_WATCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+pub(super) fn active_watch_count() -> usize {
+    ACTIVE_WATCHES.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+struct WatchDropGuard;
+
+#[cfg(test)]
+impl WatchDropGuard {
+    fn new() -> Self {
+        ACTIVE_WATCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for WatchDropGuard {
+    fn drop(&mut self) {
+        ACTIVE_WATCHES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn snapshot_tree(root: &Path, policy: Option<&ossandbox::Policy>) -> std::io::Result<TreeSnapshot> {
     let mut map = BTreeMap::new();
     if policy.is_some_and(|p| !p.can_read(root)) {
-        return TreeSnapshot::default();
+        return Ok(TreeSnapshot::default());
     }
-    let Ok(meta) = std::fs::symlink_metadata(root) else {
-        return TreeSnapshot::default();
-    };
+    let meta = std::fs::symlink_metadata(root)?;
     map.insert(root.to_path_buf(), meta_fingerprint(&meta));
     if !meta.is_dir() {
-        return TreeSnapshot { entries: map, truncated: false };
+        return Ok(TreeSnapshot { entries: map, truncated: false });
     }
+    let mut truncated = false;
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-        let mut entries: Vec<_> = rd.flatten().collect();
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if dir == root => return Err(e),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                truncated = true;
+                continue;
+            }
+        };
+        let mut entries = Vec::new();
+        for res in rd {
+            match res {
+                Ok(e) => entries.push(e),
+                Err(_) => truncated = true,
+            }
+        }
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let p = entry.path();
             if policy.is_some_and(|pol| !pol.can_read(&p)) {
                 continue;
             }
-            let Ok(m) = entry.metadata() else { continue };
+            let m = match entry.metadata() {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    truncated = true;
+                    continue;
+                }
+            };
             if map.len() >= WATCH_MAX_ENTRIES {
-                return TreeSnapshot { entries: map, truncated: true };
+                return Ok(TreeSnapshot { entries: map, truncated: true });
             }
             let is_dir = m.is_dir();
             map.insert(p.clone(), meta_fingerprint(&m));
@@ -93,7 +139,7 @@ fn snapshot_tree(root: &Path, policy: Option<&ossandbox::Policy>) -> TreeSnapsho
             }
         }
     }
-    TreeSnapshot { entries: map, truncated: false }
+    Ok(TreeSnapshot { entries: map, truncated })
 }
 
 fn diff_snapshots(prev: &BTreeMap<PathBuf, EntryMeta>, next: &BTreeMap<PathBuf, EntryMeta>) -> Vec<String> {
@@ -227,22 +273,18 @@ pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
     check_policy(policy.as_ref(), "read", &physical, &conn.host.cwd)?;
     let watch_target = physical.clone();
     let policy_snap = policy.clone();
-    let (exists, initial) = tokio::task::spawn_blocking(move || {
-        let ok = std::fs::symlink_metadata(&watch_target).is_ok();
-        let snap = if ok { snapshot_tree(&watch_target, policy_snap.as_ref()) } else { TreeSnapshot::default() };
-        (ok, snap)
-    })
-    .await
-    .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
-    if !exists {
-        return Err((codes::INVALID_PARAMS, format!("fs.watch `{}`: path does not exist", req.path)));
-    }
+    let initial = tokio::task::spawn_blocking(move || snapshot_tree(&watch_target, policy_snap.as_ref()))
+        .await
+        .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
+        .map_err(|e| (codes::INVALID_PARAMS, format!("fs.watch `{}`: {e}", req.path)))?;
     let watch_id = uuid::Uuid::new_v4().to_string();
     let watch_path = physical.to_string_lossy().into_owned();
     let initial_truncated = initial.truncated;
     let w_conn = conn.clone();
     let w_id = watch_id.clone();
     let task = tokio::task::spawn_local(async move {
+        #[cfg(test)]
+        let _guard = WatchDropGuard::new();
         let mut prev = initial.entries;
         let mut prev_truncated = initial.truncated;
         let mut ticker = tokio::time::interval(WATCH_POLL_INTERVAL);
@@ -260,7 +302,10 @@ pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
             let target = physical.clone();
             let next = match tokio::task::spawn_blocking(move || snapshot_tree(&target, current_policy.as_ref())).await
             {
-                Ok(s) => s,
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    TreeSnapshot { entries: BTreeMap::new(), truncated: e.kind() != std::io::ErrorKind::NotFound }
+                }
                 Err(_) => break,
             };
             let changed_paths = diff_snapshots(&prev, &next.entries);
@@ -287,8 +332,10 @@ pub(super) async fn handle_unwatch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, 
     Ok(serde_json::to_value(proto::FsUnwatchResult {}).unwrap_or(J::Null))
 }
 
-pub(super) fn cleanup_watches(conn: &Conn) {
-    for (_, handle) in conn.fs_watches.borrow_mut().drain() {
+pub(super) async fn cleanup_watches(conn: &Conn) {
+    let handles: Vec<_> = conn.fs_watches.borrow_mut().drain().collect();
+    for (_, handle) in handles {
         handle.abort();
+        let _ = handle.await;
     }
 }
