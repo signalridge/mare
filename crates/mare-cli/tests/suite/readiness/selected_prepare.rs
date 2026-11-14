@@ -129,3 +129,153 @@ async fn selected_prepare_cancel_and_deadline_close_uncooperative_provider_scope
     })
     .await
 }
+
+async fn builtin_reviewer_fixture(env: &TestEnv, timeout_ms: u64) -> std::sync::Arc<mare_host::Host> {
+    let h = env
+        .host()
+        .no_session()
+        .config(json!({"plugins":{
+            "approvals":{"reviewer":"model", "review_all":true, "review_timeout_ms":timeout_ms},
+            "approval-review-model":{"model":"prepare-review/review"}
+        }}))
+        .build()
+        .await;
+    expose(&h);
+    global(&h, "L", h.service_table("llm").unwrap());
+    exec(&h, r#"
+        MODE='normal'; PREPARES=0; MAIN_SENT=0; REVIEW_SENT=0; BUILDS=0; CLOSED=0
+        ENTER_TX,ENTER_RX=mare.task.channel(); HOLD_TX,HOLD_RX=mare.task.channel()
+        L:register_provider(C, {name='prepare-primary', login={}, is_configured=function() return true end,
+            models={{id='main',context_window=100000,max_output=1024}},
+            prepare=function() PRIMARY_PREPARED=true end,
+            stream=function()
+                assert(PRIMARY_PREPARED and PREPARES > 0)
+                MAIN_SENT=MAIN_SENT+1
+                return {role='assistant',stop_reason='stop',content={{type='text',text='primary response'}}}
+            end})
+        L:register_provider(C, {name='prepare-review', login={}, is_configured=function() return true end,
+            models={{id='review',context_window=100000,max_output=1024}},
+            prepare=function(model)
+                assert(model.ref == 'prepare-review/review')
+                PREPARES=PREPARES+1
+                if MODE=='permanent' then error({kind='auth',message='builtin review credential revoked'},0) end
+                if MODE=='hang' then
+                    local cleanup <close> = setmetatable({}, {__close=function() CLOSED=CLOSED+1 end})
+                    ENTER_TX:send(true)
+                    HOLD_RX:recv()
+                    RESUMED=true
+                end
+            end,
+            stream=function() REVIEW_SENT=REVIEW_SENT+1; error('admission must not send reviewer requests') end})
+        L:set_model(nil,'prepare-primary/main',{save=false})
+        C:on('request/build',function(req) BUILDS=BUILDS+1; return req end)
+    "#).await;
+    h
+}
+
+#[tokio::test]
+async fn builtin_model_reviewer_prepares_selected_provider_and_blocks_permanent_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = builtin_reviewer_fixture(&env, 2000).await;
+        exec(&h, "MODE='permanent'").await;
+        let failed = h.prompt("must not send", json!({})).await.unwrap();
+        assert_eq!(failed["not_sent"], true, "{failed}");
+        assert!(
+            failed["error"].as_str().unwrap().contains("builtin review credential revoked"),
+            "{failed}"
+        );
+        let counters: (i64, i64, i64, i64) = eval(&h, "return PREPARES, MAIN_SENT, REVIEW_SENT, BUILDS").await;
+        assert_eq!(counters, (1, 0, 0, 0));
+
+        exec(&h, "MODE='normal'").await;
+        let ok = h.prompt("proceed when prepared", json!({})).await.unwrap();
+        assert_eq!(ok["text"], "primary response", "{ok}");
+        let counters: (i64, i64, i64) = eval(&h, "return PREPARES, MAIN_SENT, REVIEW_SENT").await;
+        assert_eq!(counters, (2, 1, 0));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn builtin_model_reviewer_cancel_and_deadline_close_provider_prepare() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = builtin_reviewer_fixture(&env, 150).await;
+        exec(&h, "MODE='hang'").await;
+        let host = h.clone();
+        let prompt = tokio::task::spawn_local(async move { host.prompt("cancel builtin admission", json!({})).await });
+        exec(&h, "ENTER_RX:recv()").await;
+        h.abort().await.unwrap();
+        let aborted = tokio::time::timeout(std::time::Duration::from_secs(5), prompt)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(aborted["error"].as_str().is_some_and(|e| e.contains("abort")), "{aborted}");
+        assert_eq!(eval::<i64>(&h, "return MAIN_SENT+REVIEW_SENT+BUILDS").await, 0);
+        assert_eq!(eval::<i64>(&h, "return CLOSED").await, 1);
+
+        let timed_out = h.prompt("builtin admission deadline", json!({})).await.unwrap();
+        assert_eq!(timed_out["not_sent"], true, "{timed_out}");
+        assert!(
+            timed_out["error"].as_str().is_some_and(|e| e.contains("admission timeout")),
+            "{timed_out}"
+        );
+        assert_eq!(eval::<i64>(&h, "return MAIN_SENT+REVIEW_SENT+BUILDS").await, 0);
+        exec(&h, "ENTER_RX:recv(); assert(CLOSED==2 and not RESUMED)").await;
+        exec(&h, "HOLD_TX:send(true); HOLD_TX:send(true); assert(not RESUMED)").await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn side_model_prepare_success_does_not_clear_primary_model_prepare_failure() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, r#"
+            PRIMARY_FAIL = true; SIDE_PREPARED = 0; MAIN_SENT = 0; BUILDS = 0
+            L:register_provider(C, {name='primary-auth', login={}, is_configured=function() return true end,
+                models={{id='main',context_window=100000,max_output=1024}},
+                prepare=function()
+                    if PRIMARY_FAIL then error({kind='auth', message='primary credential revoked'}, 0) end
+                end,
+                stream=function()
+                    MAIN_SENT = MAIN_SENT + 1
+                    return {role='assistant',stop_reason='stop',content={{type='text',text='primary response'}}}
+                end})
+            L:register_provider(C, {name='side-auth', login={}, is_configured=function() return true end,
+                models={{id='side',context_window=100000,max_output=1024}},
+                prepare=function() SIDE_PREPARED = SIDE_PREPARED + 1 end,
+                stream=function() error('side model must not stream') end})
+            L:set_model(nil, 'primary-auth/main', {save=false})
+            C:on('request/build', function(req) BUILDS = BUILDS + 1; return req end)
+            C:on('request/prepare', function()
+                local ok, reason = L:prepare(nil, L:resolve(nil, 'side-auth/side'))
+                assert(ok, tostring(reason))
+            end)
+        "#).await;
+
+        let refused = h.prompt("primary failed", json!({})).await.unwrap();
+        assert_eq!(refused["not_sent"], true, "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains("primary credential revoked"),
+            "{refused}"
+        );
+        let counters: (i64, i64, i64) = eval(&h, "return SIDE_PREPARED, MAIN_SENT, BUILDS").await;
+        assert_eq!(counters, (1, 0, 0));
+
+        exec(&h, "PRIMARY_FAIL = false").await;
+        let ok = h.prompt("primary fixed", json!({})).await.unwrap();
+        assert_eq!(ok["text"], "primary response", "{ok}");
+        let counters: (i64, i64) = eval(&h, "return SIDE_PREPARED, MAIN_SENT").await;
+        assert_eq!(counters, (2, 1));
+        h.shutdown().await;
+    })
+    .await
+}

@@ -50,6 +50,6 @@ function ApprovalsService:request(category, action, answer, cancel) end
 --- Register a reviewer owned by the calling ctx; automatically withdrawn on dispose.
 ---@param name string unique name other than reserved user
 ---@param review async fun(action: table,cancel: mare.CancelToken?): {decision: "allow"|"deny",reason?: string}
----@param opts? {admit?: async fun(): boolean,string?} admission check, included in the review timeout/cancellation budget
+---@param opts? {admit?: async fun(cancel?: mare.Token): boolean,string?} admission check, included in the review timeout/cancellation budget
 ---@return fun() remove
 function ApprovalsService:register_reviewer(name, review, opts) end

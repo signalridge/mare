@@ -7,7 +7,7 @@ return {
 	config = { name = "model", model = nil },
 	apply = function(ctx, cfg)
 		ctx:with_service("approvals", function(approvals)
-			local function resolve()
+			local function resolve(cancel)
 				local llm = ctx:inject("llm")
 				if not llm then
 					error("approval review requires an LLM service")
@@ -21,14 +21,14 @@ return {
 				if not model then
 					error("approval review requires a configured model")
 				end
-				local ready, reason = llm:ready(model)
+				local ready, reason = llm:prepare(model, { cancel = cancel })
 				if not ready then
 					error(reason or "approval review model unavailable")
 				end
 				return llm, model
 			end
 			approvals:register_reviewer(cfg.name, function(action, cancel)
-				local llm, model = resolve()
+				local llm, model = resolve(cancel)
 				local message = llm:stream({
 					model = model,
 					no_fallback = true,
@@ -63,8 +63,8 @@ return {
 				assert(result, err or "invalid reviewer JSON")
 				return result
 			end, {
-				admit = function()
-					resolve()
+				admit = function(cancel)
+					resolve(cancel)
 					return true
 				end,
 			})

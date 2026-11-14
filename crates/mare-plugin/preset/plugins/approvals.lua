@@ -120,7 +120,7 @@ return {
 			end
 			return true
 		end
-		local function check_admission()
+		local function check_admission(cancel)
 			if selected_reviewer == "user" then
 				return true
 			end
@@ -129,7 +129,7 @@ return {
 				return nil, "automatic approval reviewer unavailable"
 			end
 			if entry.admit then
-				local ok, admitted, reason = pcall(entry.admit)
+				local ok, admitted, reason = pcall(entry.admit, cancel)
 				if not ok then
 					return nil, tostring(admitted)
 				end
@@ -149,7 +149,9 @@ return {
 			if cancel and cancel:is_cancelled() then
 				return nil, "automatic approval admission cancelled"
 			end
-			local _, ok, reason = mare.task.select(check_admission, function()
+			local _, ok, reason = mare.task.select(function()
+				return check_admission(cancel)
+			end, function()
 				return nil, "automatic approval admission " .. deadline(cancel)
 			end)
 			if cancel and cancel:is_cancelled() then
@@ -187,7 +189,7 @@ return {
 			else
 				-- Each reviewer gets a detached snapshot, never the pipeline's execution arguments.
 				local which, ok, value = mare.task.select(function()
-					local admitted, reason = check_admission()
+					local admitted, reason = check_admission(cancel)
 					if not admitted then
 						return false, reason
 					end

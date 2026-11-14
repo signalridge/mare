@@ -38,23 +38,26 @@ end
 --- env: {active = fn() -> bool, current = fn() -> model | nil, provider = fn(name) -> p | nil,
 ---       provider_failure = fn(name) -> reason | nil, how_to_login = fn(name) -> string}
 function M.new(env)
-	-- the selected model's provider refused to prepare, for this prompt: {ref, reason}
-	local refused = nil
+	-- per-model provider preparation failures: ref -> reason
+	local refused = {}
 	local R = {}
 
 	function R.prepare(event)
-		refused = nil
 		if not env.active() then
 			return
 		end
 		local m = (type(event) == "table" and event.model) or env.current()
-		local p = m and not m.unavailable and env.provider(m.provider)
+		if not m or not m.ref then
+			return
+		end
+		refused[m.ref] = nil
+		local p = not m.unavailable and env.provider(m.provider)
 		if not p or not p.prepare or M.missing_credentials(p, provider_cfg(m.provider), env.how_to_login) then
 			return
 		end
 		local why = require("llm.prepare").run(p, m, type(event) == "table" and event.cancel or nil, env.how_to_login)
 		if why then
-			refused = { ref = m.ref, reason = why }
+			refused[m.ref] = why
 		end
 	end
 
@@ -72,7 +75,7 @@ function M.new(env)
 			or (not p and ("provider %s is not available"):format(tostring(m.provider)))
 			or M.missing_credentials(p, provider_cfg(m.provider), env.how_to_login)
 			or (p.unavailable_for and p.unavailable_for(m))
-			or (refused and refused.ref == m.ref and refused.reason)
+			or (m.ref and refused[m.ref])
 		if why then
 			return { decision = "deny", reason = ("model %s: %s"):format(m.ref, why) }
 		end
