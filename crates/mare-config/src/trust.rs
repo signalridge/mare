@@ -29,22 +29,17 @@ fn load() -> serde_json::Map<String, serde_json::Value> {
     load_file().1
 }
 
-/// Atomic write: temp file → fsync → rename → fsync the directory.
+/// Atomic write via [`mare_shared::paths::write_atomic`].
 fn save(t: &serde_json::Map<String, serde_json::Value>) -> Result<()> {
-    use std::io::Write;
     let p = mare_shared::paths::trust_file();
-    let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
-    std::fs::create_dir_all(&dir)?;
+    if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
+    }
     let (mut file, _) = load_file();
     file.insert("version".into(), VERSION.into());
     file.insert("decisions".into(), serde_json::Value::Object(t.clone()));
-    let tmp = dir.join(format!(".trust.json.{}.tmp", std::process::id()));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all((serde_json::to_string_pretty(&file)? + "\n").as_bytes())?;
-        f.sync_all()?;
-    }
-    mare_shared::paths::replace_durable(&tmp, &p)?;
+    let json = serde_json::to_string_pretty(&file)? + "\n";
+    mare_shared::paths::write_atomic(&p, json.as_bytes(), None)?;
     Ok(())
 }
 

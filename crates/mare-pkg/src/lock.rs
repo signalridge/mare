@@ -48,21 +48,13 @@ pub fn read_lock() -> Result<LockFile> {
     }
 }
 
-/// Atomic replace: temp file → fsync → rename → fsync the directory.
+/// Atomic replace via [`mare_shared::paths::write_atomic`].
 pub(crate) fn write_json_atomic<T: Serialize>(p: &Path, v: &T) -> Result<()> {
-    use std::io::Write;
-    let dir = p.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-    std::fs::create_dir_all(&dir)?;
-    let tmp =
-        dir.join(format!(".{}.{}.tmp", p.file_name().and_then(|n| n.to_str()).unwrap_or("file"), std::process::id()));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all((serde_json::to_string_pretty(v)? + "\n").as_bytes())?;
-        f.sync_all()?;
+    if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir)?;
     }
-    mare_shared::paths::replace_durable(&tmp, p).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })?;
+    let json = serde_json::to_string_pretty(v)? + "\n";
+    mare_shared::paths::write_atomic(p, json.as_bytes(), None)?;
     Ok(())
 }
 
