@@ -378,26 +378,32 @@ return {
 			end
 		end)
 
+		local mcp_service = A.service
 		ctx:provide("mcp", {
 			--- status() -> { servers = { … }, errors = { … } } (see the top of this file)
 			status = function()
-				local list = {}
-				for _, e in ipairs(sorted_entries()) do
-					local kind, where = transport_of(e)
-					local st = state_of(e)
-					list[#list + 1] = {
-						name = e.name,
-						state = st,
-						source = e.source,
-						tier = e.tier,
-						transport = kind,
-						target = where,
-						tools = #(e.tools or {}),
-						error = st ~= "connected" and e.error or nil,
-						missing = #(e.missing or {}) > 0 and { table.unpack(e.missing) } or nil,
-					}
-				end
-				return { servers = list, errors = { table.unpack(config_errors) } }
+				return mcp_service.status()
+			end,
+			list = function(_, _, opts)
+				return mcp_service.list(opts)
+			end,
+			connect = function(_, _, name)
+				return mcp_service.connect(name)
+			end,
+			reconnect = function(_, _, name)
+				return mcp_service.reconnect(name)
+			end,
+			resources = function(_, _, opts)
+				return mcp_service.resources(opts)
+			end,
+			read = function(_, _, server, uri)
+				return mcp_service.read(server, uri)
+			end,
+			prompts = function(_, _, opts)
+				return mcp_service.prompts(opts)
+			end,
+			get = function(_, _, server, name, arguments)
+				return mcp_service.get(server, name, arguments)
 			end,
 		})
 

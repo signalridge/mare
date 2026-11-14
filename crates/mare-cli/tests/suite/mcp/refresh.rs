@@ -483,8 +483,8 @@ async fn mcp_notification_invalidates_tool_before_debounced_refresh() {
             T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
             local d = T:get(nil, "mcp__fake__echo")
             local deadline = mare.task.clock() + 3000
-            while d._is_current() and mare.task.clock() < deadline do mare.task.sleep(1) end
-            local before = not changed and not d._is_current()
+            while d.is_current() and mare.task.clock() < deadline do mare.task.sleep(1) end
+            local before = not changed and not d.is_current()
             local r = T:execute(nil, { id = "echo", name = "mcp__fake__echo", arguments = {} }, {})
             return before, r.refused == true"#,
         )
@@ -544,7 +544,7 @@ async fn changed_mcp_tool_during_vote_does_not_prompt_for_approval() {
                     T:execute(nil, { id = "change", name = "mcp__fake__change", arguments = {} }, {})
                     local d = T:get(nil, "mcp__fake__echo")
                     local deadline = mare.task.clock() + 3000
-                    while d._is_current() and mare.task.clock() < deadline do mare.task.sleep(1) end
+                    while d.is_current() and mare.task.clock() < deadline do mare.task.sleep(1) end
                     return "ask"
                 end
             end)

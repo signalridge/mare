@@ -115,7 +115,7 @@ names the session. Lua: `mare.peers.list()` / `mare.peers.self()` / `mare.peers.
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
      "protocolVersion":"2.1","client":{"name":"my-host"},
-     "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true},"callbackTimeoutMs":30000}}
+     "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"elicitation":true},"callbackTimeoutMs":30000}}
 ← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2.1",
      "server":{"name":"mare","version":"…"},
      "capabilities":{"methods":[…],"callbacks":{…},"video":false,"realtime":false,"media":{"video":false,"realtimeAudio":false,"voices":[]}}}}
@@ -139,6 +139,13 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `session.record` | `{kind, data, sessionId, generation, sync?, persist?}` | `{written, durable, sessionId, generation}`: owner-bound custom record (`sync` waits for fsync and rejects disabled/read-only/unstable sessions) |
 | `session.records` | `{kind, sessionId, generation}` | `[…]`: custom records of `kind` for the expected session owner |
 | `models.list` | `{}` | `{models: [{ref, …}], current?}` |
+| `mcp.servers` | `{}` | `{servers: [{name, state, source?, tier?, transport?, target?, tools, error?, missing?}], errors}` |
+| `mcp.list` | `{server?, connect?}` | `{tools: [{server, name, registeredName?, description?, inputSchema?, tier?, schemaError?}]}` |
+| `mcp.connect` / `mcp.reconnect` | `{server}` | `{ok, server, error?}` |
+| `mcp.resources` | `{server?, connect?}` | `{resources, resourceTemplates}` |
+| `mcp.read` | `{server, uri}` | `{contents}` |
+| `mcp.prompts` | `{server?, connect?}` | `{prompts}` |
+| `mcp.get` | `{server, name, arguments?}` | `{description?, messages}` |
 | `steer` / `follow_up` | `{text}` | inject into the running turn / queue for after it |
 | `abort` | `{requestId?}` | interrupt; returns `{ok, cancelled}`; a pending `tool.call` is cancelled. With `requestId`, commits a durable `session/operation` receipt atomically with the inbox clear so retrying the same `requestId` after output loss or restart replays the complete cancelled inputs without cancelling a newer turn or clearing newer queue entries; clients must still preserve raw input in case a call fails before commit or omits `requestId` |
 | `options.get` / `options.set` | `{keys?, describe?}` / `{values: {model: "…", effort: "…"}}` | same as `mare.o.<name>`; `options.get` always redacts sensitive fields (`config_sensitive`, `providers` keys/headers/query, credentials) matching `/config`; `describe: true` returns `{effective, default?, source?, description?, type?, deprecated?, sensitive, redacted}` per key |
@@ -190,6 +197,7 @@ Host → mare notifications (no `id`, no response; also accepted from an allowed
 |---|---|---|
 | `tool.call` | `{name, callId, arguments}` | `{content, isError?}`; required `content` is a string (including empty text) or a list of `{type:"text", text}` / `{type:"image", data, mime}` blocks; missing/null/invalid content or an invalid/unparseable result becomes a tool error, never an empty success. While in-flight, the host may stream progress via `tool.update` notifications carrying `callId` |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision: "allow"\|"allow_session"\|"allow_amend"\|"deny"\|"abort", amendment?, reason?}` — sent when the host declared `capabilities.approvals` (primary connection only) |
+| `mcp.elicitation` | `{server, requestId?, mode?, message, requestedSchema?, url?, elicitationId?, _meta?}` | `{action: "accept"\|"decline"\|"cancel", content?}` — sent when the host declared `capabilities.elicitation` (primary connection only) |
 | `hook.call` | `{event, mode, args}` | `{value?}`: absent/null = don't intervene for `bail`/`waterfall` and ordinary policy abstentions; if `capabilities.hooks` is missing or withdrawn, policy hooks deny. `net/approval` additionally requires an explicit affirmative answer; bail: first non-null wins (e.g. `tool/before` → `{"block": "reason"}`); waterfall: replaces the value; policy: `{"decision": "allow"\|"ask"\|"deny", "reason"?, "grant"?: "allow"\|"allow_session"\|"allow_amend" (with allow), "abort"?: true (with deny), "amendment"?, "sandbox"?}` — strict: an unknown decision or field (including `arguments`), a timeout, disconnect or invalid answer counts as deny; the first deny stops the dispatch. Arguments are rewritten earlier, by `tool/rewrite` hooks (`{value: <new arguments>}` or null); a failed rewrite refuses the call |
 | `ui.select` | `{title, body?: [string], items: [{label, detail?}], selected?}` | `{index}` (null = cancelled) |
 | `ui.input` | `{title, placeholder?, secret?}` | `{text}` (null = cancelled) |

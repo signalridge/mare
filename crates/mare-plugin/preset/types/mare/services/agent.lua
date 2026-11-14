@@ -16,6 +16,7 @@
 local ToolsService = {}
 ---@param name string
 ---@param def mare.ToolDef
+---@return fun(), fun(): boolean
 function ToolsService:register(name, def) end
 --- Re-register a copy returned by get; it is revoked with its exact parent version.
 ---@param name string
@@ -108,6 +109,8 @@ function ToolsService:shell_command(cmd) end
 function ToolsService:shell() end
 ---@return table<string, string> MARE_* environment for child processes
 function ToolsService:process_env() end
+---@return {env_include: string[], env_exclude: string[]} environment filter for mare.proc.run / start / pty
+function ToolsService:env_policy() end
 
 ---@class mare.QueuedInput
 ---@field id string Stable inbox identity, retained by persistence and abort.

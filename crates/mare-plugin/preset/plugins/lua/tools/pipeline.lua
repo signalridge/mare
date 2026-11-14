@@ -80,10 +80,11 @@ return function(D)
 	---      context with the voted sandbox (capability matching happens there).
 	--- Returns (result, frozen call, sandbox). Errors refused before running carry `refused`.
 	local function definition_current(def)
-		if not def._is_current then
+		local check = def.is_current or def._is_current
+		if not check then
 			return true
 		end
-		local ok, current = pcall(def._is_current)
+		local ok, current = pcall(check)
 		return ok and current == true
 	end
 

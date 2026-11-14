@@ -62,6 +62,9 @@ function mare._where(skip) end
 ---@return string
 function mare.date(fmt, ms) end
 
+--- true when the current project is trusted (after project-trust resolution)
+---@type boolean
+mare.trusted = false
 --- true in development builds (debug assertions on)
 ---@type boolean
 mare.debug_build = false

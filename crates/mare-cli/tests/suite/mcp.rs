@@ -12,6 +12,7 @@ mod listing;
 mod refresh;
 mod required;
 mod results;
+mod rpc;
 mod server_process;
 
 /// A stdio MCP server driven by a JSON config (`mare-test-mcp scripted <config>`,

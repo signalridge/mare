@@ -1,13 +1,17 @@
 -- mcp.actions: state / summary helpers and the actions shared by /mcp, the CLI and doctor;
 -- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
 return function(D)
-	local ctx = D.ctx
+	local ctx, cfg = D.ctx, D.cfg
 	local servers, SOURCE_RANK = D.servers, D.SOURCE_RANK
 	local approve, set_enabled = D.approvals.approve, D.approvals.set_enabled
 	local order, blocked = D.config.order, D.config.blocked
 	local eager, tool_tier = D.exposure.eager, D.exposure.tool_tier
-	local connect, unregister, fail, disconnect =
-		D.connection.connect, D.connection.unregister, D.connection.fail, D.connection.disconnect
+	local connect, client_of, unregister, fail, disconnect =
+		D.connection.connect,
+		D.connection.client_of,
+		D.connection.unregister,
+		D.connection.fail,
+		D.connection.disconnect
 	local after_approval = D.startup.after_approval
 
 	-- ---- actions shared by /mcp, the CLI and doctor --------------------------------
@@ -181,6 +185,125 @@ return function(D)
 		return table.concat(tools_lines(e), "\n")
 	end
 
+	local function status_entry(e)
+		local kind, where = transport_of(e)
+		local st = state_of(e)
+		return {
+			name = e.name,
+			state = st,
+			source = e.source,
+			tier = e.tier,
+			transport = kind,
+			target = where,
+			tools = #(e.tools or {}),
+			error = st ~= "connected" and e.error or nil,
+			missing = #(e.missing or {}) > 0 and { table.unpack(e.missing) } or nil,
+		}
+	end
+
+	local function each_matching_server(opts, fn)
+		opts = type(opts) == "table" and opts or {}
+		local only = opts.server
+		if only then
+			find(only)
+		end
+		for _, e in ipairs(sorted_entries()) do
+			if not only or e.name == only then
+				if opts.connect and not e.client and not blocked(e) then
+					pcall(connect, e.name, true)
+				end
+				fn(e)
+			end
+		end
+	end
+
+	local service = {}
+	function service.status()
+		local list = {}
+		for _, e in ipairs(sorted_entries()) do
+			list[#list + 1] = status_entry(e)
+		end
+		return { servers = list, errors = { table.unpack(D.config_errors) } }
+	end
+	function service.list(opts)
+		local tools = {}
+		each_matching_server(opts, function(e)
+			for _, t in ipairs(e.tools or {}) do
+				tools[#tools + 1] = {
+					server = e.name,
+					name = t.name,
+					registeredName = (e.names and e.names[t.name]) or t.name,
+					description = t.description,
+					inputSchema = t.inputSchema,
+					tier = tool_tier(e, t.name),
+					schemaError = t.schema_error,
+				}
+			end
+		end)
+		return { tools = tools }
+	end
+	function service.connect(name)
+		local e = find(name)
+		e.error = nil
+		local ok = connect(name, true)
+		local _, why = blocked(e)
+		return { ok = ok == true, server = status_entry(e), error = (not ok) and (e.error or why) or nil }
+	end
+	function service.reconnect(name)
+		local e = find(name)
+		local ok, err = actions.reconnect(name)
+		local _, why = blocked(e)
+		return { ok = ok == true, server = status_entry(e), error = (not ok) and (err or e.error or why) or nil }
+	end
+	function service.resources(opts)
+		local resources, templates = {}, {}
+		each_matching_server(opts, function(e)
+			for _, r in ipairs(e.resources or {}) do
+				local item = table.copy(r)
+				item.server = e.name
+				resources[#resources + 1] = item
+			end
+			for _, t in ipairs(e.templates or {}) do
+				local item = table.copy(t)
+				item.server = e.name
+				templates[#templates + 1] = item
+			end
+		end)
+		return { resources = resources, resourceTemplates = templates }
+	end
+	function service.read(server, uri)
+		local e = find(server)
+		local client = client_of(e.name)
+		local r = client:read_resource(tostring(uri), { timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms })
+		return { contents = type(r) == "table" and type(r.contents) == "table" and r.contents or {} }
+	end
+	function service.prompts(opts)
+		local prompts = {}
+		each_matching_server(opts, function(e)
+			local names = {}
+			for pname in pairs(e.prompts or {}) do
+				names[#names + 1] = pname
+			end
+			table.sort(names)
+			for _, pname in ipairs(names) do
+				local item = table.copy(e.prompts[pname])
+				item.server = e.name
+				prompts[#prompts + 1] = item
+			end
+		end)
+		return { prompts = prompts }
+	end
+	function service.get(server, name, arguments)
+		local e = find(server)
+		local client = client_of(e.name)
+		local args = type(arguments) == "table" and arguments or nil
+		local r = client:get_prompt(tostring(name), args, { timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms })
+		return {
+			description = type(r) == "table" and r.description or nil,
+			messages = type(r) == "table" and type(r.messages) == "table" and r.messages or {},
+		}
+	end
+
 	return {
 		transport_of = transport_of,
 		state_of = state_of,
@@ -190,5 +313,6 @@ return function(D)
 		actions = actions,
 		tools_lines = tools_lines,
 		tools_text = tools_text,
+		service = service,
 	}
 end

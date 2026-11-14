@@ -157,6 +157,13 @@ pub fn run(cfg_text: &str) {
                             "type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}}));
                     continue;
                 }
+                "elicit_url" => {
+                    next_human_id += 1;
+                    human_calls.insert(next_human_id, (id.clone(), false));
+                    print_line(&json!({"jsonrpc": "2.0", "id": next_human_id, "method": "elicitation/create",
+                        "params": {"mode": "url", "message": "Open link", "url": "https://example.test/auth", "elicitationId": "elicit-url-1"}}));
+                    continue;
+                }
                 "crash" => std::process::exit(3),
                 "slow" => {
                     // answers after 10 min: never, within a test

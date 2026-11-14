@@ -75,7 +75,7 @@ impl UserData for McpClient {
                         if let Some(name) = tool.get("name").and_then(serde_json::Value::as_str) {
                             item.set("name", name)?;
                         }
-                        item.set("__mare_schema_error", error.to_string())?;
+                        item.set("schema_error", error.to_string())?;
                         Value::Table(item)
                     }
                 };

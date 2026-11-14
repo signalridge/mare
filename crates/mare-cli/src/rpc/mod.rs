@@ -45,6 +45,7 @@ mod fs_rpc;
 mod history;
 mod host_tools;
 mod inbound;
+mod mcp;
 mod options;
 mod output;
 mod proc_rpc;
@@ -128,6 +129,7 @@ struct Conn {
     /// true after a successful `initialize` handshake (admission gate for other methods)
     initialized: Cell<bool>,
     shutdown_requested: Cell<bool>,
+    elicitation_subscribed: Cell<bool>,
     shutdown: Cell<bool>,
     shutdown_notify: tokio::sync::Notify,
     /// the host disconnected: new callbacks fail at once

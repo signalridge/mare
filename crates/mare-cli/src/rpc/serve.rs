@@ -159,6 +159,7 @@ async fn serve_inner<R, W>(
         saved_ui: RefCell::new(vec![]),
         initialized: Cell::new(false),
         shutdown_requested: Cell::new(false),
+        elicitation_subscribed: Cell::new(false),
         shutdown: Cell::new(false),
         shutdown_notify: tokio::sync::Notify::new(),
         closed: Cell::new(false),
@@ -524,19 +525,19 @@ mod fs_proc_tests;
 mod policy_hooks_tests;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::pin::Pin;
     use std::task::{Context, Poll};
 
     // Host installs a process-wide network approver; concurrent hosts would steal it.
-    pub(super) use crate::HOST_TEST_LOCK as HOST_LOCK;
+    pub(in crate::rpc) use crate::HOST_TEST_LOCK as HOST_LOCK;
 
-    pub(super) async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), value: J) {
+    pub(in crate::rpc) async fn rpc_send(writer: &mut (impl AsyncWrite + Unpin), value: J) {
         writer.write_all(format!("{value}\n").as_bytes()).await.unwrap();
     }
 
-    pub(super) async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)) -> J {
+    pub(in crate::rpc) async fn rpc_read(reader: &mut (impl AsyncBufReadExt + Unpin)) -> J {
         let mut line = String::new();
         tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await.unwrap().unwrap();
         serde_json::from_str(&line).unwrap()

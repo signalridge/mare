@@ -7,9 +7,6 @@ local function elicit(e, client, ev, ctx)
 	local function answer(r)
 		pcall(client.respond, client, ev.id, r)
 	end
-	if not mare.ui.connected() or p.mode == "url" then
-		return answer({ action = "decline" })
-	end
 	local approvals = ctx and ctx:inject("approvals")
 	if approvals then
 		local result = approvals:request("mcp_elicitation", { server = e.name, request = p }, function()
@@ -18,6 +15,19 @@ local function elicit(e, client, ev, ctx)
 		if result.decision ~= "allow" then
 			return answer({ action = "decline" })
 		end
+	end
+	if ctx then
+		local ok, handled = pcall(ctx.bail, ctx, "mcp/elicit", {
+			server = e.name,
+			id = ev.id,
+			params = p,
+		}, ev.cancel)
+		if ok and type(handled) == "table" and type(handled.action) == "string" then
+			return answer(handled)
+		end
+	end
+	if not mare.ui.connected() or p.mode == "url" then
+		return answer({ action = "decline" })
 	end
 	local i = mare.ui.select({
 		title = ("MCP %s asks for input"):format(e.name),

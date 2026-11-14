@@ -25,6 +25,7 @@
 ---@field theme mare.ThemeService
 ---@field ui mare.UiService
 ---@field status mare.StatusService
+---@field mcp mare.McpService
 --- Closed marker type for unresolved service names returned by `ctx:inject(name)`.
 ---@class mare.InjectedService
 --- Custom injected services declare a caller-visible class extension and a service contract;
@@ -260,6 +261,7 @@ function Ctx:problems() end
 ---@field enabled? fun(model: table, edit_mode: string): boolean
 ---@field timeout_ms? number
 ---@field timeout_policy? "managed" execution owns its finite timeout; the pipeline still enforces cancellation and cancel_grace_ms
+---@field is_current? fun(): boolean returns false once this dynamic tool version has been superseded
 ---@field freeform? {description?: string, syntax?: "lark"|"regex", definition: string} grammar form; providers that support custom tools (OpenAI Responses) declare it instead of `parameters`, the raw input arrives as `args.input`
 
 ---@class mare.RateLimitWindow

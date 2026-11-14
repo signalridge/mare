@@ -28,6 +28,9 @@ pub mod fs_proc;
 pub mod headless;
 mod output;
 pub use output::*;
+/// MCP management RPC types and elicitation callbacks.
+pub mod mcp;
+pub use mcp::*;
 mod schema;
 #[cfg(test)]
 mod tests;
@@ -229,6 +232,15 @@ pub mod methods {
     pub const SESSION_RECORDS: &str = "session.records";
     /// available models and the current one (pi `get_available_models`)
     pub const MODELS_LIST: &str = "models.list";
+    /// MCP server management, resources, and prompts
+    pub const MCP_SERVERS: &str = "mcp.servers";
+    pub const MCP_LIST: &str = "mcp.list";
+    pub const MCP_CONNECT: &str = "mcp.connect";
+    pub const MCP_RECONNECT: &str = "mcp.reconnect";
+    pub const MCP_RESOURCES: &str = "mcp.resources";
+    pub const MCP_READ: &str = "mcp.read";
+    pub const MCP_PROMPTS: &str = "mcp.prompts";
+    pub const MCP_GET: &str = "mcp.get";
     /// peer socket (SPEC §5.11): who this session is
     pub const PEER_INFO: &str = "peer.info";
     /// peer socket: the unified status (SPEC §5.10), read-only
@@ -287,6 +299,8 @@ pub mod methods {
     pub const HOOK_CALL: &str = "hook.call";
     /// typed approval request (Codex `item/*/requestApproval`, dsh `approval/request`)
     pub const APPROVAL_REQUEST: &str = "approval.request";
+    /// MCP server elicitation request (primary connection only)
+    pub const MCP_ELICITATION: &str = "mcp.elicitation";
     /// Server cancels a previously issued callback by its JSON-RPC request ID.
     pub const CANCEL_REQUEST: &str = "$/cancelRequest";
     pub const UI_SELECT: &str = "ui.select";
@@ -344,6 +358,9 @@ pub struct ClientCapabilities {
     /// primary connection only
     #[serde(default)]
     pub approvals: bool,
+    /// host answers `mcp.elicitation` (MCP server elicitation requests); primary connection only
+    #[serde(default)]
+    pub elicitation: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

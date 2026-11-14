@@ -140,8 +140,8 @@ return function(D)
 			mare.mcp.log(e.name, "warn", "refusing stale MCP tool list for " .. tostring(t.name))
 			return nil
 		end
-		if t.__mare_schema_error then
-			local reason = ("MCP %s tool %s schema: %s"):format(e.name, tostring(t.name), t.__mare_schema_error)
+		if t.schema_error then
+			local reason = ("MCP %s tool %s schema: %s"):format(e.name, tostring(t.name), t.schema_error)
 			mare.mcp.log(e.name, "warn", reason)
 			ctx:emit("mcp/error", { server = e.name, error = reason })
 			return nil
@@ -159,7 +159,7 @@ return function(D)
 			parameters = t.inputSchema,
 			unconfined = true,
 			timeout_policy = "managed", -- native call owns cancellable idle/total active-time budgets
-			_is_current = current,
+			is_current = current,
 			side_effect = (type(t.annotations) == "table" and t.annotations.readOnlyHint) and "read" or "external",
 			summary = function()
 				return ("%s:%s"):format(e.name, t.name)

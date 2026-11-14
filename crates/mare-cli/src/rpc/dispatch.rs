@@ -203,6 +203,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let mut caps = ip.capabilities.clone();
             caps.ui &= conn.primary;
             caps.approvals &= conn.primary;
+            caps.elicitation &= conn.primary;
             if caps.ui {
                 forward_ui(conn).map_err(|e| internal(e.into()))?;
             }
@@ -211,6 +212,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             if !caps.tools {
                 conn.active_tool_calls.borrow_mut().clear();
+            }
+            if caps.elicitation {
+                super::mcp::subscribe_elicitation(conn).map_err(|e| internal(e.into()))?;
             }
             let withdraw_services = conn.caps.borrow().services && !caps.services;
             *conn.caps.borrow_mut() = caps;
@@ -445,6 +449,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             if !replayed {
                 conn.cancel_pending(Some(methods::APPROVAL_REQUEST), "turn cancelled");
+                conn.cancel_pending(Some(methods::MCP_ELICITATION), "turn cancelled");
             }
             Ok(reply)
         }
@@ -524,6 +529,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let current = cur.get("ref").and_then(|v| v.as_str()).map(str::to_string);
             Ok(serde_json::to_value(proto::ModelsListResult { models, current }).unwrap_or(J::Null))
         }
+        methods::MCP_SERVERS
+        | methods::MCP_LIST
+        | methods::MCP_CONNECT
+        | methods::MCP_RECONNECT
+        | methods::MCP_RESOURCES
+        | methods::MCP_READ
+        | methods::MCP_PROMPTS
+        | methods::MCP_GET => super::mcp::handle(conn, method, p).await.map_err(|(c, m)| rpc_err(c, m)),
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;
             let r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
