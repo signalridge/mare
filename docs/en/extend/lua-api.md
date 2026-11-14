@@ -34,6 +34,14 @@ Defined in `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`.
 | `mare.log(level, msg)` |  |
 | `mare.date(fmt, ms)` |  |
 
+## mare.activity
+
+Defined in `types/mare/services/agent.lua`.
+
+| | |
+|---|---|
+| `mare.activity.capture(provider)` | Synchronously invoke a provider and return its isolated JSON value; raises on yield, cycles, non-JSON values or resource limits. Used by activity registries, public to any plugin. |
+
 ## mare.agent
 
 Defined in `types/mare/agent.lua`.
@@ -118,6 +126,16 @@ Defined in `types/mare/proc.lua`.
 | `mare.exec.current()` | A detached, read-only view of the calling code's context (nil outside tool calls). `denials` lists refusals so far; changing this view cannot change the active policy. |
 | `mare.exec.check(op, target)` | Raise if `op` ("write"\|"read"\|"network") on `target` is refused for the calling code. |
 
+## mare.flags
+
+Defined in `types/mare/flags.lua`.
+
+| | |
+|---|---|
+| `mare.flags.register(name, opts)` | Register a CLI flag (`--<name>` / `--<name>=<val>`). |
+| `mare.flags.get(name)` | Read a registered CLI flag value (CLI override -&gt; default -&gt; nil; nil if unregistered). |
+| `mare.flags.list()` | List all registered CLI flags and their resolved values. |
+
 ## mare.fs
 
 Defined in `types/mare/fs.lua`.
@@ -127,14 +145,17 @@ Defined in `types/mare/fs.lua`.
 | `mare.fs.resolve(p)` |  |
 | `mare.fs.relative(p)` | `p` without the working directory in front when it lies below it, else `p` as given (Windows: separators, case and `\\?\` folded; canonical forms compared as a fallback). |
 | `mare.fs.read(p, opts)` |  |
+| `mare.fs.read_window(p, opts)` | Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err`. |
 | `mare.fs.write(p, data, opts)` | `sync_boundary`: for atomic writes, also sync ancestor entries up to this vouched durable directory. `atomic`: temp file + fsync + rename (keeps an existing file's permissions); `create_new`: fail if the path exists… |
 | `mare.fs.realpath(p)` | Canonical path (symlinks resolved), or the absolute path when it doesn't exist yet. |
 | `mare.fs.exists(p)` |  |
 | `mare.fs.stat(p)` |  |
+| `mare.fs.identity(p)` | Stable cross-platform file identity (`dev:ino` on Unix; volume/index on Windows) when `p` exists. |
+| `mare.fs.sniff(p)` | Async bounded content sniff for `p` (`binary`, `"text"`/`"empty"`/`"image"`/`"pdf"`/`"binary"`, and byte `size`). |
 | `mare.fs.mkdir(p)` |  |
 | `mare.fs.remove(p, recursive)` |  |
 | `mare.fs.rename(a, b)` |  |
-| `mare.fs.list(p)` |  |
+| `mare.fs.list(p, opts)` |  |
 | `mare.fs.walk(dir, opts)` |  |
 | `mare.fs.index(dir, opts)` | An incrementally maintained, gitignore-aware file list (the `@` completion index). |
 
@@ -211,9 +232,13 @@ Defined in `types/mare/mcp.lua`.
 
 | | |
 |---|---|
-| `mare.mcp.connect(spec)` | stdio: `{command, args?, env?, cwd?, env_include?, env_exclude?}` (scrubbed parent env, then `env`); HTTP: `{url, headers?, bearer_token?, oauth? = key}`; `timeout_ms` bounds startup. |
-| `mare.mcp.oauth_begin(url, key)` |  |
-| `mare.mcp.logout(key)` | Forget stored OAuth tokens; true when something was removed. |
+| `mare.mcp.connect(spec)` |  |
+| `mare.mcp.oauth_begin(url, key, opts)` |  |
+| `mare.mcp.logout(key, url)` |  |
+| `mare.mcp.has_credentials(key, url)` |  |
+| `mare.mcp.spill(data, ext)` |  |
+| `mare.mcp.log(server, level, msg)` |  |
+| `mare.mcp.redact(s)` |  |
 
 ## mare.net.unix
 
@@ -244,13 +269,17 @@ Defined in `types/mare/pkg.lua`.
 |---|---|
 | `mare.pkg.status()` |  |
 | `mare.pkg.run(action, name, opts)` |  |
+| `mare.pkg.install(name, opts)` | Install missing declared packages (`sync`). |
+| `mare.pkg.update(name, opts)` | Update declared packages to their newest allowed revision (`upgrade`). |
+| `mare.pkg.remove(name, opts)` | Remove disabled or undeclared package checkouts (`clean`). |
+| `mare.pkg.manifest(name)` | Read `mare-pkg.toml` for an installed, enabled package. |
 | `mare.pkg.extras()` | The extras catalog with `enabled` / `recommended` for this project (LazyVim extras). |
 | `mare.pkg.doctor()` | `mare doctor` checks: git and its version, the lock, plugin names defined twice. |
 | `mare.pkg.watched()` | Files whose change means "/reload to apply" (init.lua, extras.json, a trusted .mare/init.lua). |
 | `mare.pkg.set_extra(name, on)` |  |
 | `mare.pkg.fetch_catalog()` |  |
 | `mare.pkg.mare_news()` |  |
-| `mare.pkg.dirs(kind)` | The installed packages' `skills/`, `prompts/`, `themes/` or `types/` directories, in load order (SPEC §3.3 part two; context reads skills and prompts, theme-default themes). Empty under `--no-user-plugins`… |
+| `mare.pkg.dirs(kind)` | The installed packages' `skills/`, `extensions/`, `prompts/`, `themes/` or `types/` directories (or custom paths declared in `mare-pkg.toml`, or package roots when `kind` is omitted), in load order (SPEC §3.3 part… |
 
 ## mare.plugins
 
@@ -273,6 +302,10 @@ Defined in `types/mare/proc.lua`.
 | `mare.proc.powershell()` | PowerShell 7 (pwsh) or Windows PowerShell with `-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command`; Windows only. |
 | `mare.proc.wsl_path(p)` | `C:\x\y` → `/mnt/c/x/y` (default WSL mount root only); nil for other paths. |
 | `mare.proc.windows_path(p)` | `/mnt/c/x/y` → `C:\x\y`; nil outside `/mnt/<drive>`. |
+| `mare.proc.alive(pid)` | Whether a process with `pid` currently exists. |
+| `mare.proc.spill_write(path, data, append)` | Write or append to a mare-managed spill file (`<state>/spill/...`). |
+| `mare.proc.spill_remove(path)` | Remove a mare-managed spill file (`<state>/spill/...`). |
+| `mare.proc.env(opts)` | Scrubbed parent environment inherited by spawned children. |
 | `mare.proc.spawn(opts)` |  |
 | `mare.proc.run(opts)` | `sandbox_failed`/`sandbox_marker` "[sandbox: failed to start (...)]" = the sandbox itself could not start (not a denial); `sandbox_denied`/`denial`/`sandbox_marker` = the sandbox refused the command. |
 | `mare.proc.start(opts)` | Start a long-running process whose output goes to a bounded ring buffer (SPEC §5.7). `spill` additionally receives the complete output. |
@@ -397,6 +430,11 @@ Defined in `types/mare/store.lua`.
 | `mare.store.index_rebuild()` | Re-derive every row from the session files in one transaction (order and resume checkpoints kept). Returns the row count. |
 | `mare.store.index_notice()` | Why the index had to be rebuilt in this process (a damaged file or a schema version change), once; nil when it wasn't or the reason was handed out. |
 | `mare.store.file_contains(path, query)` |  |
+| `mare.store.search_sessions(opts, execution)` | Cwd-scoped policy-bound history, ONLY in tool execution context. Cwd comes from the call. Directory and each candidate must satisfy frozen read policy; denied metadata is omitted. No host index. Native… |
+| `mare.store.search_events(opts, execution)` | Same authority/bounds/generation as search_sessions; all matching events in one session. seq is the zero-based position in the strict complete-entry snapshot (header is zero). text_offset is a Unicode character… |
+| `mare.store.read_event(opts, execution)` | Exact raw event at an opaque event_id from a hit, plus bounded neighbor summaries. before/after each 0..10. Single event &gt;64 KiB is refused inline (QUERY_EVENT_TOO_LARGE); pass offset/max_bytes for UTF-8 bounded… |
+| `mare.store.trace_session(opts, execution)` | Genuine persisted/live lineage from authorized V2 header.parent_session, never directory inference. Only visible headers enter the projection. An unavailable parent is an anonymous boundary, no hidden parent… |
+| `mare.store.trace_event(opts, execution)` | Event surface projection and lineage trace (compaction replacement chains, branch summaries, tool call/result links) for one event by event_id or (session_id, seq). |
 
 ## mare.stream
 
@@ -471,3 +509,14 @@ Defined in `types/mare/config.lua`.
 | | |
 |---|---|
 | `mare.tools.disable(names)` |  |
+
+## mare.workspace
+
+Defined in `types/mare/workspace.lua`.
+
+| | |
+|---|---|
+| `mare.workspace.dirs()` | Return the active workspace directories (primary root first). |
+| `mare.workspace.add(dir)` | Add a workspace directory (resolved via `mare.fs.resolve`); returns true if newly added. |
+| `mare.workspace.remove(dir)` | Remove an added workspace directory (the primary root cannot be removed). |
+| `mare.workspace.contains(p)` | Whether path `p` lies inside any active workspace directory. |

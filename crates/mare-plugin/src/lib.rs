@@ -411,4 +411,68 @@ mod tests {
             "expected MemoryError when exceeding lua_memory_mb, got: {err:?}"
         );
     }
+
+    #[test]
+    fn generated_config_artifacts_match_registry() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        let cfg = lua.create_table().unwrap();
+        lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), cfg)).unwrap();
+
+        let options: mlua::Table = mare.get("options").unwrap();
+        let mut rows: Vec<(String, String, bool, String)> = vec![];
+        for pair in options.pairs::<String, mlua::Table>() {
+            let (name, o) = pair.unwrap();
+            let luals = match o.get::<mlua::Value>("luals_type").unwrap() {
+                mlua::Value::String(s) => s.to_str().unwrap().to_string(),
+                _ => match o.get::<mlua::Value>("type").unwrap() {
+                    mlua::Value::String(s) => s.to_str().unwrap().to_string(),
+                    mlua::Value::Table(t) => {
+                        t.sequence_values::<String>().map(|r| r.unwrap()).collect::<Vec<_>>().join("|")
+                    }
+                    other => panic!("unexpected option type for {name}: {other:?}"),
+                },
+            };
+            let dep = o.get::<Option<bool>>("deprecated").unwrap().unwrap_or(false);
+            let raw_desc = o.get::<Option<String>>("desc").unwrap().unwrap_or_default();
+            let desc = raw_desc.split(['\t', '\r', '\n']).collect::<Vec<_>>().join(" ");
+            let desc = desc.trim().to_string();
+            rows.push((name, luals, dep, desc));
+        }
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+
+        // 1. CORE_OPTIONS / DEPRECATED_OPTIONS match registry
+        let expected_core: Vec<&str> = rows.iter().map(|(n, _, _, _)| n.as_str()).collect();
+        assert_eq!(mare_config::CORE_OPTIONS, expected_core.as_slice(), "CORE_OPTIONS drifted from config_api.lua");
+        let expected_dep: Vec<&str> = rows.iter().filter(|(_, _, d, _)| *d).map(|(n, _, _, _)| n.as_str()).collect();
+        assert_eq!(
+            mare_config::DEPRECATED_OPTIONS,
+            expected_dep.as_slice(),
+            "DEPRECATED_OPTIONS drifted from config_api.lua"
+        );
+
+        // 2. Checked-in SetupOpts in preset/types/mare/config.lua matches registry
+        let mut expected_block =
+            String::from("-- BEGIN GENERATED SetupOpts (scripts/gen_options.py)\n---@class mare.SetupOpts\n");
+        for (name, luals, _, desc) in &rows {
+            if desc.is_empty() {
+                expected_block.push_str(&format!("---@field {name}? {luals}\n"));
+            } else {
+                expected_block.push_str(&format!("---@field {name}? {luals} {desc}\n"));
+            }
+        }
+        expected_block.push_str("-- END GENERATED SetupOpts");
+
+        let config_lua_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("preset/types/mare/config.lua");
+        let config_lua = std::fs::read_to_string(&config_lua_path).unwrap();
+        let begin = "-- BEGIN GENERATED SetupOpts (scripts/gen_options.py)";
+        let end = "-- END GENERATED SetupOpts";
+        let start_idx = config_lua.find(begin).expect("SetupOpts begin marker");
+        let end_idx = config_lua.find(end).expect("SetupOpts end marker") + end.len();
+        assert_eq!(
+            &config_lua[start_idx..end_idx],
+            expected_block,
+            "SetupOpts in preset/types/mare/config.lua drifted from config_api.lua; run `python3 scripts/gen_options.py`"
+        );
+    }
 }

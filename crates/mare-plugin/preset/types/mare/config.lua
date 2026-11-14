@@ -5,19 +5,50 @@
 -- configuration (init.lua; SPEC §9)
 -- ---------------------------------------------------------------------------
 
+-- BEGIN GENERATED SetupOpts (scripts/gen_options.py)
 ---@class mare.SetupOpts
----@field model? string "provider/id"
----@field agents? mare.AgentLimits root-shared subagent admission limits
----@field flavor? string Theme name, or auto (default) to select flavor_dark/flavor_light by terminal background
----@field flavor_dark? string Auto dark/unknown-background theme name (default dark); unknown names use the normal dark fallback
----@field flavor_light? string Auto light-background theme name (default light)
----@field theme? table<mare.StyleName, string|mare.Style>
----@field keys? table<string, string|false> key → action shorthand
----@field models? table<string, table> per-model overrides, e.g. ["openai/gpt-6.1-terra"] = { context_window = 921000 }
----@field lua_memory_mb? integer Lua VM memory limit in MiB (default 512; 0 disables the limit)
----@field notify? "always"|"unfocused"|"never" deprecated: unused, will be removed (use plugins.notify)
----@field scroll_lines? integer deprecated: unused, will be removed
----@field editor? string external editor for Ctrl+G (default $VISUAL/$EDITOR)
+---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
+---@field ambiwidth? string width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)
+---@field approval_policy? string|table independent approval policy: ask|never|untrusted or {mode=granular,categories={tool=true,network=true}}
+---@field border? string panel/popup borders: rounded|single|double|thick|hidden
+---@field char_widths? table display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }
+---@field copy? table /copy (SPEC §6.5.2): { always_full = true } skips the code-block picker and copies the whole response
+---@field editor? string editor for Ctrl+G (default $VISUAL / $EDITOR)
+---@field effort? string invocation-only model effort override
+---@field fallback_models? table up to 3 models (provider/id or alias) tried in order when the current one is overloaded, missing or out of quota
+---@field favorite_models? table models (provider/id or alias) the model-cycle key steps through; without it, the recently used models
+---@field flavor? string theme flavor: auto (OSC 11 background query)|dark|light|installed name
+---@field flavor_dark? string flavor selected by auto on a dark or unknown terminal background
+---@field flavor_light? string flavor selected by auto on a light terminal background
+---@field icons? string icon set: nerd|unicode|ascii (default: auto-detect)
+---@field images_protocol? string terminal image protocol: kitty|iterm2|sixel|none (default: detected)
+---@field key_conflicts? table extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"|"any", by = "…", fix = "…" }, … } (appended to the built-in table)
+---@field keys? table<string, string|false> key -> action shorthand
+---@field logo? boolean|string startup logo on a new session: true (pixel logo) | false | "compact" (one line)
+---@field lua_memory_mb? integer Lua VM memory limit in MiB (0 disables the limit)
+---@field markdown? table Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false }
+---@field model? string model as provider/id
+---@field models? table<string, table> per-model overrides
+---@field news? boolean after mare or an enabled extra is upgraded, show its NEWS.md once in the scrollback
+---@field notify? "always"|"unfocused"|"never" unused (deprecated): see plugins.notify
+---@field paste_burst? boolean treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed
+---@field peer? boolean|table peer socket + registry (SPEC §5.11): false disables; { name = "...", allow = { "prompt", "events", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user
+---@field perf? table cache sizes (entries, SPEC §6.7) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 }
+---@field permission? string permission preset: read-only|auto|full-access (default: the permissions plugin's `preset`)
+---@field pkg? table packages (SPEC §3.3): { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { "owner/repo", … } (more extras catalogs) }
+---@field prompt? string input prompt symbol
+---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy }
+---@field public_events? table extra event names (or prefix*) added to the public headless/RPC event stream
+---@field reduce_motion? boolean no spinner animation or other motion: static status text instead (SPEC §6.5)
+---@field scroll_lines? integer unused (deprecated)
+---@field spinner? table spinner glyphs: a list { "a", "b", … } or { frames = {…}, still = "•" } (still: the marker under reduce_motion); default braille
+---@field terminal_caps? table terminal capability overrides { { match = { TERM_PROGRAM = "…" }, caps = { sync = false, … } }, … }; ui/caps listeners may also adjust them
+---@field theme? table<mare.StyleName, string|mare.Style> named style overrides { MareX = spec }
+---@field trust_default? string project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust
+---@field update_check? boolean check GitHub releases for a newer mare (at most daily, interactive sessions; nothing else is sent)
+---@field watchdog_ms? integer per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)
+---@field working_indicator? string|table the working line: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots) optionally followed by element overrides "combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion
+-- END GENERATED SetupOpts
 
 ---@class mare.AgentLimits
 ---@field max_active? integer maximum live descendant threads, including startup and shutdown (default 16; zero disables delegation)
@@ -53,6 +84,7 @@ function mare.config_redact(path, value, opts) end
 
 ---@class mare.OptionInfo
 ---@field type string|string[]
+---@field luals_type? string
 ---@field default any
 ---@field desc string
 ---@field sensitive? boolean hide this entire option in configuration diagnostics

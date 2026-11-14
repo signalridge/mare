@@ -22,18 +22,18 @@ end
 --- Core options: name -> { type, default, desc }. Plugins' options live in their `config` (opts).
 mare.options = mare.options or {
   model = { type = "string", desc = "model as provider/id" },
-  agents = { type = "table", default = { max_active = 16, max_depth = 4 }, desc = "root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation" },
+  agents = { type = "table", luals_type = "mare.AgentLimits", default = { max_active = 16, max_depth = 4 }, desc = "root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation" },
   effort = { invocation_only = true, type = "string", desc = "invocation-only model effort override" },
-  theme = { type = "table", desc = "named style overrides { MareX = spec }" },
+  theme = { type = "table", luals_type = "table<mare.StyleName, string|mare.Style>", desc = "named style overrides { MareX = spec }" },
   -- deprecated: registered but read by nothing (notifications are `plugins.notify.*`); setting
   -- one warns once, and a later release removes them (SPEC §9.1)
-  notify = { type = "string", default = "unfocused", desc = "unused (deprecated): see plugins.notify", deprecated = true },
-  scroll_lines = { type = "number", default = 3, desc = "unused (deprecated)", deprecated = true },
+  notify = { type = "string", luals_type = '"always"|"unfocused"|"never"', default = "unfocused", desc = "unused (deprecated): see plugins.notify", deprecated = true },
+  scroll_lines = { type = "number", luals_type = "integer", default = 3, desc = "unused (deprecated)", deprecated = true },
   editor = { type = "string", desc = "editor for Ctrl+G (default $VISUAL / $EDITOR)" },
-  keys = { type = "table", desc = "key -> action shorthand" },
+  keys = { type = "table", luals_type = "table<string, string|false>", desc = "key -> action shorthand" },
   perf = { type = "table", desc = "cache sizes (entries, SPEC §6.7) { highlight_cache = 256, markdown_cache = 128, wrap_cache = 1024, preview_cache = 256 }" },
-  models = { type = "table", desc = "per-model overrides" },
-  providers = { type = "table", desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy }" },
+  models = { type = "table", luals_type = "table<string, table>", desc = "per-model overrides" },
+  providers = { type = "table", luals_type = "table<string, mare.ProviderOpts>", desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy }" },
   fallback_models = { type = "table", desc = "up to 3 models (provider/id or alias) tried in order when the current one is overloaded, missing or out of quota" },
   peer = { type = { "boolean", "table" }, desc = "peer socket + registry (SPEC §5.11): false disables; { name = \"...\", allow = { \"prompt\", \"events\", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user" },
   border = { type = "string", default = "rounded", desc = "panel/popup borders: rounded|single|double|thick|hidden" },
@@ -63,8 +63,8 @@ mare.options = mare.options or {
   working_indicator = { type = { "string", "table" }, default = "spinner", desc = "the working line: a preset (spinner | codex | cc | kimi | combined | shimmer | pulse | dots) optionally followed by element overrides \"combined,glyph=braille,label=accent,time=codex,tokens=on,esc=on,sep=dot\"; or a table { preset = …, glyph = …, …, verbs = { thinking, responding, tool, exploring } }; everything holds still under reduce_motion" },
   favorite_models = { type = "table", desc = "models (provider/id or alias) the model-cycle key steps through; without it, the recently used models" },
   trust_default = { type = "string", default = "ask", desc = "project trust for a folder with no saved decision (after --approve/--no-approve and trust/resolve plugins): ask|trust|distrust" },
-  watchdog_ms = { invocation_only = true, invocation_note = "the watchdog starts before init.lua", type = "number", default = 10000, desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)" },
-  lua_memory_mb = { type = "number", default = 512, desc = "Lua VM memory limit in MiB (0 disables the limit)" },
+  watchdog_ms = { invocation_only = true, invocation_note = "the watchdog starts before init.lua", type = "number", luals_type = "integer", default = 10000, desc = "per-callback limit for Lua that never yields (ms). CLI/env only: --set watchdog_ms=… or MARE_WATCHDOG_MS (the watchdog starts before init.lua, so a value written in init.lua has no effect)" },
+  lua_memory_mb = { type = "number", luals_type = "integer", default = 512, desc = "Lua VM memory limit in MiB (0 disables the limit)" },
 }
 -- structural keys written by config functions (not user-facing options)
 local STRUCT = {

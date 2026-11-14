@@ -6,7 +6,10 @@
 //! Runtime choices (`/model`, `/effort`, …) are persisted to `~/.local/state/mare/state.json`
 //! and used as defaults on the next start; values set explicitly in init.lua win.
 
+pub mod options_gen;
 pub mod trust;
+
+pub use options_gen::{CORE_OPTIONS, DEPRECATED_OPTIONS};
 
 use std::path::PathBuf;
 
@@ -39,56 +42,6 @@ pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 /// Shared Lua helpers for config redaction (`mare.config_redact`, `mare.config_is_sensitive`)
 /// and metadata description (`mare.config_describe`), shared by `/config` and RPC `options.get`.
 pub const CONFIG_INTROSPECT: &str = include_str!("../preset/config_introspect.lua");
-
-/// Every registered core option (the `mare.options` registry in [`CONFIG_API`]; a test keeps the
-/// two in sync), for the `MARE_<NAME>` environment layer (SPEC §9.1 layer 5).
-pub const CORE_OPTIONS: &[&str] = &[
-    "effort",
-    "model",
-    "agents",
-    "theme",
-    "notify",
-    "scroll_lines",
-    "editor",
-    "keys",
-    "perf",
-    "models",
-    "providers",
-    "fallback_models",
-    "peer",
-    "border",
-    "icons",
-    "ambiwidth",
-    "spinner",
-    "markdown",
-    "images_protocol",
-    "copy",
-    "flavor",
-    "flavor_dark",
-    "flavor_light",
-    "logo",
-    "terminal_caps",
-    "paste_burst",
-    "key_conflicts",
-    "char_widths",
-    "prompt",
-    "permission",
-    "approval_policy",
-    "update_check",
-    "news",
-    "pkg",
-    "public_events",
-    "reduce_motion",
-    "working_indicator",
-    "favorite_models",
-    "trust_default",
-    "watchdog_ms",
-    "lua_memory_mb",
-];
-
-/// Registered options nothing reads (`deprecated = true` in [`CONFIG_API`]; a test keeps the two in
-/// sync): setting one warns that it will be removed, and a later release drops it (SPEC §9.1).
-pub const DEPRECATED_OPTIONS: &[&str] = &["notify", "scroll_lines"];
 
 /// Environment layer: `MARE_<OPTION>` for every core option (value parsed as JSON, else string:
 /// `MARE_REDUCE_MOTION=true`, `MARE_PERF='{"highlight_cache":64}'`, `MARE_BORDER=single`).

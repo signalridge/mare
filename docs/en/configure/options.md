@@ -26,6 +26,7 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `key_conflicts` | table |  | extra known key conflicts { { key = "ctrl+tab", terminal = "ghostty"\|"any", by = "…", fix = "…" }, … } (appended to the built-in table) |
 | `keys` | table |  | key -&gt; action shorthand |
 | `logo` | boolean or string |  | startup logo on a new session: true (pixel logo) \| false \| "compact" (one line) |
+| `lua_memory_mb` | number | `512` | Lua VM memory limit in MiB (0 disables the limit) |
 | `markdown` | table |  | Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false } |
 | `model` | string |  | model as provider/id |
 | `models` | table |  | per-model overrides |
