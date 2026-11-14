@@ -280,32 +280,84 @@ async fn read_only_without_network_control_is_not_bypassed_by_rules_session_cach
             ],
         });
         let h = host(&env, true, opts, json!({ "no_session": true })).await;
-        if eval::<String>(&h, "return mare.proc.sandbox.capabilities().mechanism").await == "none" {
-            return h.shutdown().await;
-        }
-        let (rule_dec, rule_reason, sess_dec, cmd_dec, cmd_reason): (String, String, String, String, String) = eval(
+        let mech: String = eval(&h, "return mare.proc.sandbox.capabilities().mechanism").await;
+        assert_ne!(mech, "none", "DF15 regression test requires a non-none sandbox mechanism");
+        let (
+            rule_prompts,
+            rule_reason,
+            rule_err,
+            sess_prompts,
+            sess_out,
+            cmd_prompts,
+            cmd_info_flag,
+            cmd_reason,
+            cmd_out,
+            cmd_denied_err,
+        ): (i64, String, bool, i64, String, i64, bool, String, String, bool) = eval(
             &h,
             &format!(
                 r#"{VOTE}
                 P:set(nil, "read-only")
-                local rule_v = VOTE(BASH("ls"), {{ side_effect = "read" }})
-                local echo_call = BASH("echo hi")
-                local echo_info = {{ side_effect = "read" }}
-                VOTE(echo_call, echo_info)
-                C:emit("tool/approval-result", {{ call = echo_call, decision = "allow_session", info = echo_info }})
-                local sess_v = VOTE(BASH("echo hi"), echo_info)
+                T:command(C, {{
+                    name = "cmd_probe",
+                    description = "probe command tool",
+                    readonly = true,
+                    command = mare.os == "windows"
+                        and {{ "cmd.exe", "/d", "/c", "echo cmd-probe-ok" }}
+                        or {{ "echo", "cmd-probe-ok" }},
+                }})
+
+                local rule_prompts, rule_reason = 0, ""
+                local rule_res = T:execute(nil, BASH("ls"), {{
+                    approve = function(_, _, verdict)
+                        rule_prompts = rule_prompts + 1
+                        rule_reason = tostring(verdict and verdict.reason or "")
+                        return {{ decision = "deny", reason = "blocked" }}
+                    end,
+                }})
+
+                local sess_prompts = 0
+                local function sess_approve()
+                    sess_prompts = sess_prompts + 1
+                    return {{ decision = "allow_session", source = "user" }}
+                end
+                T:execute(nil, BASH("echo hi"), {{ approve = sess_approve }})
+                local sess_res = T:execute(nil, BASH("echo hi"), {{ approve = sess_approve }})
+
+                local cmd_prompts, cmd_info_flag, cmd_reason = 0, false, ""
                 local cmd_call = {{ id = "cmd-1", name = "cmd_probe", arguments = {{}} }}
-                local cmd_info = {{ side_effect = "read", command_tool = true }}
-                local cmd_v = VOTE(cmd_call, cmd_info)
-                return rule_v.decision, tostring(rule_v.reason), sess_v.decision, cmd_v.decision, tostring(cmd_v.reason)"#
+                local cmd_res = T:execute(nil, cmd_call, {{
+                    approve = function(_, info, verdict)
+                        cmd_prompts = cmd_prompts + 1
+                        cmd_info_flag = info and info.command_tool == true
+                        cmd_reason = tostring(verdict and verdict.reason or "")
+                        return {{ decision = "allow_session", source = "user" }}
+                    end,
+                }})
+                local cmd_call_2 = {{ id = "cmd-2", name = "cmd_probe", arguments = {{}} }}
+                local cmd_denied = T:execute(nil, cmd_call_2, {{
+                    approve = function()
+                        cmd_prompts = cmd_prompts + 1
+                        return {{ decision = "deny", reason = "blocked" }}
+                    end,
+                }})
+
+                return rule_prompts, rule_reason, rule_res.is_error == true,
+                    sess_prompts, tostring(sess_res.content),
+                    cmd_prompts, cmd_info_flag, cmd_reason, tostring(cmd_res.content), cmd_denied.is_error == true"#
             ),
         )
         .await;
-        assert_eq!(rule_dec, "ask", "allow rule must not bypass read-only network-partial mitigation");
+        assert_eq!(rule_prompts, 1, "allow rule must not bypass read-only network-partial mitigation");
         assert!(rule_reason.contains("network is not controlled"), "{rule_reason}");
-        assert_eq!(sess_dec, "ask", "session approval must not bypass read-only network-partial mitigation");
-        assert_eq!(cmd_dec, "ask", "command tool must not bypass read-only network-partial mitigation");
+        assert!(rule_err, "denied rule call must not run");
+        assert_eq!(sess_prompts, 2, "session approval must not bypass read-only network-partial mitigation");
+        assert!(sess_out.contains("hi"), "approved bash command should execute: {sess_out}");
+        assert_eq!(cmd_prompts, 2, "command tool must not bypass read-only network-partial mitigation");
+        assert!(cmd_info_flag, "real command tool must propagate command_tool = true");
         assert!(cmd_reason.contains("network is not controlled"), "{cmd_reason}");
+        assert!(cmd_out.contains("cmd-probe-ok"), "real command tool should execute when approved: {cmd_out}");
+        assert!(cmd_denied_err, "denied command tool call must not run");
         h.shutdown().await;
     })
     .await
