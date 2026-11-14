@@ -98,10 +98,14 @@ impl UserData for Ctx {
                 None => None,
             };
             let w = k.weak();
+            let task_lua = lua.clone();
             let h = tokio::task::spawn_local(async move {
                 let r = match inherited {
-                    Some(th) => match th.into_async::<()>(args) {
-                        Ok(fut) => fut.await,
+                    Some(th) => match mare_shared::exec_ctx::ThreadGuard::new(&task_lua, th.clone()) {
+                        Ok(_guard) => match th.into_async::<()>(args) {
+                            Ok(fut) => fut.await,
+                            Err(e) => Err(e),
+                        },
                         Err(e) => Err(e),
                     },
                     None => f.call_async::<()>(args).await,

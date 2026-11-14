@@ -1014,3 +1014,103 @@ fn builtin_llm_contract_covers_session_resume_fallbacks() {
         assert!(methods.contains(method), "llm service contract must require {method}; found {methods:?}");
     }
 }
+
+#[tokio::test]
+async fn shutdown_drains_spawned_coroutine_close_before_releasing_its_scope() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    tokio::task::LocalSet::new()
+        .run_until(async {
+          for inherited in [false, true] {
+            let owner = tempfile::tempdir().unwrap();
+            let directory = owner.path().join("fixture");
+            std::fs::create_dir(&directory).unwrap();
+            let marker = directory.join("closed-scope");
+            let closed = Arc::new(AtomicBool::new(false));
+            let k = kernel();
+            let mare: mlua::Table = k.lua().globals().get("mare").unwrap();
+            let (entered, entry) = tokio::sync::oneshot::channel();
+            let entered = std::cell::RefCell::new(Some(entered));
+            mare.set(
+                "_entered",
+                k.lua()
+                    .create_function(move |_, ()| {
+                        entered.borrow_mut().take().unwrap().send(()).unwrap();
+                        Ok(())
+                    })
+                    .unwrap(),
+            )
+            .unwrap();
+            let observed = closed.clone();
+            let restored = marker.clone();
+            mare.set(
+                "_closed",
+                k.lua()
+                    .create_function(move |lua, ()| {
+                        let current = mare_shared::exec_ctx::current(lua);
+                        assert_eq!(current.is_some(), inherited, "close must retain its execution context");
+                        if let Some(current) = current {
+                            assert_eq!(current.get::<String>("scope_marker")?, "owned-close-scope");
+                        }
+                        std::fs::create_dir_all(&restored).map_err(mlua::Error::external)?;
+                        observed.store(true, Ordering::Release);
+                        Ok(())
+                    })
+                    .unwrap(),
+            )
+            .unwrap();
+            mare.set(
+                "_park",
+                k.lua()
+                    .create_async_function(|_, ()| async { std::future::pending::<mlua::Result<()>>().await })
+                    .unwrap(),
+            )
+            .unwrap();
+            let def = k
+                .load_def(&src(
+                    "close-scope",
+                    r#"return {
+            name = "close-scope", apply = function(ctx)
+                mare._launch = function()
+                    ctx:spawn(function()
+                        local scope <close> = setmetatable({}, {__close = function() mare._closed() end})
+                        mare._entered()
+                        mare._park()
+                    end)
+                end
+            end,
+        }"#,
+                ))
+                .unwrap();
+            k.set_defs(vec![def]);
+            k.start().await.unwrap();
+            let launch: mlua::Function = mare.get("_launch").unwrap();
+            if inherited {
+                let context = k.lua().create_table().unwrap();
+                context.set("scope_marker", "owned-close-scope").unwrap();
+                mare_shared::exec_ctx::run_in(k.lua(), context, launch, mlua::MultiValue::new()).await.unwrap();
+            } else {
+                launch.call::<()>(()).unwrap();
+            }
+            entry.await.unwrap();
+            k.shutdown().await;
+            let closed_at_shutdown = closed.load(Ordering::Acquire);
+            std::fs::remove_dir_all(&directory).unwrap();
+            tokio::task::yield_now().await;
+            let recreated_after_shutdown = marker.exists();
+            if directory.exists() {
+                std::fs::remove_dir_all(&directory).unwrap();
+            }
+            assert!(
+                closed_at_shutdown,
+                "shutdown returned before coroutine __close (inherited={inherited}); recreated scope after removal: {recreated_after_shutdown}"
+            );
+            assert!(!recreated_after_shutdown, "cancelled coroutine recreated its released scope");
+            owner.close().unwrap();
+          }
+        })
+        .await;
+}
