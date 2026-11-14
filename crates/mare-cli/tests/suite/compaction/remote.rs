@@ -293,13 +293,14 @@ async fn remote_compaction_rejects_unverifiable_input_before_requesting() {
 async fn remote_compaction_revalidates_after_the_session_commit_call_yields() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().faux(json!([]))
-            .config(json!({"plugins":{"compact":{"stages":["remote"]}}})).build().await;
+        let h = env.host().faux(json!([])).config(json!({"plugins":{"compact":{"stages":["remote"]}}})).build().await;
         expose(&h);
-        global(&h,"K",h.service_table("compact").unwrap());
-        global(&h,"L",h.service_table("llm").unwrap());
-        exec(&h,compact_history()).await;
-        let (accepted,error,live,summaries): (bool,String,String,i64) = eval(&h,r#"
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(&h, compact_history()).await;
+        let (accepted, error, live, summaries, path): (bool, String, String, i64, String) = eval(
+            &h,
+            r#"
             local messages=A:messages(nil)
             A:set_messages(nil,{})
             for _,message in ipairs(messages) do A:append(nil,message) end
@@ -326,13 +327,21 @@ async fn remote_compaction_revalidates_after_the_session_commit_call_yields() {
             S.append_compaction=original
             local summaries=0
             for _,entry in ipairs(S:entries(nil)) do if entry.type=='compaction' then summaries=summaries+1 end end
-            return result[1]==true,tostring(result[2]),mare.json.encode(A:messages(nil)),summaries
-        "#).await;
-        assert!(!accepted,"obsolete summary was accepted");
-        assert!(error.contains("stale") || error.contains("changed"),"{error}");
-        assert!(live.contains("EDITED-AFTER-INITIAL-VALIDATION"),"{live}");
-        assert!(!live.contains("STALE-SESSION-SUMMARY"),"{live}");
-        assert_eq!(summaries,0,"a refused summary must not enter the durable journal");
+            return result[1]==true,tostring(result[2]),mare.json.encode(A:messages(nil)),summaries,S:info(nil).path
+        "#,
+        )
+        .await;
+        assert!(!accepted, "obsolete summary was accepted");
+        assert!(error.contains("stale") || error.contains("changed"), "{error}");
+        assert!(live.contains("EDITED-AFTER-INITIAL-VALIDATION"), "{live}");
+        assert!(!live.contains("STALE-SESSION-SUMMARY"), "{live}");
+        assert_eq!(summaries, 0, "a refused summary must not enter the durable journal");
+        let journal = std::fs::read_to_string(path).unwrap();
+        for line in journal.lines() {
+            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_ne!(entry["type"], "compaction", "a refused summary reached the session file");
+        }
         h.shutdown().await;
-    }).await
+    })
+    .await
 }
