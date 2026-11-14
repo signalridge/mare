@@ -779,3 +779,60 @@ async fn rejected_archive_switch_leaves_zero_archive_records() {
     })
     .await
 }
+
+#[tokio::test]
+async fn archive_and_delete_rollback_bypass_before_switch_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text": "saved-ok"}])).build().await;
+        expose(&h);
+        let (arch_err, del_err): (String, String) = eval(
+            &h,
+            r#"
+            local r = C.agent:prompt('keep me across rollback', {})
+            assert(not r.error, tostring(r.error))
+            local before = C.session:info()
+
+            -- Deny resume switches (which a naive session.load rollback would hit).
+            C:on('session/before-switch', function(ev)
+                if ev and ev.reason == 'resume' then
+                    return { decision = 'deny', reason = 'policy blocks resume' }
+                end
+                return { decision = 'allow' }
+            end)
+
+            local orig_open = mare.store.open
+            mare.store.open = function(path, opts)
+                if type(opts) == 'table' and opts.auxiliary then
+                    error('injected archive write failure', 0)
+                end
+                return orig_open(path, opts)
+            end
+            local arch_res, arch_err = C.session:archive()
+            mare.store.open = orig_open
+            assert(arch_res == nil, 'archive must fail when write fails')
+            local after_arch = C.session:info()
+            assert(after_arch.id == before.id and after_arch.path == before.path, 'archive rollback must restore session')
+
+            local orig_delete = mare.store.delete
+            mare.store.delete = function()
+                return nil, 'injected delete failure'
+            end
+            local del_res, del_err = C.session:delete()
+            mare.store.delete = orig_delete
+            assert(del_res == nil, 'delete must fail when store.delete fails')
+            local after_del = C.session:info()
+            assert(after_del.id == before.id and after_del.path == before.path, 'delete rollback must restore session')
+
+            return tostring(arch_err), tostring(del_err)
+        "#,
+        )
+        .await;
+        assert!(arch_err.contains("injected archive write failure"), "{arch_err}");
+        assert!(!arch_err.contains("rollback failed"), "{arch_err}");
+        assert!(del_err.contains("injected delete failure"), "{del_err}");
+        assert!(!del_err.contains("rollback failed"), "{del_err}");
+        h.shutdown().await;
+    })
+    .await
+}

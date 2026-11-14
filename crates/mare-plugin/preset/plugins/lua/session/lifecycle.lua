@@ -300,10 +300,13 @@ return function(D)
 		end
 	end
 
-	local function load_file(path, known)
-		local before = ctx:policy("session/before-switch", { reason = "resume", target_path = path })
-		if not before or before.decision ~= "allow" then
-			error((before and before.reason) or "session switch cancelled", 0)
+	local function load_file(path, known, opts)
+		local skip_policy = type(opts) == "table" and opts.skip_policy == true
+		if not skip_policy then
+			local before = ctx:policy("session/before-switch", { reason = "resume", target_path = path })
+			if not before or before.decision ~= "allow" then
+				error((before and before.reason) or "session switch cancelled", 0)
+			end
 		end
 		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()

@@ -146,6 +146,48 @@ return {
     print("PASS test_lz133_archive_rollback_on_write_failure:", res)
 
 
+def test_lz161_archive_rollback_bypasses_before_switch_policy():
+    plugin = r"""
+return {
+	name = "repro",
+	inject = { "session", "agent" },
+	apply = function(ctx)
+		ctx:on("app/ready", function()
+			local p = ctx.agent:prompt("hello before archive", {})
+			assert(not p.error, tostring(p.error))
+			local before = ctx.session:info()
+			ctx:on("session/before-switch", function(ev)
+				if ev and ev.reason == "resume" then
+					return { decision = "deny", reason = "policy blocks resume" }
+				end
+				return { decision = "allow" }
+			end)
+			local orig_open = mare.store.open
+			mare.store.open = function(path, opts)
+				if type(opts) == "table" and opts.auxiliary then
+					error("injected archive write failure", 0)
+				end
+				return orig_open(path, opts)
+			end
+			local res, err = ctx.session:archive()
+			mare.store.open = orig_open
+			local after = ctx.session:info()
+			mare.fs.write("__OUT_PATH__", mare.json.encode({
+				res_nil = res == nil,
+				err = tostring(err),
+				no_rollback_err = not tostring(err):find("rollback failed", 1, true),
+				same_id = after.id == before.id,
+				same_path = after.path == before.path,
+			}))
+		end)
+	end,
+}
+"""
+    res, rc, _ = run_mare_app_ready(plugin)
+    assert rc == 0 and res["res_nil"] and res["no_rollback_err"] and res["same_id"] and res["same_path"], res
+    print("PASS test_lz161_archive_rollback_bypasses_before_switch_policy:", res)
+
+
 def test_lz57_handoff_recovery_tool_call_persisted_before_execution():
     plugin = r"""
 return {
@@ -298,6 +340,7 @@ return {
 if __name__ == "__main__":
     test_lz120_subagent_utf8_cut()
     test_lz133_archive_rollback_on_write_failure()
+    test_lz161_archive_rollback_bypasses_before_switch_policy()
     test_lz57_handoff_recovery_tool_call_persisted_before_execution()
     test_lz57_handoff_recovery_interrupted_assistant_not_settled()
-    print("ALL 4 REGRESSION TESTS PASSED")
+    print("ALL 5 REGRESSION TESTS PASSED")
