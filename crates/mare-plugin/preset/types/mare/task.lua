@@ -38,7 +38,24 @@ function mare.task.spawn(fn, ...) end
 ---@param cancel? mare.Token
 ---@return boolean elapsed false when cancelled
 function mare.task.sleep(ms, cancel) end
----@return {send: fun(self, v: any): boolean}, {recv: async fun(self): any, try_recv: fun(self): any}
+---@class mare.Sender
+local Sender = {}
+---@param v any
+---@return boolean
+function Sender:send(v) end
+---@return boolean
+function Sender:is_closed() end
+
+---@class mare.Receiver
+local Receiver = {}
+---@async
+---@return any
+function Receiver:recv() end
+---@return any
+function Receiver:try_recv() end
+function Receiver:close() end
+
+---@return mare.Sender, mare.Receiver
 function mare.task.channel() end
 ---@return mare.Token
 function mare.task.token() end

@@ -198,3 +198,23 @@ function PeerClient:close() end
 ---@param opts? mare.PeerWaitOptions
 ---@return mare.PeerClient|nil client, mare.PeerClientError? error
 function mare.peers.connect(ctx, target, opts) end
+
+---@class mare.WebSocket
+local WebSocket = {}
+---@async
+---@param text string
+function WebSocket:send(text) end
+---@async
+---@param opts? {idle_ms?: number, cancel?: mare.Token}
+---@return string|nil text, string|nil reason
+function WebSocket:recv(opts) end
+---@async
+function WebSocket:close() end
+---@async
+---@return boolean
+function WebSocket:is_closed() end
+
+---@async
+---@param opts {url: string, headers?: table<string,string>, timeout_ms?: number}
+---@return mare.WebSocket
+function mare.http.websocket(opts) end

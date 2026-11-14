@@ -22,6 +22,21 @@ function Regex:replace(s, rep, all) end
 ---@return string[]
 function Regex:split(s) end
 
+---@class mare.ToolSchema
+local ToolSchema = {}
+---@return table
+function ToolSchema:value() end
+---@param value any
+function ToolSchema:validate(value) end
+---@return string
+function ToolSchema:fingerprint() end
+
+---@class mare.schema
+mare.schema = {}
+---@param value table
+---@return mare.ToolSchema
+function mare.schema.compile(value) end
+
 ---@class mare.json
 mare.json = {}
 ---@param v any
@@ -107,12 +122,17 @@ function mare.crypto.base64url_decode(s) end
 ---@async
 ---@class mare.text
 mare.text = {}
+--- Redact credential-looking strings and sensitive keys in tables recursively.
+---@generic T
+---@param value T
+---@return T
+function mare.text.redact(value) end
 ---@param pattern string
 ---@return mare.Regex|nil, string|nil
 function mare.text.regex(pattern) end
 ---@param s string
 ---@param opts? {max_lines?: integer, max_bytes?: integer, keep?: "head"|"tail"|"middle", max_line_chars?: integer}
----@return string, {truncated: boolean, total_lines: integer, shown_lines: integer, omitted_lines: integer}
+---@return string, {truncated: boolean, total_lines: integer, shown_lines: integer, omitted_lines: integer, head_lines: integer, tail_lines: integer}
 function mare.text.truncate(s, opts) end
 --- The first (`keep = "head"`, default) or last `n` units of `s`, never splitting a UTF-8
 --- sequence. `unit = "bytes"` (default): at most `n` bytes, the cut moved inward to a character

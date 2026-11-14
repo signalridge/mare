@@ -71,11 +71,13 @@ return function(D)
 				return err
 			end
 			local max = cfg.read_max_bytes
-			if tonumber(a.max_bytes) then
-				max = math.max(1, math.min(math.floor(tonumber(a.max_bytes)), cfg.read_max_bytes))
+			local req_max = tonumber(a.max_bytes)
+			if req_max then
+				max = math.max(1, math.min(math.floor(req_max), cfg.read_max_bytes))
 			end
-			if tonumber(a.tail) then
-				local n = math.max(1, math.floor(tonumber(a.tail)))
+			local req_tail = tonumber(a.tail)
+			if req_tail then
+				local n = math.max(1, math.floor(req_tail))
 				local text = tail_lines(j, n, max)
 				return {
 					content = (text ~= "" and (text .. "\n") or "")

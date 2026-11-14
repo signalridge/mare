@@ -250,8 +250,9 @@ return function(D)
 			return nil
 		end
 		local max = cfg.read_max_bytes
-		if opts and tonumber(opts.max_bytes) then
-			max = math.max(1, math.min(math.floor(tonumber(opts.max_bytes)), cfg.read_max_bytes))
+		local req_max = opts and tonumber(opts.max_bytes)
+		if req_max then
+			max = math.max(1, math.min(math.floor(req_max), cfg.read_max_bytes))
 		end
 		local r = j.handle:read({ max_bytes = max })
 		if r.done then

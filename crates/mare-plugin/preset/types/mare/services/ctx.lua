@@ -154,6 +154,9 @@ function Ctx:slow_callbacks() end
 ---@param limit? integer maximum rows to return (default slow_callback_table_rows, 100)
 ---@return {plugin: string, event: string, count: integer, total_ms: number, max_ms: number}[]
 function Ctx:callback_timings(limit) end
+--- Startup timeline and plugin load times.
+---@return {at: number, took: number, label: string}[]
+function Ctx:profile() end
 ---@async
 ---@param event string
 ---@param value any

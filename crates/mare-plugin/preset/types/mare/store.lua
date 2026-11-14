@@ -164,6 +164,11 @@ function mare.store.read_from_compaction(path) end
 ---@param n integer
 ---@return table[] last n entries
 function mare.store.read_tail(path, n) end
+---@async
+---@param path string
+---@param query string
+---@return string|nil snippet
+function mare.store.search(path, query) end
 --- A row of the session index (`<sessions dir>/index.sqlite`, SPEC §6.7): metadata derived
 --- from the session file, which stays the only source of truth (the index can be rebuilt).
 ---@class mare.store.IndexRow
@@ -189,6 +194,8 @@ function mare.store.read_tail(path, n) end
 ---@field messages integer
 ---@field tokens_in integer
 ---@field tokens_out integer
+local IndexRow = {}
+
 --- After appending to a session file, bring its index row up to date with the file: every
 --- field is derived from the file (a catch-up parses only what was appended), `cwd` records
 --- where a live writer runs. The row moves to the top when it gained messages; a `name`,

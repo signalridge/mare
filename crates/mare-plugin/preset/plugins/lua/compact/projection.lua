@@ -105,7 +105,11 @@ return function(deps)
 					for bi, b in ipairs(m.content or {}) do
 						local t = b.type == "text" and b.text or nil
 						local len = t and cp_len(t) or 0
-						if len > cfg.prune_tool_result_chars and not t:find(PRUNE_MARK, 1, true) then
+						if
+							type(t) == "string"
+							and len > cfg.prune_tool_result_chars
+							and not t:find(PRUNE_MARK, 1, true)
+						then
 							local id = id_of(m)
 							local where = id
 									and ("session log %s, entry %s"):format(session_path() or "(this session)", id)

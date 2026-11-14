@@ -147,6 +147,7 @@ return function(ctx, cfg, store, peers)
 			return ui.Line({ ui.Span(("%-8s"):format(k)):hl("MareDim"), ui.Span(tostring(v)) })
 		end
 		local st = STATE[m.state] or STATE.running
+		---@type mare.Node[]
 		local out = {
 			ui.Line({ ui.Span(m.label):hl("MareTitle"), ui.Span("  " .. st[3]):hl(st[2]) }),
 		}

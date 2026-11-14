@@ -76,10 +76,11 @@ return function(D)
 					info.total_lines
 				)
 		end
-		if type(res.content) == "string" then
-			res.content = cut(res.content)
-		elseif type(res.content) == "table" then
-			for _, b in ipairs(res.content) do
+		local content = res.content
+		if type(content) == "string" then
+			res.content = cut(content)
+		elseif type(content) == "table" then
+			for _, b in ipairs(content) do
 				if type(b) == "table" and b.type == "text" and type(b.text) == "string" then
 					b.text = cut(b.text)
 				end

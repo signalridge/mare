@@ -30,6 +30,7 @@ return function(ctx)
 		return ui.Line({ ui.Span(t):hl("MareTitle") })
 	end
 	local dirs = mare.workspace and table.concat(mare.workspace.dirs(), ", ") or mare.cwd
+	---@type mare.Node[]
 	local lines = {
 		row("version", "mare " .. mare.version),
 		row("model", m and m.ref or "none (/login, /model)"),

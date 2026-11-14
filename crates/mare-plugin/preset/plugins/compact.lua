@@ -76,6 +76,7 @@ return {
 		-- mutable state shared with the implementation modules (lua/compact/*)
 		local S = {
 			busy = false,
+			---@type mare.Token|nil
 			token = nil, -- cancellation for the running stage (Esc / abort)
 			version = 0, -- context version: bumped whenever compaction changes the context
 			usage_version = -1, -- the version the provider-reported usage belongs to

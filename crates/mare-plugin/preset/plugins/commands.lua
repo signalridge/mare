@@ -366,6 +366,7 @@ return {
 		reg("help", {
 			description = "Show commands and keyboard shortcuts",
 			run = function()
+				---@type mare.Node[]
 				local lines = { ui.Line({ ui.Span("Commands"):hl("MareHeading") }) }
 				for _, d in ipairs(commands.list(commands, ctx)) do
 					local al = aliases_of(d.name)

@@ -57,7 +57,7 @@ return {
 			-- `@"my dir/fi`: the quote only opens a path with spaces
 			local q = string.gsub(string.sub(tok, 2), '^"', "")
 			local items = {}
-			for _, p in ipairs(mare.text.fuzzy(q, all_files(), cfg.limit)) do
+			for _, p in ipairs(mare.text.fuzzy(q, all_files() or {}, cfg.limit)) do
 				local ref = string.find(p, "%s") and ('@"' .. p .. '"') or ("@" .. p)
 				items[#items + 1] = {
 					label = ref,

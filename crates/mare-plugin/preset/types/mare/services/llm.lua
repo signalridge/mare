@@ -30,6 +30,8 @@
 --- Anthropic route: replay thinking without a signature within the current tool loop (overrides
 --- the route's setting)
 ---@field replay_unsigned_thinking? boolean
+---@field adaptive? boolean
+---@field thinking_level? boolean
 
 ---@class mare.Message
 ---@field role "user"|"assistant"|"tool_result"
@@ -90,7 +92,7 @@
 ---@field models? mare.Model[]
 ---@field default_model? string
 ---@field stream fun(req: mare.LlmRequest, sink: fun(ev: mare.StreamEvent)): mare.Message
----@field login? async fun()
+---@field login? async fun(lio?: table)
 ---@field login_label? string
 ---@field is_configured? fun(): boolean
 --- Called in request/prepare for the selected model before a prompt's first request (e.g. refresh
@@ -149,6 +151,9 @@ function LlmService:providers() end
 function LlmService:provider(name) end
 ---@return mare.Model[]
 function LlmService:models() end
+--- Recently chosen model refs, most recent first.
+---@return string[]
+function LlmService:recent() end
 ---@param ref string
 ---@return mare.Model|nil
 function LlmService:resolve(ref) end
@@ -261,6 +266,10 @@ function LlmService:explain_lines(ref) end
 ---@param model? mare.Model
 ---@return string|nil route, string|nil source, string|nil wire_route, string|nil error, string|nil auth
 function LlmService:route_of(model) end
+---@param name string
+---@param title? string
+---@param lio? table
+function LlmService:login_api_key(name, title, lio) end
 --- Registers a wire format another provider can route models over ("openai-responses",
 --- "anthropic-messages"); dropped when the plugin is disposed. `stream(endpoint, req, sink)`:
 --- endpoint = {provider, label, url, headers, key?, auth? = "x-api-key"|"bearer",

@@ -313,13 +313,13 @@ return {
 			end
 			local r = changes.rewind(changes, ctx, pick.turn, {})
 			if #(r.conflicts or {}) > 0 then
-				local ok = ui.confirm({
-					title = ("%d file%s changed outside mare since: %s — restore anyway?"):format(
+				local ok = ui.confirm(
+					("%d file%s changed outside mare since: %s — restore anyway?"):format(
 						#r.conflicts,
 						#r.conflicts == 1 and "" or "s",
 						table.concat(r.conflicts, ", ")
-					),
-				})
+					)
+				)
 				if ok then
 					local r2 = changes.rewind(changes, ctx, pick.turn, { force = true })
 					r.restored = r2.restored

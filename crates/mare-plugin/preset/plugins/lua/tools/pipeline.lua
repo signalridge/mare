@@ -143,8 +143,10 @@ return function(D)
 						and rawget(frozen, "snapshot") == snap.hash
 						and rawget(frozen, "approval_key") == approval_key
 				end
+				---@type table<string, any>
+				local snap_args = snap.arguments
 				local expected_binding
-				if info.permission_request or snap.arguments.additional_permissions ~= nil then
+				if info.permission_request or snap_args.additional_permissions ~= nil then
 					expected_binding = policy_binding({
 						id = snap.id,
 						name = snap.name,
@@ -206,7 +208,7 @@ return function(D)
 					if a.decision == "retry" then
 						goto retry
 					end
-					if snap.arguments.additional_permissions ~= nil or snap.arguments.sandbox_permissions ~= nil then
+					if snap_args.additional_permissions ~= nil or snap_args.sandbox_permissions ~= nil then
 						if a.unavailable ~= nil then
 							assert(type(a.unavailable) == "boolean", "invalid approval unavailable flag")
 							if a.unavailable then
@@ -252,8 +254,8 @@ return function(D)
 					permission_scope = a.scope
 						or ((a.decision == "allow_session" or a.decision == "allow_amend") and "session" or nil)
 						or (
-							snap.arguments.additional_permissions ~= nil
-								and (info.permission_request or snap.arguments.scope ~= nil)
+							snap_args.additional_permissions ~= nil
+								and (info.permission_request or snap_args.scope ~= nil)
 								and "turn"
 							or nil
 						)
@@ -521,6 +523,9 @@ return function(D)
 		end
 		if refused then
 			return refused, frozen or call
+		end
+		if not frozen then
+			return { content = "Tool call blocked: missing frozen call state", is_error = true, refused = true }, call
 		end
 		if opts.cancel:is_cancelled() or run_cancel:is_cancelled() then
 			return { content = "Tool call cancelled", is_error = true, cancelled = true }, frozen

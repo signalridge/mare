@@ -73,6 +73,7 @@ function Line:push(x) end
 -- ---------------------------------------------------------------------------
 
 ---@class mare.ui
+---@field icons table<string, table<string, string>>
 ui = {}
 
 ---@param text any
@@ -84,7 +85,7 @@ function ui.Span(text, style) end
 function ui.Line(spans) end
 --- Word-wrapped line; continuation lines get `indent`.
 ---@param x mare.Line|string
----@param indent? (mare.Span|string)[]
+---@param indent? (mare.Span|string)[]|integer
 ---@return mare.Node
 function ui.Paragraph(x, indent) end
 ---@param items mare.Node[]

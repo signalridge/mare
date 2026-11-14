@@ -63,6 +63,7 @@ return function(D)
 		local title = "Job " .. j.id
 		local function node()
 			local head = ("%s — %s · %s"):format(j.description or j.kind, status_text(j), elapsed(j))
+			---@type mare.Node[]
 			local lines = { ui.Line({ ui.Span(head):hl("MareAccent") }) }
 			if j.kill_reason then
 				lines[#lines + 1] = ui.Line({ ui.Span("stopped: " .. j.kill_reason):hl("MareWarning") })

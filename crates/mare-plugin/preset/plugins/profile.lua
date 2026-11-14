@@ -56,6 +56,7 @@ return {
 			description = "Startup timeline and plugin load times",
 			run = function()
 				local rows = ctx:profile()
+				---@type mare.Node[]
 				local lines = {
 					ui.Line({ ui.Span(("%9s %8s  %s"):format("clock", "self", "step")):hl("MareDim") }),
 				}

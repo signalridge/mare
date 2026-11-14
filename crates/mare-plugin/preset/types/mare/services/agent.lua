@@ -79,10 +79,11 @@ function ToolsService:fs_guard(path, verb, tool) end
 --- files without clobbering; records the new version).
 ---@param path string
 ---@param content string
----@param cur table result of fs_guard
+---@param cur table|nil result of fs_guard
 ---@param tool string
+---@param opts? table
 ---@return boolean|nil ok, string|nil err
-function ToolsService:fs_commit(path, content, cur, tool) end
+function ToolsService:fs_commit(path, content, cur, tool, opts) end
 --- Run `fn` with the in-process mutation lock of every file in `paths` (pi file-mutation-queue:
 --- keyed by realpath, taken in sorted order). Edit tools wrap guard + commit in it.
 ---@generic T

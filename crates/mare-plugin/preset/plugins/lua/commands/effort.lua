@@ -68,7 +68,7 @@ function M.set(ctx, level, opts)
 		return nil, ("%s has no reasoning effort to set"):format(m.ref)
 	end
 	local used = level
-	if m and not table.find(levels, level) then
+	if m and levels and not table.find(levels, level) then
 		used = ctx.llm:clamp_effort(m, level) or level
 	end
 	ctx.llm:set_effort(used, { save = not opts.session })
@@ -81,7 +81,7 @@ function M.set(ctx, level, opts)
 					m.ref,
 					level,
 					used,
-					table.concat(levels, ", ")
+					table.concat(levels or {}, ", ")
 				),
 				"warning"
 			)

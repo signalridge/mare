@@ -80,6 +80,7 @@ return function(ctx, args)
 		end
 		return s.where and (s.layer .. "  " .. s.where) or s.layer
 	end
+	---@type mare.Node[]
 	local lines = {
 		ui.Line({ ui.Span(("%-24s %-30s %s"):format("option", "value", "source")):hl("MareDim") }),
 	}

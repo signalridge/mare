@@ -138,9 +138,12 @@ return function(D)
 			if def and def.preview then
 				pok, pv = pcall(def.preview, call.arguments or {})
 			end
+			---@type (string|{label: string, preview: any})[]
+			local select_items = items
 			if pok and pv then
+				select_items = {}
 				for n, label in ipairs(items) do
-					items[n] = { label = label, preview = pv }
+					select_items[n] = { label = label, preview = pv }
 				end
 			end
 			-- one key per answer (Codex approval_overlay.rs: y / a / n): y once, a this session,
@@ -170,7 +173,7 @@ return function(D)
 					what,
 					verdict.reason and ("  " .. tostring(verdict.reason)) or ""
 				),
-				items = items,
+				items = select_items,
 				keys = keys,
 			})
 			local d = (key and by_key[key]) or (i and choices[i]) or "deny"
