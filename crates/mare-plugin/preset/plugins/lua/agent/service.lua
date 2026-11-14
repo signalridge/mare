@@ -133,10 +133,6 @@ return function(D)
 		})
 		local ok, res = pcall(function()
 			if opts.queued then
-				local messages, err = D.inputs.consume("all", A.token)
-				if not messages then
-					error(err, 0)
-				end
 				return run(nil, opts)
 			end
 			return run(build_user(text, opts.images), opts)

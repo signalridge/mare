@@ -74,6 +74,12 @@ return function(D)
 		if first_user and (not refused or first_user.notification) then
 			append(first_user)
 		end
+		if not run_error and opts.queued then
+			local messages, input_error = D.inputs.consume("all", token)
+			if not messages then
+				run_error = input_error
+			end
+		end
 		-- notifications that waited for this prompt go in before the first request
 		if not refused and #A.notes > 0 then
 			append(note_message(drain(A.notes)))
