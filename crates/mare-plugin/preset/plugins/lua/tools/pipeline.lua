@@ -176,22 +176,19 @@ return function(D)
 				end
 				local expected_binding
 				if info.permission_request or snap.arguments.additional_permissions ~= nil then
-					expected_binding = policy_binding(
-						{
-							id = snap.id,
-							name = snap.name,
-							cwd = snap.cwd,
-							arguments = snap.arguments,
-							snapshot = snap.hash,
-							approval_key = approval_key,
-						},
-						{
-							side_effect = def.side_effect,
-							idempotent = def.idempotent,
-							unconfined = def.unconfined,
-							permission_request = def.permission_request == true,
-						}
-					)
+					expected_binding = policy_binding({
+						id = snap.id,
+						name = snap.name,
+						cwd = snap.cwd,
+						arguments = snap.arguments,
+						snapshot = snap.hash,
+						approval_key = approval_key,
+					}, {
+						side_effect = def.side_effect,
+						idempotent = def.idempotent,
+						unconfined = def.unconfined,
+						permission_request = def.permission_request == true,
+					})
 				end
 				local verdict = ctx:policy("tool/before", frozen, info)
 				if not metadata_current(def, info) or not frame_current() then
