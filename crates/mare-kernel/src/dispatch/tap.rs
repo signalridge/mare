@@ -84,13 +84,19 @@ impl HeadlessTapHandle {
 /// Dropping a required send while it waits for room must fail the stream visibly.
 struct RequiredAdmission {
     tap: HeadlessTap,
+    required: bool,
+    selected: bool,
     committed: bool,
 }
 
 impl Drop for RequiredAdmission {
     fn drop(&mut self) {
         if !self.committed && self.tap.failure.borrow().is_none() {
-            self.tap.failure.send_replace(Some("required headless event admission was cancelled".into()));
+            if self.required {
+                self.tap.failure.send_replace(Some("required headless event admission was cancelled".into()));
+            } else if self.selected {
+                self.tap.add_skipped();
+            }
         }
     }
 }
@@ -106,7 +112,7 @@ impl HeadlessTap {
     }
 
     async fn send_required(&self, record: HeadlessRecord, selected: bool) -> Result<(), String> {
-        let mut admission = RequiredAdmission { tap: self.clone(), committed: false };
+        let mut admission = RequiredAdmission { tap: self.clone(), required: true, selected: true, committed: false };
         if self.tx.send(HeadlessEvent { record, selected }).await.is_err() {
             let error = "headless event receiver closed".to_string();
             self.failure.send_replace(Some(error.clone()));
@@ -117,7 +123,21 @@ impl HeadlessTap {
     }
 
     async fn admit(&self, event: TapEvent, selection: HeadlessSelection) -> Result<(), String> {
+        // Ownership begins before the first await, including time spent behind another
+        // producer's admission lock. Cancellation must either fail the stream or count loss.
+        let mut pending = RequiredAdmission {
+            tap: self.clone(),
+            required: selection.required,
+            selected: selection.selected,
+            committed: false,
+        };
         let _admission = self.admission.lock().await;
+        let result = self.admit_locked(event, selection).await;
+        pending.committed = result.is_ok();
+        result
+    }
+
+    async fn admit_locked(&self, event: TapEvent, selection: HeadlessSelection) -> Result<(), String> {
         if let Some(error) = self.failed() {
             return Err(error);
         }
@@ -164,6 +184,7 @@ impl HeadlessTap {
     }
 
     async fn flush_lagged(&self) -> Result<(), String> {
+        let mut pending = RequiredAdmission { tap: self.clone(), required: true, selected: true, committed: false };
         let _admission = self.admission.lock().await;
         if let Some(error) = self.failed() {
             return Err(error);
@@ -171,9 +192,12 @@ impl HeadlessTap {
         use std::sync::atomic::Ordering;
         let skipped = self.skipped.swap(0, Ordering::Relaxed);
         if skipped == 0 {
+            pending.committed = true;
             return Ok(());
         }
-        self.send_required(HeadlessRecord::Lagged { skipped }, true).await
+        self.send_required(HeadlessRecord::Lagged { skipped }, true).await?;
+        pending.committed = true;
+        Ok(())
     }
 }
 
@@ -441,5 +465,63 @@ impl Kernel {
             self.headless_tap(event, args).await;
             self.tap(event, args);
         }
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll, Waker};
+
+    fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    async fn cancel_waiting_for_admission(required: bool) {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let (failure, failure_rx) = tokio::sync::watch::channel(None);
+        let tap = HeadlessTap {
+            tx,
+            failure,
+            skipped: Default::default(),
+            admission: Default::default(),
+            wants: Arc::new(|_| None),
+        };
+        let event = || TapEvent { name: "agent/message".into(), payload: serde_json::json!({}) };
+        let selected = HeadlessSelection { required: true, selected: true };
+        tap.admit(event(), selected).await.unwrap();
+        let mut queue_waiter = Box::pin(tap.admit(event(), selected));
+        assert!(
+            poll_once(queue_waiter.as_mut()).is_pending(),
+            "producer B must hold the lock while waiting for queue room"
+        );
+        assert!(tap.admission.try_lock().is_err());
+        let mut lock_waiter = Box::pin(tap.admit(event(), HeadlessSelection { required, selected: true }));
+        assert!(poll_once(lock_waiter.as_mut()).is_pending(), "producer C must wait for B's admission lock");
+        drop(lock_waiter);
+        if required {
+            assert!(failure_rx.borrow().as_ref().is_some_and(|reason| reason.contains("cancelled")));
+            drop(queue_waiter);
+        } else {
+            assert!(failure_rx.borrow().is_none());
+            rx.recv().await.unwrap();
+            queue_waiter.await.unwrap();
+            rx.recv().await.unwrap();
+            tap.flush_lagged().await.unwrap();
+            assert!(matches!(rx.recv().await.unwrap().record, HeadlessRecord::Lagged { skipped: 1 }));
+            assert!(failure_rx.borrow().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn required_event_cancelled_before_admission_lock_fails_stream() {
+        cancel_waiting_for_admission(true).await;
+    }
+
+    #[tokio::test]
+    async fn observation_cancelled_before_admission_lock_is_counted() {
+        cancel_waiting_for_admission(false).await;
     }
 }
