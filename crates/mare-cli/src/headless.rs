@@ -21,19 +21,24 @@ fn stdout_closed() -> bool {
     STDOUT_CLOSED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Write to stdout; a failure marks stdout closed (nothing is ever written after that).
-fn write_out(text: &str) {
+/// Runtime-owned records are serialized/flushed on the dedicated bounded writer.
+async fn write_out(output: &crate::headless_output::Output, text: &str) {
     if stdout_closed() {
         return;
     }
-    let mut out = std::io::stdout().lock();
-    if writeln!(out, "{text}").and_then(|_| out.flush()).is_err() {
+    if output.line(text.to_owned()).await.is_err() {
         STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
-fn write_line(kind: &str, data: Value) {
-    write_out(&json!({ "type": kind, "data": data }).to_string());
+async fn write_line(output: &crate::headless_output::Output, kind: &str, data: Value) {
+    write_out(output, &json!({ "type": kind, "data": data }).to_string()).await;
+}
+
+// Argument parsing can run before any runtime exists. These few usage records have no
+// running producer or --timeout; keep that synchronous entry point separate.
+fn usage_line(kind: &str, data: Value) {
+    let _ = writeln!(std::io::stdout(), "{}", json!({ "type":kind,"data":data }));
 }
 
 fn schedule_abort(host: Arc<Host>) -> tokio::sync::oneshot::Receiver<()> {
@@ -143,15 +148,15 @@ pub fn usage_error(json: bool, msg: &str) -> i32 {
             cwd: std::env::current_dir().unwrap_or_default().to_string_lossy().into_owned(),
             ..Default::default()
         };
-        write_line("session", serde_json::to_value(record).unwrap_or_default());
+        usage_line("session", serde_json::to_value(record).unwrap_or_default());
         let s = headless::Settled {
             error: Some(msg.to_string()),
             exit_code: 2,
             reason: "usage".into(),
             ..Default::default()
         };
-        write_line("turn.failed", json!({ "error": msg }));
-        write_line("settled", serde_json::to_value(&s).unwrap_or_default());
+        usage_line("turn.failed", json!({ "error": msg }));
+        usage_line("settled", serde_json::to_value(&s).unwrap_or_default());
     }
     eprintln!("mare: {msg}");
     2
@@ -204,6 +209,9 @@ fn required_event(name: &str) -> bool {
     matches!(name, "agent/stream" | "agent/message" | "agent/tool-result" | "agent/turn-end" | "agent/end")
 }
 
+/// The deadline covers output acknowledgement and final draining as well as agent work.
+/// A blocked reader cannot freeze Tokio or defeat --timeout. If it never resumes, the stream
+/// ends explicitly incomplete (stderr/nonzero exit), rather than inventing a settled record.
 pub async fn run(
     host: Arc<Host>,
     prompt: String,
@@ -211,19 +219,60 @@ pub async fn run(
     stream_deltas: bool,
     timeout: Option<std::time::Duration>,
 ) -> Result<i32> {
+    let output = crate::headless_output::Output::new()?;
+    let run = run_inner(host.clone(), prompt, json, stream_deltas, &output);
+    if let Some(timeout) = timeout {
+        match tokio::time::timeout(timeout, run).await {
+            Ok(result) => result,
+            Err(_) => {
+                crate::signals::begin_forceable_shutdown(Outcome::Timeout.code());
+                eprintln!(
+                    "mare: --timeout reached — cancelling the turn; output may be incomplete if the reader is blocked"
+                );
+                let _ = host.abort().await;
+                host.shutdown().await;
+                if json {
+                    write_line(&output, "turn.failed", json!({"error":"timeout; event delivery interrupted"})).await;
+                    write_line(
+                        &output,
+                        "settled",
+                        serde_json::to_value(headless::Settled {
+                            error: Some("timeout; event delivery interrupted".into()),
+                            exit_code: 4,
+                            reason: "timeout".into(),
+                            ..Default::default()
+                        })?,
+                    )
+                    .await;
+                }
+                Ok(4)
+            }
+        }
+    } else {
+        run.await
+    }
+}
+
+async fn run_inner(
+    host: Arc<Host>,
+    prompt: String,
+    json: bool,
+    stream_deltas: bool,
+    output: &crate::headless_output::Output,
+) -> Result<i32> {
     // `--resume <unknown>` / `-c` with nothing to continue: an error (exit 1), never a silent
     // new session (SPEC §5.3.2)
     if let Some(err) = resume_error(&host).await {
         if json {
-            write_line("session", serde_json::to_value(session_record(&host).await)?);
+            write_line(output, "session", serde_json::to_value(session_record(&host).await)?).await;
             let s = headless::Settled {
                 error: Some(err.clone()),
                 exit_code: 1,
                 reason: "error".into(),
                 ..Default::default()
             };
-            write_line("turn.failed", json!({ "error": err }));
-            write_line("settled", serde_json::to_value(&s).unwrap_or_default());
+            write_line(output, "turn.failed", json!({ "error": err })).await;
+            write_line(output, "settled", serde_json::to_value(&s).unwrap_or_default()).await;
         }
         eprintln!("mare: {err}");
         host.shutdown().await;
@@ -231,7 +280,7 @@ pub async fn run(
     }
     let (tx, mut rx) = tokio::sync::mpsc::channel(mare_kernel::TAP_CAPACITY);
     if json {
-        write_line("session", serde_json::to_value(session_record(&host).await)?);
+        write_line(output, "session", serde_json::to_value(session_record(&host).await)?).await;
     }
     // Even text mode observes approvals and usage; JSON mode also selects its public events.
     let extra = public_extra(&host);
@@ -255,12 +304,12 @@ pub async fn run(
     // the run's cost so far (the usage plugin's running total): `settled.usage.cost`, like Claude
     // Code's `total_cost_usd` — the agent result's usage has tokens only
     let mut run_cost: Option<serde_json::Value> = None;
-    let mut print = |record: mare_kernel::HeadlessEvent| -> Result<()> {
+    let mut print = async |record: mare_kernel::HeadlessEvent| -> Result<()> {
         let selected = record.selected;
         let ev = match record.record {
             mare_kernel::HeadlessRecord::Lagged { skipped } => {
                 if json {
-                    write_line("lagged", serde_json::to_value(headless::Lagged { skipped })?);
+                    write_line(output, "lagged", serde_json::to_value(headless::Lagged { skipped })?).await;
                 }
                 return Ok(());
             }
@@ -287,7 +336,7 @@ pub async fn run(
             }
             mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
                 .map_err(|e| anyhow::anyhow!("invalid built-in event {}: {e}", ev.name))?;
-            write_line(&ev.name, ev.payload);
+            write_line(output, &ev.name, ev.payload).await;
         }
         Ok(())
     };
@@ -298,19 +347,25 @@ pub async fn run(
         // listening before the turn starts, for the whole loop (see `Interrupts`)
         let mut sigint = crate::signals::Interrupts::new();
         // empty prompt + -c: continue the interrupted turn instead of starting a new one
-        let fut = async {
-            if prompt.trim().is_empty() { host.continue_turn().await } else { host.prompt(&prompt, json!({})).await }
-        };
-        tokio::pin!(fut);
+        let producer_host = host.clone();
+        let mut fut = tokio::task::spawn_local(async move {
+            if prompt.trim().is_empty() {
+                producer_host.continue_turn().await
+            } else {
+                producer_host.prompt(&prompt, json!({})).await
+            }
+        });
+        // The producer keeps polling while the output consumer awaits an I/O acknowledgement.
+        // Cancellation of the enclosing run must not leave that producer running detached.
+        struct StopProducer(tokio::task::AbortHandle);
+        impl Drop for StopProducer {
+            fn drop(&mut self) {
+                self.0.abort();
+            }
+        }
+        let _stop_producer = StopProducer(fut.abort_handle());
         let term = crate::signals::terminate();
         tokio::pin!(term);
-        let deadline = async {
-            match timeout {
-                Some(d) => tokio::time::sleep(d).await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::pin!(deadline);
         // SIGINT (SPEC §8.1 part three): the first cancels the turn (it then ends as aborted),
         // a second one exits right away
         let mut interrupts = 0u32;
@@ -332,7 +387,7 @@ pub async fn run(
                     break Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
                 }
                 Some(record) = rx.recv() => {
-                    if let Err(error) = print(record) {
+                    if let Err(error) = print(record).await {
                         rx.close();
                         event_failed = true;
                         let _ = host.abort().await;
@@ -344,7 +399,7 @@ pub async fn run(
                         STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
                 }
-                r = &mut fut => break r,
+                r = &mut fut => break r.map_err(anyhow::Error::from).and_then(|result| result),
                 _ = sigint.recv() => {
                     interrupts += 1;
                     forced = Some(Outcome::Interrupted);
@@ -356,14 +411,6 @@ pub async fn run(
                         }
                     } else {
                         crate::signals::force_exit_now(130);
-                    }
-                }
-                // --timeout: cancel the turn like an interrupt, then report exit code 4
-                _ = &mut deadline, if forced.is_none() => {
-                    forced = Some(Outcome::Timeout);
-                    eprintln!("mare: --timeout reached — cancelling the turn");
-                    if abort.is_none() {
-                        abort = Some(schedule_abort(host.clone()));
                     }
                 }
                 // SIGTERM/SIGHUP: stop the turn, then shut down normally (plugins get app/shutdown)
@@ -393,7 +440,7 @@ pub async fn run(
                     }
                 }
                 Some(record) = rx.recv() => {
-                    if let Err(error) = print(record) {
+                    if let Err(error) = print(record).await {
                         event_failed = true;
                         res = Err(error);
                         rx.close();
@@ -417,7 +464,7 @@ pub async fn run(
         let _ = host.abort().await;
     } else if !event_failed {
         while let Ok(record) = rx.try_recv() {
-            if let Err(error) = print(record) {
+            if let Err(error) = print(record).await {
                 res = Err(error);
                 rx.close();
                 break;
@@ -447,7 +494,7 @@ pub async fn run(
                 }
             }
             Some(record) = rx.recv() => {
-                if let Err(error) = print(record) {
+                if let Err(error) = print(record).await {
                     event_failed = true;
                     res = Err(error);
                     rx.close();
@@ -486,7 +533,7 @@ pub async fn run(
                     }
                 }
                 Some(record) = rx.recv() => {
-                    if let Err(error) = print(record) {
+                    if let Err(error) = print(record).await {
                         event_failed = true;
                         res = Err(error);
                         rx.close();
@@ -503,7 +550,7 @@ pub async fn run(
     }
     if !event_failed && !stdout_closed() {
         while let Ok(record) = rx.try_recv() {
-            if let Err(error) = print(record) {
+            if let Err(error) = print(record).await {
                 res = Err(error);
                 rx.close();
                 break;
@@ -548,11 +595,11 @@ pub async fn run(
     settled.reason = outcome.reason().into();
     if json {
         if let Some(e) = &settled.error {
-            write_line("turn.failed", serde_json::to_value(headless::TurnFailed { error: e.clone() })?);
+            write_line(output, "turn.failed", serde_json::to_value(headless::TurnFailed { error: e.clone() })?).await;
         }
-        write_line("settled", serde_json::to_value(&settled)?);
+        write_line(output, "settled", serde_json::to_value(&settled)?).await;
     } else if res.is_ok() {
-        write_out(&settled.text);
+        write_out(output, &settled.text).await;
     }
     if stdout_closed() {
         return Ok(STDOUT_CLOSED_CODE);

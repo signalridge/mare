@@ -22,6 +22,7 @@ mod doctor;
 mod editor_cmd;
 mod hardening;
 mod headless;
+mod headless_output;
 mod login_cmd;
 mod not_sent;
 mod peer;

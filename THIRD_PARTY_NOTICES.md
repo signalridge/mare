@@ -866,3 +866,15 @@ leaving helper threads. `default_win.rs` calls the readiness acknowledgement aft
 process creation; self-test stdin follows Codex `process.rs:302-310` closed-input handling.
 Enhanced read-only selection follows `spawn_prep.rs:169-173` and
 `bin/command_runner/win.rs:269-287` with a distinct ungranted capability identity.
+
+## Codex — bounded headless stdout I/O
+
+`crates/mare-cli/src/headless_output.rs` adapts
+`codex-rs/app-server-transport/src/transport/stdio.rs:79-99,136-149` at
+`336b19ab26e0d4e36b16d8a21d668632cd800207` (Apache-2.0; Copyright 2025 OpenAI).
+Modifications: owned platform stdout duplicate instead of the global stdio lock,
+capacity-one records with explicit complete-line flush acknowledgements and I/O error delivery.
+The existing full [Apache license](licenses/Codex-Apache-2.0.txt) and
+[Codex NOTICE](licenses/Codex-NOTICE.txt) remain applicable.
+Flush ordering also follows dsh `packages/sdk/protocol/src/transport.ts:168-178` at
+`39163dd30f703a79079e2d2446545cff3c453738` (MIT; see DeepSeek Harness section).

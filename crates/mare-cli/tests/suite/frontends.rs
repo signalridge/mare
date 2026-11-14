@@ -14,3 +14,9 @@ mod rpc;
 mod rpc_lifecycle;
 mod signals;
 mod terminal;
+
+#[cfg(target_os = "linux")]
+mod headless_pressure;
+
+#[cfg(target_os = "linux")]
+mod signals_process_trees;
