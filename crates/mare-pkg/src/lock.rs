@@ -133,14 +133,18 @@ pub(crate) fn write_lock(l: &LockFile) -> Result<()> {
 
 /// The lock shared by parallel workers: each finished package is merged into the on-disk lock
 /// under a cross-process file lock as soon as it is done.
+///
+/// Lock order: always acquire `self.0` (in-process mutex) BEFORE [`lockfile_guard`] (cross-process
+/// file lock) so concurrent `refresh_get` and `commit` calls cannot deadlock.
 pub(crate) struct SharedLock(pub(crate) Mutex<LockFile>);
 
 impl SharedLock {
     pub(crate) fn refresh_get(&self, name: &str) -> Result<Option<LockEntry>> {
+        let mut l = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let _guard = lockfile_guard()?;
         let disk = read_lock()?;
         let entry = disk.packages.get(name).cloned();
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = disk;
+        *l = disk;
         Ok(entry)
     }
 

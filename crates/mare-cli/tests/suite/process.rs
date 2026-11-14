@@ -994,6 +994,42 @@ async fn bash_per_call_tty_allocates_a_pty_and_supports_job_write() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn job_write_pty_eof_writes_zero_bytes_on_error() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+
+        let r = call_tool(
+            &h,
+            "bash",
+            json!({
+                "command": "read line; echo \"got:$line\"",
+                "tty": true,
+                "run_in_background": true
+            }),
+        )
+        .await;
+        let id = job_id(&content(&r));
+
+        // Failing job_write with eof=true on a PTY must not write any bytes.
+        let bad = call_tool(&h, "job_write", json!({ "job_id": id, "input": "first\n", "eof": true })).await;
+        assert_eq!(bad["is_error"], true, "{bad}");
+        assert!(content(&bad).contains("cannot close stdin on a PTY job"), "{bad}");
+
+        let ok = call_tool(&h, "job_write", json!({ "job_id": id, "input": "second\n", "timeout_ms": 2000 })).await;
+        let out = content(&ok);
+        assert!(ok["is_error"] != true, "{ok}");
+        assert!(out.contains("got:second"), "expected second line, got: {out}");
+        assert!(!out.contains("got:first"), "failed eof write leaked bytes to PTY: {out}");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn bash_with_stdin_supports_job_write_and_eof() {
     local(async {
         let env = TestEnv::new().await;

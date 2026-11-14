@@ -50,29 +50,34 @@ pub(crate) fn stop_if_cancelled() -> Result<()> {
 /// partial changes on failure.
 pub(crate) struct PreCheckout {
     pub(crate) dir: PathBuf,
-    pub(crate) existed: bool,
+    pub(crate) dir_existed: bool,
+    pub(crate) has_git: bool,
     pub(crate) head: Option<String>,
     pub(crate) origin: Option<String>,
 }
 
 impl PreCheckout {
     pub(crate) fn capture(o: &PkgOptions, dir: PathBuf) -> Self {
-        let existed = dir.join(".git").exists();
-        let head = existed.then(|| head(o, &dir)).flatten();
-        let origin = existed.then(|| o.git(Some(&dir), &["remote", "get-url", "origin"]).ok()).flatten();
-        Self { dir, existed, head, origin }
+        let dir_existed = dir.exists();
+        let has_git = dir.join(".git").exists();
+        let head = has_git.then(|| head(o, &dir)).flatten();
+        let origin = has_git.then(|| o.git(Some(&dir), &["remote", "get-url", "origin"]).ok()).flatten();
+        Self { dir, dir_existed, has_git, head, origin }
     }
 
     pub(crate) fn rollback(&self, o: &PkgOptions, submodules: bool, log: Log) -> Result<()> {
         let fresh = tokio_util::sync::CancellationToken::new();
         with_cancel(&fresh, || {
-            if !self.existed {
+            if !self.dir_existed {
                 if self.dir.exists() {
                     std::fs::remove_dir_all(&self.dir)
                         .with_context(|| format!("removing partial checkout {}", self.dir.display()))?;
                     super::legacy::prune_empty_parents(&self.dir);
                     log("  ⎿ rolled back (removed partial checkout)".into());
                 }
+                return Ok(());
+            }
+            if !self.has_git {
                 return Ok(());
             }
             if let Some(orig) = &self.origin {

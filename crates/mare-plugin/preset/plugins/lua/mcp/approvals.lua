@@ -111,7 +111,8 @@ return function(D)
 		if not a then
 			return false, err
 		end
-		return a.approved[approval_key(e)] ~= nil
+		local rec = a.approved[approval_key(e)]
+		return rec == true or (type(rec) == "number" and rec > 0)
 	end
 	local function approve(e)
 		with_lock(approvals_path, function()

@@ -83,7 +83,8 @@ function Job:kill(sig) end
 function Job:stop(opts) end
 ---@async
 ---@param data string
-function Job:write(data) end
+---@param opts? {close_stdin?: boolean}
+function Job:write(data, opts) end
 ---@async
 function Job:close_stdin() end
 

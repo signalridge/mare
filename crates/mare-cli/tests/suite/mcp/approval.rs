@@ -424,3 +424,48 @@ async fn mcp_concurrent_disable_and_approve_writes_preserve_all_entries() {
     })
     .await
 }
+
+/// An explicit `false` value in `mcp-approvals.json` must not be treated as approved (LZ169).
+#[tokio::test]
+async fn mcp_false_approval_record_does_not_grant_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "false-approval");
+        let entry = with(fake.entry(json!({})), json!({ "tier": "direct" }));
+        std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "proj": entry } }).to_string()).unwrap();
+
+        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        expose(&h);
+        wait_until(15, "the approved server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+        })
+        .await;
+        h.shutdown().await;
+
+        let approvals_path = env.home.path().join("state/mcp-approvals.json");
+        let mut doc: Value = serde_json::from_str(&std::fs::read_to_string(&approvals_path).unwrap()).unwrap();
+        let approved = doc["approved"].as_object_mut().unwrap();
+        assert!(!approved.is_empty(), "{doc}");
+        for v in approved.values_mut() {
+            *v = json!(false);
+        }
+        std::fs::write(&approvals_path, doc.to_string()).unwrap();
+
+        let starts = fake.count("start");
+        let h = project_trusted(env.host().no_session()).build().await;
+        expose(&h);
+        let listing: String = eval(
+            &h,
+            r#"local req = { action = "list", lines = {}, code = 0 }
+               C:emit("mcp/cli", req)
+               return table.concat(req.lines, "\n")"#,
+        )
+        .await;
+        assert!(listing.contains("needs_approval"), "{listing}");
+        assert_eq!(fake.count("start"), starts, "false approval record must not start server");
+        assert!(eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') == nil").await);
+        h.shutdown().await;
+    })
+    .await
+}

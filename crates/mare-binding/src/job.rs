@@ -370,19 +370,38 @@ impl UserData for Job {
             kill_group(this.pid, signal_num(sig.as_deref().unwrap_or("TERM")));
             Ok(())
         });
-        m.add_async_method("write", |_, this, data: mlua::LuaString| async move {
+        m.add_async_method("write", |_, this, (data, opts): (mlua::LuaString, Option<Table>)| async move {
+            let close_stdin =
+                opts.as_ref().and_then(|o| o.get::<Option<bool>>("close_stdin").ok().flatten()).unwrap_or(false);
             if this.state.lock().unwrap().exit.is_some() {
                 return Err(rt_err("process has exited"));
             }
             match &this.input {
                 Input::Pipe(stdin) => {
                     let mut g = stdin.lock().await;
-                    let w = g.as_mut().ok_or_else(|| rt_err("stdin is closed"))?;
-                    w.write_all(&data.as_bytes()).await.map_err(rt_err)?;
-                    w.flush().await.map_err(rt_err)?;
+                    let bytes = data.as_bytes();
+                    if !bytes.is_empty() || !close_stdin {
+                        let w = g.as_mut().ok_or_else(|| rt_err("stdin is closed"))?;
+                        if !bytes.is_empty() {
+                            w.write_all(&bytes).await.map_err(rt_err)?;
+                            w.flush().await.map_err(rt_err)?;
+                        }
+                    }
+                    if close_stdin {
+                        g.take();
+                    }
                     Ok(())
                 }
-                Input::Pty(pty) => pty.write(&data.as_bytes()),
+                Input::Pty(pty) => {
+                    if close_stdin {
+                        return Err(rt_err("cannot close stdin on a PTY job"));
+                    }
+                    let bytes = data.as_bytes();
+                    if !bytes.is_empty() {
+                        pty.write(&bytes)?;
+                    }
+                    Ok(())
+                }
             }
         });
         m.add_async_method("close_stdin", |_, this, ()| async move {

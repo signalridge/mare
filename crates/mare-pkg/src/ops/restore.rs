@@ -55,7 +55,7 @@ pub fn restore_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Re
                 HashCheck::Mismatch(msg) => Err(anyhow::anyhow!("{msg}")),
             }
         })();
-        if res.is_err() && !pre.existed {
+        if res.is_err() && !pre.dir_existed {
             let _ = pre.rollback(&o, s.submodules, log);
         }
         res

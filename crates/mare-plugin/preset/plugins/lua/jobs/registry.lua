@@ -293,19 +293,21 @@ return function(D)
 			return false, ("job %s is not running [status: %s]"):format(j.id, status_text(j))
 		end
 		j.used = now()
-		if type(data) == "string" and data ~= "" then
-			if not j.handle.write then
-				return false, "stdin is closed (job was started without stdin = true or tty = true)"
-			end
-			local ok, err = pcall(j.handle.write, j.handle, data)
+		local want_eof = opts and opts.eof == true
+		local has_data = type(data) == "string" and data ~= ""
+		if want_eof and not j.handle.close_stdin then
+			return false, "cannot close stdin on this job"
+		end
+		if has_data and not j.handle.write then
+			return false, "stdin is closed (job was started without stdin = true or tty = true)"
+		end
+		if has_data then
+			local ok, err = pcall(j.handle.write, j.handle, data, want_eof and { close_stdin = true } or nil)
 			if not ok then
 				return false, tostring(err)
 			end
 		end
-		if opts and opts.eof then
-			if not j.handle.close_stdin then
-				return false, "cannot close stdin on this job"
-			end
+		if want_eof then
 			local ok, err = pcall(j.handle.close_stdin, j.handle)
 			if not ok then
 				return false, tostring(err)

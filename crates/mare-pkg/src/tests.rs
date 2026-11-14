@@ -215,3 +215,75 @@ fn upgrade_rolls_back_when_lock_commit_fails() {
     assert!(!dir.join("plugins/v2.lua").exists());
     assert_eq!(read_lock().unwrap().packages["me/p"].commit, v1);
 }
+
+#[test]
+fn shared_lock_concurrent_refresh_get_and_commit_do_not_deadlock() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let lock = std::sync::Arc::new(crate::lock::SharedLock(Mutex::new(LockFile { version: 1, ..Default::default() })));
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+
+    let l1 = lock.clone();
+    let b1 = barrier.clone();
+    let t1 = std::thread::spawn(move || {
+        for i in 0..32 {
+            b1.wait();
+            let entry = LockEntry {
+                url: format!("https://example.com/me/p{i}.git"),
+                commit: format!("deadbeef{i:04}"),
+                rev: None,
+                branch: Some("main".into()),
+                hash: None,
+            };
+            l1.commit(&format!("me/p{i}"), entry).unwrap();
+        }
+    });
+
+    let l2 = lock.clone();
+    let b2 = barrier.clone();
+    let t2 = std::thread::spawn(move || {
+        for i in 0..32 {
+            b2.wait();
+            let _ = l2.refresh_get(&format!("me/p{i}")).unwrap();
+        }
+    });
+
+    t1.join().unwrap();
+    t2.join().unwrap();
+
+    let disk = read_lock().unwrap();
+    assert_eq!(disk.packages.len(), 32);
+}
+
+#[test]
+fn pre_checkout_rollback_preserves_existing_dir_without_git() {
+    let _g = TEST_HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("MARE_HOME", home.path()) };
+
+    let o = PkgOptions::default();
+
+    // Pre-existing directory without .git must not be recursively deleted on rollback.
+    let existing = home.path().join("existing-no-git");
+    std::fs::create_dir_all(&existing).unwrap();
+    let keep = existing.join("keep.txt");
+    std::fs::write(&keep, "user-data").unwrap();
+    let pre_existing = crate::repo::checkout::PreCheckout::capture(&o, existing.clone());
+    assert!(pre_existing.dir_existed);
+    assert!(!pre_existing.has_git);
+    pre_existing.rollback(&o, false, &mut |_| ()).unwrap();
+    assert!(existing.exists(), "existing dir without .git must not be removed");
+    assert_eq!(std::fs::read_to_string(&keep).unwrap(), "user-data");
+
+    // Newly created directory that did not exist before capture is removed on rollback.
+    let fresh = home.path().join("fresh-checkout");
+    let pre_fresh = crate::repo::checkout::PreCheckout::capture(&o, fresh.clone());
+    assert!(!pre_fresh.dir_existed);
+    assert!(!pre_fresh.has_git);
+    std::fs::create_dir_all(&fresh).unwrap();
+    std::fs::write(fresh.join("partial"), "x").unwrap();
+    pre_fresh.rollback(&o, false, &mut |_| ()).unwrap();
+    assert!(!fresh.exists(), "fresh partial checkout dir must be removed on rollback");
+}
