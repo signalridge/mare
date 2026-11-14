@@ -6,7 +6,7 @@ return function(D)
 	local close_file, reset, changed, add = D.store.close_file, D.store.reset, D.store.changed, D.store.add
 	-- Capture the host binding before plugins can replace the public Lua table field. The opaque
 	-- PolicyUd snapshot bypasses Lua-table parsing when restoring the session baseline.
-	local restore_sandbox_base = mare.proc.sandbox._restore_snapshot
+	local restore_sandbox_base = mare.proc.sandbox.restore_snapshot
 	local restoring_model = false -- resume sets the model: not a new model record
 	local function warn(note)
 		pcall(ctx.log, ctx, "warn", note)
@@ -96,7 +96,7 @@ return function(D)
 		if sandbox_base ~= nil then
 			return
 		end
-		local policy, snapshot, omitted = mare.proc.sandbox._snapshot_current()
+		local policy, snapshot, omitted = mare.proc.sandbox.snapshot_current()
 		sandbox_base = policy or false
 		sandbox_base_snapshot = snapshot or false
 		for _, path in ipairs(omitted) do
@@ -116,7 +116,7 @@ return function(D)
 				if type(mode[key]) == "table" then
 					local roots = {}
 					for _, path in ipairs(mode[key]) do
-						if type(path) == "string" and mare.proc.sandbox._root_missing(path) then
+						if type(path) == "string" and mare.proc.sandbox.root_missing(path) then
 							omitted[#omitted + 1] = path
 						else
 							roots[#roots + 1] = path
@@ -199,7 +199,7 @@ return function(D)
 			end
 		end
 		for _, path in ipairs(omitted) do
-			if not mare.proc.sandbox._root_missing(path) then
+			if not mare.proc.sandbox.root_missing(path) then
 				error("sandbox additional writable directory changed during restoration: " .. path, 0)
 			end
 			warn("sandbox additional writable directory no longer exists: " .. path)
@@ -746,7 +746,7 @@ return function(D)
 	-- Optional internal hook for the permissions plugin: set the host's configured baseline before
 	-- applying its initial preset, even when the session service was loaded first with no policy.
 	function session.set_default_sandbox_mode(_, _, spec)
-		local policy, snapshot, omitted = mare.proc.sandbox._snapshot_policy(spec)
+		local policy, snapshot, omitted = mare.proc.sandbox.snapshot_policy(spec)
 		sandbox_base = policy or false
 		sandbox_base_snapshot = snapshot or false
 		for _, path in ipairs(omitted) do

@@ -201,6 +201,43 @@ function mare.proc.sandbox.policy(spec, cwd) end
 --- The session's current policy (enforced inside tool calls), nil = unconfined.
 ---@return mare.SandboxPolicy|nil
 function mare.proc.sandbox.current() end
+
+---@class mare.SandboxSnapshot
+--- Opaque native policy value. Keep it in memory; it is not a Lua policy table and cannot
+--- be serialized. Snapshots retain validated policy identity across replaceable Lua setters.
+
+--- Capture the current session policy after enforcing the inherited ceiling, revalidating
+--- roots and omitting only roots that have disappeared. Refused inside a tool call.
+---@return mare.SandboxPolicy|false policy false when unconfined
+---@return mare.SandboxSnapshot|false snapshot false when unconfined
+---@return string[] omitted missing roots
+function mare.proc.sandbox.snapshot_current() end
+
+--- Normalize and capture a policy against the host workspace and inherited ceiling, without
+--- applying it. Missing roots are reported separately; other validation errors are refused.
+--- Refused inside a tool call.
+---@param spec mare.SandboxSpec|nil
+---@return mare.SandboxPolicy|false policy
+---@return mare.SandboxSnapshot|false snapshot
+---@return string[] omitted missing roots
+function mare.proc.sandbox.snapshot_policy(spec) end
+
+--- Restore a captured native snapshot through the host setter. Revalidates the policy and
+--- inherited ceiling, reporting only genuinely missing roots; bypasses replaceable Lua
+--- setters. Also accepts a normal policy spec with the same normalization as set_current.
+--- Refused inside a tool call. The returned snapshot captures the applied policy.
+---@param snapshot mare.SandboxSnapshot|mare.SandboxSpec|nil
+---@return mare.SandboxPolicy|nil policy
+---@return string[] omitted missing roots
+---@return mare.SandboxSnapshot|false applied snapshot
+function mare.proc.sandbox.restore_snapshot(snapshot) end
+
+--- True only for a genuinely absent root. Permission errors and invalid roots are false;
+--- callers must not silently omit them. Refused inside a tool call.
+---@param path string
+---@return boolean
+function mare.proc.sandbox.root_missing(path) end
+
 --- Check whether per-workspace protected mounts can be prepared; may briefly create an owned empty mount point.
 ---@param spec? mare.SandboxSpec
 ---@param cwd? string

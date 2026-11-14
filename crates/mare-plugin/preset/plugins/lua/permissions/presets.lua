@@ -6,9 +6,9 @@ return function(D)
 	local record, existing_dirs = D.record, D.existing_dirs
 	local sandbox = mare.proc.sandbox
 	local sandbox_current = sandbox.current
-	local snapshot_current = sandbox._snapshot_current
-	local snapshot_policy = sandbox._snapshot_policy
-	local restore_snapshot = sandbox._restore_snapshot
+	local snapshot_current = sandbox.snapshot_current
+	local snapshot_policy = sandbox.snapshot_policy
+	local restore_snapshot = sandbox.restore_snapshot
 	local host_set_current = sandbox.set_current
 
 	local RANK = { ["read-only"] = 1, auto = 2, ["full-access"] = 3 }

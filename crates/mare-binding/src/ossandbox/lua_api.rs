@@ -107,11 +107,11 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
     t.set("generation", lua.create_function(|lua, ()| Ok(generation(lua)))?)?;
     // current() -> the session policy enforced inside tool calls | nil (unconfined)
     t.set("current", lua.create_function(|lua, ()| current(lua).map(|p| p.to_lua(lua)).transpose())?)?;
-    // _snapshot_current() -> normalized policy spec, opaque host policy, and omitted missing roots.
+    // snapshot_current() -> normalized policy spec, opaque host policy, and omitted missing roots.
     // Session recovery uses the userdata with its captured host setter to restore the exact
     // validated policy without reparsing a replaceable Lua table.
     t.set(
-        "_snapshot_current",
+        "snapshot_current",
         lua.create_function(|lua, ()| {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(rt_err("sandbox: cannot snapshot the session policy inside a tool call"));
@@ -135,12 +135,12 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             Ok((spec, snapshot, lua.create_sequence_from(omitted)?))
         })?,
     )?;
-    // _snapshot_policy(spec) -> normalized policy spec, opaque host Policy, and omitted missing
-    // roots. Permissions uses this optional internal session hook to set the configured default
+    // snapshot_policy(spec) -> normalized policy spec, opaque host Policy, and omitted missing
+    // roots. Permissions uses this public policy snapshot API to set the configured default
     // before applying its preset, even if the session service started first with no current policy.
     let snapshot_cwd = cwd_of.clone();
     t.set(
-        "_snapshot_policy",
+        "snapshot_policy",
         lua.create_function(move |lua, spec: Value| {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(rt_err("sandbox: cannot snapshot a policy inside a tool call"));
@@ -165,11 +165,11 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
             Ok((normalized, snapshot, lua.create_sequence_from(omitted)?))
         })?,
     )?;
-    // _restore_snapshot(snapshot) -> normalized policy | false, omitted missing roots. Session
+    // restore_snapshot(snapshot) -> normalized policy | false, omitted missing roots. Session
     // recovery passes its opaque PolicyUd, so this host path revalidates/filter roots and applies
     // the policy without calling a replaceable Lua `set_current` function.
     t.set(
-        "_restore_snapshot",
+        "restore_snapshot",
         lua.create_function(|lua, snapshot: Value| {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(rt_err("sandbox: cannot restore the session policy inside a tool call"));
@@ -202,7 +202,7 @@ pub fn install(lua: &Lua, proc_t: &Table, default_cwd: String) -> mlua::Result<(
     // Session recovery may omit only roots that have actually disappeared.  Do not turn
     // permission errors or other invalid roots into missing paths.
     t.set(
-        "_root_missing",
+        "root_missing",
         lua.create_function(|lua, path: String| {
             if mare_shared::exec_ctx::current(lua).is_some() {
                 return Err(mare_shared::lua::rt_err("sandbox: cannot inspect session roots inside a tool call"));
