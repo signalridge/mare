@@ -87,6 +87,9 @@ windows-sys = { workspace = true, features = [
   "Win32_NetworkManagement_WindowsFilteringPlatform",
   "Win32_Security_Cryptography",
   "Win32_System_Pipes",
+  "Win32_System_IO",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Diagnostics_Debug",
   "Win32_System_Registry", # SHELLEXECUTEINFOW (run-as-admin); was only unified in from other crates
   "Win32_System_Rpc",
   "Win32_UI_Shell",

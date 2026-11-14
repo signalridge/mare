@@ -7,6 +7,16 @@ use super::{RUNNER_FAILURE_EXIT, RUNNER_SIGNATURE};
 
 /// Entry point of `mare __sandbox-exec …`: start the command confined and mirror its exit code.
 pub fn runner_main(raw: &[String]) -> i32 {
+    #[cfg(windows)]
+    if raw.first().is_some_and(|arg| arg == "--pipe-in") {
+        return match crate::winsandbox_user::win::run_ipc(raw) {
+            Ok(code) => code,
+            Err(error) => {
+                eprintln!("{RUNNER_SIGNATURE}{error}");
+                RUNNER_FAILURE_EXIT
+            }
+        };
+    }
     let a = match RunnerArgs::parse(raw) {
         Ok(a) => a,
         Err(e) => {

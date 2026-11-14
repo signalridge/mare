@@ -10,8 +10,7 @@ use std::ptr::{null, null_mut};
 
 use base64::Engine as _;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, INVALID_HANDLE_VALUE, LocalFree,
-    SetHandleInformation,
+    CloseHandle, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, LocalFree, SetHandleInformation,
 };
 use windows_sys::Win32::NetworkManagement::NetManagement::{
     LOCALGROUP_INFO_1, LOCALGROUP_MEMBERS_INFO_3, NERR_Success, NetLocalGroupAdd, NetLocalGroupAddMembers,
@@ -39,10 +38,16 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithLogonW, GetCurrentProcess,
-    GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+    GetExitCodeProcess, INFINITE, OpenProcessToken, PROCESS_INFORMATION, ResumeThread, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+
+#[path = "enhanced_ipc_win.rs"]
+mod ipc;
+pub(crate) fn run_ipc(raw: &[String]) -> Result<i32, String> {
+    ipc::run_client(raw)
+}
 
 #[path = "enhanced_wfp_win.rs"]
 mod wfp;
@@ -637,19 +642,6 @@ fn kill_on_close_job() -> Result<HANDLE, String> {
     }
 }
 
-/// The current environment as a CREATE_UNICODE_ENVIRONMENT block.
-fn env_block() -> Vec<u16> {
-    let mut b = vec![];
-    for (k, v) in std::env::vars_os() {
-        b.extend(k.encode_wide());
-        b.push('=' as u16);
-        b.extend(v.encode_wide());
-        b.push(0);
-    }
-    b.push(0);
-    b
-}
-
 fn check_environment() -> Result<(), String> {
     let station = crate::winsandbox::desktop::process_station_name()
         .map_err(|e| format!("cannot determine enhanced helper parent window station: {e}"))?;
@@ -664,22 +656,25 @@ fn run_as(acct: &Account, helper: &Path, args: &[String], cwd: &Path, stdio: [HA
     let domain = wide(".");
     let pw = wide(&password);
     let app = wide(helper);
+    let request_args = args
+        .strip_prefix(&[crate::winsandbox::RUNNER_ARG.to_string()])
+        .ok_or("account runner request is missing runner marker")?;
+    // Validate before creating a different-account process; payload stays out of logon argv.
+    let request = RunnerArgs::parse(request_args)?;
+    if request.account.as_deref() != Some(acct.sid.as_str()) || request.as_user.is_some() {
+        return Err("account runner request identity mismatch".into());
+    }
+    let transport = ipc::Server::new(&acct.sid)?;
     let mut argv = vec![helper.to_string_lossy().into_owned()];
-    argv.extend(args.iter().cloned());
+    argv.extend(transport.args());
     let mut cmdline = wide(argv_to_command_line(&argv));
     let wcwd = wide(cwd);
-    let env = env_block();
     unsafe {
         let job = kill_on_close_job()?;
         let mut si: STARTUPINFOW = std::mem::zeroed();
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-        if stdio.iter().all(|h| !h.is_null() && *h != INVALID_HANDLE_VALUE) {
-            si.dwFlags |= STARTF_USESTDHANDLES;
-            si.hStdInput = stdio[0];
-            si.hStdOutput = stdio[1];
-            si.hStdError = stdio[2];
-        }
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let previous_error_mode = windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(0x0001 | 0x0002);
         let ok = CreateProcessWithLogonW(
             user.as_ptr(),
             domain.as_ptr(),
@@ -688,16 +683,22 @@ fn run_as(acct: &Account, helper: &Path, args: &[String], cwd: &Path, stdio: [HA
             app.as_ptr(),
             cmdline.as_mut_ptr(),
             CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-            env.as_ptr() as *const c_void,
+            null(),
             wcwd.as_ptr(),
             &si,
             &mut pi,
         );
+        // Save the launch error before restoring process-wide error mode.
+        let launch_error = GetLastError();
+        windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(previous_error_mode);
         if ok == 0 {
+            windows_sys::Win32::Foundation::SetLastError(launch_error);
             let e = last(&format!("starting the sandbox as {} (CreateProcessWithLogonW)", acct.name));
             CloseHandle(job);
             return Err(e);
         }
+        // CREATE_SUSPENDED prevents the account runner from executing before assignment;
+        // unlike resume-then-assign there is no unassigned execution window.
         if AssignProcessToJobObject(job, pi.hProcess) == 0 {
             let e = last("AssignProcessToJobObject");
             TerminateProcess(pi.hProcess, 1);
@@ -715,12 +716,16 @@ fn run_as(acct: &Account, helper: &Path, args: &[String], cwd: &Path, stdio: [HA
             return Err(error);
         }
         CloseHandle(pi.hThread);
+        let relay = transport.relay(pi.dwProcessId, pi.hProcess, request_args, stdio);
+        if relay.is_err() {
+            TerminateProcess(pi.hProcess, 1);
+        }
         WaitForSingleObject(pi.hProcess, INFINITE);
         let mut code = 1u32;
         GetExitCodeProcess(pi.hProcess, &mut code);
         CloseHandle(pi.hProcess);
         CloseHandle(job);
-        Ok(code as i32)
+        relay.map(|_| code as i32).map_err(|error| format!("{error} (account runner exit {code:#010x})"))
     }
 }
 
@@ -735,13 +740,6 @@ pub fn run_outer(a: &RunnerArgs, which: &str) -> Result<i32, String> {
     let mut args = vec![crate::winsandbox::RUNNER_ARG.to_string()];
     args.extend(inner.to_args());
     let stdio = unsafe { [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE].map(|k| GetStdHandle(k)) };
-    unsafe {
-        for h in stdio {
-            if !h.is_null() && h != INVALID_HANDLE_VALUE {
-                SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-            }
-        }
-    }
     run_as(acct, &state.helper, &args, &a.cwd, stdio)
 }
 

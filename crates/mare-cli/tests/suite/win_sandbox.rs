@@ -395,6 +395,7 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
             pty,
         };
         let o = Command::new(mare_bin())
+            .env("MARE_IPC_ENV_TEST", "mare-env-世界")
             .arg(winsandbox::RUNNER_ARG)
             .args(ra.to_args())
             .env("TEMP", &temp)
@@ -429,14 +430,9 @@ public class MareDesktop {
 '@
 Write-Output ('MARE-DESKTOP=' + [MareDesktop]::Name([MareDesktop]::GetProcessWindowStation()) + '\' + [MareDesktop]::Name([MareDesktop]::GetThreadDesktop([MareDesktop]::GetCurrentThreadId())))
 "#;
-    // CreateProcessWithLogonW limits its command line to 1024 UTF-16 characters.
-    // Keep the query in this test's workspace instead of embedding it in RunnerArgs.
-    let desktop_script_path = ws.join("desktop-probe.ps1");
-    std::fs::write(&desktop_script_path, desktop_script).unwrap();
-    let desktop_script_path = desktop_script_path.to_str().unwrap();
     let desktop_name = |pty| {
         let (code, out) = run_with_pty(
-            &["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-File", desktop_script_path],
+            &["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", desktop_script],
             pty,
         );
         assert_eq!(code, 0, "enhanced PowerShell launch failed: {out}");
@@ -450,6 +446,16 @@ Write-Output ('MARE-DESKTOP=' + [MareDesktop]::Name([MareDesktop]::GetProcessWin
         assert!(name.to_ascii_lowercase().starts_with("winsta0\\mare-sandbox-"), "{name}");
         name
     };
+    // Exercise a real payload larger than CreateProcessWithLogonW's 1024-character limit.
+    // The account-runner transport must carry it intact, including Unicode environment values.
+    let expected = "mare-ipc-世界-".repeat(256);
+    let long_script = format!("Write-Output '{expected}'; Write-Output $env:MARE_IPC_ENV_TEST");
+    assert!(long_script.encode_utf16().count() > 1024);
+    let (code, out) = run(&["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", &long_script]);
+    assert_eq!(code, 0, "enhanced long payload failed: {out}");
+    assert!(out.contains(&expected), "long payload was truncated: {out}");
+    assert!(out.contains("mare-env-世界"), "request environment was lost: {out}");
+
     let first = desktop_name(None);
     assert_ne!(first, desktop_name(None), "enhanced pipe commands reused a desktop");
     assert_ne!(first, desktop_name(Some((120, 40))), "enhanced ConPTY command reused a desktop");

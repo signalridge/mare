@@ -15,9 +15,11 @@
 //!
 //! At run time the default-tier runner (`mare __sandbox-exec --as offline|online …`, the real
 //! user, inside mare's Job Object) starts the installed copy as the sandbox account with
-//! `CreateProcessWithLogonW` into a kill-on-close job of its own; that copy runs the default-tier
-//! runner again, which drops to a write-restricted Low-integrity token holding only the granted
-//! roots' capability SIDs. So reads are limited by the account (plus deny-read ACEs), writes by
+//! `CreateProcessWithLogonW`, suspended until assigned to its kill-on-close job. Two authenticated
+//! local named pipes carry the complete request and stdio; the logon command line carries only
+//! their names. The account runner creates the write-restricted token with capability/account/
+//! login/Everyone SIDs and the account integrity level. So reads are limited by the account
+//! (plus deny-read ACEs), writes by
 //! the capability SIDs, and the network by WFP.
 //!
 //! **Git Bash** (SPEC §2.2, 2026-11-09): the inner runner also adds the sandbox account's own SID
