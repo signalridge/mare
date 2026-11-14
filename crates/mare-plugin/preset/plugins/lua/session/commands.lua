@@ -372,16 +372,33 @@ return function(D)
 			if ctx.agent:busy() then
 				ctx.agent:abort()
 			end
+			local prev_path = S.path
+			local name = S.name or string.match(S.path, "([^/\\]+)$")
+			local switched, serr = pcall(session.new, session, ctx)
+			if not switched then
+				ui.notify("Not archived: " .. tostring(serr), "warning")
+				return
+			end
 			-- an archive entry in the session itself (the index is rebuilt from it); the
 			-- file stays where it is
-			local ok, err = add({ type = "archive", archived = true, timestamp = mare.task.now() }, true, true)
+			local ok, err = pcall(function()
+				local f = mare.store.open(prev_path, { existing = true, auxiliary = true })
+				local app_ok, app_err = pcall(
+					f.append,
+					f,
+					{ type = "archive", archived = true, timestamp = mare.task.now() },
+					{ sync = true }
+				)
+				pcall(f.close, f)
+				if not app_ok then
+					error(app_err, 0)
+				end
+				pcall(mare.store.index_append, { path = prev_path })
+			end)
 			if not ok then
 				ui.notify("Not archived: " .. tostring(err), "warning")
 				return
 			end
-			index_update()
-			local name = S.name or string.match(S.path, "([^/\\]+)$")
-			session.new(session, ctx)
 			ui.clear()
 			ui.notify("Archived " .. name .. " (/resume, Ctrl+A lists archived sessions)")
 		end,

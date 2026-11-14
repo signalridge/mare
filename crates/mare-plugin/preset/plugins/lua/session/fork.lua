@@ -16,6 +16,10 @@ return function(D)
 		if id ~= nil and not S.entries[id] then
 			return nil, "no such session entry: " .. tostring(id)
 		end
+		local before = ctx:policy("session/before-tree", { target_id = id, current_leaf = S.leaf })
+		if not before or before.decision ~= "allow" then
+			return nil, (before and before.reason) or "tree navigation cancelled"
+		end
 		local ok, err = add({ type = "leaf", target = id })
 		if not ok then
 			return nil, "session write failed: " .. tostring(err)
@@ -292,6 +296,15 @@ return function(D)
 	end
 
 	function session.fork(_, _, before_id, keep_all, opts)
+		local before = ctx:policy("session/before-fork", {
+			before_id = before_id,
+			keep_all = keep_all,
+			id = opts and opts.id or nil,
+			name = opts and opts.name or nil,
+		})
+		if not before or before.decision ~= "allow" then
+			error((before and before.reason) or "session fork cancelled", 0)
+		end
 		local lease <close> = D.store.begin_switch()
 		lease.defer_source_close = S.file
 		D.store.require_idle()

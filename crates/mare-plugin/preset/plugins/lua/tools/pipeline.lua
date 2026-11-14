@@ -602,10 +602,12 @@ return function(D)
 			mare.agent.permission_lift(frozen)
 		end
 		local tok = opts.cancel and opts.cancel:child() or mare.task.token()
+		local run_cancel = opts.run_cancel or opts.cancel
 		-- the call id doubles as an idempotency key (dsh exec.callId): with --no-session there is
 		-- no crash recovery, so tools that can dedupe external effects should key on it (SPEC §5.1)
 		local tctx = {
 			cancel = tok,
+			run_cancel = run_cancel,
 			update = opts.on_update,
 			cwd = mare.cwd,
 			call_id = call.id,

@@ -128,6 +128,7 @@ return function(D)
 		local ok, res = pcall(function()
 			return ctx.tools:execute(call, {
 				cancel = token,
+				run_cancel = token,
 				declarations = declarations,
 				on_state = function(c, state, info)
 					local sok, serr = tool_state(c, state, info)

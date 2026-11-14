@@ -102,8 +102,11 @@ return {
 		end
 		require("session.recorder")(D)
 		D.lifecycle = require("session.lifecycle")(D)
+		D.transitions = require("session.transitions")(D)
 		D.snapshots = require("session.snapshots")(D)
 		D.pickers = require("session.pickers")(D)
+		D.rewind = require("session.rewind")(D)
+		require("session.metadata")(D)
 		require("session.startup")(D)
 		-- ctx:service can expose this implementation directly, without a service proxy.
 		-- Refuse its mutating methods before they change in-memory state or policy.
@@ -152,7 +155,6 @@ return {
 		end
 
 		if ctx.commands then
-			D.rewind = require("session.rewind")(D)
 			require("session.commands")(D)
 		end
 		ctx:provide("session", session)

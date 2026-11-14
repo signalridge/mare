@@ -186,3 +186,10 @@ function mare.status.hook(def) end
 -- realtime/closed (mare.RealtimeClosed): public realtime audio lifecycle events (emitted only when
 -- a realtime audio backend is active).
 -- web/providers-changed { kind = "search"|"fetch" }: web search/fetch backend registration changed.
+-- session/before-switch (policy {reason:"new"|"resume", target_path?:string}): cancelable pre-switch hook.
+-- session/before-fork (policy {before_id?:string, keep_all?:boolean, id?:string, name?:string}): cancelable pre-fork hook.
+-- session/before-tree (policy {target_id?:string, current_leaf?:string}): cancelable pre-tree-navigation hook.
+-- session/mutation-ready (policy {id,kind,source,cancel}): may only tighten transition readiness.
+-- session/transition-committed {status:"committed",id,mode,source,target,has_initial}: target committed.
+-- session/transition-finished {status:"applied",id,mode,source,target,initial_status?,turn_id?,recovered?}.
+-- session/transition-failed {status:"rejected"|"stale",id,mode,source,target?,error?,recovered?}.

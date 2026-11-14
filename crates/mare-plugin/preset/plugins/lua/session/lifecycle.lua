@@ -202,6 +202,10 @@ return function(D)
 
 	local load_opened -- the rest of load_file, once the open was tried
 	local function load_file(path, known)
+		local before = ctx:policy("session/before-switch", { reason = "resume", target_path = path })
+		if not before or before.decision ~= "allow" then
+			error((before and before.reason) or "session switch cancelled", 0)
+		end
 		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
 		local owner = S.id
@@ -693,6 +697,10 @@ return function(D)
 		return load_file(path)
 	end
 	function session.new(_, _)
+		local before = ctx:policy("session/before-switch", { reason = "new" })
+		if not before or before.decision ~= "allow" then
+			error((before and before.reason) or "session switch cancelled", 0)
+		end
 		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
 		local owner = S.id

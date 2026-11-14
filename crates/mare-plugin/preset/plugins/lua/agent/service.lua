@@ -149,7 +149,11 @@ return function(D)
 			if opts.queued then
 				return run(nil, opts)
 			end
-			return run(build_user(text, opts.images), opts)
+			local user = build_user(text, opts.images)
+			if opts.transition_id then
+				user._transition_id = opts.transition_id
+			end
+			return run(user, opts)
 		end)
 		ok, res = complete_run(ok, res)
 		A.busy = false
@@ -701,6 +705,7 @@ return function(D)
 		return {
 			busy = A.busy,
 			turn_id = A.busy and A.turn_id or nil,
+			turn_cancelled = A.token ~= nil and A.token:is_cancelled() or false,
 			model = m and m.ref,
 			effort = ctx.llm:effort(),
 			message_count = #A.messages,

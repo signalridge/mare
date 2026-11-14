@@ -86,6 +86,33 @@ function SessionService:set_leaf(id) end
 ---@param name string
 ---@return boolean|nil ok, string? err
 function SessionService:set_name(name) end
+--- Rename the current session (or another session via `opts.session`) and return its identity/version/leaf.
+---@param name string
+---@param opts? {session?: string}
+---@return {id?: string, generation?: string, path?: string, name?: string, leaf?: string}|nil, string? err
+function SessionService:rename(name, opts) end
+--- Set or clear a label on `opts.target` (default: current leaf) and return updated version/leaf metadata.
+---@param label string
+---@param opts? {target?: string}
+---@return {id?: string, generation?: string, path?: string, leaf?: string, target?: string, label?: string}|nil, string? err
+function SessionService:label(label, opts) end
+--- Archive the current session (switching to a new one) or another session via `opts.session`.
+---@param opts? {session?: string}
+---@return {archived_id?: string, archived_path?: string, id?: string, generation?: string, path?: string, leaf?: string}|nil, string? err
+function SessionService:archive(opts) end
+--- Unarchive a session by id (prefix) or path.
+---@param session string
+---@return {id?: string, path?: string, archived: boolean}|nil, string? err
+function SessionService:unarchive(session) end
+--- Delete a session by id (prefix) or path (default: current session, switching to a new one first).
+---@param session? string
+---@return {deleted_id?: string, deleted_path?: string, id?: string, generation?: string, path?: string, leaf?: string}|nil, string? err
+function SessionService:delete(session) end
+--- Rewind the conversation to `before` (entry id or nil/false for start) and return updated version/leaf metadata.
+---@param before string|false|nil
+---@param opts? {text?: string, summarize?: boolean}
+---@return {id?: string, generation?: string, path?: string, name?: string, leaf?: string}|nil, string? err
+function SessionService:rewind(before, opts) end
 --- New session with the path before `before_id` (or the whole current path with `keep_all`),
 --- with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` /
 --- `opts.name`: the new session's id and name (--fork-session --session-id / --name).
@@ -356,3 +383,28 @@ function SessionService:claim_operation(identity, cancel) end
 ---@param reason? string
 ---@return boolean released
 function SessionService:release_operation(claim, reason) end
+
+---@class mare.SessionTransitionSource
+---@field session_id string
+---@field generation string
+
+---@class mare.SessionTransitionSpec
+---@field mode? "new"|"workspace"
+---@field data? {cwd?:string,carry?:boolean}
+---@field cwd? string
+---@field carry? boolean
+---@field records? {kind:string,data:any,scope?:"session"|"branch"}[]
+---@field messages? mare.Message[]
+---@field initial? {kind:"input",content:string|table[],source?:string,input_context?:any}|{kind:"continue",opts?:table}
+
+--- Portable clean-context ("new") or workspace transition orchestration.
+--- Inside tools with `defer = true`, pass `cancel = tctx.run_cancel` (turn-scoped), NOT `tctx.cancel`
+--- (which expires on tool return); omitted `cancel` during an active turn also binds to turn abort.
+--- When `spec.initial` is present, its owner-bound `"pending"` record is persisted durably in the
+--- target commit before emitting `session/transition-committed`, then settled (reporting prompt/continue
+--- errors via `session/transition-failed` and retrying unsettled work safely on crash recovery) before
+--- `session/transition-finished` is emitted.
+---@param spec mare.SessionTransitionSpec
+---@param opts {session_id:string,generation:string,cancel?:mare.Token,defer?:boolean}
+---@return {status:"applied"|"deferred"|"queued"|"indeterminate"|"stale"|"rejected",id?:string,mode?:string,source?:mare.SessionTransitionSource,target?:mare.SessionTransitionSource,initial_status?:"settled",turn_id?:string,error?:string}
+function SessionService:transition(spec, opts) end

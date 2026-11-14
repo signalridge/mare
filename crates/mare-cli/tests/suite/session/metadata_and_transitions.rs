@@ -1,0 +1,781 @@
+use super::*;
+
+#[tokio::test]
+async fn before_switch_before_fork_and_before_tree_policy_hooks_can_cancel() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text":"one"},{"text":"two"}])).build().await;
+        expose(&h);
+        let r1 = h.prompt("first", json!({})).await.unwrap();
+        assert_eq!(r1["text"], "one");
+        let r2 = h.prompt("second", json!({})).await.unwrap();
+        assert_eq!(r2["text"], "two");
+
+        exec(
+            &h,
+            r#"
+            DENY_SWITCH, DENY_FORK, DENY_TREE = true, true, true
+            C:on('session/before-switch', function()
+                return { decision = DENY_SWITCH and 'deny' or 'allow', reason = 'switch blocked' }
+            end)
+            C:on('session/before-fork', function()
+                return { decision = DENY_FORK and 'deny' or 'allow', reason = 'fork blocked' }
+            end)
+            C:on('session/before-tree', function()
+                return { decision = DENY_TREE and 'deny' or 'allow', reason = 'tree blocked' }
+            end)
+
+            local info = C.session:info()
+            local first_entry = C.session:entries()[1].id
+            local leaf_before = C.session:leaf()
+
+            local ok_tree, err_tree = C.session:set_leaf(first_entry)
+            assert(not ok_tree and tostring(err_tree):find('tree blocked', 1, true), tostring(err_tree))
+            assert(C.session:leaf() == leaf_before)
+
+            local ok_fork, err_fork = pcall(function() C.session:fork(nil, true) end)
+            assert(not ok_fork and tostring(err_fork):find('fork blocked', 1, true), tostring(err_fork))
+            assert(C.session:info().id == info.id)
+
+            local ok_new, err_new = pcall(function() C.session:new() end)
+            assert(not ok_new and tostring(err_new):find('switch blocked', 1, true), tostring(err_new))
+            assert(C.session:info().id == info.id)
+
+            local ok_load, err_load = pcall(function() C.session:load(info.path) end)
+            assert(not ok_load and tostring(err_load):find('switch blocked', 1, true), tostring(err_load))
+            assert(C.session:info().id == info.id)
+
+            DENY_TREE, DENY_FORK, DENY_SWITCH = false, false, false
+            assert(C.session:set_leaf(first_entry))
+            assert(C.session:leaf() == first_entry)
+            assert(C.session:set_leaf(leaf_before))
+            C.session:fork(nil, true)
+            assert(C.session:info().id ~= info.id)
+            local forked_id = C.session:info().id
+            C.session:new()
+            assert(C.session:info().id ~= forked_id)
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn session_metadata_public_apis_return_version_leaf_and_errors() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text":"hello"},{"text":"world"}])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        assert_eq!(h.prompt("first", json!({})).await.unwrap()["text"], "hello");
+        assert_eq!(h.prompt("second", json!({})).await.unwrap()["text"], "world");
+
+        exec(
+            &h,
+            r#"
+            local info = C.session:info()
+            local first_user_id = C.session:entries()[1].id
+
+            local ren, rerr = C.session:rename('renamed-session')
+            assert(ren and ren.id == info.id and ren.generation == info.generation and ren.name == 'renamed-session' and ren.leaf == info.leaf, rerr)
+            assert(C.session:info().name == 'renamed-session')
+
+            local lbl, lerr = C.session:label('checkpoint-1')
+            assert(lbl and lbl.id == info.id and lbl.generation == info.generation and lbl.leaf == info.leaf and lbl.label == 'checkpoint-1', lerr)
+
+            local _, bad_lbl = C.session:label('nope', { target = 'missing-entry-id' })
+            assert(bad_lbl and tostring(bad_lbl):find('no such session entry', 1, true), tostring(bad_lbl))
+
+            local rew, rwerr = C.session:rewind(first_user_id)
+            assert(rew and rew.id == info.id and rew.generation == info.generation and rew.leaf == first_user_id, rwerr)
+
+            local arch, aerr = C.session:archive()
+            assert(arch and arch.archived_id == info.id and arch.id ~= info.id and arch.generation ~= info.generation, aerr)
+            local archived_id = arch.archived_id
+            local archived_path = arch.archived_path
+
+            local unarch, uerr = C.session:unarchive(archived_id)
+            assert(unarch and unarch.id == archived_id and unarch.archived == false, uerr)
+
+            local del, derr = C.session:delete(archived_id)
+            assert(del and del.deleted_id == archived_id and not mare.fs.exists(archived_path), derr)
+
+            local _, missing_err = C.session:delete('nonexistent-session-id')
+            assert(missing_err and tostring(missing_err):find('no session matches', 1, true), tostring(missing_err))
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn clean_context_new_transition_commits_records_and_runs_initial_input() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"tool_calls":[{"name":"handoff-tool","arguments":{}}]},
+                {"text":"first-turn-done"},
+                {"text":"clean-turn-done"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let settled = std::sync::Arc::new(tokio::sync::Notify::new());
+        let settled_signal = settled.clone();
+        global(
+            &h,
+            "SIGNAL_SETTLED",
+            h.lua()
+                .create_function(move |_, ()| {
+                    settled_signal.notify_one();
+                    Ok(())
+                })
+                .unwrap(),
+        );
+        exec(
+            &h,
+            r#"
+            TRANSITION_EVENT = nil
+            FAILED_TRANSITION_EVENT = nil
+            CLEAN_SETTLED = false
+            C:on('session/transition-finished', function(ev)
+                TRANSITION_EVENT = ev
+                CLEAN_SETTLED = true
+                SIGNAL_SETTLED()
+            end)
+            C:on('session/transition-failed', function(ev)
+                FAILED_TRANSITION_EVENT = ev
+                CLEAN_SETTLED = true
+                SIGNAL_SETTLED()
+            end)
+            C.tools:register('handoff-tool', {
+                description = 'request clean-context transition',
+                side_effect = 'read',
+                parameters = { type = 'object' },
+                execute = function(_, tctx)
+                    local info = C.session:info()
+                    SOURCE_ID = info.id
+                    local res = C.session:transition({
+                        mode = 'new',
+                        records = { { kind = 'handoff/context', data = { plan = 'step 1' }, scope = 'session' } },
+                        initial = { kind = 'input', content = { { type = 'text', text = 'execute clean plan' } }, source = 'handoff' }
+                    }, { session_id = info.id, generation = info.generation, cancel = tctx.run_cancel, defer = true })
+                    assert(res.status == 'deferred', tostring(res.error))
+                    return { content = 'handoff scheduled' }
+                end
+            })
+        "#,
+        )
+        .await;
+        let first = h.prompt("start", json!({})).await.unwrap();
+        assert_eq!(first["text"], "first-turn-done");
+        if !eval::<bool>(&h, "return CLEAN_SETTLED").await {
+            tokio::time::timeout(std::time::Duration::from_secs(5), settled.notified())
+                .await
+                .expect("timed out waiting for clean-context initial run to settle");
+        }
+        let err: Option<String> = eval(
+            &h,
+            "return FAILED_TRANSITION_EVENT and mare.json.encode(FAILED_TRANSITION_EVENT) or nil",
+        )
+        .await;
+        assert!(err.is_none(), "transition failed: {err:?}");
+        let detail: String = eval(
+            &h,
+            r#"
+            local info = C.session:info()
+            local recs = C.session:records('handoff/context')
+            local msgs = C.agent:messages()
+            if TRANSITION_EVENT ~= nil
+                and TRANSITION_EVENT.mode == 'new'
+                and TRANSITION_EVENT.initial_status == 'settled'
+                and TRANSITION_EVENT.source.session_id == SOURCE_ID
+                and TRANSITION_EVENT.target.session_id == info.id
+                and info.id ~= SOURCE_ID
+                and #recs == 1 and recs[1].plan == 'step 1'
+                and #msgs == 2
+                and msgs[1].content[1].text == 'execute clean plan'
+                and msgs[2].content[1].text == 'clean-turn-done' then
+                return "ok"
+            end
+            return mare.json.encode({
+                ev = TRANSITION_EVENT,
+                info = info,
+                source_id = SOURCE_ID,
+                recs = recs,
+                msgs = msgs,
+            })
+        "#,
+        )
+        .await;
+        assert_eq!(detail, "ok");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn deferred_transition_is_cancelled_when_turn_aborts_even_without_explicit_cancel() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .faux(json!([
+                {"tool_calls":[{"name":"handoff-no-cancel","arguments":{}}]},
+                {"text":"should-not-complete"}
+            ]))
+            .build()
+            .await;
+        expose(&h);
+        let failed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let failed_signal = failed.clone();
+        global(
+            &h,
+            "SIGNAL_FAILED",
+            h.lua()
+                .create_function(move |_, ()| {
+                    failed_signal.notify_one();
+                    Ok(())
+                })
+                .unwrap(),
+        );
+        exec(
+            &h,
+            r#"
+            FAILED_EV = nil
+            FINISHED_EV = nil
+            C:on('session/transition-finished', function(ev) FINISHED_EV = ev end)
+            C:on('session/transition-failed', function(ev)
+                FAILED_EV = ev
+                SIGNAL_FAILED()
+            end)
+            C.tools:register('handoff-no-cancel', {
+                description = 'schedule deferred handoff without explicit cancel, then abort',
+                side_effect = 'read',
+                parameters = { type = 'object' },
+                execute = function()
+                    local info = C.session:info()
+                    SOURCE_ID = info.id
+                    local res = C.session:transition({
+                        mode = 'new',
+                        records = { { kind = 'handoff/context', data = { plan = 'aborted' }, scope = 'session' } },
+                    }, { session_id = info.id, generation = info.generation, defer = true })
+                    assert(res.status == 'deferred', tostring(res.error))
+                    C.agent:abort()
+                    return { content = 'aborted turn' }
+                end
+            })
+        "#,
+        )
+        .await;
+        let _ = h.prompt("start", json!({})).await;
+        if eval::<bool>(&h, "return FAILED_EV == nil").await {
+            tokio::time::timeout(std::time::Duration::from_secs(5), failed.notified())
+                .await
+                .expect("timed out waiting for cancelled deferred transition failure");
+        }
+        let err: Option<String> =
+            eval(&h, "return FAILED_TRANSITION_EVENT and mare.json.encode(FAILED_TRANSITION_EVENT) or nil").await;
+        assert!(err.is_none(), "transition failed: {err:?}");
+        let ok: bool = eval(
+            &h,
+            r#"
+            return FINISHED_EV == nil
+                and FAILED_EV ~= nil
+                and FAILED_EV.status == 'rejected'
+                and tostring(FAILED_EV.error):find('cancelled', 1, true) ~= nil
+                and C.session:info().id == SOURCE_ID
+        "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            FINISHED_EV = nil
+            FAILED_EV = nil
+            COMMITTED_EV = nil
+            C:on('session/transition-committed', function(ev) COMMITTED_EV = ev end)
+            C:on('session/transition-finished', function(ev) FINISHED_EV = ev end)
+            C:on('session/transition-failed', function(ev) FAILED_EV = ev end)
+
+            local orig_prompt = C.agent.prompt
+            C.agent.prompt = function()
+                return { error = 'provider unavailable', not_sent = true }
+            end
+
+            local info = C.session:info()
+            local res = C.session:transition({
+                mode = 'new',
+                initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
+            }, { session_id = info.id, generation = info.generation })
+
+            C.agent.prompt = orig_prompt
+            assert(res.status == 'rejected', tostring(res.status))
+            assert(tostring(res.error):find('provider unavailable', 1, true), tostring(res.error))
+            assert(COMMITTED_EV ~= nil and COMMITTED_EV.has_initial == true)
+            assert(FINISHED_EV == nil, 'transition-finished must not fire on initial failure')
+            assert(FAILED_EV ~= nil and FAILED_EV.status == 'rejected')
+            local recs = C.session:records('session/transition-initial')
+            assert(#recs == 2 and recs[1].status == 'pending' and recs[2].status == 'failed', 'expected durable pending -> failed records')
+        "#,
+        )
+        .await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[test]
+fn rpc_session_metadata_and_transition_parity() {
+    use std::{
+        io::BufReader,
+        process::{Command, Stdio},
+    };
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
+    for m in [
+        "session.rename",
+        "session.label",
+        "session.archive",
+        "session.unarchive",
+        "session.delete",
+        "session.rewind",
+        "session.transition",
+    ] {
+        assert!(methods.iter().any(|v| v == m), "missing {m} in capabilities");
+    }
+
+    let s1 = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let p1 = rpc.call("prompt", json!({ "text": "first", "wait": true }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+
+    let ren = rpc.call("session.rename", json!({ "name": "rpc-renamed" }), |_| json!(null));
+    assert_eq!(ren["result"]["name"], "rpc-renamed", "{ren}");
+    assert!(ren["result"]["generation"].is_string(), "{ren}");
+
+    let lbl = rpc.call("session.label", json!({ "label": "tag-1" }), |_| json!(null));
+    assert_eq!(lbl["result"]["label"], "tag-1", "{lbl}");
+    assert!(lbl["result"]["leaf"].is_string(), "{lbl}");
+
+    let rew = rpc.call("session.rewind", json!({ "beforeEntry": Value::Null }), |_| json!(null));
+    assert!(rew.get("error").is_none(), "{rew}");
+    assert!(rew["result"]["leaf"].is_null(), "{rew}");
+
+    let arch = rpc.call("session.archive", json!({}), |_| json!(null));
+    assert_eq!(arch["result"]["archived_id"], s1["id"], "{arch}");
+    assert_ne!(arch["result"]["id"], s1["id"], "{arch}");
+
+    let unarch = rpc.call("session.unarchive", json!({ "session": s1["id"] }), |_| json!(null));
+    assert_eq!(unarch["result"]["id"], s1["id"], "{unarch}");
+    assert_eq!(unarch["result"]["archived"], false, "{unarch}");
+
+    let del = rpc.call("session.delete", json!({ "session": s1["id"] }), |_| json!(null));
+    assert_eq!(del["result"]["deleted_id"], s1["id"], "{del}");
+
+    let cur = rpc.call("session.new", json!({}), |_| json!(null))["result"].clone();
+    let tr = rpc.call(
+        "session.transition",
+        json!({
+            "spec": {
+                "mode": "new",
+                "records": [{"kind": "handoff/rpc", "data": {"n": 42}, "scope": "session"}]
+            },
+            "expected": { "session_id": cur["id"], "generation": cur["generation"] }
+        }),
+        |_| json!(null),
+    );
+    assert_eq!(tr["result"]["status"], "applied", "{tr}");
+    assert_ne!(tr["result"]["target"]["session_id"], cur["id"], "{tr}");
+
+    let _ = rpc.call("shutdown", json!({}), |_| json!(null));
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn initial_handoff_settled_and_failed_require_sync_and_recover_after_restart() {
+    local(async {
+        // Part A: `settled` write fails -> not published to memory/disk -> restart recovers without re-prompting.
+        let env = TestEnv::new().await;
+        let h1 = env.host().faux(json!([{"text": "initial-ok"}])).build().await;
+        expose(&h1);
+        let target_path_settled: String = eval(
+            &h1,
+            r#"
+            -- Verify sync=true barrier is wired in session:record.
+            assert(C.session:record('sync-probe', { ok = true }, { sync = true }))
+            assert(#C.session:records('sync-probe') == 1)
+
+            local orig_record = S.record
+            S.record = function(self, caller_ctx, kind, data, opts)
+                if kind == 'session/transition-initial' and type(data) == 'table' and data.status == 'settled' then
+                    assert(type(opts) == 'table' and opts.sync == true, 'settled must request sync=true')
+                    return nil, 'injected settled sync failure'
+                end
+                return orig_record(self, caller_ctx, kind, data, opts)
+            end
+
+            local info = C.session:info()
+            local res = C.session:transition({
+                mode = 'new',
+                initial = { kind = 'input', content = 'implement plan', source = 'handoff' },
+            }, { session_id = info.id, generation = info.generation })
+            S.record = orig_record
+
+            assert(res.status == 'rejected', tostring(res.status))
+            assert(tostring(res.error):find('injected settled sync failure', 1, true), tostring(res.error))
+            local recs = C.session:records('session/transition-initial')
+            assert(#recs == 1 and recs[1].status == 'pending', 'settled failure must leave only pending')
+            return C.session:info().path
+        "#,
+        )
+        .await;
+        let disk_before = std::fs::read_to_string(&target_path_settled).unwrap();
+        assert!(disk_before.contains("\"status\":\"pending\""), "{disk_before}");
+        assert!(!disk_before.contains("\"status\":\"settled\""), "{disk_before}");
+        h1.shutdown().await;
+
+        let h2 = env.host().faux(json!([{"text": "must-not-run-duplicate"}])).build().await;
+        expose(&h2);
+        let recovered = std::sync::Arc::new(tokio::sync::Notify::new());
+        let recovered_signal = recovered.clone();
+        global(
+            &h2,
+            "SIGNAL_RECOVERED",
+            h2.lua()
+                .create_function(move |_, ()| {
+                    recovered_signal.notify_one();
+                    Ok(())
+                })
+                .unwrap(),
+        );
+        global(&h2, "TARGET_PATH", target_path_settled.clone());
+        exec(
+            &h2,
+            r#"
+            RECOVERED_EV = nil
+            C:on('session/transition-finished', function(ev)
+                RECOVERED_EV = ev
+                SIGNAL_RECOVERED()
+            end)
+            assert(C.session:load(TARGET_PATH))
+        "#,
+        )
+        .await;
+        if eval::<bool>(&h2, "return RECOVERED_EV == nil").await {
+            tokio::time::timeout(std::time::Duration::from_secs(5), recovered.notified())
+                .await
+                .expect("timed out waiting for settled recovery");
+        }
+        let ok_a: bool = eval(
+            &h2,
+            r#"
+            local recs = C.session:records('session/transition-initial')
+            local msgs = C.agent:messages()
+            return RECOVERED_EV ~= nil
+                and RECOVERED_EV.recovered == true
+                and RECOVERED_EV.initial_status == 'settled'
+                and #recs == 2 and recs[1].status == 'pending' and recs[2].status == 'settled'
+                and #msgs == 2 and msgs[2].content[1].text == 'initial-ok'
+        "#,
+        )
+        .await;
+        assert!(ok_a);
+        let disk_after = std::fs::read_to_string(&target_path_settled).unwrap();
+        assert!(disk_after.contains("\"status\":\"settled\""), "{disk_after}");
+        h2.shutdown().await;
+        drop(env);
+
+        // Part B: `failed` write fails -> not published -> restart retries and settles.
+        let env_b = TestEnv::new().await;
+        let h3 = env_b
+            .host()
+            .faux(json!([{"error": "provider down", "kind": "rate_limit"}]))
+            .config(json!({ "plugins": { "llm": { "retries": 0 } } }))
+            .build()
+            .await;
+        expose(&h3);
+        let target_path_failed: String = eval(
+            &h3,
+            r#"
+            local orig_record = S.record
+            S.record = function(self, caller_ctx, kind, data, opts)
+                if kind == 'session/transition-initial' and type(data) == 'table' and data.status == 'failed' then
+                    assert(type(opts) == 'table' and opts.sync == true, 'failed must request sync=true')
+                    return nil, 'injected failed sync failure'
+                end
+                return orig_record(self, caller_ctx, kind, data, opts)
+            end
+
+            local info = C.session:info()
+            local res = C.session:transition({
+                mode = 'new',
+                initial = { kind = 'input', content = 'retryable plan', source = 'handoff' },
+            }, { session_id = info.id, generation = info.generation })
+            S.record = orig_record
+
+            assert(res.status == 'rejected', tostring(res.status))
+            local recs = C.session:records('session/transition-initial')
+            assert(#recs == 1 and recs[1].status == 'pending', 'failed sync failure must leave only pending')
+            return C.session:info().path
+        "#,
+        )
+        .await;
+        let disk_failed_before = std::fs::read_to_string(&target_path_failed).unwrap();
+        assert!(disk_failed_before.contains("\"status\":\"pending\""), "{disk_failed_before}");
+        assert!(!disk_failed_before.contains("\"status\":\"failed\""), "{disk_failed_before}");
+        h3.shutdown().await;
+
+        let h4 = env_b.host().faux(json!([{"text": "recovered-after-failed-persist"}])).build().await;
+        expose(&h4);
+        let recovered_b = std::sync::Arc::new(tokio::sync::Notify::new());
+        let recovered_b_signal = recovered_b.clone();
+        global(
+            &h4,
+            "SIGNAL_RECOVERED_B",
+            h4.lua()
+                .create_function(move |_, ()| {
+                    recovered_b_signal.notify_one();
+                    Ok(())
+                })
+                .unwrap(),
+        );
+        global(&h4, "TARGET_PATH_B", target_path_failed.clone());
+        exec(
+            &h4,
+            r#"
+            RECOVERED_B_EV = nil
+            C:on('session/transition-finished', function(ev)
+                RECOVERED_B_EV = ev
+                SIGNAL_RECOVERED_B()
+            end)
+            assert(C.session:load(TARGET_PATH_B))
+        "#,
+        )
+        .await;
+        if eval::<bool>(&h4, "return RECOVERED_B_EV == nil").await {
+            tokio::time::timeout(std::time::Duration::from_secs(5), recovered_b.notified())
+                .await
+                .expect("timed out waiting for failed-persist recovery");
+        }
+        let ok_b: bool = eval(
+            &h4,
+            r#"
+            local recs = C.session:records('session/transition-initial')
+            local msgs = C.agent:messages()
+            return RECOVERED_B_EV ~= nil
+                and RECOVERED_B_EV.recovered == true
+                and RECOVERED_B_EV.initial_status == 'settled'
+                and #recs == 2 and recs[1].status == 'pending' and recs[2].status == 'settled'
+                and #msgs >= 2 and msgs[#msgs].content[1].text == 'recovered-after-failed-persist'
+        "#,
+        )
+        .await;
+        assert!(ok_b);
+        h4.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn recovery_does_not_skip_initial_handoff_when_unrelated_message_is_present() {
+    local(async {
+        // Part A: unrelated message injected during `session/transition-committed` window.
+        let env = TestEnv::new().await;
+        let h1 = env
+            .host()
+            .faux(json!([
+                {"text": "unrelated-reply"},
+                {"text": "handoff-reply"}
+            ]))
+            .build()
+            .await;
+        expose(&h1);
+        let ok_committed: bool = eval(
+            &h1,
+            r#"
+            local injected = false
+            C:on('session/transition-committed', function()
+                if not injected then
+                    injected = true
+                    local r = C.agent:prompt('unrelated message', {})
+                    assert(not r.error, tostring(r.error))
+                end
+            end)
+            local info = C.session:info()
+            local res = C.session:transition({
+                mode = 'new',
+                initial = { kind = 'input', content = 'run handoff', source = 'handoff' },
+            }, { session_id = info.id, generation = info.generation })
+            assert(res.status == 'applied' and res.initial_status == 'settled', mare.json.encode(res))
+            local msgs = C.agent:messages()
+            return #msgs == 4
+                and msgs[1].content[1].text == 'unrelated message'
+                and msgs[2].content[1].text == 'unrelated-reply'
+                and msgs[3].content[1].text == 'run handoff'
+                and msgs[4].content[1].text == 'handoff-reply'
+        "#,
+        )
+        .await;
+        assert!(ok_committed);
+        h1.shutdown().await;
+        drop(env);
+
+        // Part B: unrelated message + unrelated agent/run-end present on disk before restart recovery.
+        let env_b = TestEnv::new().await;
+        let h2 = env_b.host().faux(json!([{"text": "unrelated-before-restart"}])).build().await;
+        expose(&h2);
+        let saved_path: String = eval(
+            &h2,
+            r#"
+            C.session:new()
+            local info = C.session:info()
+            assert(C.session:record('session/transition-initial', {
+                transition_id = 'tr-lz11',
+                turn_id = 'transition:tr-lz11',
+                mode = 'new',
+                status = 'pending',
+                baseline_messages = 0,
+                target = { session_id = info.id, generation = info.generation },
+                initial = { kind = 'input', content = 'run handoff after restart', source = 'handoff' },
+            }, { sync = true }))
+            local r = C.agent:prompt('unrelated before restart', {})
+            assert(not r.error, tostring(r.error))
+            return C.session:info().path
+        "#,
+        )
+        .await;
+        h2.shutdown().await;
+
+        let h3 = env_b.host().faux(json!([{"text": "handoff-after-unrelated"}])).build().await;
+        expose(&h3);
+        let recovered = std::sync::Arc::new(tokio::sync::Notify::new());
+        let recovered_signal = recovered.clone();
+        global(
+            &h3,
+            "SIGNAL_LZ11",
+            h3.lua()
+                .create_function(move |_, ()| {
+                    recovered_signal.notify_one();
+                    Ok(())
+                })
+                .unwrap(),
+        );
+        global(&h3, "LZ11_PATH", saved_path);
+        exec(
+            &h3,
+            r#"
+            LZ11_EV = nil
+            C:on('session/transition-finished', function(ev)
+                LZ11_EV = ev
+                SIGNAL_LZ11()
+            end)
+            assert(C.session:load(LZ11_PATH))
+        "#,
+        )
+        .await;
+        if eval::<bool>(&h3, "return LZ11_EV == nil").await {
+            tokio::time::timeout(std::time::Duration::from_secs(5), recovered.notified())
+                .await
+                .expect("timed out waiting for LZ11 recovery");
+        }
+        let ok_recovery: bool = eval(
+            &h3,
+            r#"
+            local msgs = C.agent:messages()
+            local recs = C.session:records('session/transition-initial')
+            return LZ11_EV ~= nil
+                and LZ11_EV.recovered == true
+                and LZ11_EV.initial_status == 'settled'
+                and #recs == 2 and recs[2].status == 'settled'
+                and #msgs == 4
+                and msgs[3].content[1].text == 'run handoff after restart'
+                and msgs[4].content[1].text == 'handoff-after-unrelated'
+        "#,
+        )
+        .await;
+        assert!(ok_recovery);
+        h3.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn rejected_archive_switch_leaves_zero_archive_records() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{"text": "saved-ok"}])).build().await;
+        expose(&h);
+        let (path, blocked_err, archived_after_allow): (String, String, bool) = eval(
+            &h,
+            r#"
+            local r = C.agent:prompt('save me before archive', {})
+            assert(not r.error, tostring(r.error))
+            local before = C.session:info()
+
+            local block = true
+            C:on('session/before-switch', function()
+                if block then
+                    return { decision = 'deny', reason = 'blocked archive switch' }
+                end
+                return { decision = 'allow' }
+            end)
+
+            local res, err = C.session:archive()
+            assert(res == nil, 'rejected archive switch must fail')
+            local after_reject = C.session:info()
+            assert(after_reject.id == before.id and after_reject.path == before.path, 'session must stay active on rejection')
+            local archived_rows = mare.store.index_read({ id = before.id, archived = true })
+            assert(#archived_rows == 0, 'rejected archive must not mark index archived')
+
+            block = false
+            local ok_res, ok_err = C.session:archive()
+            assert(ok_res ~= nil, tostring(ok_err))
+            assert(ok_res.archived_id == before.id and ok_res.archived_path == before.path)
+            assert(C.session:info().id ~= before.id)
+            local archived_now = mare.store.index_read({ id = before.id, archived = true })
+            return before.path, tostring(err), #archived_now == 1
+        "#,
+        )
+        .await;
+        assert!(blocked_err.contains("blocked archive switch"), "{blocked_err}");
+        assert!(archived_after_allow);
+        let disk = std::fs::read_to_string(&path).unwrap();
+        let archive_lines = disk
+            .lines()
+            .filter(|line| line.contains("\"type\":\"archive\""))
+            .count();
+        assert_eq!(archive_lines, 1, "expected exactly 1 archive record after allowed switch, got: {disk}");
+        h.shutdown().await;
+    })
+    .await
+}

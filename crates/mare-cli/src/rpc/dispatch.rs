@@ -320,6 +320,50 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             .await
             .map_err(internal)
         }
+        methods::SESSION_TRANSITION => {
+            let input: proto::mutation::TransitionParams = params_req(p).map_err(invalid)?;
+            let mut opts = json!(input.expected);
+            if input.defer {
+                opts["defer"] = J::Bool(true);
+            }
+            call_service(host, "session", "transition", vec![input.spec, opts]).await.map_err(internal)
+        }
+        methods::SESSION_RENAME => {
+            let rp: proto::SessionRenameParams = params_req(p).map_err(invalid)?;
+            let opts = rp.session.map(|s| json!({ "session": s })).unwrap_or(J::Null);
+            call_service(host, "session", "rename", vec![J::String(rp.name), opts]).await.map_err(internal)
+        }
+        methods::SESSION_LABEL => {
+            let lp: proto::SessionLabelParams = params_req(p).map_err(invalid)?;
+            let opts = lp.target.map(|t| json!({ "target": t })).unwrap_or(J::Null);
+            call_service(host, "session", "label", vec![J::String(lp.label), opts]).await.map_err(internal)
+        }
+        methods::SESSION_ARCHIVE => {
+            let ap: proto::SessionArchiveParams = params(p).map_err(invalid)?;
+            let opts = ap.session.map(|s| json!({ "session": s })).unwrap_or(J::Null);
+            call_service(host, "session", "archive", vec![opts]).await.map_err(internal)
+        }
+        methods::SESSION_UNARCHIVE => {
+            let up: proto::SessionUnarchiveParams = params_req(p).map_err(invalid)?;
+            call_service(host, "session", "unarchive", vec![J::String(up.session)]).await.map_err(internal)
+        }
+        methods::SESSION_DELETE => {
+            let dp: proto::SessionDeleteParams = params(p).map_err(invalid)?;
+            let arg = dp.session.map(J::String).unwrap_or(J::Null);
+            call_service(host, "session", "delete", vec![arg]).await.map_err(internal)
+        }
+        methods::SESSION_REWIND => {
+            let rp: proto::SessionRewindParams = params(p).map_err(invalid)?;
+            let before = rp.before_entry.map(J::String).unwrap_or(J::Null);
+            let mut opts = serde_json::Map::new();
+            if let Some(text) = rp.text {
+                opts.insert("text".into(), J::String(text));
+            }
+            if rp.summarize {
+                opts.insert("summarize".into(), J::Bool(true));
+            }
+            call_service(host, "session", "rewind", vec![before, J::Object(opts)]).await.map_err(internal)
+        }
         methods::PROMPT => {
             let cancel = super::request_cancel();
             let pp: proto::PromptParams = params_req(p).map_err(invalid)?;

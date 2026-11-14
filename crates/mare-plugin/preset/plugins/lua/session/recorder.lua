@@ -135,6 +135,7 @@ return function(D)
 			parent = S.leaf,
 			message = ev.message,
 			queue_id = ev.message._queue_id,
+			transition_id = ev.message._transition_id,
 			timestamp = mare.task.now(),
 		}
 		local ok, err = add(e, nil, ev.durable, nil, function()
