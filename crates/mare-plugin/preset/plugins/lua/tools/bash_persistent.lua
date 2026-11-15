@@ -7,469 +7,480 @@ local function bash_quote(v)
 	return "$'" .. v:gsub("\\", "\\\\"):gsub("'", "\\'"):gsub("\r", "\\r"):gsub("\n", "\\n") .. "'"
 end
 
-return function(D, opts)
-	local ctx, cfg = D.ctx, D.cfg
-	local tools = D.registry.tools
-	local policy_version = D.approval.policy_version
-	local shell_config = D.shell_env.shell_config
-	local input_prompt_hint, new_output_acc = D.bash_output.input_prompt_hint, D.bash_output.new_output_acc
-	local sandbox_report = opts.sandbox_report
-	local ensure_shell_cwd = opts.ensure_shell_cwd
-	local set_shell_cwd, get_shell_cwd = opts.set_shell_cwd, opts.get_shell_cwd
-	local get_detach_gen = opts.get_detach_gen
+--- `stop`: false leaves the old shell running (it still has a command to finish), a table
+--- is the job's stop options, nil a quick stop
+local function reset_shell(s, stop)
+	local old = s.pshell
+	s.pshell = nil
+	if old and stop ~= false then
+		pcall(old.h.stop, old.h, type(stop) == "table" and stop or { grace_ms = 500 })
+	end
+end
 
+local function shell_policy_key(s)
+	local current = mare.exec.current()
+	return s.policy_version() .. "|" .. mare.json.encode(current and current.sandbox or false)
+end
+
+local function start_shell(s, cwd, policy_key)
+	local sh, err = s.shell_config()
+	if not sh then
+		return nil, err
+	end
+	-- the same program, reading its script from stdin (`-lc` → `-l`)
+	local args = {}
+	for _, a in ipairs(sh.args) do
+		local flags = string.match(a, "^%-(%a*)c$")
+		if flags then
+			if flags ~= "" then
+				args[#args + 1] = "-" .. flags
+			end
+		else
+			args[#args + 1] = a
+		end
+	end
+	local pol = s.tools.env_policy(s.tools, s.ctx)
+	local ok, h = pcall(mare.proc.start, {
+		cmd = sh.path,
+		args = args,
+		cwd = cwd,
+		stdin = true,
+		env = s.tools.process_env(s.tools, s.ctx),
+		env_include = pol.env_include,
+		env_exclude = pol.env_exclude,
+		buffer_bytes = 8 * 1024 * 1024,
+	})
+	if not ok then
+		return nil, tostring(h)
+	end
+	-- the prelude (and the scrub of what it activates) runs once, at the start
+	local _, pargs, input = s.tools.shell_command(s.tools, s.ctx, ":")
+	local script = input or (pargs and pargs[#pargs]) or ":"
+	pcall(h.write, h, script .. "\n")
+	s.pshell = { h = h, policy = policy_key, program = sh.path }
+	return s.pshell
+end
+
+local function build_command_line(s, command, START, END, pwd)
+	-- stdin is empty (SPEC §8.1): a command that reads it gets EOF instead of eating the
+	-- shell's control channel or hanging
+	-- the session's MARE_* values are re-exported before every command: the shell outlives
+	-- /model, /effort and session switches, and children must see this session's current
+	-- values (SPEC §3.6 part two.6: injected after the scrub, never inherited)
+	local exports = {}
+	local penv = s.tools.process_env(s.tools, nil)
+	for _, k in ipairs({
+		"MARE_SESSION_ID",
+		"MARE_SESSION_MODEL",
+		"MARE_SESSION_EFFORT",
+		"MARE_CWD",
+		"MARE_PEER_SOCKET",
+	}) do
+		if penv[k] ~= nil then
+			exports[#exports + 1] = ("export %s=%s; "):format(k, bash_quote(tostring(penv[k])))
+		else
+			exports[#exports + 1] = ("unset %s; "):format(k)
+		end
+	end
+	-- stderr joins stdout for the command (2>&1): on two pipes, stderr written before the
+	-- START marker is read would be dropped as pre-command noise, and its order against
+	-- stdout would be lost
+	-- exports are prepended after formatting: their values may contain `%`
+	return table.concat(exports)
+		.. ("printf '%%s\\n' %s; eval -- %s </dev/null 2>&1; __mare_s=$?; printf '%%s%%s:%%s\\n' %s \"$__mare_s\" \"%s\"\n"):format(
+			bash_quote(START),
+			bash_quote(command),
+			bash_quote(END),
+			pwd
+		)
+end
+
+-- output is scanned incrementally: each read is searched for the next marker together
+-- with a marker-length carry, never the whole output again; the body is kept bounded
+-- stdout only: the command's own stderr joins it (2>&1 above), while the shell's stderr
+-- carries its xtrace / verbose echo of this wrapper line (`set -x` / `set -v` left on
+-- by an earlier command) — markers included, which leaked into the output and hid the
+-- real END marker (SPEC §6.8.1: internal markers are never shown)
+local function new_scanner(s, h, START, END)
+	local acc = s.new_output_acc(s.cfg.shell_buffer_bytes)
+	local sc = {
+		acc = acc,
+		phase = "start",
+		carry = "",
+		trailer = "",
+		sink = function(chunk)
+			acc:push(chunk)
+		end,
+	}
+	function sc.feed(text)
+		if sc.phase == "start" then
+			local win = sc.carry .. text
+			local sp = string.find(win, START, 1, true)
+			if not sp then
+				sc.carry = string.sub(win, -(#START - 1))
+				return
+			end
+			sc.phase, sc.carry, text = "body", "", string.sub(win, sp + #START)
+		end
+		if sc.phase == "body" then
+			local win = sc.carry .. text
+			local e = string.find(win, END, 1, true)
+			if not e then
+				local keep = math.min(#win, #END - 1)
+				sc.sink(string.sub(win, 1, #win - keep))
+				sc.carry = string.sub(win, #win - keep + 1)
+				return
+			end
+			sc.sink(string.sub(win, 1, e - 1))
+			sc.phase, sc.carry, text = "trailer", "", string.sub(win, e + #END)
+		end
+		sc.trailer = sc.trailer .. text
+	end
+	--- what was produced so far (on exit, cancellation or timeout): the body plus any
+	--- unscanned carry. `keep_carry`: the scan goes on (moved to the background), so a
+	--- carry that may hold the start of the END marker stays for it.
+	function sc.so_far(keep_carry)
+		if sc.phase == "body" then
+			-- keep only the part of the carry that could still begin the END marker
+			local keep = 0
+			if keep_carry then
+				for k = math.min(#sc.carry, #END - 1), 1, -1 do
+					if string.sub(sc.carry, -k) == string.sub(END, 1, k) then
+						keep = k
+						break
+					end
+				end
+			end
+			acc:push(string.sub(sc.carry, 1, #sc.carry - keep))
+			sc.carry = string.sub(sc.carry, #sc.carry - keep + 1)
+		end
+		local res = acc:result()
+		res.out = string.gsub(res.out, "^\r?\n", "")
+		res.sandbox = s.sandbox_report(h)
+		return res
+	end
+	return sc
+end
+
+--- After the move to the background: a job handle for this one command, not for the
+--- shell (dsh tool-bash promotes the command's own execution, never the session). It
+--- keeps scanning the shell's output for this command's END marker and the job ends
+--- there; the shell isn't reused (the next call already gets a fresh one), so it is
+--- stopped then. Same interface as a mare.proc job (see the jobs plugin).
+local function new_command_handle(s, h, sc)
+	local cap = s.cfg.shell_buffer_bytes
+	local q = { unread = "", lost = 0, tail = "", total = 0, started = mare.task.clock() }
+	sc.sink = function(chunk)
+		if chunk == "" then
+			return
+		end
+		q.total = q.total + #chunk
+		q.unread = q.unread .. chunk
+		if #q.unread > cap then
+			q.lost = q.lost + #q.unread - cap
+			q.unread = string.sub(q.unread, -cap)
+		end
+		q.tail = q.tail .. chunk
+		if #q.tail > cap then
+			q.tail = string.sub(q.tail, -cap)
+		end
+	end
+	local function ended(code, signal)
+		q.state, q.code, q.signal, q.ended = "exited", code, signal, mare.task.clock()
+	end
+	local function trailer_code()
+		return sc.phase == "trailer" and tonumber(string.match(sc.trailer, "^(%d+):[^\n]*\n")) or nil
+	end
+	local function pump()
+		if q.state then
+			return
+		end
+		local r = h:read(SHELL_READ)
+		if r.text and r.text ~= "" then
+			sc.feed(r.text)
+		end
+		local code = trailer_code()
+		if code then
+			ended(code)
+			s.ctx:spawn(function()
+				pcall(h.stop, h, { grace_ms = 500 })
+			end)
+			return
+		end
+		local st = h:status()
+		if st.state == "exited" then
+			sc.feed((h:read(SHELL_READ)).text or "")
+			if sc.phase == "body" then
+				sc.sink(sc.carry)
+				sc.carry = ""
+			end
+			ended(trailer_code() or st.code, st.signal)
+		end
+	end
+	local hd = {}
+	function hd.status()
+		pump()
+		return {
+			state = q.state or "running",
+			code = q.code,
+			signal = q.signal,
+			elapsed_ms = (q.ended or mare.task.clock()) - q.started,
+			bytes = q.total,
+			unread = #q.unread + q.lost,
+		}
+	end
+	function hd.read(_, o)
+		pump()
+		local max = (o and o.max_bytes) or 50 * 1024
+		local text = string.sub(q.unread, 1, max)
+		q.unread = string.sub(q.unread, max + 1)
+		local dropped = q.lost
+		q.lost = 0
+		return { text = text, dropped = dropped, done = q.state ~= nil and q.unread == "" }
+	end
+	function hd.tail(_, n)
+		pump()
+		return string.sub(q.tail, -(n or 4096))
+	end
+	function hd.wait(self, o)
+		local deadline = o and o.timeout_ms and (mare.task.clock() + o.timeout_ms)
+		local cancel = o and o.cancel
+		while true do
+			pump()
+			if q.state then
+				return self:status()
+			end
+			if cancel and cancel:is_cancelled() then
+				local st = self:status()
+				st.cancelled = true
+				return st
+			end
+			local left = deadline and (deadline - mare.task.clock()) or 100
+			if left <= 0 then
+				local st = self:status()
+				st.timed_out = true
+				return st
+			end
+			h:wait({ timeout_ms = math.min(100, left), cancel = cancel })
+		end
+	end
+	function hd.kill(_, sig)
+		return h:kill(sig)
+	end
+	function hd.stop(_, opts_stop)
+		return h:stop(opts_stop)
+	end
+	return hd
+end
+
+local function finish_trailer(s, code, dir, h, sc, notes, fresh)
+	local res = sc.so_far()
+	res.out = string.gsub(res.out, "\r?\n$", "")
+	if dir and dir ~= "" then
+		if mare.os == "windows" then
+			dir = string.gsub(dir, "/", "\\")
+		end
+		if dir ~= s.get_shell_cwd() then
+			s.set_shell_cwd(dir, "cd")
+			notes[#notes + 1] = ("[working directory is now %s]"):format(dir)
+		end
+	end
+	res.code, res.notes, res.fresh = tonumber(code), notes, fresh
+	-- a failure the sandbox caused, with the path or host it refused (the
+	-- permissions plugin's hint names it), like the one-shot runs. The shell's
+	-- proxy outlives commands: a refused host counts only when this output names it
+	if res.code ~= 0 and h.sandbox_denied then
+		local ok, d = pcall(h.sandbox_denied, h, res.out)
+		if ok and d and (not d.host or string.find(res.out, d.host, 1, true)) then
+			res.denial = d
+		end
+	end
+	return res
+end
+
+local function finish_shell_exit(s, st, h, sh_state, sc, notes)
+	reset_shell(s, false)
+	local rest = h:read(SHELL_READ)
+	sc.feed(rest.text or "")
+	if sc.phase == "start" then
+		-- the marker never came: show what there was
+		sc.acc:push(sc.carry)
+		sc.carry = ""
+	end
+	local res = sc.so_far()
+	-- what bash_result needs to recognise a shell that couldn't start (MSYS under
+	-- the Windows sandbox: SANDBOX_MSYS_UNSUPPORTED)
+	res.program = sh_state.program
+	res.sandbox = h.sandbox and select(2, pcall(h.sandbox, h)) or nil
+	notes[#notes + 1] = st.signal and ("[shell killed by signal: %s]"):format(st.signal)
+		or ("[shell exited: code %s]"):format(tostring(st.code))
+	notes[#notes + 1] = SHELL_RESET
+	res.code, res.notes, res.failed = st.code, notes, true
+	return res
+end
+
+local function promote_to_background(s, a, h, sc, notes, limit, now, t0, stalled, detached)
+	-- outlived its timeout, silent for `stall_ms`, or sent away by the user (Ctrl+B):
+	-- this command keeps running as a background job (SPEC §5.7 / §8.1) that ends
+	-- with the command, and the next call gets a fresh shell
+	reset_shell(s, false)
+	local J = s.ctx:service("jobs")
+	local id
+	local job_over_limit
+	local res
+	if J then
+		res = sc.so_far(true)
+		local job = J.track(J, s.ctx, {
+			kind = "bash",
+			description = mare.text.trunc_width((string.gsub(a.command, "%s+", " ")), 60),
+			handle = new_command_handle(s, h, sc),
+			background = true,
+		})
+		id = job and job.id
+		job_over_limit = job and job.over_limit
+	else
+		pcall(h.stop, h, { grace_ms = 500 })
+	end
+	if detached and id then
+		notes[#notes + 1] = ("[moved to background job %s by the user — check it with job_output]"):format(id)
+	elseif stalled and now - t0 < limit then
+		notes[#notes + 1] = id
+				and ("[no output for %ds; still running as background job %s — check it with job_output, or stop it with job_kill]"):format(
+					s.cfg.stall_ms // 1000,
+					id
+				)
+			or "[command produced no output and was stopped]"
+	else
+		notes[#notes + 1] = id and ("[still running after %dms; moved to background job %s]"):format(limit, id)
+			or ("[command timed out after %.1fs]"):format((now - t0) / 1000)
+	end
+	if id and job_over_limit then
+		notes[#notes + 1] = ("[this job exceeds the limit of %d running background jobs; stop one with job_kill]"):format(
+			job_over_limit
+		)
+	end
+	res = res or sc.so_far()
+	local hint = s.input_prompt_hint(res.out)
+	if hint then
+		notes[#notes + 1] = hint
+	end
+	notes[#notes + 1] = SHELL_RESET
+	res.notes, res.failed, res.job_id = notes, id == nil, id
+	return res
+end
+
+--- run one command in the persistent shell: {out, code, notes, failed, job_id?}
+local function run_persistent(s, a, t)
+	local base, note = s.ensure_shell_cwd()
+	local policy_key = shell_policy_key(s)
+	if s.pshell and s.pshell.policy ~= policy_key then
+		reset_shell(s)
+	end
+	local notes = {}
+	if note then
+		notes[#notes + 1] = note
+		reset_shell(s)
+	end
+	local fresh = s.pshell == nil
+	local sh_state, err = s.pshell or start_shell(s, base, policy_key)
+	if not sh_state then
+		return { out = "Could not start the shell: " .. tostring(err), failed = true, notes = notes }
+	end
+	local h = sh_state.h
+	local nonce = mare.crypto.random_hex(8)
+	local START, END = "__MARE_BASH_START_" .. nonce .. "__", "__MARE_BASH_END_" .. nonce .. ":"
+	local pwd = mare.os == "windows" and "$( (pwd -W 2>/dev/null || pwd -P) )" or "$(pwd -P 2>/dev/null)"
+	local line = build_command_line(s, a.command, START, END, pwd)
+	if not pcall(h.write, h, line) then
+		reset_shell(s)
+		return {
+			out = "",
+			failed = true,
+			notes = { "[shell exited before the command could be sent]", SHELL_RESET },
+		}
+	end
+	local sc = new_scanner(s, h, START, END)
+	local last = 0
+	local limit = math.min(a.timeout_ms or s.cfg.bash_timeout_ms, s.cfg.bash_max_timeout_ms)
+	local t0 = mare.task.clock()
+	local last_out = t0
+	local gen0 = s.get_detach_gen()
+	while true do
+		local r = h:read(SHELL_READ)
+		if r.text and r.text ~= "" then
+			sc.feed(r.text)
+			last_out = mare.task.clock()
+		end
+		if sc.phase == "trailer" then
+			local code, dir = string.match(sc.trailer, "^(%d+):([^\n]*)\n")
+			if code then
+				return finish_trailer(s, code, dir, h, sc, notes, fresh)
+			end
+		end
+		if t.update and mare.task.clock() - last > s.cfg.update_interval_ms then
+			last = mare.task.clock()
+			t.update({ output = sc.acc:tail_of(s.cfg.live_tail_bytes) })
+		end
+		local st = h:wait({ timeout_ms = 50, cancel = t.cancel })
+		if st.state == "exited" then
+			return finish_shell_exit(s, st, h, sh_state, sc, notes)
+		end
+		if st.cancelled or (t.cancel and t.cancel:is_cancelled()) then
+			-- the user's interrupt (SPEC §6.8.1 row 4): SIGINT, 1 s, SIGTERM, the grace
+			-- period, SIGKILL — a second Ctrl+C forces it. The signals go to the shell's
+			-- process group, which the command shares (no job control); the shell is
+			-- reset either way (SPEC §8.1: cancellation resets, never repairs)
+			reset_shell(s, { interrupt = true })
+			notes[#notes + 1] = "[command aborted]"
+			notes[#notes + 1] = SHELL_RESET
+			local res = sc.so_far()
+			res.notes, res.failed = notes, true
+			return res
+		end
+		local now = mare.task.clock()
+		local stalled = s.cfg.stall_ms > 0 and now - last_out >= s.cfg.stall_ms
+		local detached = s.get_detach_gen() ~= gen0
+		if now - t0 >= limit or stalled or detached then
+			return promote_to_background(s, a, h, sc, notes, limit, now, t0, stalled, detached)
+		end
+	end
+end
+
+return function(D, opts)
 	-- One persistent shell (dsh shell/tool-bash-persistent, translated; MIT): commands are sent
 	-- on stdin wrapped in nonce markers — `printf START; eval -- $'cmd'; s=$?; printf END s:pwd`
 	-- — and run in order. exit, timeout, cancellation or a write failure: reset, never repair; the
 	-- next call starts fresh (in the last directory that still exists).
 	-- pshell = { h = job handle, policy = policy version it was started under }
-	local pshell
-
-	--- `stop`: false leaves the old shell running (it still has a command to finish), a table
-	--- is the job's stop options, nil a quick stop
-	local function reset_shell(stop)
-		local old = pshell
-		pshell = nil
-		if old and stop ~= false then
-			pcall(old.h.stop, old.h, type(stop) == "table" and stop or { grace_ms = 500 })
-		end
-	end
+	local s = {
+		ctx = D.ctx,
+		cfg = D.cfg,
+		tools = D.registry.tools,
+		policy_version = D.approval.policy_version,
+		shell_config = D.shell_env.shell_config,
+		input_prompt_hint = D.bash_output.input_prompt_hint,
+		new_output_acc = D.bash_output.new_output_acc,
+		sandbox_report = opts.sandbox_report,
+		ensure_shell_cwd = opts.ensure_shell_cwd,
+		set_shell_cwd = opts.set_shell_cwd,
+		get_shell_cwd = opts.get_shell_cwd,
+		get_detach_gen = opts.get_detach_gen,
+		pshell = nil,
+	}
 
 	-- the shell ends with the plugin (reload, shutdown): `ctx:on("dispose")` was an event
 	-- nobody emits, so the shell outlived both — on Windows its open output pipes kept a
 	-- blocking reader, and mare, from exiting
-	ctx:on_dispose(function()
-		reset_shell()
+	s.ctx:on_dispose(function()
+		reset_shell(s)
 	end)
 
-	local function shell_policy_key()
-		local current = mare.exec.current()
-		return policy_version() .. "|" .. mare.json.encode(current and current.sandbox or false)
-	end
-
-	local function start_shell(cwd, policy_key)
-		local sh, err = shell_config()
-		if not sh then
-			return nil, err
-		end
-		-- the same program, reading its script from stdin (`-lc` → `-l`)
-		local args = {}
-		for _, a in ipairs(sh.args) do
-			local flags = string.match(a, "^%-(%a*)c$")
-			if flags then
-				if flags ~= "" then
-					args[#args + 1] = "-" .. flags
-				end
-			else
-				args[#args + 1] = a
-			end
-		end
-		local pol = tools.env_policy(tools, ctx)
-		local ok, h = pcall(mare.proc.start, {
-			cmd = sh.path,
-			args = args,
-			cwd = cwd,
-			stdin = true,
-			env = tools.process_env(tools, ctx),
-			env_include = pol.env_include,
-			env_exclude = pol.env_exclude,
-			buffer_bytes = 8 * 1024 * 1024,
-		})
-		if not ok then
-			return nil, tostring(h)
-		end
-		-- the prelude (and the scrub of what it activates) runs once, at the start
-		local _, pargs, input = tools.shell_command(tools, ctx, ":")
-		local script = input or (pargs and pargs[#pargs]) or ":"
-		pcall(h.write, h, script .. "\n")
-		pshell = { h = h, policy = policy_key, program = sh.path }
-		return pshell
-	end
-
-	local function build_command_line(command, START, END, pwd)
-		-- stdin is empty (SPEC §8.1): a command that reads it gets EOF instead of eating the
-		-- shell's control channel or hanging
-		-- the session's MARE_* values are re-exported before every command: the shell outlives
-		-- /model, /effort and session switches, and children must see this session's current
-		-- values (SPEC §3.6 part two.6: injected after the scrub, never inherited)
-		local exports = {}
-		local penv = tools.process_env(tools, nil)
-		for _, k in ipairs({
-			"MARE_SESSION_ID",
-			"MARE_SESSION_MODEL",
-			"MARE_SESSION_EFFORT",
-			"MARE_CWD",
-			"MARE_PEER_SOCKET",
-		}) do
-			if penv[k] ~= nil then
-				exports[#exports + 1] = ("export %s=%s; "):format(k, bash_quote(tostring(penv[k])))
-			else
-				exports[#exports + 1] = ("unset %s; "):format(k)
-			end
-		end
-		-- stderr joins stdout for the command (2>&1): on two pipes, stderr written before the
-		-- START marker is read would be dropped as pre-command noise, and its order against
-		-- stdout would be lost
-		-- exports are prepended after formatting: their values may contain `%`
-		return table.concat(exports)
-			.. ("printf '%%s\\n' %s; eval -- %s </dev/null 2>&1; __mare_s=$?; printf '%%s%%s:%%s\\n' %s \"$__mare_s\" \"%s\"\n"):format(
-				bash_quote(START),
-				bash_quote(command),
-				bash_quote(END),
-				pwd
-			)
-	end
-
-	-- output is scanned incrementally: each read is searched for the next marker together
-	-- with a marker-length carry, never the whole output again; the body is kept bounded
-	-- stdout only: the command's own stderr joins it (2>&1 above), while the shell's stderr
-	-- carries its xtrace / verbose echo of this wrapper line (`set -x` / `set -v` left on
-	-- by an earlier command) — markers included, which leaked into the output and hid the
-	-- real END marker (SPEC §6.8.1: internal markers are never shown)
-	local function new_scanner(h, START, END)
-		local acc = new_output_acc(cfg.shell_buffer_bytes)
-		local sc = {
-			acc = acc,
-			phase = "start",
-			carry = "",
-			trailer = "",
-			sink = function(s)
-				acc:push(s)
-			end,
-		}
-		function sc.feed(text)
-			if sc.phase == "start" then
-				local win = sc.carry .. text
-				local sp = string.find(win, START, 1, true)
-				if not sp then
-					sc.carry = string.sub(win, -(#START - 1))
-					return
-				end
-				sc.phase, sc.carry, text = "body", "", string.sub(win, sp + #START)
-			end
-			if sc.phase == "body" then
-				local win = sc.carry .. text
-				local e = string.find(win, END, 1, true)
-				if not e then
-					local keep = math.min(#win, #END - 1)
-					sc.sink(string.sub(win, 1, #win - keep))
-					sc.carry = string.sub(win, #win - keep + 1)
-					return
-				end
-				sc.sink(string.sub(win, 1, e - 1))
-				sc.phase, sc.carry, text = "trailer", "", string.sub(win, e + #END)
-			end
-			sc.trailer = sc.trailer .. text
-		end
-		--- what was produced so far (on exit, cancellation or timeout): the body plus any
-		--- unscanned carry. `keep_carry`: the scan goes on (moved to the background), so a
-		--- carry that may hold the start of the END marker stays for it.
-		function sc.so_far(keep_carry)
-			if sc.phase == "body" then
-				-- keep only the part of the carry that could still begin the END marker
-				local keep = 0
-				if keep_carry then
-					for k = math.min(#sc.carry, #END - 1), 1, -1 do
-						if string.sub(sc.carry, -k) == string.sub(END, 1, k) then
-							keep = k
-							break
-						end
-					end
-				end
-				acc:push(string.sub(sc.carry, 1, #sc.carry - keep))
-				sc.carry = string.sub(sc.carry, #sc.carry - keep + 1)
-			end
-			local res = acc:result()
-			res.out = string.gsub(res.out, "^\r?\n", "")
-			res.sandbox = sandbox_report(h)
-			return res
-		end
-		return sc
-	end
-
-	--- After the move to the background: a job handle for this one command, not for the
-	--- shell (dsh tool-bash promotes the command's own execution, never the session). It
-	--- keeps scanning the shell's output for this command's END marker and the job ends
-	--- there; the shell isn't reused (the next call already gets a fresh one), so it is
-	--- stopped then. Same interface as a mare.proc job (see the jobs plugin).
-	local function new_command_handle(h, sc)
-		local cap = cfg.shell_buffer_bytes
-		local q = { unread = "", lost = 0, tail = "", total = 0, started = mare.task.clock() }
-		sc.sink = function(s)
-			if s == "" then
-				return
-			end
-			q.total = q.total + #s
-			q.unread = q.unread .. s
-			if #q.unread > cap then
-				q.lost = q.lost + #q.unread - cap
-				q.unread = string.sub(q.unread, -cap)
-			end
-			q.tail = q.tail .. s
-			if #q.tail > cap then
-				q.tail = string.sub(q.tail, -cap)
-			end
-		end
-		local function ended(code, signal)
-			q.state, q.code, q.signal, q.ended = "exited", code, signal, mare.task.clock()
-		end
-		local function trailer_code()
-			return sc.phase == "trailer" and tonumber(string.match(sc.trailer, "^(%d+):[^\n]*\n")) or nil
-		end
-		local function pump()
-			if q.state then
-				return
-			end
-			local r = h:read(SHELL_READ)
-			if r.text and r.text ~= "" then
-				sc.feed(r.text)
-			end
-			local code = trailer_code()
-			if code then
-				ended(code)
-				ctx:spawn(function()
-					pcall(h.stop, h, { grace_ms = 500 })
-				end)
-				return
-			end
-			local st = h:status()
-			if st.state == "exited" then
-				sc.feed((h:read(SHELL_READ)).text or "")
-				if sc.phase == "body" then
-					sc.sink(sc.carry)
-					sc.carry = ""
-				end
-				ended(trailer_code() or st.code, st.signal)
-			end
-		end
-		local hd = {}
-		function hd.status()
-			pump()
-			return {
-				state = q.state or "running",
-				code = q.code,
-				signal = q.signal,
-				elapsed_ms = (q.ended or mare.task.clock()) - q.started,
-				bytes = q.total,
-				unread = #q.unread + q.lost,
-			}
-		end
-		function hd.read(_, o)
-			pump()
-			local max = (o and o.max_bytes) or 50 * 1024
-			local text = string.sub(q.unread, 1, max)
-			q.unread = string.sub(q.unread, max + 1)
-			local dropped = q.lost
-			q.lost = 0
-			return { text = text, dropped = dropped, done = q.state ~= nil and q.unread == "" }
-		end
-		function hd.tail(_, n)
-			pump()
-			return string.sub(q.tail, -(n or 4096))
-		end
-		function hd.wait(self, o)
-			local deadline = o and o.timeout_ms and (mare.task.clock() + o.timeout_ms)
-			local cancel = o and o.cancel
-			while true do
-				pump()
-				if q.state then
-					return self:status()
-				end
-				if cancel and cancel:is_cancelled() then
-					local st = self:status()
-					st.cancelled = true
-					return st
-				end
-				local left = deadline and (deadline - mare.task.clock()) or 100
-				if left <= 0 then
-					local st = self:status()
-					st.timed_out = true
-					return st
-				end
-				h:wait({ timeout_ms = math.min(100, left), cancel = cancel })
-			end
-		end
-		function hd.kill(_, sig)
-			return h:kill(sig)
-		end
-		function hd.stop(_, opts_stop)
-			return h:stop(opts_stop)
-		end
-		return hd
-	end
-
-	local function finish_trailer(code, dir, h, sc, notes, fresh)
-		local res = sc.so_far()
-		res.out = string.gsub(res.out, "\r?\n$", "")
-		if dir and dir ~= "" then
-			if mare.os == "windows" then
-				dir = string.gsub(dir, "/", "\\")
-			end
-			if dir ~= get_shell_cwd() then
-				set_shell_cwd(dir, "cd")
-				notes[#notes + 1] = ("[working directory is now %s]"):format(dir)
-			end
-		end
-		res.code, res.notes, res.fresh = tonumber(code), notes, fresh
-		-- a failure the sandbox caused, with the path or host it refused (the
-		-- permissions plugin's hint names it), like the one-shot runs. The shell's
-		-- proxy outlives commands: a refused host counts only when this output names it
-		if res.code ~= 0 and h.sandbox_denied then
-			local ok, d = pcall(h.sandbox_denied, h, res.out)
-			if ok and d and (not d.host or string.find(res.out, d.host, 1, true)) then
-				res.denial = d
-			end
-		end
-		return res
-	end
-
-	local function finish_shell_exit(st, h, s, sc, notes)
-		reset_shell(false)
-		local rest = h:read(SHELL_READ)
-		sc.feed(rest.text or "")
-		if sc.phase == "start" then
-			-- the marker never came: show what there was
-			sc.acc:push(sc.carry)
-			sc.carry = ""
-		end
-		local res = sc.so_far()
-		-- what bash_result needs to recognise a shell that couldn't start (MSYS under
-		-- the Windows sandbox: SANDBOX_MSYS_UNSUPPORTED)
-		res.program = s.program
-		res.sandbox = h.sandbox and select(2, pcall(h.sandbox, h)) or nil
-		notes[#notes + 1] = st.signal and ("[shell killed by signal: %s]"):format(st.signal)
-			or ("[shell exited: code %s]"):format(tostring(st.code))
-		notes[#notes + 1] = SHELL_RESET
-		res.code, res.notes, res.failed = st.code, notes, true
-		return res
-	end
-
-	local function promote_to_background(a, h, sc, notes, limit, now, t0, stalled, detached)
-		-- outlived its timeout, silent for `stall_ms`, or sent away by the user (Ctrl+B):
-		-- this command keeps running as a background job (SPEC §5.7 / §8.1) that ends
-		-- with the command, and the next call gets a fresh shell
-		reset_shell(false)
-		local J = ctx:service("jobs")
-		local id
-		local job_over_limit
-		local res
-		if J then
-			res = sc.so_far(true)
-			local job = J.track(J, ctx, {
-				kind = "bash",
-				description = mare.text.trunc_width((string.gsub(a.command, "%s+", " ")), 60),
-				handle = new_command_handle(h, sc),
-				background = true,
-			})
-			id = job and job.id
-			job_over_limit = job and job.over_limit
-		else
-			pcall(h.stop, h, { grace_ms = 500 })
-		end
-		if detached and id then
-			notes[#notes + 1] = ("[moved to background job %s by the user — check it with job_output]"):format(id)
-		elseif stalled and now - t0 < limit then
-			notes[#notes + 1] = id
-					and ("[no output for %ds; still running as background job %s — check it with job_output, or stop it with job_kill]"):format(
-						cfg.stall_ms // 1000,
-						id
-					)
-				or "[command produced no output and was stopped]"
-		else
-			notes[#notes + 1] = id and ("[still running after %dms; moved to background job %s]"):format(limit, id)
-				or ("[command timed out after %.1fs]"):format((now - t0) / 1000)
-		end
-		if id and job_over_limit then
-			notes[#notes + 1] = ("[this job exceeds the limit of %d running background jobs; stop one with job_kill]"):format(
-				job_over_limit
-			)
-		end
-		res = res or sc.so_far()
-		local hint = input_prompt_hint(res.out)
-		if hint then
-			notes[#notes + 1] = hint
-		end
-		notes[#notes + 1] = SHELL_RESET
-		res.notes, res.failed, res.job_id = notes, id == nil, id
-		return res
-	end
-
-	--- run one command in the persistent shell: {out, code, notes, failed, job_id?}
-	local function run_persistent(a, t)
-		local base, note = ensure_shell_cwd()
-		local policy_key = shell_policy_key()
-		if pshell and pshell.policy ~= policy_key then
-			reset_shell()
-		end
-		local notes = {}
-		if note then
-			notes[#notes + 1] = note
-			reset_shell()
-		end
-		local fresh = pshell == nil
-		local s, err = pshell or start_shell(base, policy_key)
-		if not s then
-			return { out = "Could not start the shell: " .. tostring(err), failed = true, notes = notes }
-		end
-		local h = s.h
-		local nonce = mare.crypto.random_hex(8)
-		local START, END = "__MARE_BASH_START_" .. nonce .. "__", "__MARE_BASH_END_" .. nonce .. ":"
-		local pwd = mare.os == "windows" and "$( (pwd -W 2>/dev/null || pwd -P) )" or "$(pwd -P 2>/dev/null)"
-		local line = build_command_line(a.command, START, END, pwd)
-		if not pcall(h.write, h, line) then
-			reset_shell()
-			return {
-				out = "",
-				failed = true,
-				notes = { "[shell exited before the command could be sent]", SHELL_RESET },
-			}
-		end
-		local sc = new_scanner(h, START, END)
-		local last = 0
-		local limit = math.min(a.timeout_ms or cfg.bash_timeout_ms, cfg.bash_max_timeout_ms)
-		local t0 = mare.task.clock()
-		local last_out = t0
-		local gen0 = get_detach_gen()
-		while true do
-			local r = h:read(SHELL_READ)
-			if r.text and r.text ~= "" then
-				sc.feed(r.text)
-				last_out = mare.task.clock()
-			end
-			if sc.phase == "trailer" then
-				local code, dir = string.match(sc.trailer, "^(%d+):([^\n]*)\n")
-				if code then
-					return finish_trailer(code, dir, h, sc, notes, fresh)
-				end
-			end
-			if t.update and mare.task.clock() - last > cfg.update_interval_ms then
-				last = mare.task.clock()
-				t.update({ output = sc.acc:tail_of(cfg.live_tail_bytes) })
-			end
-			local st = h:wait({ timeout_ms = 50, cancel = t.cancel })
-			if st.state == "exited" then
-				return finish_shell_exit(st, h, s, sc, notes)
-			end
-			if st.cancelled or (t.cancel and t.cancel:is_cancelled()) then
-				-- the user's interrupt (SPEC §6.8.1 row 4): SIGINT, 1 s, SIGTERM, the grace
-				-- period, SIGKILL — a second Ctrl+C forces it. The signals go to the shell's
-				-- process group, which the command shares (no job control); the shell is
-				-- reset either way (SPEC §8.1: cancellation resets, never repairs)
-				reset_shell({ interrupt = true })
-				notes[#notes + 1] = "[command aborted]"
-				notes[#notes + 1] = SHELL_RESET
-				local res = sc.so_far()
-				res.notes, res.failed = notes, true
-				return res
-			end
-			local now = mare.task.clock()
-			local stalled = cfg.stall_ms > 0 and now - last_out >= cfg.stall_ms
-			local detached = get_detach_gen() ~= gen0
-			if now - t0 >= limit or stalled or detached then
-				return promote_to_background(a, h, sc, notes, limit, now, t0, stalled, detached)
-			end
-		end
-	end
-
-	return { reset_shell = reset_shell, run_persistent = run_persistent }
+	return {
+		reset_shell = function(stop)
+			return reset_shell(s, stop)
+		end,
+		run_persistent = function(a, t)
+			return run_persistent(s, a, t)
+		end,
+	}
 end
