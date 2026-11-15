@@ -81,7 +81,7 @@ function M.register(ctx, cfg, commands)
 	-- per-model effort: a switch restores the level remembered for the model, or says
 	-- when the current one is adjusted (never a silent clamp)
 	ctx:on_local("llm/model-changed", function(ev)
-		if type(ev) == "table" and ev.model then
+		if type(ev) == "table" and ev.model and not ev.params_only then
 			require("commands.effort").on_model_changed(ctx, ev.model)
 		end
 	end)

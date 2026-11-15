@@ -121,7 +121,9 @@ async fn unavailable_model_without_a_default_keeps_session_open_and_refuses_the_
                 json!({"type":"model", "model":"missing-provider/model", "effort":"invalid", "at":"m1"}),
             ],
         );
-        let h = env.host().build().await;
+        // No usable default: the configured one names a provider that doesn't exist (a provider
+        // needing no credentials, like the default faux, would count as available).
+        let h = env.host().config(json!({ "model": "missing-default/model" })).build().await;
         expose(&h);
         fake_ui(&h).await;
         global(&h, "L", h.service_table("llm").unwrap());

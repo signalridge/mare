@@ -163,7 +163,13 @@ async fn model_switch_prunes_then_remeasures_without_a_summary_request() {
             { "text": "target reply" }
         ]);
         let h = env.host().faux(script.clone()).config(cfg.clone()).build().await;
-        std::fs::write(env.cwd.join("large.txt"), "PRUNABLE ".repeat(2000)).unwrap();
+        // ~18KB over many lines: `read` cuts a single line at 2000 bytes (MK5), which would
+        // leave nothing worth pruning
+        let large = format!("{}\n", "PRUNABLE ".repeat(10)).repeat(200);
+        std::fs::write(env.cwd.join("large.txt"), &large).unwrap();
+        // ten lines of the original as they appear JSON-encoded in the transcript
+        let original_run = serde_json::to_string(&large[..large.len() / 20]).unwrap().trim_matches('"').to_string();
+        assert!(serde_json::to_string(&large).unwrap().contains(&original_run));
         setup(&h, base).await;
         h.prompt("read large.txt", json!({})).await.unwrap();
         exec(&h, r#"L:set_model(nil, "faux/echo2")"#).await;
@@ -183,7 +189,7 @@ async fn model_switch_prunes_then_remeasures_without_a_summary_request() {
         expose(&h);
         let messages: String = eval(&h, "return mare.json.encode(A:messages(nil))").await;
         assert!(messages.contains("tool result middle pruned"), "the projection must survive resume: {messages}");
-        assert!(!messages.contains(&"PRUNABLE ".repeat(100)), "{messages}");
+        assert!(!messages.contains(&original_run), "{messages}");
         h.shutdown().await;
     })
     .await

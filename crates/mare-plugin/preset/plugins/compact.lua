@@ -97,7 +97,9 @@ return {
 			S.usage_version = ev and ev.compacted and -1 or S.version
 		end)
 		ctx:on_local("llm/model-changed", function(ev)
-			metrics.check_model(ev and ev.model)
+			if not (ev and ev.params_only) then
+				metrics.check_model(ev and ev.model)
+			end
 		end)
 
 		local compact = require("compact.service").create(ctx, cfg, S, metrics)

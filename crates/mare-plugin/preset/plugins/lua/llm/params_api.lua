@@ -174,6 +174,8 @@ return function(D)
 				global_effort = self.global_effort and self:global_effort(caller, m) or nil,
 				scope = state.active_scope,
 				scoped_only = false,
+				-- the same model with a new effort: recorded (resume restores it), not a switch
+				params_only = true,
 			})
 		end
 		return used

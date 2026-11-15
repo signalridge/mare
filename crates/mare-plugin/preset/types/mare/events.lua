@@ -92,7 +92,8 @@
 -- tool/after (waterfall; result.sandbox_denials = refusals recorded by the core policy layer),
 -- workspace/changed, input/submit, input/follow-up, input/complete (bail),
 -- input/transform / context/transform / request/build / context/system (waterfall),
--- llm/model-changed {model, effort?, global_effort?, scope?, scoped_only?} (process-local),
+-- llm/model-changed {model, effort?, global_effort?, scope?, scoped_only?, params_only?} (process-local;
+--   params_only: the same model with a changed effort — recorded for resume, not a model switch),
 -- model/changed {ref, provider, id}, llm/retry {attempt, delay_ms, error, kind?, reset},
 -- usage/changed {input, output, cache_read, cache_write, cache_write_1h?, cost, cost_unknown?, requests, subscription_requests,
 --   side_requests, last_context, last_cache_read},

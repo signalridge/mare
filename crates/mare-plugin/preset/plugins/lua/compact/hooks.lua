@@ -146,7 +146,11 @@ local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
 		reset_compaction_guard()
 	end)
 	ctx:on("session/loaded", reset_compaction_guard)
-	ctx:on_local("llm/model-changed", reset_compaction_guard)
+	ctx:on_local("llm/model-changed", function(ev)
+		if not (type(ev) == "table" and ev.params_only) then
+			reset_compaction_guard()
+		end
+	end)
 	ctx:on("compact/after", function(ev)
 		if ev.reason ~= "auto" and ev.ok then
 			reset_compaction_guard()

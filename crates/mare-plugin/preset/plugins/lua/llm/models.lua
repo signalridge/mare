@@ -251,7 +251,9 @@ return function(D)
 		return nil
 	end
 
-	local function emit_model_changed(self, caller, m, opts, scoped_only)
+	--- params_only: the model stays and only its effort / effort scope changed — listeners
+	--- record it, but it is not a model switch (no pruning, re-measuring or switch notes)
+	local function emit_model_changed(self, caller, m, opts, scoped_only, params_only)
 		local checked = opts and opts.checked
 		local local_emit = checked and ctx.emit_checked_local or ctx.emit_local
 		local_emit(ctx, "llm/model-changed", {
@@ -260,6 +262,7 @@ return function(D)
 			global_effort = self:global_effort(caller, m),
 			scope = state.active_scope,
 			scoped_only = scoped_only or false,
+			params_only = params_only or nil,
 		})
 	end
 
@@ -432,6 +435,16 @@ return function(D)
 		state.scoped_params = {}
 		state.scoped_cleared = {}
 	end
+	--- the provider can't serve without credentials it lacks — the readiness rule
+	--- (llm/readiness.lua missing_credentials): a provider that needs none (faux without a
+	--- script, a local server) counts as configured for the model the user configured
+	local function lacks_credentials(p, name)
+		local pcfg = (mare.config.providers or {})[name] or {}
+		return require("llm.readiness").missing_credentials(p, pcfg, function()
+			return ""
+		end) ~= nil
+	end
+
 	function llm.reset_session_model(self, caller)
 		local previous = self:current(caller)
 		if previous and state.params[previous.ref] then
@@ -446,7 +459,7 @@ return function(D)
 			not m
 			or m.unavailable
 			or not p
-			or (p.is_configured and not p.is_configured())
+			or lacks_credentials(p, m.provider)
 			or (p.unavailable_for and p.unavailable_for(m))
 		then
 			state.model = nil
@@ -469,7 +482,7 @@ return function(D)
 			not m
 			or m.unavailable
 			or not p
-			or (p.is_configured and not p.is_configured())
+			or lacks_credentials(p, m.provider)
 			or (p.unavailable_for and p.unavailable_for(m))
 		then
 			return nil
@@ -527,7 +540,7 @@ return function(D)
 				self:remember_param(caller, m.ref, "effort", e)
 			end
 		end
-		emit_model_changed(self, caller, m, opts, not updates_global)
+		emit_model_changed(self, caller, m, opts, not updates_global, true)
 	end
 
 	--- set_effort(effort, opts?): the public setter (RPC `llm.set_effort`)
@@ -583,7 +596,7 @@ return function(D)
 		if state.active_scope == scope then
 			state.active_scope = nil
 			if m then
-				emit_model_changed(self, caller, m, opts, true)
+				emit_model_changed(self, caller, m, opts, true, true)
 			end
 		end
 	end
@@ -595,7 +608,7 @@ return function(D)
 		state.active_scope = scope
 		local m = self:current(caller)
 		if m then
-			emit_model_changed(self, caller, m, opts, true)
+			emit_model_changed(self, caller, m, opts, true, true)
 		end
 	end
 
