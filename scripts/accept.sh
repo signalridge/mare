@@ -246,6 +246,8 @@ else
 fi
 step "acceptance selftests" python3 scripts/test_accept.py
 step "gen_docs selftests" python3 scripts/test_gen_docs.py
+step "commit evidence selftest" python3 scripts/check_commit_evidence.py --self-test
+step "commit evidence" python3 scripts/check_commit_evidence.py
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
 	na "PTY cleanup selftests" "Unix PTY only"

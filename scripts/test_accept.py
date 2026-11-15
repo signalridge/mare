@@ -137,6 +137,8 @@ class AcceptanceTempTests(unittest.TestCase):
                             leak == "nobinary",
                             result.stdout,
                         )
+                        self.assertIn("commit evidence selftest", result.stdout)
+                        self.assertIn("commit evidence", result.stdout)
                         self.assertIn("PTY cleanup selftests", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
                         self.assertIn("scripts/test_accept.py", invocations)
@@ -146,6 +148,10 @@ class AcceptanceTempTests(unittest.TestCase):
                             docs,
                             [] if leak == "nobinary" else [f"scripts/gen_docs.py --mare {expected_bin} --check"],
                         )
+                        self.assertIn(
+                            "scripts/check_commit_evidence.py --self-test", invocations
+                        )
+                        self.assertIn("scripts/check_commit_evidence.py", invocations)
                         if WINDOWS:
                             self.assertNotIn(
                                 "crates/mare-cli/tests/test_pty_cleanup.py", invocations
