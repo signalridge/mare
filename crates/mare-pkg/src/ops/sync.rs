@@ -3,7 +3,6 @@
 use super::runner::{failures, install_one, run_each};
 use crate::effective::specs::declared_names;
 use crate::lock::SharedLock;
-use crate::repo::legacy::migrate_legacy;
 use crate::*;
 
 /// Before plugins load: install declared packages that aren't there yet (lazy.nvim
@@ -23,7 +22,6 @@ pub fn install_missing_with_progress(
 ) -> Vec<String> {
     let o = PkgOptions::from_config(cfg);
     let all = specs(cfg);
-    migrate_legacy(&all);
     let missing: Vec<PackageSpec> =
         all.into_iter().filter(|s| s.dir.is_none() && !checkout_dir(&s.url).join(".git").exists()).collect();
     if missing.is_empty() {
@@ -84,7 +82,6 @@ pub fn sync_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resul
     let o = PkgOptions::from_config(cfg);
     let lock = SharedLock(Mutex::new(read_lock()?));
     let specs = specs(cfg);
-    migrate_legacy(&specs);
     let todo: Vec<PackageSpec> = specs.iter().filter(|s| only.is_none_or(|n| n == s.name)).cloned().collect();
     if let Some(n) = only
         && todo.is_empty()

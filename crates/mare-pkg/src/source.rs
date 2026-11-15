@@ -207,21 +207,6 @@ pub fn checkout_dir(url: &str) -> PathBuf {
     d
 }
 
-/// Where a checkout lived before checkouts were named by host (sanitized declared name); `None`
-/// when that name would point outside the packages root (`..`, an absolute path).
-pub fn legacy_checkout_dir(name: &str) -> Option<PathBuf> {
-    let safe: String = name
-        .trim_end_matches(".git")
-        .rsplit("://")
-        .next()
-        .unwrap_or(name)
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/' { c } else { '_' })
-        .collect();
-    let p = mare_shared::paths::packages_dir().join(safe);
-    under_packages(&p).then_some(p)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,8 +294,5 @@ mod tests {
             let d = checkout_dir(url);
             assert!(under_packages(&d), "{url} → {}", d.display());
         }
-        assert_eq!(legacy_checkout_dir("../../etc"), None);
-        assert_eq!(legacy_checkout_dir("file:///srv/x"), None, "an absolute name once escaped the root");
-        assert!(legacy_checkout_dir("a/x").is_some());
     }
 }

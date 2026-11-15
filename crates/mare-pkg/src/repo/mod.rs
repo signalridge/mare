@@ -1,7 +1,6 @@
-//! One package checkout: git operations (`checkout`), the content hash (`hash`), the manifest
-//! (`manifest`) and the move out of the old name-only layout (`legacy`).
+//! One package checkout: git operations (`checkout`), the content hash (`hash`), and the
+//! manifest (`manifest`).
 
 pub(crate) mod checkout;
 pub(crate) mod hash;
-pub(crate) mod legacy;
 pub(super) mod manifest;

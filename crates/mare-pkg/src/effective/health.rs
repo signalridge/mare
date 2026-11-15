@@ -3,7 +3,6 @@
 
 use crate::extras::enabled::implicit_extra_specs;
 use crate::repo::hash::{HashCheck, verify_hash};
-use crate::repo::legacy::migrate_legacy;
 use crate::*;
 
 /// Why a package can't load (unsatisfied `requires`, a broken manifest); `None` when it can.
@@ -24,7 +23,6 @@ pub(crate) fn blocked(dir: &Path) -> Option<String> {
 /// Installed, loadable packages in load order — used by the plugin loader.
 pub fn installed(cfg: &serde_json::Value) -> Vec<InstalledPackage> {
     let specs = specs(cfg);
-    migrate_legacy(&specs);
     specs
         .into_iter()
         .filter_map(|s| {
@@ -43,7 +41,6 @@ pub fn problems(cfg: &serde_json::Value) -> Vec<String> {
     }
     out.extend(implicit_extra_specs(cfg).1);
     let specs = specs(cfg);
-    migrate_legacy(&specs);
     for s in specs {
         let dir = s.root();
         if !dir.exists() {
@@ -86,7 +83,6 @@ fn hash_problems(cfg: &serde_json::Value) -> Vec<String> {
 /// filesystem checks; callers can use it to show the first frame before starting network work.
 pub fn needs_install(cfg: &serde_json::Value) -> bool {
     let all = specs(cfg);
-    migrate_legacy(&all);
     all.into_iter().any(|s| s.dir.is_none() && !checkout_dir(&s.url).join(".git").exists())
 }
 

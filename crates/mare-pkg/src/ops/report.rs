@@ -3,7 +3,6 @@
 use super::find_spec;
 use crate::effective::health::blocked;
 use crate::repo::checkout::{head, local_changes, short};
-use crate::repo::legacy::migrate_legacy;
 use crate::*;
 
 /// One row of `mare pkg list` / the `/pkg` panel.
@@ -32,7 +31,6 @@ pub fn status(cfg: &serde_json::Value) -> Result<Vec<Status>> {
     let o = PkgOptions::from_config(cfg);
     let lock = read_lock()?;
     let specs = specs(cfg);
-    migrate_legacy(&specs);
     let row = |s: PackageSpec, disabled: bool| {
         let dir = s.root();
         let installed = dir.exists();

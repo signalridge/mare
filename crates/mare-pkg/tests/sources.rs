@@ -189,7 +189,7 @@ fn subgroup_short_names_and_the_same_path_on_two_hosts_get_their_own_checkouts()
 }
 
 #[test]
-fn checkouts_from_the_old_layout_move_once_and_keep_their_files() {
+fn status_is_read_only_and_does_not_migrate_old_layout() {
     if !have_git() {
         return;
     }
@@ -198,17 +198,52 @@ fn checkouts_from_the_old_layout_move_once_and_keep_their_files() {
     let src = tempfile::tempdir().unwrap();
     work_repo(src.path(), "a.lua", "return {}\n");
     let url = src.path().to_string_lossy().to_string();
-    let legacy = mare_shared::paths::packages_dir().join("me/old");
-    std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
-    git(src.path(), &["clone", "-q", &url, &legacy.to_string_lossy()]);
-    std::fs::write(legacy.join("mine.txt"), "kept").unwrap();
-    let cfg = serde_json::json!({ "packages": [{ "name": "me/old", "url": url }] });
-    let pkg = mare_pkg::installed(&cfg).remove(0);
-    assert_eq!(pkg.dir, mare_pkg::checkout_dir(&url));
-    assert_eq!(std::fs::read_to_string(pkg.dir.join("mine.txt")).unwrap(), "kept", "moved, not cloned again");
-    assert!(!legacy.exists() && !legacy.parent().unwrap().exists(), "the old directory (and its empty parent) is gone");
-    mare_pkg::sync(&cfg, &mut |_| ()).unwrap();
-    assert!(pkg.dir.join("mine.txt").exists());
+
+    // Even if a checkout exists at the old name-only path, status/installed must not migrate it.
+    let old = mare_shared::paths::packages_dir().join("me/old");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    git(src.path(), &["clone", "-q", &url, &old.to_string_lossy()]);
+    std::fs::write(old.join("mine.txt"), "kept").unwrap();
+    let new_dir = mare_pkg::checkout_dir(&url);
+
+    // Also include a normally installed package so status exercises git inspection too.
+    let src2 = tempfile::tempdir().unwrap();
+    work_repo(src2.path(), "b.lua", "return {}\n");
+    let cfg = serde_json::json!({
+        "packages": [
+            { "name": "me/old", "url": url },
+            { "name": "me/installed", "url": src2.path().to_string_lossy() }
+        ]
+    });
+    mare_pkg::sync(
+        &serde_json::json!({ "packages": [{ "name": "me/installed", "url": src2.path().to_string_lossy() }] }),
+        &mut |_| (),
+    )
+    .unwrap();
+
+    #[cfg(unix)]
+    struct RestoreMode(PathBuf, std::fs::Permissions);
+    #[cfg(unix)]
+    impl Drop for RestoreMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, self.1.clone());
+        }
+    }
+    #[cfg(unix)]
+    let _restore = {
+        use std::os::unix::fs::PermissionsExt;
+        let pkg_root = mare_shared::paths::packages_dir();
+        let orig = std::fs::metadata(&pkg_root).unwrap().permissions();
+        std::fs::set_permissions(&pkg_root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        RestoreMode(pkg_root, orig)
+    };
+
+    let rows = mare_pkg::status(&cfg).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(!rows[0].installed, "old-layout directory must not be migrated or treated as installed");
+    assert!(rows[1].installed);
+    assert!(old.join("mine.txt").exists(), "old-layout directory must remain untouched");
+    assert!(!new_dir.exists(), "status must not create or move into the new checkout path");
 }
 
 #[test]

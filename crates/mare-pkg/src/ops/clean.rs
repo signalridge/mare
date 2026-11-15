@@ -4,7 +4,7 @@ use super::find_spec;
 use crate::effective::specs::declared_names;
 use crate::extras::catalog::catalog_dirs;
 use crate::lock::{checkout_lock, lockfile_guard, write_lock};
-use crate::repo::legacy::{migrate_legacy, prune_empty_parents};
+use crate::repo::checkout::prune_empty_parents;
 use crate::*;
 
 /// Remove checkouts no longer declared (at any depth: `<host>/<group>/<sub>/<repo>`), and the
@@ -20,7 +20,6 @@ pub fn clean_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Resu
     let o = PkgOptions::from_config(cfg);
     let _ = read_lock()?; // a corrupt lock stops every pkg command, this one included
     let specs = specs(cfg);
-    migrate_legacy(&specs);
     let mut keep: Vec<PathBuf> = specs.iter().filter(|s| s.dir.is_none()).map(|s| checkout_dir(&s.url)).collect();
     keep.extend(catalog_dirs(&o));
     let target = match only {

@@ -6,7 +6,6 @@ use crate::repo::checkout::{
     PreCheckout, checkout, ensure_clone, fetch, flag_local_changes, local_changes, short, stop_if_cancelled,
 };
 use crate::repo::hash::{HashCheck, verify_hash};
-use crate::repo::legacy::migrate_legacy;
 use crate::*;
 
 /// Put every checkout back on the commit recorded in the lock (lazy.nvim `restore`); the lock
@@ -19,7 +18,6 @@ pub fn restore_only(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Re
     let o = PkgOptions::from_config(cfg);
     let _ = read_lock()?;
     let specs = specs(cfg);
-    migrate_legacy(&specs);
     let todo: Vec<PackageSpec> =
         specs.into_iter().filter(|s| s.dir.is_none() && only.is_none_or(|n| n == s.name)).collect();
     let results = run_each(&o, &todo, log, |s, log| {

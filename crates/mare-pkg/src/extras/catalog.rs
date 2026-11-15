@@ -1,7 +1,6 @@
 //! The extras catalogs: their repositories, checkouts and entries; fetching them.
 
 use crate::repo::checkout::{checkout, ensure_clone, fetch, resolve};
-use crate::repo::legacy::migrate_legacy_one;
 use crate::spec::parse_spec;
 use crate::*;
 
@@ -24,7 +23,6 @@ pub(super) fn catalog_sources(o: &PkgOptions) -> Vec<String> {
 
 pub(super) fn catalog_dir_of(repo: &str) -> PathBuf {
     let url = source::expand(repo, DEFAULT_URL_FORMAT);
-    migrate_legacy_one(repo, &url);
     checkout_dir(&url)
 }
 

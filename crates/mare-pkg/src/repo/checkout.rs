@@ -1,8 +1,19 @@
 //! Git operations on one checkout: safe clone, origin repointing, resolving a target, checkout,
 //! fetch, local edits, new commits.
 
-use super::legacy::migrate_legacy_one;
 use crate::*;
+
+/// Remove now-empty directories from `p`'s parent up to the packages root.
+pub(crate) fn prune_empty_parents(p: &Path) {
+    let root = mare_shared::paths::packages_dir();
+    let mut cur = p.parent();
+    while let Some(d) = cur {
+        if d == root || !d.starts_with(&root) || std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        cur = d.parent();
+    }
+}
 
 /// Local edits in a checkout: modified or deleted tracked files (lazy.nvim `task/git.lua`
 /// `status`: `git ls-files -d -m`); untracked files never block a checkout.
@@ -72,7 +83,7 @@ impl PreCheckout {
                 if self.dir.exists() {
                     std::fs::remove_dir_all(&self.dir)
                         .with_context(|| format!("removing partial checkout {}", self.dir.display()))?;
-                    super::legacy::prune_empty_parents(&self.dir);
+                    prune_empty_parents(&self.dir);
                     log("  ⎿ rolled back (removed partial checkout)".into());
                 }
                 return Ok(());
@@ -137,7 +148,6 @@ pub(crate) fn ensure_clone(o: &PkgOptions, s: &PackageSpec, log: Log) -> Result<
     if source::climbs_out(&s.url) {
         bail!("{}: a `..` path segment would put the checkout outside the packages directory", s.url);
     }
-    migrate_legacy_one(&s.name, &s.url);
     let dir = checkout_dir(&s.url);
     if !source::under_packages(&dir) {
         bail!("{}: checkout directory {} is outside the packages directory", s.url, dir.display());

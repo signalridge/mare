@@ -43,7 +43,7 @@
 //!
 //! Layout, bottom to top: `spec` (declarations → `PackageSpec`, options) and `lock` (the lock
 //! file) next to `git` / `source`; `repo/` (one checkout: git operations, content hash,
-//! manifest, the legacy layout); `extras/` (extras.json, the catalogs, which extras are on);
+//! manifest); `extras/` (extras.json, the catalogs, which extras are on);
 //! `effective/` (the enabled packages in load order, their health, their contents); `ops/` (sync,
 //! upgrade, restore, clean, reports). Each layer uses only the ones before it.
 

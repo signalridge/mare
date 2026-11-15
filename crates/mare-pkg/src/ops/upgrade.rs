@@ -9,7 +9,6 @@ use crate::repo::checkout::{
     resolve, short, stop_if_cancelled,
 };
 use crate::repo::hash::lock_hash;
-use crate::repo::legacy::migrate_legacy;
 use crate::*;
 
 /// Fetch and move every (or the named) package to its newest allowed revision; the new commits
@@ -19,7 +18,6 @@ pub fn upgrade(cfg: &serde_json::Value, only: Option<&str>, log: Log) -> Result<
     let o = PkgOptions::from_config(cfg);
     let lock = SharedLock(Mutex::new(read_lock()?));
     let specs = specs(cfg);
-    migrate_legacy(&specs);
     let todo: Vec<PackageSpec> =
         specs.into_iter().filter(|s| only.is_none_or(|n| n == s.name) && s.dir.is_none()).collect();
     if let Some(n) = only
