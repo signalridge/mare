@@ -1739,3 +1739,78 @@ fn parse_limit_large_i64_clamps_safely() {
     let res_max = super::parse_limit(&opts, "max_connections", 256).unwrap().unwrap();
     assert_eq!(res_max, Semaphore::MAX_PERMITS);
 }
+
+#[tokio::test]
+async fn ws_handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+
+            lua.globals()
+                .set(
+                    "notify_ws_started",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = started_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "hang_ws_forever",
+                    lua.create_async_function(|_, ()| async move {
+                        std::future::pending::<()>().await;
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        max_connections = 1,
+                        max_concurrency = 1,
+                        handler = function(req)
+                            if req.path == "/ping" then
+                                return { status = 200, body = "ok" }
+                            end
+                            local ws, err = req:upgrade()
+                            assert(ws, err)
+                            notify_ws_started()
+                            hang_ws_forever()
+                            return nil
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+            assert_eq!(resp.status(), 101);
+
+            started_rx.await.unwrap();
+            ws.send(ClientWsMsg::Close(None)).await.unwrap();
+            drop(ws);
+
+            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+                .await
+                .expect("stuck WS handler ignoring cancel should be aborted on disconnect, releasing permits")
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "ok");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}

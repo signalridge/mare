@@ -568,6 +568,7 @@ async fn wait_handler_abort(
         _ = shutdown.cancelled() => {}
         _ = req_cancel.cancelled() => {
             if upgraded.load(Ordering::Acquire) {
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
                 loop {
                     let mut notified = std::pin::pin!(ws_drained.1.notified());
                     notified.as_mut().enable();
@@ -577,6 +578,7 @@ async fn wait_handler_abort(
                     tokio::select! {
                         biased;
                         _ = shutdown.cancelled() => break,
+                        _ = tokio::time::sleep_until(deadline) => break,
                         _ = notified => {}
                     }
                 }
