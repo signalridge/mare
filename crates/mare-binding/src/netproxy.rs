@@ -60,14 +60,14 @@ impl Upstream {
         let auth = i.basic_auth().and_then(|v| v.to_str().ok()).map(str::to_string);
         Some((addr, auth))
     }
-    fn route_for(&self, scheme: &str, host: &str, port: u16) -> ProxyRoute {
-        let Some((proxy, _)) = self.for_target(scheme, host, port) else {
+    fn route_for_via(via: Option<&(String, Option<String>)>) -> ProxyRoute {
+        let Some((proxy, _)) = via else {
             return ProxyRoute::Direct;
         };
         if proxy.starts_with("unsupported:") {
             return ProxyRoute::RemoteProxy;
         }
-        let (proxy_host, _) = split_host_port(&proxy, 80);
+        let (proxy_host, _) = split_host_port(proxy, 80);
         if is_local_proxy_host(&proxy_host) { ProxyRoute::LocalProxy } else { ProxyRoute::RemoteProxy }
     }
 }
@@ -76,12 +76,11 @@ impl Upstream {
 /// the upstream proxy. Through an upstream the proxy resolves the name itself, so the checked
 /// addresses don't pin that connection (documented in SPEC §3.6 part 2.5).
 async fn connect_target(
-    upstream: Option<&Upstream>,
+    via: Option<(String, Option<String>)>,
     host: &str,
     port: u16,
     addrs: &[std::net::SocketAddr],
 ) -> std::io::Result<TcpStream> {
-    let via = upstream.and_then(|u| u.for_target(if port == 80 { "http" } else { "https" }, host, port));
     let Some((proxy, auth)) = via else { return TcpStream::connect(addrs).await };
     if let Some(s) = proxy.strip_prefix("unsupported:") {
         return Err(std::io::Error::other(format!("upstream proxy scheme {s} is not supported (use http://)")));
@@ -494,7 +493,8 @@ async fn http(
         Request::Connect { host, port } => (host.clone(), *port, if *port == 80 { "http" } else { "https" }),
         Request::Forward { host, port, .. } => (host.clone(), *port, "http"),
     };
-    let route = upstream.map_or(ProxyRoute::Direct, |u| u.route_for(scheme, &host, port));
+    let via = upstream.and_then(|u| u.for_target(scheme, &host, port));
+    let route = Upstream::route_for_via(via.as_ref());
     let target = match policy.authorize_target(&host, port, approver, route, policy.fake_ip).await {
         Ok(t) => t,
         Err(reason) => return forbid(r.get_mut(), denied, &host, &reason).await,
@@ -503,7 +503,7 @@ async fn http(
         AuthTarget::Pinned(a) => a.as_slice(),
         AuthTarget::ViaLocalProxyByName => &[],
     };
-    let mut up = match connect_target(upstream, &host, port, addrs).await {
+    let mut up = match connect_target(via, &host, port, addrs).await {
         Ok(s) => s,
         Err(e) => return respond(r.get_mut(), "502 Bad Gateway", "", &format!("mare sandbox proxy: {e}\n")).await,
     };
@@ -594,8 +594,8 @@ async fn socks5(
         // only CONNECT
         return sock.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
     }
-    let route =
-        upstream.map_or(ProxyRoute::Direct, |u| u.route_for(if port == 80 { "http" } else { "https" }, &host, port));
+    let via = upstream.and_then(|u| u.for_target(if port == 80 { "http" } else { "https" }, &host, port));
+    let route = Upstream::route_for_via(via.as_ref());
     let target = match policy.authorize_target(&host, port, approver, route, policy.fake_ip).await {
         Ok(t) => t,
         Err(reason) => {
@@ -608,7 +608,7 @@ async fn socks5(
         AuthTarget::Pinned(a) => a.as_slice(),
         AuthTarget::ViaLocalProxyByName => &[],
     };
-    let Ok(mut up) = connect_target(upstream, &host, port, addrs).await else {
+    let Ok(mut up) = connect_target(via, &host, port, addrs).await else {
         return sock.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await;
     };
     sock.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
@@ -688,5 +688,92 @@ mod tests {
         assert_eq!(out, b"hello");
         let mut src = BufReader::new(&b"hi"[..]);
         assert!(forward_body(&mut src, &mut Vec::new(), &Body::Length(5)).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn fake_ip_http_forward_on_non_80_port_uses_same_http_proxy_for_auth_and_connect() {
+        let _guard = crate::netauth::RESOLVER_TEST_LOCK.lock().await;
+        crate::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+            "fake.test".to_string(),
+            vec!["198.18.0.5".parse().unwrap()],
+        )])));
+
+        // Local HTTP_PROXY mock: expects CONNECT fake.test:8443 then GET /hello, replies "via-local".
+        let local_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local_port = local_listener.local_addr().unwrap().port();
+        let seen_connect = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_c = seen_connect.clone();
+        let mock_task = tokio::spawn(async move {
+            while let Ok((sock, _)) = local_listener.accept().await {
+                let seen_c = seen_c.clone();
+                tokio::spawn(async move {
+                    let mut r = BufReader::new(sock);
+                    let mut line = String::new();
+                    if r.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    seen_c.lock().unwrap().push(line.trim().to_string());
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).await.unwrap_or(0) == 0 || h == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut sock = r.into_inner();
+                    let _ = sock.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await;
+                    let mut r = BufReader::new(sock);
+                    loop {
+                        let mut h = String::new();
+                        if r.read_line(&mut h).await.unwrap_or(0) == 0 || h == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut sock = r.into_inner();
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nvia-local")
+                        .await;
+                });
+            }
+        });
+
+        let upstream = Upstream(Arc::new(
+            hyper_util::client::proxy::matcher::Matcher::builder()
+                .http(format!("http://127.0.0.1:{local_port}"))
+                .https("http://remote.invalid:8080".to_string())
+                .build(),
+        ));
+        let policy = {
+            let lua = mlua::Lua::new();
+            let t: mlua::Table = lua.load(r#"return { allow = { "fake.test" } }"#).eval().unwrap();
+            NetPolicy::from_lua(&t).unwrap()
+        };
+        let proxy = ProxyHandle::start_with(policy, None, Some(upstream)).unwrap();
+
+        // 1. Plain HTTP forward on port 8443: authorized via HTTP_PROXY (local), must connect via HTTP_PROXY (local).
+        let mut s = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        s.write_all(b"GET http://fake.test:8443/hello HTTP/1.1\r\nHost: fake.test:8443\r\n\r\n").await.unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).await.unwrap();
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK\r\n") && resp.ends_with("via-local"),
+            "expected 200 via-local, got: {resp:?}"
+        );
+        assert!(
+            seen_connect.lock().unwrap().iter().any(|l| l == "CONNECT fake.test:8443 HTTP/1.1"),
+            "expected CONNECT to local HTTP_PROXY, got: {:?}",
+            seen_connect.lock().unwrap()
+        );
+        assert!(proxy.denied().is_empty(), "unexpected denials: {:?}", proxy.denied());
+
+        // 2. CONNECT on port 8443: uses HTTPS_PROXY (remote), so fake-IP must be refused (403).
+        let mut s2 = TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        s2.write_all(b"CONNECT fake.test:8443 HTTP/1.1\r\nHost: fake.test:8443\r\n\r\n").await.unwrap();
+        let mut resp2 = String::new();
+        s2.read_to_string(&mut resp2).await.unwrap();
+        assert!(resp2.starts_with("HTTP/1.1 403 Forbidden\r\n"), "expected 403 for remote HTTPS_PROXY, got: {resp2:?}");
+
+        mock_task.abort();
+        drop(proxy);
+        crate::netauth::set_resolver_override(None);
     }
 }
