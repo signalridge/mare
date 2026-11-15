@@ -530,3 +530,63 @@ fn cli_output_schema_enforces_exact_large_integer_and_fractional_bounds() {
     let settled: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
     assert!(settled["data"]["error"].as_str().unwrap().contains("output schema validation failed"), "{settled}");
 }
+
+#[test]
+fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
+    let home = tempfile::tempdir().unwrap();
+    let faux_script = home.path().join("faux.json");
+    std::fs::write(&faux_script, json!([{ "text": r#"{"x":0}"# }]).to_string()).unwrap();
+
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": { "services": true } }), |_| json!(null));
+
+    // Extreme negative exponent in outputSchema (raw JSON literal) must not panic the RPC task.
+    use std::io::Write as _;
+    let raw_prompt = r#"{"jsonrpc":"2.0","id":9001,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":1.0e-9223372036854775808,"properties":{"x":{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}"#;
+    writeln!(c.w, "{raw_prompt}").unwrap();
+    c.w.flush().unwrap();
+    let resp = c.wait(9001, |_| json!(null));
+    assert!(resp.get("error").is_none(), "{resp}");
+    assert_eq!(resp["result"]["result"]["structured"], json!({ "x": 0 }), "{resp}");
+
+    // Extreme negative exponent in services.register schema (exercises json_to_lua_lossless) must not panic.
+    let raw_svc = r#"{"jsonrpc":"2.0","id":9002,"method":"services.register","params":{"name":"ext","methods":{"ping":{"doc":"ping","parameters":{"type":"object","default":1.0e-9223372036854775808},"result":{"type":"object"}}}}}"#;
+    writeln!(c.w, "{raw_svc}").unwrap();
+    c.w.flush().unwrap();
+    let svc_resp = c.wait(9002, |_| json!(null));
+    assert!(svc_resp.get("error").is_none(), "{svc_resp}");
+
+    // Non-lossless integer in services.register is cleanly rejected with an RPC error.
+    let bad_svc = c.call(
+        "services.register",
+        json!({
+            "name": "badext",
+            "methods": {
+                "ping": {
+                    "doc": "ping",
+                    "parameters": { "type": "object", "properties": { "n": { "const": u64::MAX } } },
+                    "result": { "type": "object" }
+                }
+            }
+        }),
+        |_| json!(null),
+    );
+    assert!(bad_svc.get("error").is_some(), "expected lossless rejection: {bad_svc}");
+
+    // Connection remains healthy after extreme-exponent requests.
+    let list = c.call("services.list", json!({}), |_| json!(null));
+    assert!(list.get("error").is_none(), "{list}");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

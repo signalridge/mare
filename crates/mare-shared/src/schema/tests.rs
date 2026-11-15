@@ -50,6 +50,21 @@ fn json_numbers_compare_as_decimals_without_losing_large_integer_precision() {
 }
 
 #[test]
+fn decimal_parts_handles_extreme_exponents_without_overflow_or_panic() {
+    assert_eq!(equal::decimal_parts("1.0e-9223372036854775808"), Ok((false, "1".into(), -9_223_372_036_854_775_808)));
+    assert_eq!(
+        equal::decimal_parts("1.23e-9223372036854775808"),
+        Ok((false, "123".into(), -9_223_372_036_854_775_810))
+    );
+    assert_eq!(equal::decimal_parts("1.0e9223372036854775807"), Ok((false, "1".into(), 9_223_372_036_854_775_807)));
+    assert_eq!(equal::decimal_parts("1e-9223372036854775808"), equal::decimal_parts("1.0e-9223372036854775808"));
+
+    assert!(equal::decimal_parts("1.23e-170141183460469231731687303715884105728").is_err());
+    assert!(equal::decimal_parts("1e9999999999999999999999999999999999999999").is_err());
+    assert!(equal::decimal_parts("0e9999999999999999999999999999999999999999").is_err());
+}
+
+#[test]
 fn rejects_values_beyond_resource_limits() {
     let mut nested = json!(0);
     for _ in 0..65 {

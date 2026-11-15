@@ -319,11 +319,14 @@ fn remote_spec(
             .methods
             .get(name)
             .ok_or_else(|| invalid(format!("`{service}.{name}` is not a method of the declared contract")))?;
-        let same = |given: &Option<J>, declared: &J| {
-            given.as_ref().is_none_or(|given| mare_shared::schema::json_equal(given, declared))
+        let same = |given: &Option<J>, declared: &J| -> mlua::Result<bool> {
+            match given {
+                Some(given) => mare_shared::schema::try_json_equal(given, declared).map_err(mlua::Error::runtime),
+                None => Ok(true),
+            }
         };
         let order_matches = spec.param_order.is_empty() || spec.param_order == method.order;
-        if !same(&spec.parameters, &method.params) || !same(&spec.result, &method.result) || !order_matches {
+        if !same(&spec.parameters, &method.params)? || !same(&spec.result, &method.result)? || !order_matches {
             return Err(invalid(format!(
                 "`{service}.{name}` differs from the declared contract (omit parameters, result and param_order, or repeat them exactly)"
             )));

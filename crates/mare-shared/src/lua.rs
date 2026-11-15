@@ -192,7 +192,7 @@ pub fn json_to_lua_lossless_bounded(lua: &Lua, value: &serde_json::Value, max_no
     }
     let result = json_to_lua_value(lua, value, true)?;
     let roundtrip = strict_lua_to_json_bounded(lua, result.clone(), max_nodes)?;
-    if !crate::schema::json_equal(value, &roundtrip) {
+    if !crate::schema::try_json_equal(value, &roundtrip).map_err(rt_err)? {
         fn difference(a: &serde_json::Value, b: &serde_json::Value, path: &str) -> String {
             match (a, b) {
                 (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {

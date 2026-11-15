@@ -1,4 +1,4 @@
-use super::{MAX_DEPTH, MAX_ENUM_VALUES, json_equal};
+use super::{MAX_DEPTH, MAX_ENUM_VALUES, try_json_equal};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
@@ -81,8 +81,10 @@ pub(super) fn check_schema(v: &Value, path: &str, depth: usize, budget: &mut usi
                     return Err(format!("{p}: enum exceeds {MAX_ENUM_VALUES} values"));
                 }
                 for (i, v) in a.iter().enumerate() {
-                    if a[..i].iter().any(|other| json_equal(other, v)) {
-                        return Err(format!("{p}: duplicate enum value"));
+                    for other in &a[..i] {
+                        if try_json_equal(other, v).map_err(|e| format!("{p}: {e}"))? {
+                            return Err(format!("{p}: duplicate enum value"));
+                        }
                     }
                 }
             }

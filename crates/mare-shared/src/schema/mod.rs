@@ -9,7 +9,7 @@ mod tests;
 
 use budget::{build_validator, validate_with_budget};
 use check::{check_output_schema, check_schema, check_value};
-pub use equal::json_equal;
+pub use equal::{json_equal, try_json_equal};
 use serde_json::Value;
 
 const MAX_DEPTH: usize = 64;
