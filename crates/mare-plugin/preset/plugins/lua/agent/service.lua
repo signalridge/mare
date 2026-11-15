@@ -27,7 +27,8 @@ local function complete_run(s, ok, res)
 	if ok and not res.error then
 		local written, err = s.persist({ kind = "run-end", payload = { run_id = s.A.turn_id }, durable = true })
 		if not written then
-			res.error = "session write failed: " .. tostring(err)
+			res.error = require("mare_lib").format_save_error(err, s.A.quarantine_path, s.A.quarantine_error)
+			res.error_kind = "save_failed"
 			res.termination_reason = "error"
 		end
 	end

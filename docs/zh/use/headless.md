@@ -101,10 +101,11 @@ mare -p --approval-policy never "..."                                     # reje
 | 2 | 参数或配置有误；运行从未开始。 |
 | 3 | 运行因一次被回答为“拒绝并停止”（`abort`）的审批而停止。无人回答的审批只会被拒绝，不会设置此退出码。 |
 | 4 | 达到 `--max-turns` 或 `--timeout`。 |
+| 5 | 会话持久化失败（仍输出最终答案，未保存的记录隔离写入 `<state>/quarantine/`）。 |
 | 130 | 被中断（SIGINT）。 |
 | 141 | 标准输出被读取方关闭。 |
 
-使用 `--json` 时，`settled` 记录中的 `exit_code` 与此相同，并带有一个 `reason`（`completed`、`error`、`usage`、`approval_unavailable`、`max_turns`、`timeout`、`interrupted`）。完整列表见[退出码](../reference/exit-codes.md)。
+使用 `--json` 时，`settled` 记录中的 `exit_code` 与此相同，并带有一个 `reason`（`completed`、`error`、`usage`、`approval_unavailable`、`max_turns`、`timeout`、`save_failed`、`interrupted`）。完整列表见[退出码](../reference/exit-codes.md)。
 
 ## CI 示例
 

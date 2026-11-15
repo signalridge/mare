@@ -378,4 +378,159 @@ function M.attachments_dir(path)
 	return (path:gsub("%.jsonl$", "")) .. ".attachments"
 end
 
+local function sanitize_utf8(s)
+	if utf8 and utf8.len(s) then
+		return s
+	end
+	local out = {}
+	local i, n = 1, #s
+	while i <= n do
+		local c = s:byte(i)
+		if c < 0x80 then
+			out[#out + 1] = string.char(c)
+			i = i + 1
+		else
+			local ok_cp, next_i = nil, nil
+			if utf8 then
+				local cp = utf8.codepoint(s, i, i)
+				if cp then
+					ok_cp = true
+					next_i = utf8.offset(s, 2, i) or (n + 1)
+				end
+			end
+			if ok_cp then
+				out[#out + 1] = s:sub(i, next_i - 1)
+				i = next_i
+			else
+				out[#out + 1] = string.format("\\x%02x", c)
+				i = i + 1
+			end
+		end
+	end
+	return table.concat(out)
+end
+
+local function sanitize_json_value(v, seen, depth)
+	local t = type(v)
+	if t == "string" then
+		return sanitize_utf8(v)
+	elseif t == "number" then
+		if v ~= v or v == math.huge or v == -math.huge then
+			return tostring(v)
+		end
+		return v
+	elseif t == "boolean" then
+		return v
+	elseif t == "table" then
+		if seen[v] then
+			return "<cycle>"
+		end
+		if depth >= 32 then
+			return "<max_depth>"
+		end
+		seen[v] = true
+		local n = #v
+		local is_arr = n > 0
+		if is_arr then
+			for k in pairs(v) do
+				if type(k) ~= "number" or k < 1 or k > n or k ~= math.floor(k) then
+					is_arr = false
+					break
+				end
+			end
+		end
+		local out = {}
+		if is_arr then
+			for i = 1, n do
+				out[i] = sanitize_json_value(v[i], seen, depth + 1)
+			end
+			if mare.json and mare.json.array then
+				out = mare.json.array(out)
+			end
+		else
+			for k, val in pairs(v) do
+				local sk = type(k) == "string" and sanitize_utf8(k) or tostring(k)
+				out[sk] = sanitize_json_value(val, seen, depth + 1)
+			end
+		end
+		seen[v] = nil
+		return out
+	else
+		return tostring(v)
+	end
+end
+
+local function encode_quarantine_entry(entry, reason)
+	local ok, line = pcall(mare.json.encode, entry)
+	if ok and type(line) == "string" then
+		return line
+	end
+	local ok_sanitized, sline = pcall(function()
+		return mare.json.encode(sanitize_json_value(entry, {}, 0))
+	end)
+	if ok_sanitized and type(sline) == "string" then
+		return sline
+	end
+	return mare.json.encode({
+		type = "quarantine_fallback",
+		raw = tostring(entry),
+		encode_error = tostring(line),
+		save_error = reason and tostring(reason) or nil,
+	})
+end
+
+--- Unique quarantine JSONL path under `<state_dir>/quarantine/`.
+function M.quarantine_path(state_dir, session_id)
+	local sid = tostring(session_id or "unknown"):gsub("[^%w%-_]", "_")
+	local ts = mare.date("%Y%m%dT%H%M%SZ")
+	local suffix = mare.crypto.random_hex(4)
+	return ("%s/quarantine/%s-%s-%s.jsonl"):format(state_dir, sid, ts, suffix)
+end
+
+--- Append failed session `entries` as JSONL to `path`, creating `<state_dir>/quarantine` if needed.
+function M.quarantine_records(path, entries, reason)
+	if type(path) ~= "string" or path == "" then
+		return nil, "missing quarantine path"
+	end
+	local dir = path:match("^(.*)/[^/]+$")
+	if dir and dir ~= "" then
+		local ok_dir, err_dir = pcall(mare.fs.mkdir, dir)
+		if not ok_dir then
+			return nil, tostring(err_dir)
+		end
+	end
+	local lines = {}
+	for _, entry in ipairs(entries or {}) do
+		lines[#lines + 1] = encode_quarantine_entry(entry, reason)
+	end
+	if #lines == 0 then
+		return path, nil
+	end
+	local payload = table.concat(lines, "\n") .. "\n"
+	local pcall_ok, w_ok, w_err = pcall(mare.fs.write, path, payload, { append = true, mode = 384 })
+	if not pcall_ok then
+		return nil, tostring(w_ok)
+	end
+	if not w_ok then
+		return nil, tostring(w_err or "quarantine write failed")
+	end
+	return path, nil
+end
+
+--- Append quarantine status to a persistence error message without duplicating it.
+function M.format_save_error(err, quarantine_path, quarantine_error)
+	local base = tostring(err or "session write failed")
+	local tb = base:find("stack traceback:", 1, true)
+	if tb then
+		base = base:sub(1, tb - 1):gsub("%s+$", "")
+	end
+	if quarantine_path and quarantine_path ~= "" and not base:find(quarantine_path, 1, true) then
+		return base .. " (quarantined at " .. quarantine_path .. ")"
+	end
+	if quarantine_error and quarantine_error ~= "" and not base:find("quarantine", 1, true) then
+		return base .. " (quarantine failed: " .. tostring(quarantine_error) .. ")"
+	end
+	return base
+end
+
 return M

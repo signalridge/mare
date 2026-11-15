@@ -100,6 +100,7 @@ pub enum Outcome {
     ApprovalUnavailable,
     MaxTurns,
     Timeout,
+    SaveFailed,
     Interrupted,
 }
 
@@ -110,6 +111,7 @@ impl Outcome {
             Self::Error => 1,
             Self::ApprovalUnavailable => 3,
             Self::MaxTurns | Self::Timeout => 4,
+            Self::SaveFailed => 5,
             Self::Interrupted => 130,
         }
     }
@@ -120,6 +122,7 @@ impl Outcome {
             Self::ApprovalUnavailable => "approval_unavailable",
             Self::MaxTurns => "max_turns",
             Self::Timeout => "timeout",
+            Self::SaveFailed => "save_failed",
             Self::Interrupted => "interrupted",
         }
     }
@@ -633,6 +636,7 @@ fn build_settled(
                 {
                     Outcome::ApprovalUnavailable
                 }
+                (None, _, Some("save_failed"), _) => Outcome::SaveFailed,
                 (None, _, _, Some(_)) => Outcome::Error,
                 (None, _, _, None) => Outcome::Completed,
             };
@@ -672,7 +676,9 @@ async fn emit_settled_and_denials(
             write_line(output, "turn.failed", serde_json::to_value(headless::TurnFailed { error: e.clone() })?).await;
         }
         write_line(output, "settled", serde_json::to_value(settled)?).await;
-    } else if res_ok && !invalid_output {
+    } else if !invalid_output
+        && ((settled.exit_code == Outcome::SaveFailed.code() && !settled.text.is_empty()) || res_ok)
+    {
         write_out(output, &settled.text).await;
     }
     if stdout_closed() {
@@ -688,7 +694,11 @@ async fn emit_settled_and_denials(
         }
     }
     if let Some(e) = &settled.error {
-        eprintln!("mare: {e}");
+        if settled.exit_code == Outcome::SaveFailed.code() {
+            eprintln!("mare: warning: {e}");
+        } else {
+            eprintln!("mare: {e}");
+        }
     }
     if let Some(hint) = resume_hint {
         eprintln!("{hint}");

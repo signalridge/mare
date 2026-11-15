@@ -101,10 +101,11 @@ mare -p --approval-policy never "..."                                     # reje
 | 2 | 引数または設定が不正。実行は開始されなかった。 |
 | 3 | 承認が「拒否して中止」(`abort`) で答えられたため、実行が停止した。誰も答えられなかった承認は拒否されるだけで、このコードにはなりません。 |
 | 4 | `--max-turns` または `--timeout` に達した。 |
+| 5 | セッションの永続化に失敗した（最終回答は出力され、未保存のレコードは `<state>/quarantine/` に隔離される）。 |
 | 130 | 中断された (SIGINT)。 |
 | 141 | 読み手によって stdout が閉じられた。 |
 
-`--json` を指定すると、`settled` レコードには同じコードが `exit_code` として、また `reason` (`completed`、`error`、`usage`、`approval_unavailable`、`max_turns`、`timeout`、`interrupted`) が含まれます。完全な一覧は [終了コード](../reference/exit-codes.md) にあります。
+`--json` を指定すると、`settled` レコードには同じコードが `exit_code` として、また `reason` (`completed`、`error`、`usage`、`approval_unavailable`、`max_turns`、`timeout`、`save_failed`、`interrupted`) が含まれます。完全な一覧は [終了コード](../reference/exit-codes.md) にあります。
 
 ## CI の例
 

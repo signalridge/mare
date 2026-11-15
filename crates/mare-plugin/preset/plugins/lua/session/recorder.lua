@@ -110,12 +110,19 @@ return function(D)
 			return { error = "session changed before the agent record could be persisted" }
 		end
 	end
+	local function write_failure(err, qpath, qerr)
+		return {
+			error = "session write failed: " .. tostring(err),
+			quarantine_path = qpath,
+			quarantine_error = qerr,
+		}
+	end
 	ctx:on("agent/tool-state", function(ev)
 		local failure = wrong_owner(ev)
 		if failure then
 			return failure
 		end
-		local ok, err = add(
+		local ok, err, qpath, qerr = add(
 			{
 				type = "tool_state",
 				call_id = ev.call_id,
@@ -134,7 +141,7 @@ return function(D)
 			end
 		)
 		if not ok then
-			return { error = "session write failed: " .. tostring(err) }
+			return write_failure(err, qpath, qerr)
 		end
 		return true
 	end)
@@ -166,9 +173,9 @@ return function(D)
 		if not S.initial_model_recorded then
 			local entry, recorded = initial_model_entry()
 			if entry then
-				local ok, err = add(entry, S.file ~= nil)
+				local ok, err, qpath, qerr = add(entry, S.file ~= nil)
 				if not ok then
-					return { error = "session write failed: " .. tostring(err) }
+					return write_failure(err, qpath, qerr)
 				end
 			end
 			S.initial_model_recorded = recorded
@@ -183,7 +190,7 @@ return function(D)
 			transition_id = ev.message._transition_id,
 			timestamp = mare.task.now(),
 		}
-		local ok, err = add(e, nil, ev.durable, nil, function()
+		local ok, err, qpath, qerr = add(e, nil, ev.durable, nil, function()
 			S.ids[ev.message] = id
 			S.leaf = id
 			S.msg_count = S.msg_count + 1
@@ -197,7 +204,7 @@ return function(D)
 			end
 		end)
 		if not ok then
-			return { error = "session write failed: " .. tostring(err) }
+			return write_failure(err, qpath, qerr)
 		end
 		-- the index follows the session from its first message (not only at agent/end), so a
 		-- crash mid-run still leaves it resumable from /resume
@@ -222,14 +229,14 @@ return function(D)
 		if not S.leaf then
 			return true
 		end
-		local ok, err = add({
+		local ok, err, qpath, qerr = add({
 			type = "custom",
 			kind = "agent/run-end",
 			data = { session_id = S.id, run_id = ev.run_id, leaf = S.leaf },
 			timestamp = mare.task.now(),
 		}, nil, true)
 		if not ok then
-			return { error = "session write failed: " .. tostring(err) }
+			return write_failure(err, qpath, qerr)
 		end
 		return true
 	end)
@@ -242,13 +249,13 @@ return function(D)
 				return failure
 			end
 			local data = { request_id = ev.request_id, attempt = ev.attempt }
-			local ok, err = add(
+			local ok, err, qpath, qerr = add(
 				{ type = "custom", kind = kind, data = data, timestamp = mare.task.now() },
 				S.file ~= nil,
 				ev.durable
 			)
 			if not ok and S.file then
-				return { error = "session write failed: " .. tostring(err) }
+				return write_failure(err, qpath, qerr)
 			end
 			return true
 		end)

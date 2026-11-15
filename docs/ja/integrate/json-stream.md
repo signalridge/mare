@@ -110,6 +110,7 @@ mare --json --stream-deltas "Explain src/main.rs" | jq -r 'select(.type=="agent/
 | `approval_unavailable` | 3 | 承認が「拒否して中止」(`abort`) で答えられ、ターンが停止された。誰も答えられなかった承認は拒否されるだけで、実行は `0` で完了することもある。 |
 | `max_turns` | 4 | `--max-turns` に達した。 |
 | `timeout` | 4 | `--timeout` に達した。 |
+| `save_failed` | 5 | セッションの永続化に失敗した。未保存のレコードは `<state>/quarantine/` に隔離された。 |
 | `interrupted` | 130 | SIGINT。 |
 
 ## 保証

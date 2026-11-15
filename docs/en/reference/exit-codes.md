@@ -14,6 +14,7 @@ The process exit codes of `mare` for headless runs, RPC and ACP servers, the int
 | 3 | `approval_unavailable` | An approval was answered with "deny and stop" (`abort`) and the turn was stopped. |
 | 4 | `max_turns` | `--max-turns` was reached. |
 | 4 | `timeout` | `--timeout` was reached. |
+| 5 | `save_failed` | Session persistence failed. Any final answer is still written to stdout, unsaved records are written to `<state>/quarantine/`, and a warning is printed to stderr. |
 | 130 | `interrupted` | SIGINT (Ctrl+C). |
 | 141 | none | Stdout was closed by the reader, for example `mare --json ... \| head`. The turn is stopped and no `settled` record is written. |
 

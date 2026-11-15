@@ -327,6 +327,34 @@ return function(D)
 		snapshot.file = f
 	end
 
+	local function quarantine_failed(entries, reason)
+		local state_dir = mare.paths and mare.paths.state
+		if not state_dir or state_dir == "" then
+			return nil, "missing state directory"
+		end
+		local lib = require("mare_lib")
+		if not S.quarantine or S.quarantine.id ~= S.id or S.quarantine.generation ~= S.generation then
+			S.quarantine = {
+				id = S.id,
+				generation = S.generation,
+				path = lib.quarantine_path(state_dir, S.id),
+			}
+		end
+		local qpath, qerr = lib.quarantine_records(S.quarantine.path, entries, reason)
+		if qpath then
+			mare.log(
+				"warn",
+				("session write failed; quarantined %d record(s) to %s: %s"):format(#entries, qpath, tostring(reason))
+			)
+		else
+			mare.log(
+				"error",
+				("session write failed and quarantine failed (%s): %s"):format(tostring(qerr), tostring(reason))
+			)
+		end
+		return qpath, qerr
+	end
+
 	-- One writer boundary for ordinary entries and atomic input/compaction batches. All
 	-- yielding preparation stays private; the native append and complete publication do not yield.
 	local function write_batch(entries, options, validate, publication)
@@ -351,7 +379,8 @@ return function(D)
 		if persisting then
 			local ok, err = pcall(ensure_file, current)
 			if not ok then
-				return nil, err
+				local qpath, qerr = quarantine_failed(entries, err)
+				return nil, err, qpath, qerr
 			end
 		end
 		local file = S.file
@@ -365,6 +394,10 @@ return function(D)
 			end
 		end)
 		if not prepared then
+			if persisting then
+				local qpath, qerr = quarantine_failed(entries, prepare_error)
+				return nil, prepare_error, qpath, qerr
+			end
 			return nil, prepare_error
 		end
 		return call_sync(function()
@@ -382,7 +415,8 @@ return function(D)
 				local ok, err =
 					pcall(checked_call, file.append_batch, file, stored, { sync = options.sync, ack = options.ack })
 				if not ok then
-					return nil, err
+					local qpath, qerr = quarantine_failed(entries, err)
+					return nil, err, qpath, qerr
 				end
 			end
 			-- A committed batch cannot be rolled back by a failed or yielding replacement

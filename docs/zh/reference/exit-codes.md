@@ -14,6 +14,7 @@
 | 3 | `approval_unavailable` | 一次审批被回答为“拒绝并停止”（`abort`），这一轮被停止。 |
 | 4 | `max_turns` | 达到 `--max-turns`。 |
 | 4 | `timeout` | 达到 `--timeout`。 |
+| 5 | `save_failed` | 会话持久化失败。最终答案仍输出到标准输出，未保存的记录写入 `<state>/quarantine/`，并在标准错误输出警告。 |
 | 130 | `interrupted` | SIGINT（Ctrl+C）。 |
 | 141 | 无 | 标准输出被读取方关闭，例如 `mare --json ... \| head`。这一轮被停止，且不会写入 `settled` 记录。 |
 

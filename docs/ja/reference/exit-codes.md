@@ -14,6 +14,7 @@
 | 3 | `approval_unavailable` | 承認が「拒否して中止」(`abort`) で答えられ、ターンが停止された。 |
 | 4 | `max_turns` | `--max-turns` に達した。 |
 | 4 | `timeout` | `--timeout` に達した。 |
+| 5 | `save_failed` | セッションの永続化に失敗した。最終回答は引き続き stdout に出力され、未保存のレコードは `<state>/quarantine/` に書き出され、stderr に警告が出力される。 |
 | 130 | `interrupted` | SIGINT (Ctrl+C)。 |
 | 141 | なし | 読み手によって stdout が閉じられた。例: `mare --json ... \| head`。ターンは停止され、`settled` レコードは書かれない。 |
 

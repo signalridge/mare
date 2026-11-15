@@ -110,6 +110,7 @@ Always the last line. Nothing follows it.
 | `approval_unavailable` | 3 | An approval was answered with "deny and stop" (`abort`) and the turn was stopped. An approval nobody could answer is only denied and the run can still complete with `0`. |
 | `max_turns` | 4 | `--max-turns` was reached. |
 | `timeout` | 4 | `--timeout` was reached. |
+| `save_failed` | 5 | Session persistence failed; unsaved records were quarantined under `<state>/quarantine/`. |
 | `interrupted` | 130 | SIGINT. |
 
 ## Guarantees

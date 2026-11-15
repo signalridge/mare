@@ -101,10 +101,11 @@ Run `--yolo` only in a throwaway container or VM.
 | 2 | Bad arguments or configuration; the run never started. |
 | 3 | The run stopped because an approval was answered with "deny and stop" (`abort`). An approval nobody could answer is only denied and does not set this code. |
 | 4 | `--max-turns` or `--timeout` was reached. |
+| 5 | Session persistence failed (final answer still printed, unsaved records quarantined under `<state>/quarantine/`). |
 | 130 | Interrupted (SIGINT). |
 | 141 | stdout was closed by the reader. |
 
-With `--json`, the `settled` record carries the same code as `exit_code` and a `reason` (`completed`, `error`, `usage`, `approval_unavailable`, `max_turns`, `timeout`, `interrupted`). The full list is in [Exit codes](../reference/exit-codes.md).
+With `--json`, the `settled` record carries the same code as `exit_code` and a `reason` (`completed`, `error`, `usage`, `approval_unavailable`, `max_turns`, `timeout`, `save_failed`, `interrupted`). The full list is in [Exit codes](../reference/exit-codes.md).
 
 ## CI examples
 

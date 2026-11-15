@@ -155,6 +155,13 @@ return function(D)
 				S.structured = parsed
 			end
 		end
+		if not S.run_error and A.persist_error then
+			S.run_error = require("mare_lib").format_save_error(A.persist_error, A.quarantine_path, A.quarantine_error)
+			S.error_kind = "save_failed"
+		elseif A.halt and A.persist_error and not S.error_kind then
+			S.run_error = require("mare_lib").format_save_error(S.run_error, A.quarantine_path, A.quarantine_error)
+			S.error_kind = "save_failed"
+		end
 		local new_msgs = A.run_msgs or mare.json.array()
 		A.run_msgs = nil
 		if S.run_error and S.termination_reason == "completed" then
