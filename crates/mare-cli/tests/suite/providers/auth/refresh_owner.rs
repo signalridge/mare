@@ -188,6 +188,7 @@ async fn ordinary_auth_writers_serialize_after_an_inflight_refresh_owner() {
     }).await
 }
 
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn cancelled_oauth_lock_waiter_never_dispatches_a_refresh() {
     local(async {
@@ -225,7 +226,9 @@ async fn cancelled_oauth_lock_waiter_never_dispatches_a_refresh() {
         "#,
         )
         .await;
-        contended.wait().await;
+        tokio::time::timeout(std::time::Duration::from_secs(5), contended.wait())
+            .await
+            .expect("second caller never reached contended filelock wait before timeout");
         exec(
             &h,
             r#"

@@ -55,13 +55,13 @@ async fn acquire(
         if timeout.is_some_and(|t| start.elapsed() >= t) {
             return Err(rt_err(format!("timed out waiting for the lock on {path}")));
         }
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, test))]
         testing::notify_contended(&p);
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 pub mod testing {
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
