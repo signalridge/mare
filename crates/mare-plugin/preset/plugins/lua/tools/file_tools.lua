@@ -101,7 +101,13 @@ return function(D)
 					error_code = "binary_file",
 				}
 			end
-			local offset = math.max(1, a.offset or 1)
+			if a.offset ~= nil and (type(a.offset) ~= "number" or a.offset < 1 or math.floor(a.offset) ~= a.offset) then
+				return { content = "read: offset must be a positive integer (>= 1)", is_error = true }
+			end
+			if a.limit ~= nil and (type(a.limit) ~= "number" or a.limit < 1 or math.floor(a.limit) ~= a.limit) then
+				return { content = "read: limit must be a positive integer (>= 1)", is_error = true }
+			end
+			local offset = a.offset or 1
 			local limit = a.limit or MAX_LINES
 			local not_text = {
 				content = ("Cannot read %s: invalid UTF-8 text. read shows UTF-8 text files only; convert it (e.g. iconv) or inspect it with a tool that knows its encoding."):format(

@@ -214,6 +214,7 @@ async fn progress_overrun_fails_and_releases_receiver() {
             Duration::from_secs(3),
             &sender,
             Some(0),
+            None,
             async move {
                 let _ = checked_tx.send(());
                 let _ = release_rx.await;
@@ -223,7 +224,12 @@ async fn progress_overrun_fails_and_releases_receiver() {
     });
     checked_rx.await.unwrap();
     for n in 0..=PROGRESS_CAPACITY {
-        let _ = inner.progress.send(ProgressToken(rmcp::model::NumberOrString::Number(n as i64)));
+        let _ = inner.progress.send(ProgressUpdate {
+            token: ProgressToken(rmcp::model::NumberOrString::Number(n as i64)),
+            progress: n as f64,
+            total: None,
+            message: None,
+        });
     }
     release_tx.send(()).unwrap();
     let mut line = String::new();
@@ -410,6 +416,7 @@ async fn notification_overlapping_a_paused_submission_is_ordered_after_enqueue()
             Duration::from_secs(3),
             &sender,
             Some(0),
+            None,
             async move {
                 let _ = checked_tx.send(());
                 let _ = release_rx.await;

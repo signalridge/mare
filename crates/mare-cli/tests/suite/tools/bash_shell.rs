@@ -399,3 +399,75 @@ async fn command_tools_apply_tools_env_include_and_exclude() {
     })
     .await
 }
+
+#[tokio::test]
+async fn bash_validates_timeout_and_hides_jobs_when_jobs_disabled() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .config(json!({
+                "plugins": { "jobs": { "enabled": false } }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        let (desc, has_bg_prop, err_bg, err_zero, err_huge): (String, bool, bool, bool, bool) = eval(
+            &h,
+            r#"
+            local defs = T:definitions(nil, { name = "m" })
+            local bash_def
+            for _, d in ipairs(defs) do
+                if d.name == "bash" then bash_def = d break end
+            end
+            local has_bg = bash_def.parameters.properties.run_in_background ~= nil
+            local r_bg = T:execute(nil, { id = "b1", name = "bash", arguments = { command = "echo hi", run_in_background = true } }, {})
+            local r_zero = T:execute(nil, { id = "b2", name = "bash", arguments = { command = "echo hi", timeout_ms = 0 } }, {})
+            local r_huge = T:execute(nil, { id = "b3", name = "bash", arguments = { command = "echo hi", timeout_ms = 999999999 } }, {})
+            return bash_def.description, has_bg, r_bg.is_error == true, r_zero.is_error == true, r_huge.is_error == true
+            "#,
+        )
+        .await;
+        assert!(!desc.contains("background job") && !desc.contains("run_in_background"), "{desc}");
+        assert!(!has_bg_prop, "run_in_background property must be omitted when jobs service is absent");
+        assert!(err_bg, "run_in_background=true must be rejected without jobs service");
+        assert!(err_zero, "timeout_ms=0 must be rejected");
+        assert!(err_huge, "timeout_ms above max must be rejected");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn command_parser_accepts_question_dot_and_non_ascii_names_but_ignores_paths() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = host(&env).await;
+        let (q_res, dot_res, cjk_res, path_handled, slash_handled): (String, String, String, bool, bool) = eval(
+            &h,
+            r#"
+            local cmd = C:service("commands")
+            local log = {}
+            cmd:register(C, "?", { description = "q", run = function(a) log.q = a end })
+            cmd:register(C, "foo.bar", { description = "d", run = function(a) log.dot = a end })
+            cmd:register(C, "帮助", { description = "cjk", run = function(a) log.cjk = a end })
+            local h1 = cmd:run(nil, "/? topic")
+            local h2 = cmd:run(nil, "/foo.bar arg1")
+            local h3 = cmd:run(nil, "/帮助 测试")
+            local h_path = cmd:run(nil, "/usr/bin/foo")
+            local h_slash = cmd:run(nil, "//comment")
+            assert(h1 and h2 and h3)
+            return log.q, log.dot, log.cjk, h_path, h_slash
+            "#,
+        )
+        .await;
+        assert_eq!(q_res, "topic");
+        assert_eq!(dot_res, "arg1");
+        assert_eq!(cjk_res, "测试");
+        assert!(!path_handled, "/usr/bin/foo must not be treated as a slash command");
+        assert!(!slash_handled, "//comment must not be treated as a slash command");
+        h.shutdown().await;
+    })
+    .await
+}

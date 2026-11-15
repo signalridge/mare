@@ -109,8 +109,33 @@ impl UserData for McpClient {
                 _ => return Err(rt_err("MCP tool arguments must be an object")),
             };
             let expected = opts.as_ref().and_then(|o| o.get::<Option<u64>>("tools_generation").ok().flatten());
+            let on_progress = opts.as_ref().and_then(|o| o.get::<Option<mlua::Function>>("on_progress").ok().flatten());
             let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(rt_err)?;
-            let res = conn::call_tool(peer, name, args, timeout, &this.0, expected).await.map_err(rt_err)?;
+            let res = if let Some(f) = on_progress {
+                let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel::<conn::ProgressUpdate>();
+                let call_fut = conn::call_tool_with_progress(peer, name, args, timeout, &this.0, expected, Some(ptx));
+                tokio::pin!(call_fut);
+                loop {
+                    tokio::select! {
+                        biased;
+                        r = &mut call_fut => break r.map_err(rt_err)?,
+                        Some(p) = prx.recv() => {
+                            if let Ok(t) = lua.create_table() {
+                                let _ = t.set("progress", p.progress);
+                                if let Some(total) = p.total {
+                                    let _ = t.set("total", total);
+                                }
+                                if let Some(msg) = &p.message {
+                                    let _ = t.set("message", msg.as_str());
+                                }
+                                let _ = f.call::<()>(t);
+                            }
+                        }
+                    }
+                }
+            } else {
+                conn::call_tool(peer, name, args, timeout, &this.0, expected).await.map_err(rt_err)?
+            };
             json_to_lua(&lua, &res)
         });
         m.add_async_method("read_resource", |lua, this, (uri, opts): (String, Option<Table>)| async move {

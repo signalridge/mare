@@ -54,18 +54,19 @@ return function(D)
 		if not ctx.commands then
 			return
 		end
+		local seen = {}
 		for _, p in ipairs(type(prompts) == "table" and prompts or {}) do
 			if type(p) == "table" and type(p.name) == "string" then
 				e.prompts[p.name] = p
 				local cmd = "mcp__" .. sanitize(e.name) .. "__" .. sanitize(p.name)
+				seen[cmd] = true
 				if not e.prompt_cmds[cmd] then
-					e.prompt_cmds[cmd] = true
 					local pname = p.name
 					local args_doc = {}
 					for _, a in ipairs(type(p.arguments) == "table" and p.arguments or {}) do
 						args_doc[#args_doc + 1] = a.required and ("<%s>"):format(a.name) or ("[%s]"):format(a.name)
 					end
-					ctx.commands:register(cmd, {
+					e.prompt_cmds[cmd] = ctx.commands:register(cmd, {
 						description = ("[MCP %s prompt] %s%s"):format(
 							e.name,
 							p.description or pname,
@@ -83,22 +84,44 @@ return function(D)
 								args,
 								{ timeout_ms = e.srv.call_timeout_ms or cfg.call_timeout_ms }
 							)
-							local texts = {}
-							for _, m in ipairs(type(r.messages) == "table" and r.messages or {}) do
+							local texts, images = {}, {}
+							local msgs = type(r.messages) == "table" and r.messages or {}
+							local show_role = #msgs > 1
+							for _, m in ipairs(msgs) do
+								local role_prefix = ""
+								if type(m.role) == "string" and m.role ~= "" and (show_role or m.role ~= "user") then
+									role_prefix = ("[%s] "):format(m.role)
+								end
 								local c = m.content
 								if type(c) == "table" and c.type == "text" then
-									texts[#texts + 1] = c.text
+									texts[#texts + 1] = role_prefix .. (c.text or "")
+								elseif type(c) == "table" and c.type == "image" and c.data then
+									images[#images + 1] = { data = c.data, mime = c.mimeType }
+									if role_prefix ~= "" then
+										texts[#texts + 1] = role_prefix .. "[image]"
+									end
 								elseif type(c) == "table" and c.type == "resource" and type(c.resource) == "table" then
-									texts[#texts + 1] = c.resource.text
-										or ("[resource " .. tostring(c.resource.uri) .. "]")
+									texts[#texts + 1] = role_prefix
+										.. (c.resource.text or ("[resource " .. tostring(c.resource.uri) .. "]"))
 								elseif type(c) == "table" then
-									texts[#texts + 1] = ("[%s content]"):format(tostring(c.type))
+									texts[#texts + 1] = role_prefix .. ("[%s content]"):format(tostring(c.type))
 								end
 							end
-							ctx:emit("input/submit", { text = table.concat(texts, "\n\n") })
+							ctx:emit("input/submit", {
+								text = table.concat(texts, "\n\n"),
+								images = #images > 0 and images or nil,
+							})
 						end,
 					})
 				end
+			end
+		end
+		for cmd, remove in pairs(e.prompt_cmds) do
+			if not seen[cmd] then
+				if type(remove) == "function" then
+					pcall(remove)
+				end
+				e.prompt_cmds[cmd] = nil
 			end
 		end
 	end

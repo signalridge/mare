@@ -256,7 +256,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
             let trusted: bool = mare.get::<Option<bool>>("trusted")?.unwrap_or(false);
             let cfg = current_config(&lua)?;
             let checks = tokio::task::spawn_blocking(move || {
-                let mut v = mare_pkg::doctor();
+                let mut v = mare_pkg::doctor_for(&cfg);
                 let (ok, detail) = plugin_name_check(&cfg, std::path::Path::new(&cwd), trusted);
                 v.push(("plugin names".into(), ok, detail));
                 v

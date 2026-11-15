@@ -27,9 +27,11 @@ return function(D)
 			error("no usable MCP server named " .. tostring(server))
 		end
 		for _, e in ipairs(list) do
-			local ok = pcall(client_of, e.name)
+			local ok, err = pcall(client_of, e.name)
 			if ok then
 				fn(e)
+			elseif server then
+				error(err, 0)
 			end
 		end
 	end
@@ -122,16 +124,33 @@ return function(D)
 					parts[#parts + 1] = { type = "image", data = c.blob, mime = c.mimeType }
 				elseif c.blob then
 					local bok, bytes = pcall(mare.crypto.base64_decode, c.blob)
-					local sok, path = false, nil
-					if bok then
-						sok, path = pcall(mare.mcp.spill, bytes, "bin")
+					if not bok then
+						return {
+							content = ("MCP %s: failed to decode binary resource %s: %s"):format(
+								tostring(a.server),
+								tostring(c.uri),
+								tostring(bytes)
+							),
+							is_error = true,
+						}
+					end
+					local sok, path = pcall(mare.mcp.spill, bytes, "bin")
+					if not sok or type(path) ~= "string" or path == "" then
+						return {
+							content = ("MCP %s: failed to save binary resource %s: %s"):format(
+								tostring(a.server),
+								tostring(c.uri),
+								tostring(path)
+							),
+							is_error = true,
+						}
 					end
 					parts[#parts + 1] = {
 						type = "text",
-						text = ("[binary resource %s (%s)%s]"):format(
+						text = ("[binary resource %s (%s) saved to %s]"):format(
 							tostring(c.uri),
 							tostring(c.mimeType or "?"),
-							sok and (" saved to " .. path) or ""
+							path
 						),
 					}
 				end

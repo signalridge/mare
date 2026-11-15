@@ -111,6 +111,7 @@ return function(D)
 		for tname in pairs(e.registered) do
 			unregister(e, tname)
 		end
+		D.prompts.apply_prompts(e, {})
 		e.state, e.error = "disabled", nil
 		return true
 	end

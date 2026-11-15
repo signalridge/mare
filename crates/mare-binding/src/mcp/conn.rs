@@ -40,6 +40,14 @@ struct Conn {
     connects: u64,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ProgressUpdate {
+    pub token: ProgressToken,
+    pub progress: f64,
+    pub total: Option<f64>,
+    pub message: Option<String>,
+}
+
 pub(crate) struct Inner {
     pub spec: Spec,
     conn: Mutex<Conn>,
@@ -49,7 +57,7 @@ pub(crate) struct Inner {
     next_id: Arc<AtomicU64>,
     gens: Arc<[AtomicU64; 3]>,
     dispatch_gate: Arc<Mutex<()>>,
-    progress: broadcast::Sender<ProgressToken>,
+    progress: broadcast::Sender<ProgressUpdate>,
     human_waits: crate::human_wait::HumanWaits,
     pub stderr: Arc<StdMutex<VecDeque<String>>>,
     closed: CancellationToken,
@@ -299,9 +307,32 @@ pub(crate) async fn call_tool(
     inner: &Inner,
     expected_generation: Option<u64>,
 ) -> Result<serde_json::Value, String> {
-    call_tool_with_before_submit(peer, name, args, timeout, inner, expected_generation, std::future::ready(())).await
+    call_tool_with_progress(peer, name, args, timeout, inner, expected_generation, None).await
 }
 
+pub(crate) async fn call_tool_with_progress(
+    peer: Peer<RoleClient>,
+    name: String,
+    args: serde_json::Map<String, serde_json::Value>,
+    timeout: Duration,
+    inner: &Inner,
+    expected_generation: Option<u64>,
+    on_progress: Option<mpsc::UnboundedSender<ProgressUpdate>>,
+) -> Result<serde_json::Value, String> {
+    call_tool_with_before_submit(
+        peer,
+        name,
+        args,
+        timeout,
+        inner,
+        expected_generation,
+        on_progress,
+        std::future::ready(()),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     peer: Peer<RoleClient>,
     name: String,
@@ -309,6 +340,7 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
     timeout: Duration,
     inner: &Inner,
     expected_generation: Option<u64>,
+    on_progress: Option<mpsc::UnboundedSender<ProgressUpdate>>,
     before_submit: F,
 ) -> Result<serde_json::Value, String> {
     let params = CallToolRequestParams::new(name.clone()).with_arguments(args);
@@ -352,7 +384,12 @@ async fn call_tool_with_before_submit<F: std::future::Future<Output = ()>>(
                 return Err(format!("tools/call {name} exceeded its total timeout after {}ms", timeout.saturating_mul(10).as_millis()));
             }
             event = progress.recv() => match event {
-                Ok(progress_token) if progress_token == token => idle_deadline = clock.active_time() + timeout,
+                Ok(update) if update.token == token => {
+                    idle_deadline = clock.active_time() + timeout;
+                    if let Some(tx) = &on_progress {
+                        let _ = tx.send(update);
+                    }
+                }
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     guard.reason = "tool progress notifications overrun";

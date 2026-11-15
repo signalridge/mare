@@ -14,7 +14,7 @@ use rmcp::ClientHandler;
 use rmcp::ErrorData as McpError;
 use rmcp::model::{
     ClientCapabilities, ClientConfig, ElicitRequestParams, ElicitResult, Implementation, ListRootsResult,
-    LoggingMessageNotificationParam, ProgressNotificationParam, ProgressToken, Root,
+    LoggingMessageNotificationParam, ProgressNotificationParam, Root,
 };
 use rmcp::service::{NotificationContext, RequestContext, RoleClient, RunningService};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
@@ -86,12 +86,12 @@ pub(crate) struct Handler {
     /// fires only when no newer one arrived meanwhile
     pub(super) gens: Arc<[AtomicU64; 3]>,
     pub(super) dispatch_gate: Arc<Mutex<()>>,
-    pub(super) progress: broadcast::Sender<ProgressToken>,
+    pub(super) progress: broadcast::Sender<super::conn::ProgressUpdate>,
     pub(super) human_waits: crate::human_wait::HumanWaits,
     #[cfg(test)]
     pub(super) notification_seen: Option<mpsc::UnboundedSender<()>>,
     #[cfg(test)]
-    pub(super) progress_seen: Option<mpsc::UnboundedSender<ProgressToken>>,
+    pub(super) progress_seen: Option<mpsc::UnboundedSender<rmcp::model::ProgressToken>>,
 }
 
 fn client_config() -> ClientConfig {
@@ -180,7 +180,12 @@ impl ClientHandler for Handler {
     }
     async fn on_progress(&self, params: ProgressNotificationParam, _context: NotificationContext<RoleClient>) {
         let token = params.progress_token;
-        let _ = self.progress.send(token.clone());
+        let _ = self.progress.send(super::conn::ProgressUpdate {
+            token: token.clone(),
+            progress: params.progress,
+            total: params.total,
+            message: params.message,
+        });
         #[cfg(test)]
         if let Some(seen) = &self.progress_seen {
             let _ = seen.send(token);

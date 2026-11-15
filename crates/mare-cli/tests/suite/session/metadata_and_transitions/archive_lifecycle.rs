@@ -240,3 +240,48 @@ async fn archive_close_entry_write_failure_poisons_and_leaves_zero_archive_recor
     })
     .await
 }
+
+#[tokio::test]
+async fn archive_and_unarchive_recursively_update_child_agent_sessions() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let (parent_id, child_archived_after_arch, child_archived_after_unarch): (String, bool, bool) = eval(
+            &h,
+            r#"
+            local s = C.session:info()
+            C.session:record("sync-probe", { ok = true }, { sync = true })
+            s = C.session:info()
+            local child_path = string.gsub(s.path, "/[^/]+$", "/agents/run-1/000-explore.jsonl")
+            local cf = mare.store.open(child_path)
+            cf:append({
+                type = "session",
+                version = 2,
+                id = "child-agent-1",
+                parent_session = s.id,
+                run_id = "run-1",
+                label = "explore",
+                cwd = mare.cwd,
+            }, { sync = true })
+            cf:append({ type = "message", message = { role = "user", content = "subtask" } }, { sync = true })
+            cf:close()
+            mare.store.index_append({ path = child_path })
+
+            local res, err = C.session:archive()
+            assert(res, tostring(err))
+            local arch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = s.id, archived = true })
+            local ures, uerr = C.session:unarchive(s.id)
+            assert(ures, tostring(uerr))
+            local unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", parent = s.id, archived = false })
+            return s.id, #arch_rows == 1, #unarch_rows == 1
+            "#,
+        )
+        .await;
+        assert!(!parent_id.is_empty());
+        assert!(child_archived_after_arch, "child agent session must be archived when parent is archived");
+        assert!(child_archived_after_unarch, "child agent session must be unarchived when parent is unarchived");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -72,6 +72,30 @@ return function(D)
 		return true
 	end
 
+	local function archive_children(parent_id, archived, ts)
+		if type(parent_id) ~= "string" or parent_id == "" then
+			return
+		end
+		local ok, rows = pcall(mare.store.index_read, {
+			scope = "all",
+			archived = "any",
+			kind = "agent",
+			parent = parent_id,
+		})
+		if not ok or type(rows) ~= "table" then
+			return
+		end
+		for _, row in ipairs(rows) do
+			if type(row.path) == "string" and row.path ~= "" then
+				local aok, aerr = annotate(row.path, { type = "archive", archived = archived, timestamp = ts })
+				if not aok then
+					ctx:log("warn", ("child session archive (%s): %s"):format(tostring(row.id), tostring(aerr)))
+				end
+				archive_children(row.id, archived, ts)
+			end
+		end
+	end
+
 	local function delete_files(path, id)
 		local ok, err = mare.store.delete(path)
 		if not ok and not tostring(err):find("session file not found", 1, true) then
@@ -141,6 +165,7 @@ return function(D)
 	end
 
 	function session.archive(_, _, opts)
+		local ts = mare.task.now()
 		local target_arg = type(opts) == "table" and opts.session or nil
 		if target_arg ~= nil then
 			local target, rerr = resolve_any(target_arg)
@@ -148,11 +173,11 @@ return function(D)
 				return nil, rerr
 			end
 			if not is_current(target) then
-				local ok, err =
-					annotate(target.path, { type = "archive", archived = true, timestamp = mare.task.now() })
+				local ok, err = annotate(target.path, { type = "archive", archived = true, timestamp = ts })
 				if not ok then
 					return nil, err
 				end
+				archive_children(target.id, true, ts)
 				return {
 					archived_id = target.id,
 					archived_path = target.path,
@@ -178,7 +203,7 @@ return function(D)
 				file = prev_file,
 			},
 			close_entries = {
-				{ type = "archive", archived = true, timestamp = mare.task.now() },
+				{ type = "archive", archived = true, timestamp = ts },
 			},
 		})
 		if not switched then
@@ -188,6 +213,7 @@ return function(D)
 		if not iok then
 			ctx:log("warn", "session index not updated: " .. tostring(ierr))
 		end
+		archive_children(prev_id, true, ts)
 		return {
 			archived_id = prev_id,
 			archived_path = prev_path,
@@ -203,10 +229,12 @@ return function(D)
 		if not target then
 			return nil, rerr
 		end
-		local ok, err = annotate(target.path, { type = "archive", archived = false, timestamp = mare.task.now() })
+		local ts = mare.task.now()
+		local ok, err = annotate(target.path, { type = "archive", archived = false, timestamp = ts })
 		if not ok then
 			return nil, err
 		end
+		archive_children(target.id, false, ts)
 		return { id = target.id, path = target.path, archived = false }
 	end
 

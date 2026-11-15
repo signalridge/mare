@@ -98,10 +98,18 @@ function M.create(ctx)
 		return out
 	end
 
+	local function parse_command_line(line)
+		local name, args = string.match(line or "", "^/([^/%s]+)(.*)$")
+		if not name or not (args == "" or string.find(args, "^%s")) then
+			return nil
+		end
+		return name, args
+	end
+
 	--- run("/name args") -> true if handled, plus settled result table when handled
 	function commands.run(_, _, line)
-		local name, args = string.match(line, "^/([%w%-_:]+)(.*)$")
-		if not name or not (args == "" or string.find(args, "^%s")) then
+		local name, args = parse_command_line(line)
+		if not name or not args then
 			return false
 		end
 		-- arguments never carry the surrounding blanks (a trailing space after a completion,
@@ -129,7 +137,7 @@ function M.create(ctx)
 	--- local_only(line) -> true when the command must only run from the TUI's own input
 	--- (`def.local_only`, e.g. /lua): RPC `command.run` and peer connections refuse it
 	function commands.local_only(_, _, line)
-		local name = string.match(line or "", "^/([%w%-_:]+)")
+		local name = parse_command_line(line)
 		local def = name and registry[name]
 		return def ~= nil and def.local_only == true
 	end

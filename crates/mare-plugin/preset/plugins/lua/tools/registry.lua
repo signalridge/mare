@@ -326,7 +326,11 @@ return function(D)
 				and not (tools.is_disabled and tools.is_disabled(tools, ctx, n))
 				and is_admitted(d, model, mode, opts, admit_ctx)
 			then
-				out[#out + 1] = { name = n, snippet = d.snippet, guidelines = d.guidelines }
+				local guidelines = d.guidelines
+				if type(guidelines) == "function" then
+					guidelines = guidelines(model, mode)
+				end
+				out[#out + 1] = { name = n, snippet = d.snippet, guidelines = guidelines }
 			end
 		end
 		return out

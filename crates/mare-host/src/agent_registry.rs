@@ -111,7 +111,39 @@ pub(crate) fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
+/// Maximum number of agent entries retained in memory; finished entries beyond this cap are
+/// pruned oldest-first while running entries are always kept.
+const MAX_ENTRIES: usize = 64;
+
 impl AgentRegistry {
+    fn prune_locked(inner: &mut RegistryInner) {
+        if inner.entries.len() <= MAX_ENTRIES {
+            return;
+        }
+        let excess = inner.entries.len() - MAX_ENTRIES;
+        let mut finished: Vec<(String, i64, usize)> = inner
+            .order
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, id)| {
+                let e = inner.entries.get(id)?;
+                if e.info.status == AgentStatus::Running {
+                    return None;
+                }
+                Some((id.clone(), e.info.ended_at_ms.unwrap_or(e.info.started_at_ms), idx))
+            })
+            .collect();
+        finished.sort_by_key(|(_, ts, idx)| (*ts, *idx));
+        let mut dropped = HashSet::new();
+        for (id, _, _) in finished.into_iter().take(excess) {
+            inner.entries.remove(&id);
+            dropped.insert(id);
+        }
+        if !dropped.is_empty() {
+            inner.order.retain(|id| !dropped.contains(id));
+        }
+    }
+
     pub(crate) fn reserve_name(&self, name: Option<&str>) -> Result<NameReservation, String> {
         let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) else {
             return Ok(NameReservation { registry: self.clone(), name: None });
@@ -134,6 +166,7 @@ impl AgentRegistry {
             inner.order.push(id.clone());
         }
         inner.entries.insert(id, entry);
+        Self::prune_locked(&mut inner);
     }
 
     pub(crate) fn mark_finished(&self, id: &str, status: AgentStatus, error: Option<String>) {
@@ -143,6 +176,7 @@ impl AgentRegistry {
             entry.info.ended_at_ms = Some(now_ms());
             entry.info.error = error;
         }
+        Self::prune_locked(&mut inner);
     }
 
     fn resolve_id_locked<'a>(inner: &'a RegistryInner, id_or_name: &str) -> Option<&'a str> {
@@ -392,5 +426,28 @@ mod tests {
         assert!(!done.timed_out);
         assert_eq!(done.status, AgentStatus::Completed);
         assert_eq!(done.text.as_deref(), Some("done!"));
+    }
+
+    #[test]
+    fn finished_entries_are_pruned_beyond_cap_while_running_stay() {
+        let reg = AgentRegistry::default();
+        // Insert one running agent that must never be pruned.
+        let r0 = reg.reserve_name(Some("keeper")).unwrap();
+        let (e0, _, _) = dummy_entry(1000, Some("keeper"));
+        reg.insert(r0, e0);
+
+        for i in 1..=(MAX_ENTRIES + 5) {
+            let name = format!("w-{i}");
+            let res = reg.reserve_name(Some(&name)).unwrap();
+            let (entry, _, _) = dummy_entry(i as u64, Some(&name));
+            reg.insert(res, entry);
+            reg.mark_finished(&format!("agent-{i}"), AgentStatus::Completed, None);
+        }
+
+        let listed = reg.list();
+        assert_eq!(listed.len(), MAX_ENTRIES);
+        assert!(reg.get("keeper").is_some(), "running entry must not be pruned");
+        assert!(reg.get("w-1").is_none(), "oldest finished entry should be pruned");
+        assert!(reg.reserve_name(Some("w-1")).is_ok(), "pruned name can be reused");
     }
 }

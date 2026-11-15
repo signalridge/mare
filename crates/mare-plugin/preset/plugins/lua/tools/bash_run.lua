@@ -32,8 +32,32 @@ return function(D)
 		end
 		detach_gen = detach_gen + 1
 	end)
+	local function validate_timeout(a)
+		if
+			a.timeout_ms ~= nil
+			and (
+				type(a.timeout_ms) ~= "number"
+				or a.timeout_ms < 1
+				or a.timeout_ms > cfg.bash_max_timeout_ms
+				or math.floor(a.timeout_ms) ~= a.timeout_ms
+			)
+		then
+			return ("timeout_ms must be an integer between 1 and %d"):format(cfg.bash_max_timeout_ms)
+		end
+		return nil
+	end
 	--- bash without the jobs plugin: run to completion (or timeout) with mare.proc.run
 	local function bash_direct(a, t, command_of)
+		local terr = validate_timeout(a)
+		if terr then
+			return { content = terr, is_error = true }
+		end
+		if a.run_in_background == true or a.stdin == true or a.tty == true then
+			return {
+				content = "Background jobs, stdin, and tty are unavailable because the jobs service is not loaded.",
+				is_error = true,
+			}
+		end
 		local tail = "" -- last few KB only, for the live view (full output comes from proc.run)
 		local last = 0
 		local prog, args, input = (command_of or function(c)
@@ -105,6 +129,10 @@ return function(D)
 	--- returns at once; a foreground command that outlives its timeout moves to the background
 	--- instead of being killed.
 	local function bash_job(J, a, t, command_of)
+		local terr = validate_timeout(a)
+		if terr then
+			return { content = terr, is_error = true }
+		end
 		local prog, args, input = (command_of or function(c)
 			return tools.shell_command(tools, ctx, c)
 		end)(a.command)
@@ -332,9 +360,30 @@ return function(D)
 	local run_persistent = persistent.run_persistent
 	local shell_tx, shell_rx = mare.task.channel()
 	shell_tx:send(true)
+	local function with_workdir(a)
+		local a2 = {}
+		for k, v in pairs(a) do
+			a2[k] = v
+		end
+		local base = cfg.shell_session == "persistent" and ensure_shell_cwd() or start_cwd
+		if a.workdir and a.workdir ~= "" then
+			local w = a.workdir
+			if not string.match(w, "^/") and not string.match(w, "^%a:[/\\]") then
+				w = base .. "/" .. w
+			end
+			a2._cwd = mare.fs.resolve(w)
+		else
+			a2._cwd = base
+		end
+		return a2
+	end
 	--- the bash tool: persistent shell, or a temporary one for `workdir`, background jobs,
 	--- escalated sandboxes and `shell_session = "fresh"`
 	local function bash_with_cwd(a, t, runner)
+		local terr = validate_timeout(a)
+		if terr then
+			return { content = terr, is_error = true }
+		end
 		local temp = cfg.shell_session ~= "persistent"
 			or a.run_in_background
 			or a.tty == true
@@ -342,21 +391,7 @@ return function(D)
 			or (a.workdir and a.workdir ~= "")
 			or a.sandbox_permissions ~= nil
 		if temp then
-			local a2 = {}
-			for k, v in pairs(a) do
-				a2[k] = v
-			end
-			local base = cfg.shell_session == "persistent" and ensure_shell_cwd() or start_cwd
-			if a.workdir and a.workdir ~= "" then
-				local w = a.workdir
-				if not string.match(w, "^/") and not string.match(w, "^%a:[/\\]") then
-					w = base .. "/" .. w
-				end
-				a2._cwd = mare.fs.resolve(w)
-			else
-				a2._cwd = base
-			end
-			return runner(a2, t)
+			return runner(with_workdir(a), t)
 		end
 		shell_rx:recv()
 		fg_commands = fg_commands + 1
@@ -395,5 +430,10 @@ return function(D)
 		return res
 	end
 
-	return { bash_direct = bash_direct, bash_job = bash_job, bash_with_cwd = bash_with_cwd }
+	return {
+		bash_direct = bash_direct,
+		bash_job = bash_job,
+		bash_with_cwd = bash_with_cwd,
+		with_workdir = with_workdir,
+	}
 end

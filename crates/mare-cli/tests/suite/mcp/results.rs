@@ -86,3 +86,40 @@ async fn mcp_large_result_spill_failure_is_a_tool_error() {
     })
     .await
 }
+
+#[tokio::test]
+async fn mcp_resource_errors_and_prompt_unregistration() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "rich");
+        let entry = with(fake.entry(json!({ "rich": true, "tools": ["echo"] })), json!({ "tier": "direct" }));
+        let broken = json!({ "command": "/nonexistent/mcp-binary-that-fails", "tier": "direct" });
+        let h = env.host().config(servers(json!({ "fake": entry, "broken": broken }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "fake ready", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__echo') ~= nil").await }
+        })
+        .await;
+
+        let (list_err, list_msg, tmpl_err, has_cmd_before, has_cmd_after): (bool, String, bool, bool, bool) = eval(
+            &h,
+            r#"
+            local l = T:execute(nil, { id = "r1", name = "list_mcp_resources", arguments = { server = "broken" } }, {})
+            local lt = T:execute(nil, { id = "r2", name = "list_mcp_resource_templates", arguments = { server = "broken" } }, {})
+            local cmd = C:service("commands")
+            local before = cmd:get(nil, "mcp__fake__greet") ~= nil
+            C:service("commands"):run(nil, "/mcp disable fake")
+            local after = cmd:get(nil, "mcp__fake__greet") ~= nil
+            return l.is_error == true, tostring(l.content), lt.is_error == true, before, after
+            "#,
+        )
+        .await;
+        assert!(list_err, "explicit broken server must error instead of returning empty: {list_msg}");
+        assert!(tmpl_err, "explicit broken server templates must error");
+        assert!(has_cmd_before, "prompt command should be registered while connected");
+        assert!(!has_cmd_after, "prompt command must be unregistered when server is disabled");
+        h.shutdown().await;
+    })
+    .await
+}

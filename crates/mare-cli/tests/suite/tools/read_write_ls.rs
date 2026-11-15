@@ -141,3 +141,23 @@ async fn binary_files_and_binary_output_are_refused_or_cleaned_with_a_note() {
     })
     .await
 }
+
+#[tokio::test]
+async fn read_rejects_non_positive_offset_and_limit() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("sample.txt"), "one\ntwo\nthree\n").unwrap();
+        let h = host(&env).await;
+        for args in [
+            json!({ "path": "sample.txt", "offset": 0 }),
+            json!({ "path": "sample.txt", "offset": -1 }),
+            json!({ "path": "sample.txt", "limit": 0 }),
+            json!({ "path": "sample.txt", "limit": -5 }),
+        ] {
+            let r = call(&h, "read", args.clone()).await;
+            assert!(r["is_error"] == true, "expected error for {args}: {r}");
+        }
+        h.shutdown().await;
+    })
+    .await
+}

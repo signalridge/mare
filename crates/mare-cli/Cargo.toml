@@ -55,6 +55,7 @@ mare-pkg.workspace = true
 mare-protocol.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
+shlex.workspace = true
 anyhow.workspace = true
 base64.workspace = true
 tokio.workspace = true

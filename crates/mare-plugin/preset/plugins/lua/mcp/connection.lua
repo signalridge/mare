@@ -171,7 +171,7 @@ return function(D)
 			summary = function()
 				return ("%s:%s"):format(e.name, t.name)
 			end,
-			execute = function(a)
+			execute = function(a, t_ctx)
 				local timeout = e.srv.call_timeout_ms or cfg.call_timeout_ms
 				local cok, r = pcall(function()
 					local client = client_of(e.name)
@@ -186,7 +186,28 @@ return function(D)
 					if e.registered[tname] ~= remove or not current() then
 						error("MCP tool definition changed before dispatch")
 					end
-					return client:call(t.name, a, { timeout_ms = timeout, tools_generation = generation })
+					return client:call(t.name, a, {
+						timeout_ms = timeout,
+						tools_generation = generation,
+						on_progress = t_ctx and t_ctx.update and function(p)
+							local msg = p.message
+							if not msg or msg == "" then
+								if p.total then
+									msg = ("%g/%g"):format(p.progress or 0, p.total)
+								elseif p.progress ~= nil then
+									msg = tostring(p.progress)
+								end
+							end
+							if msg and msg ~= "" then
+								t_ctx.update({
+									output = msg,
+									progress = p.progress,
+									total = p.total,
+									message = p.message,
+								})
+							end
+						end or nil,
+					})
 				end)
 				if not cok then
 					return { content = ("MCP %s: %s"):format(e.name, tostring(r)), is_error = true }

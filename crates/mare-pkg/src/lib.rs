@@ -70,13 +70,13 @@ pub use source::{DEFAULT_URL_FORMAT, checkout_dir};
 
 pub use effective::contents::{CONTENT_KINDS, content_dirs, package_dirs, refresh_types, resource_dirs, types_dir};
 pub use effective::health::{installed, needs_install, problems, unavailable};
-pub use effective::specs::{disabled_specs, specs};
+pub use effective::specs::{DependencyIssues, dependency_issues, disabled_specs, specs};
 pub use extras::catalog::{CatalogEntry, catalog, catalog_for, fetch_catalog, fetch_catalog_for};
 pub use extras::enabled::{Extra, extras, extras_for, set_extra, set_extra_for};
 pub use extras::state::{ExtrasFile, extras_path, migrate_extras, migrate_extras_for, read_extras};
 pub use lock::{LockEntry, LockFile, read_lock};
 pub use ops::clean::{clean_only, remove_unused};
-pub use ops::report::{Status, diff_of, doctor, list, log_of, status};
+pub use ops::report::{Status, diff_of, doctor, doctor_for, list, log_of, status};
 pub use ops::restore::{restore, restore_only};
 pub use ops::sync::{install_missing, install_missing_with_progress, sync, sync_only};
 pub use ops::upgrade::upgrade;

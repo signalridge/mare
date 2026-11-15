@@ -31,12 +31,32 @@ pub fn status(cfg: &serde_json::Value) -> Result<Vec<Status>> {
     let o = PkgOptions::from_config(cfg);
     let lock = read_lock()?;
     let specs = specs(cfg);
+    let issues = crate::effective::specs::dependency_issues(cfg);
+    let dep_problem = |name: &str| -> Option<String> {
+        let mut parts = vec![];
+        if let Some(missing) = issues.missing.get(name) {
+            parts.push(format!("missing dependency: {}", missing.join(", ")));
+        }
+        for cyc in &issues.cycles {
+            if cyc.iter().any(|n| n == name) {
+                parts.push(format!("dependency cycle: {}", cyc.join(" -> ")));
+            }
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    };
     let row = |s: PackageSpec, disabled: bool| {
         let dir = s.root();
         let installed = dir.exists();
         let checkout = checkout_dir(&s.url);
         let git_checkout = installed && s.dir.is_none() && checkout.join(".git").exists();
         let entry = lock.packages.get(&s.name);
+        let mut problem = if installed && !disabled { blocked(&dir) } else { None };
+        if !disabled && let Some(dp) = dep_problem(&s.name) {
+            problem = Some(match problem {
+                Some(p) => format!("{p}; {dp}"),
+                None => dp,
+            });
+        }
         Status {
             local: s.dir.is_some(),
             installed,
@@ -45,7 +65,7 @@ pub fn status(cfg: &serde_json::Value) -> Result<Vec<Status>> {
             locked: entry.map(|e| e.commit.clone()),
             branch: entry.and_then(|e| e.branch.clone()),
             dirty: git_checkout && !local_changes(&o, &checkout).is_empty(),
-            problem: if installed && !disabled { blocked(&dir) } else { None },
+            problem,
             constraint: s.target.descriptor(),
             dir: dir.to_string_lossy().into_owned(),
             url: s.url,
@@ -161,6 +181,29 @@ pub fn doctor() -> Vec<(String, bool, String)> {
     match read_extras() {
         Ok(_) => {}
         Err(e) => out.push(("extras.json".into(), false, format!("{e:#}"))),
+    }
+    out
+}
+
+/// `mare doctor` checks including package dependency missing/cycle checks for `cfg`.
+pub fn doctor_for(cfg: &serde_json::Value) -> Vec<(String, bool, String)> {
+    let mut out = doctor();
+    let issues = crate::effective::specs::dependency_issues(cfg);
+    if !issues.missing.is_empty() {
+        let detail = issues
+            .missing
+            .iter()
+            .map(|(pkg, deps)| format!("{pkg} needs {}", deps.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ");
+        out.push(("package dependencies".into(), false, format!("missing: {detail}")));
+    }
+    if !issues.cycles.is_empty() {
+        let detail = issues.cycles.iter().map(|c| c.join(" -> ")).collect::<Vec<_>>().join("; ");
+        out.push(("package dependency cycles".into(), false, detail));
+    }
+    if issues.missing.is_empty() && issues.cycles.is_empty() && !specs(cfg).is_empty() {
+        out.push(("package dependencies".into(), true, "all declared dependencies present, no cycles".into()));
     }
     out
 }

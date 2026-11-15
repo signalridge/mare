@@ -58,6 +58,38 @@ fn requires_blocks_packages_for_another_mare_version() {
 }
 
 #[test]
+fn missing_dependency_and_cycle_surface_in_status_and_doctor() {
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir_c = tempfile::tempdir().unwrap();
+    let cfg = serde_json::json!({
+        "packages": [
+            { "name": "pkg-a", "dir": dir_a.path(), "dependencies": ["pkg-b", "missing-dep"] },
+            { "name": "pkg-b", "dir": dir_b.path(), "dependencies": ["pkg-a"] },
+            { "name": "pkg-c", "dir": dir_c.path() }
+        ]
+    });
+
+    let issues = dependency_issues(&cfg);
+    assert_eq!(issues.missing.get("pkg-a").map(Vec::as_slice), Some(&["missing-dep".to_string()][..]));
+    assert!(!issues.cycles.is_empty(), "expected cycle between pkg-a and pkg-b");
+
+    let doc = doctor_for(&cfg);
+    assert!(
+        doc.iter().any(|(name, ok, detail)| name == "package dependencies" && !ok && detail.contains("missing-dep"))
+    );
+    assert!(
+        doc.iter().any(|(name, ok, detail)| name == "package dependency cycles" && !ok && detail.contains("pkg-a"))
+    );
+
+    let rows = status(&cfg).unwrap();
+    let row_a = rows.iter().find(|r| r.name == "pkg-a").unwrap();
+    let prob = row_a.problem.as_deref().unwrap_or("");
+    assert!(prob.contains("missing dependency: missing-dep"), "{prob}");
+    assert!(prob.contains("dependency cycle:"), "{prob}");
+}
+
+#[test]
 fn manifest_and_resource_dirs_support_custom_declarations() {
     let custom_pkg = tempfile::tempdir().unwrap();
     let default_pkg = tempfile::tempdir().unwrap();
