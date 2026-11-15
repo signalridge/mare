@@ -523,7 +523,7 @@ async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provid
         expose(&host);
         exec(&host, r#"
             READS = 0
-            local base = {get = function() return {} end, secret = function() return 'leaked' end}
+            local base = {get = function() return {} end, secret = function() return 'leaked' end, [1] = function() return 'leaked' end, [true] = 'leaked'}
             C:provide('undeclared-probe', setmetatable({}, {__index = function(_, k) READS = READS + 1; return base[k] end}),
                 {contract = {methods = {get = {doc = 'g', expose = 'both', access = 'peer', result = {type = 'object'}}}}})
             PROBE = C:inject('undeclared-probe')
@@ -533,6 +533,10 @@ async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provid
         let peer: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, access| access == "peer");
         let run = host.lua().load(r#"
             local secret = pcall(function() return PROBE.secret end)
+            -- a key that is not a string is never a declared method: refused, not "no contract"
+            local numeric = pcall(function() return PROBE[1] end)
+            local boolean = pcall(function() return PROBE[true] end)
+            assert(not numeric and not boolean, 'a non-string key reached the provider for a peer')
             local reads_after_refusal = READS
             local get = PROBE.get
             local reads_after_bind = READS

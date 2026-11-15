@@ -99,7 +99,7 @@ end
 -- For work done for a peer, a key a full contract does not declare is refused before the
 -- provider is read; a declared method is handed out without reading it.
 local function restricted_key(name, k, pinned)
-  if type(k) ~= "string" or not restricted() then return nil end
+  if not restricted() then return nil end
   local g = guard(name, k, pinned)
   if g == false then deny(name, k, 3) end
   return g ~= nil

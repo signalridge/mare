@@ -235,10 +235,12 @@ impl Kernel {
                 Ok(Self::from_weak(&w).and_then(|k| k.service(&name)).unwrap_or(Value::Nil))
             })?,
             k.lua().create_function(move |_, (name, method, pinned): (String, Value, Value)| {
+                let pinned = (!pinned.is_nil()).then_some(pinned);
                 Ok(match (Self::from_weak(&wg), method) {
-                    (Some(kernel), Value::String(method)) => {
-                        kernel.contract_guard(&name, &method.to_str()?, (!pinned.is_nil()).then_some(pinned))
-                    }
+                    (Some(kernel), Value::String(method)) => kernel.contract_guard(&name, &method.to_str()?, pinned),
+                    // a key that is not a string is never a declared method: under a full
+                    // contract it is undeclared (false), not "no contract"
+                    (Some(kernel), _) => kernel.contract_guard(&name, "", pinned),
                     _ => Value::Nil,
                 })
             })?,
