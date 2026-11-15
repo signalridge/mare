@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import pathlib
 import subprocess
 import sys
 import unittest
@@ -13,6 +14,9 @@ REQUIRED_JOBS = (
     "fmt · clippy · test (windows-latest)",
     "cargo-deny",
     "stylua · public-api-lint",
+    "accept (macos-latest)",
+    "accept (ubuntu-latest)",
+    "accept (windows-latest)",
 )
 
 
@@ -95,6 +99,40 @@ class ReleaseGateSelfTests(unittest.TestCase):
         ok, errs = check_runs(runs, lambda _id: jobs)
         self.assertFalse(ok)
         self.assertTrue(any("missing required CI job" in e for e in errs), errs)
+
+    def test_ci_success_without_accept_jobs_fails(self):
+        non_accept = [
+            {"name": n, "conclusion": "success"}
+            for n in REQUIRED_JOBS
+            if not n.startswith("accept (")
+        ]
+        runs = [{"databaseId": 104, "status": "completed", "createdAt": "2026-11-15T10:00:00Z"}]
+        ok, errs = check_runs(runs, lambda _id: non_accept)
+        self.assertFalse(ok)
+        self.assertTrue(any("missing required CI job: accept (" in e for e in errs), errs)
+
+        with_skipped_accept = non_accept + [
+            {"name": "accept (macos-latest)", "conclusion": "success"},
+            {"name": "accept (ubuntu-latest)", "conclusion": "skipped"},
+            {"name": "accept (windows-latest)", "conclusion": "success"},
+        ]
+        ok2, errs2 = check_runs(runs, lambda _id: with_skipped_accept)
+        self.assertFalse(ok2)
+        self.assertTrue(any("accept (ubuntu-latest)" in e and "skipped" in e for e in errs2), errs2)
+
+    def test_required_jobs_match_ci_workflow(self):
+        ci_path = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
+        if not ci_path.is_file():
+            self.skipTest("ci.yml not present")
+        ci_text = ci_path.read_text(encoding="utf-8")
+        for job in REQUIRED_JOBS:
+            if job.endswith(")"):
+                prefix, os_part = job.rsplit(" (", 1)
+                os_name = os_part[:-1]
+                self.assertIn(f"{prefix} (${{{{ matrix.os }}}})", ci_text)
+                self.assertIn(os_name, ci_text)
+            else:
+                self.assertIn(f"name: {job}", ci_text)
 
 
 def main() -> int:

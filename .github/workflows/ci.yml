@@ -69,3 +69,22 @@ jobs:
           else
             echo "lua-language-server or ast-grep not installed on runner; skipping"
           fi
+
+  accept:
+    name: accept (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
+      - uses: taiki-e/install-action@cargo-deny
+      - name: Run release acceptance
+        shell: bash
+        run: sh scripts/accept.sh --release

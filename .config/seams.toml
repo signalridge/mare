@@ -28,6 +28,11 @@ file = "crates/mare-store/src/stable.rs"
 symbol = "forced_unstable"
 condition = "#[cfg(debug_assertions)]"
 
+[[seam]]
+file = "crates/mare-binding/src/filelock.rs"
+symbol = "testing"
+condition = "#[cfg(any(debug_assertions, test))]"
+
 [faux]
 file = "crates/mare-plugin/src/loader.rs"
 symbol = "FAUX"

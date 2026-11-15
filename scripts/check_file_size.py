@@ -111,12 +111,19 @@ def check_repo(root: pathlib.Path, config_rel: str = DEFAULT_CONFIG) -> list[str
         if lines > limit:
             if entry is None:
                 warnings.append(
-                    f"{rel}: {lines} lines exceeds {limit} and is not registered in {config_rel}"
+                    f"{rel}: {lines} lines exceeds {limit} (newly over limit; not registered in {config_rel})"
                 )
-            elif isinstance(entry.get("lines"), int) and lines > entry["lines"]:
-                warnings.append(
-                    f"{rel}: {lines} lines exceeds registered max {entry['lines']} in {config_rel}"
-                )
+            elif isinstance(entry.get("lines"), int):
+                base_lines = entry["lines"]
+                delta = lines - base_lines
+                if delta > 0:
+                    warnings.append(
+                        f"{rel}: {lines} lines exceeds {limit} (registered baseline {base_lines}, +{delta} growth)"
+                    )
+                else:
+                    warnings.append(
+                        f"{rel}: {lines} lines exceeds {limit} (registered baseline {base_lines})"
+                    )
 
     return warnings
 
@@ -143,7 +150,7 @@ class FileSizeSelfTests(unittest.TestCase):
                 {"crates/a/src/big.rs": 1001},
             )
             warns = check_repo(root)
-            self.assertTrue(any("not registered" in w for w in warns), warns)
+            self.assertTrue(any("newly over limit" in w for w in warns), warns)
             self.assertEqual(main(["--root", str(root)]), 0)
 
     def test_unregistered_lua_over_limit_warns_and_exits_zero(self):
@@ -154,7 +161,7 @@ class FileSizeSelfTests(unittest.TestCase):
                 {"crates/a/preset/big.lua": 801},
             )
             warns = check_repo(root)
-            self.assertTrue(any("not registered" in w for w in warns), warns)
+            self.assertTrue(any("newly over limit" in w for w in warns), warns)
             self.assertEqual(main(["--root", str(root)]), 0)
 
     def test_registered_exceeding_registered_max_warns_and_exits_zero(self):
@@ -169,7 +176,22 @@ class FileSizeSelfTests(unittest.TestCase):
                 {"crates/a/src/big.rs": 1201},
             )
             warns = check_repo(root)
-            self.assertTrue(any("exceeds registered max 1200" in w for w in warns), warns)
+            self.assertTrue(any("registered baseline 1200, +1 growth" in w for w in warns), warns)
+            self.assertEqual(main(["--root", str(root)]), 0)
+
+    def test_registered_at_baseline_still_reports_over_limit_and_exits_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_repo(
+                tmp,
+                (
+                    "[limits]\nrs_max = 1000\nlua_max = 800\n\n"
+                    '[[file]]\npath = "crates/a/src/big.rs"\nlines = 1200\n'
+                    'reason = "pending split"\nledger = "D1"\n'
+                ),
+                {"crates/a/src/big.rs": 1200},
+            )
+            warns = check_repo(root)
+            self.assertTrue(any("1200 lines exceeds 1000 (registered baseline 1200)" in w for w in warns), warns)
             self.assertEqual(main(["--root", str(root)]), 0)
 
     def test_missing_reason_or_ledger_warns(self):
@@ -186,6 +208,7 @@ class FileSizeSelfTests(unittest.TestCase):
             warns = check_repo(root)
             self.assertTrue(any("missing non-empty reason" in w for w in warns), warns)
             self.assertTrue(any("missing non-empty ledger" in w for w in warns), warns)
+            self.assertTrue(any("registered baseline 1200" in w for w in warns), warns)
 
     def test_registered_within_limit_and_shrunk_file_pass(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -466,10 +466,16 @@ run_release_faux_absent() {
 	python3 scripts/check_seams.py --verify-faux-present "$target_dir/release/$mare_bin_name"
 }
 
+run_debug_seams_active() {
+	cargo build --locked -p mare-cli --bin mare || return 1
+	python3 scripts/check_seams.py --verify-debug "$target_dir/debug/$mare_bin_name"
+}
+
 if [ "$accept_mode" = "release" ]; then
 	step "release tests compile" run_release_tests_compile
 	step "release seams inert" run_release_seams_inert
 	step "release faux absent" run_release_faux_absent
+	step "debug seams active" run_debug_seams_active
 fi
 
 case "$spec_platform" in

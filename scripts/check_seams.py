@@ -6,10 +6,12 @@ import base64
 import json
 import os
 import pathlib
+import queue
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import tomllib
 import unittest
 
@@ -118,6 +120,7 @@ def eval_cfg(
     *,
     debug_assertions: bool,
     feature_faux: bool | None = None,
+    cfg_test: bool | None = False,
 ) -> bool | None:
     """Evaluate a Rust cfg(...) predicate under given flags. Returns None if unknown."""
     s = expr.strip()
@@ -125,6 +128,8 @@ def eval_cfg(
         return None
     if s == "debug_assertions":
         return debug_assertions
+    if s == "test":
+        return cfg_test
     if re.fullmatch(r'feature\s*=\s*"faux"', s):
         return feature_faux
     for op in ("not", "all", "any"):
@@ -164,6 +169,7 @@ def eval_cfg(
                         args[0],
                         debug_assertions=debug_assertions,
                         feature_faux=feature_faux,
+                        cfg_test=cfg_test,
                     )
                     return None if v is None else (not v)
                 vals = [
@@ -171,6 +177,7 @@ def eval_cfg(
                         a,
                         debug_assertions=debug_assertions,
                         feature_faux=feature_faux,
+                        cfg_test=cfg_test,
                     )
                     for a in args
                 ]
@@ -190,11 +197,11 @@ def eval_cfg(
 
 
 def _cfg_excludes_release(pred: str) -> bool:
-    return eval_cfg(pred, debug_assertions=False) is False
+    return eval_cfg(pred, debug_assertions=False, cfg_test=False) is False
 
 
 def _cfg_excludes_non_faux_release(pred: str) -> bool:
-    return eval_cfg(pred, debug_assertions=False, feature_faux=False) is False
+    return eval_cfg(pred, debug_assertions=False, feature_faux=False, cfg_test=False) is False
 
 
 def _scan_rust_scopes_to_target(
@@ -358,10 +365,15 @@ def _scan_rust_scopes_to_target(
 
         # cfg!(...) macro
         if text[i : i + 5] == "cfg!(" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-            negated = last_non_ws == "!"
+            prev_tail = text[:i].rstrip()
+            preceded_by_op = prev_tail.endswith(("!", "==", "!=", "^"))
             advance(4)  # stop at '('
             pred = read_balanced("(", ")").strip()
-            if not negated:
+            j = i
+            while j < n and (text[j].isspace() or text[j] == ")"):
+                j += 1
+            followed_by_cmp = text[j : j + 2] in ("==", "!=") or (j < n and text[j] == "^")
+            if not preceded_by_op and not followed_by_cmp:
                 stmt_cfgs.append(pred)
                 header_cfgs.append(pred)
             last_non_ws = ")"
@@ -435,12 +447,15 @@ def check_inventory(root: pathlib.Path, config_rel: str = DEFAULT_CONFIG) -> lis
         cfg = tomllib.load(fh)
 
     registered_env: dict[str, dict] = {}
+    registered_symbols: list[dict] = []
     for entry in cfg.get("seam", []):
         env_var = entry.get("env_var", "")
-        if not env_var:
-            errors.append(f"invalid seam entry without env_var in {config_rel}")
-            continue
-        registered_env[env_var] = entry
+        if env_var:
+            registered_env[env_var] = entry
+        elif entry.get("file") and entry.get("symbol"):
+            registered_symbols.append(entry)
+        else:
+            errors.append(f"invalid seam entry without env_var or file+symbol in {config_rel}")
 
     scan_dir = root / SCAN_ROOT
     if not scan_dir.is_dir():
@@ -480,6 +495,32 @@ def check_inventory(root: pathlib.Path, config_rel: str = DEFAULT_CONFIG) -> lis
         if name not in seen_registered:
             errors.append(
                 f"registered seam {name} ({entry.get('file')}) not found in non-test source"
+            )
+
+    for entry in registered_symbols:
+        rel = entry["file"]
+        sym = entry["symbol"]
+        sym_path = root / rel
+        if not sym_path.is_file():
+            errors.append(f"registered seam {rel}::{sym}: missing file {rel}")
+            continue
+        raw_lines = sym_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        non_test_lines = strip_cfg_test_blocks(raw_lines)
+        sym_re = re.compile(rf"\b(?:mod|fn|const|static|struct|enum|type)\s+{re.escape(sym)}\b")
+        found_sym = False
+        for line_no, line in non_test_lines:
+            code_part = strip_line_comment(line)
+            m = sym_re.search(code_part)
+            if not m:
+                continue
+            found_sym = True
+            if not has_debug_assertions_guard(raw_lines, line_no, m.start()):
+                errors.append(
+                    f"{rel}:{line_no}: registered seam {sym} is not guarded by debug_assertions"
+                )
+        if not found_sym:
+            errors.append(
+                f"registered seam {sym} ({rel}) not found in non-test source"
             )
 
     faux = cfg.get("faux")
@@ -548,32 +589,68 @@ def rpc_exchange(
         args.append("--no-session")
     if extra_args:
         args.extend(extra_args)
-    payload = "\n".join(json.dumps(r) for r in requests) + "\n"
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         args,
-        input=payload,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        capture_output=True,
         env=env,
         cwd=str(cwd),
-        timeout=30,
-        check=False,
         start_new_session=start_new_session,
     )
     responses: list[dict] = []
-    for line in proc.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    q: queue.Queue[str | None] = queue.Queue()
+
+    def _reader() -> None:
+        assert proc.stdout is not None
         try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if "id" in obj:
-            responses.append(obj)
+            for line in proc.stdout:
+                q.put(line)
+        finally:
+            q.put(None)
+
+    reader = threading.Thread(target=_reader, daemon=True)
+    reader.start()
+    try:
+        assert proc.stdin is not None
+        for req in requests:
+            req_id = req.get("id")
+            proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.flush()
+            if req_id is None:
+                continue
+            while True:
+                try:
+                    line = q.get(timeout=5.0)
+                except queue.Empty:
+                    break
+                if line is None:
+                    break
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    obj = json.loads(stripped)
+                except json.JSONDecodeError:
+                    continue
+                if "id" in obj:
+                    responses.append(obj)
+                    if obj.get("id") == req_id:
+                        break
+        proc.stdin.close()
+        _, err = proc.communicate(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        _, err = proc.communicate()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        reader.join(timeout=1)
     if not responses and proc.returncode != 0:
         raise RuntimeError(
-            f"rpc failed (rc={proc.returncode}): {proc.stderr.strip()}"
+            f"rpc failed (rc={proc.returncode}): {err.strip()}"
         )
     return responses
 
@@ -608,7 +685,12 @@ def _probe_pipe_first_name(
         import time
 
         deadline = time.monotonic() + 15.0
-        while not sock_path.is_file() and time.monotonic() < deadline:
+        pipe_name = ""
+        while time.monotonic() < deadline:
+            if sock_path.is_file():
+                pipe_name = sock_path.read_text(encoding="utf-8").strip()
+                if pipe_name:
+                    break
             if proc.poll() is not None:
                 break
             time.sleep(0.05)
@@ -622,11 +704,10 @@ def _probe_pipe_first_name(
             raise RuntimeError(
                 f"MARE_TEST_PIPE_FIRST_NAME probe failed (rc={proc.returncode}): {out}{err}"
             )
-        if not sock_path.is_file():
+        if not pipe_name:
             raise RuntimeError(
-                f"MARE_TEST_PIPE_FIRST_NAME probe did not write peer socket file: {sock_path}"
+                f"MARE_TEST_PIPE_FIRST_NAME probe did not write peer socket file while running: {sock_path}"
             )
-        pipe_name = sock_path.read_text(encoding="utf-8").strip()
         if not pipe_name.startswith(r"\\.\pipe\mare-"):
             raise RuntimeError(
                 f"MARE_TEST_PIPE_FIRST_NAME probe got unexpected endpoint: {pipe_name!r}"
@@ -711,10 +792,10 @@ def _run_seams_probe(binary: pathlib.Path, *, expect_active: bool) -> None:
         busy_path = ws / busy_name
         header = {
             "type": "session",
-            "version": 1,
+            "version": 2,
             "id": "2026-01-01T00-00-00_busy",
-            "timestamp": "2026-01-01T00:00:00Z",
             "cwd": str(ws),
+            "created": 1,
         }
         busy_path.write_text(json.dumps(header) + "\n", encoding="utf-8")
         unstable_env = dict(base_env, MARE_TEST_UNSTABLE_READ=busy_name)
@@ -732,6 +813,7 @@ def _run_seams_probe(binary: pathlib.Path, *, expect_active: bool) -> None:
             ],
             env=unstable_env,
             cwd=ws,
+            no_session=False,
         )
         resume_resp = next((r for r in resps if r.get("id") == 2), None)
         if not resume_resp:
@@ -830,24 +912,29 @@ def verify_faux_absent(binary: pathlib.Path) -> None:
         raise RuntimeError(f"release binary not found: {binary}")
     with tempfile.TemporaryDirectory(prefix="mare-faux-absent-") as tmp:
         env = dict(os.environ, MARE_HOME=tmp)
-        proc = subprocess.run(
-            [str(binary), "-p", "--model", "faux/echo", "--no-session", "hi"],
-            input="",
-            text=True,
-            capture_output=True,
+        resps = rpc_exchange(
+            binary,
+            [
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "models.list", "params": {}},
+                {"jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": {}},
+            ],
             env=env,
-            cwd=tmp,
-            timeout=30,
-            check=False,
+            cwd=pathlib.Path(tmp),
         )
-        combined = proc.stdout + proc.stderr
-        if proc.returncode == 0:
+        models_resp = next((r for r in resps if r.get("id") == 2), None)
+        if not models_resp or "error" in models_resp or "result" not in models_resp:
+            raise RuntimeError(f"models.list failed on release binary: {models_resp}")
+        models = models_resp["result"].get("models")
+        if not isinstance(models, list) or not models:
+            raise RuntimeError(f"models.list returned empty/invalid models: {models_resp}")
+        faux_models = [
+            m for m in models
+            if m.get("provider") == "faux" or str(m.get("ref", "")).startswith("faux/")
+        ]
+        if faux_models:
             raise RuntimeError(
-                "release binary unexpectedly succeeded with model faux/echo"
-            )
-        if "unknown model" not in combined.lower() or "faux/echo" not in combined:
-            raise RuntimeError(
-                f"release binary failed for unexpected reason (rc={proc.returncode}): {combined!r}"
+                f"release binary unexpectedly registered faux models: {faux_models}"
             )
 
 
@@ -1011,6 +1098,10 @@ class SeamSelfTests(unittest.TestCase):
             '    let _ = std::env::var("MARE_TEST_OK");\n}\n',
             'fn f() {\n    let _ = cfg!(debug_assertions);\n    let _ = std::env::var("MARE_TEST_OK");\n}\n',
             'fn f() {\n    let _ = !cfg!(debug_assertions) && std::env::var("MARE_TEST_OK").is_ok();\n}\n',
+            'fn f() {\n    if cfg!(debug_assertions) == false {\n        let _ = std::env::var("MARE_TEST_OK");\n    }\n}\n',
+            'fn f() {\n    if cfg!(debug_assertions) != true {\n        let _ = std::env::var("MARE_TEST_OK");\n    }\n}\n',
+            'fn f() {\n    if false == cfg!(debug_assertions) {\n        let _ = std::env::var("MARE_TEST_OK");\n    }\n}\n',
+            'fn f() {\n    if (cfg!(debug_assertions)) == false {\n        let _ = std::env::var("MARE_TEST_OK");\n    }\n}\n',
         ):
             with self.subTest(body=body), tempfile.TemporaryDirectory() as tmp:
                 root = self._make_repo(
@@ -1046,6 +1137,41 @@ class SeamSelfTests(unittest.TestCase):
                 errs = check_inventory(root)
                 self.assertTrue(any("provider-faux" in e for e in errs), errs)
 
+    def test_symbol_seam_cfg_any_debug_assertions_test(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._make_repo(
+                tmp,
+                {
+                    "crates/a/src/ok.rs": (
+                        "fn f() {\n    #[cfg(debug_assertions)]\n"
+                        '    let _ = std::env::var("MARE_TEST_OK");\n}\n'
+                    ),
+                    "crates/p/src/loader.rs": (
+                        '#[cfg(all(not(debug_assertions), feature = "faux"))]\n'
+                        "const FAUX: usize = 1;\n"
+                    ),
+                    "crates/a/src/lock.rs": (
+                        "#[cfg(any(debug_assertions, test))]\n"
+                        "pub mod testing {}\n"
+                    ),
+                },
+            )
+            cfg_path = root / ".config" / "seams.toml"
+            cfg_path.write_text(
+                cfg_path.read_text(encoding="utf-8")
+                + '\n[[seam]]\nfile = "crates/a/src/lock.rs"\nsymbol = "testing"\n'
+                'condition = "#[cfg(any(debug_assertions, test))]"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(check_inventory(root), [])
+
+            (root / "crates" / "a" / "src" / "lock.rs").write_text(
+                "pub mod testing {}\n",
+                encoding="utf-8",
+            )
+            errs = check_inventory(root)
+            self.assertTrue(any("testing is not guarded by debug_assertions" in e for e in errs), errs)
+
     def _write_mock_bin(self, path: pathlib.Path, script_body: str) -> pathlib.Path:
         path.write_text(f"#!{sys.executable}\n{script_body}", encoding="utf-8")
         path.chmod(0o755)
@@ -1066,15 +1192,15 @@ if "--rpc" in sys.argv:
         req = json.loads(line)
         m = req.get("method")
         if m == "initialize":
-            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}))
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
         elif m == "fs.write":
             p = pathlib.Path(req["params"]["path"])
             p.write_bytes(base64.b64decode(req["params"]["dataBase64"]))
-            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}))
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
         elif m == "session.resume":
             pass  # drop reply!
         elif m == "shutdown":
-            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}))
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
 """,
             )
             with self.assertRaisesRegex(RuntimeError, "missing session.resume reply"):
@@ -1091,15 +1217,15 @@ if "--rpc" in sys.argv:
         req = json.loads(line)
         m = req.get("method")
         if m == "initialize":
-            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}))
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
         elif m == "fs.write":
             p = pathlib.Path(req["params"]["path"])
             p.write_bytes(base64.b64decode(req["params"]["dataBase64"]))
-            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}))
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
         elif m == "session.resume":
-            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "bad params"}}))
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "bad params"}}), flush=True)
         elif m == "shutdown":
-            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}))
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
 """,
             )
             with self.assertRaisesRegex(RuntimeError, "did not succeed cleanly"):
@@ -1118,7 +1244,7 @@ if "--rpc" in sys.argv:
         if m == "fs.write":
             p = pathlib.Path(req["params"]["path"])
             p.write_bytes(base64.b64decode(req["params"]["dataBase64"]))
-        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}))
+        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
 """,
             )
             with self.assertRaisesRegex(RuntimeError, "probe did not execute"):
@@ -1130,9 +1256,15 @@ if "--rpc" in sys.argv:
         with tempfile.TemporaryDirectory() as tmp:
             bad_absent = self._write_mock_bin(
                 pathlib.Path(tmp) / "mare-bad-absent",
-                'import sys; print("invalid flag", file=sys.stderr); sys.exit(2)\n',
+                'import json, sys\n'
+                'for line in sys.stdin:\n'
+                '    req = json.loads(line)\n'
+                '    if req.get("method") == "models.list":\n'
+                '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"models": [{"provider": "faux", "ref": "faux/echo"}]}}), flush=True)\n'
+                '    else:\n'
+                '        print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)\n',
             )
-            with self.assertRaisesRegex(RuntimeError, "unexpected reason"):
+            with self.assertRaisesRegex(RuntimeError, "unexpectedly registered faux models"):
                 verify_faux_absent(bad_absent)
 
             bad_present = self._write_mock_bin(
@@ -1157,6 +1289,8 @@ if "--peer" in sys.argv:
     sock.write_text(chosen, encoding="utf-8")
     for line in sys.stdin:
         req = json.loads(line)
+        if req.get("method") == "shutdown":
+            sock.unlink(missing_ok=True)
         print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
     sys.exit(0)
 
@@ -1175,18 +1309,18 @@ if "--rpc" in sys.argv:
             p = pathlib.Path(req["params"]["path"])
             if mode == "debug" and os.environ.get("MARE_TEST_FS_FAULT") == f"write-then-eio:{p.name}":
                 p.write_bytes(raw[: len(raw) // 2])
-                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "injected I/O error (MARE_TEST_FS_FAULT)"}}))
+                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "injected I/O error (MARE_TEST_FS_FAULT)"}}), flush=True)
             else:
                 p.write_bytes(raw)
-                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}))
+                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
         elif m == "session.resume":
             sess = pathlib.Path(req["params"]["session"]).name
             if mode == "debug" and os.environ.get("MARE_TEST_UNSTABLE_READ") == sess:
-                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "session file keeps changing while it is opened"}}))
+                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "error": {"message": "session file keeps changing while it is opened"}}), flush=True)
             else:
-                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"id": "busy"}}))
+                print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {"id": "busy"}}), flush=True)
         else:
-            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}))
+            print(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": {}}), flush=True)
 """
         with tempfile.TemporaryDirectory() as tmp:
             mock = self._write_mock_bin(pathlib.Path(tmp) / "mare-mock", mock_body)

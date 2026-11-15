@@ -1032,6 +1032,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             mock_bin_template = f"""#!{sys.executable}
 import base64, json, os, pathlib, sys
 faux_enabled = __FAUX_ENABLED__
+debug_enabled = __DEBUG_ENABLED__
 if "-p" in sys.argv:
     if faux_enabled:
         print("echo: hi")
@@ -1040,17 +1041,36 @@ if "-p" in sys.argv:
     sys.exit(1)
 if "--rpc" in sys.argv:
     if "--no-session" not in sys.argv and os.environ.get("MARE_PROBE_OUT"):
-        pathlib.Path(os.environ["MARE_PROBE_OUT"]).write_text(
-            "ok=false;method=;error=native clipboard: unavailable; OSC 52 fallback: no terminal\\n",
-            encoding="utf-8",
-        )
+        if debug_enabled and os.environ.get("MARE_TEST_CLIPBOARD") == "osc52":
+            msg = "ok=false;method=;error=OSC 52 clipboard copy failed over SSH: no terminal\\n"
+        else:
+            msg = "ok=false;method=;error=native clipboard: unavailable; OSC 52 fallback: no terminal\\n"
+        pathlib.Path(os.environ["MARE_PROBE_OUT"]).write_text(msg, encoding="utf-8")
     for line in sys.stdin:
         req = json.loads(line)
         m = req.get("method")
         if m == "fs.write":
             raw = base64.b64decode(req["params"]["dataBase64"])
-            pathlib.Path(req["params"]["path"]).write_bytes(raw)
-        print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{}}}}))
+            p = pathlib.Path(req["params"]["path"])
+            if debug_enabled and os.environ.get("MARE_TEST_FS_FAULT") == f"write-then-eio:{{p.name}}":
+                p.write_bytes(raw[: len(raw) // 2])
+                print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "error": {{"message": "injected I/O error (MARE_TEST_FS_FAULT)"}}}}), flush=True)
+            else:
+                p.write_bytes(raw)
+                print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{}}}}), flush=True)
+        elif m == "session.resume":
+            sess = pathlib.Path(req["params"]["session"]).name
+            if debug_enabled and os.environ.get("MARE_TEST_UNSTABLE_READ") == sess:
+                print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "error": {{"message": "session file keeps changing while it is opened"}}}}), flush=True)
+            else:
+                print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{"id": "busy"}}}}), flush=True)
+        elif m == "models.list":
+            models = [{{"provider": "openai", "ref": "openai/gpt-6.1-terra"}}]
+            if faux_enabled:
+                models.append({{"provider": "faux", "ref": "faux/echo"}})
+            print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{"models": models}}}}), flush=True)
+        else:
+            print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{}}}}), flush=True)
 """
             cargo_cmd = commands / "cargo"
             cargo_cmd.write_text(
@@ -1060,11 +1080,14 @@ if "--rpc" in sys.argv:
                 'with log.open("a", encoding="utf-8") as fh:\n'
                 '    fh.write(" ".join(sys.argv[1:]) + "\\n")\n'
                 'if len(sys.argv) >= 2 and sys.argv[1] == "build":\n'
-                '    out = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "release" / ("mare.exe" if os.name == "nt" else "mare")\n'
+                '    is_release = "--release" in sys.argv\n'
+                '    profile = "release" if is_release else "debug"\n'
+                '    out = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / profile / ("mare.exe" if os.name == "nt" else "mare")\n'
                 "    out.parent.mkdir(parents=True, exist_ok=True)\n"
                 '    faux = "--features" in sys.argv and "faux" in sys.argv\n'
                 f"    tmpl = {mock_bin_template!r}\n"
-                '    out.write_text(tmpl.replace("__FAUX_ENABLED__", "True" if faux else "False"), encoding="utf-8")\n'
+                '    rendered = tmpl.replace("__FAUX_ENABLED__", "True" if faux else "False").replace("__DEBUG_ENABLED__", "False" if is_release else "True")\n'
+                '    out.write_text(rendered, encoding="utf-8")\n'
                 "    out.chmod(0o755)\n"
             )
             cargo_cmd.chmod(0o755)
@@ -1095,6 +1118,7 @@ if "--rpc" in sys.argv:
                 "release tests compile",
                 "release seams inert",
                 "release faux absent",
+                "debug seams active",
                 "spec rules",
             ):
                 self.assertIn(f"| {step_name} | pass |", result.stdout)
@@ -1105,6 +1129,7 @@ if "--rpc" in sys.argv:
                 "build --release --locked -p mare-cli --bin mare --features faux",
                 invocations,
             )
+            self.assertIn("build --locked -p mare-cli --bin mare", invocations)
 
 
 if __name__ == "__main__":
