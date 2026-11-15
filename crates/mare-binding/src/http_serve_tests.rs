@@ -848,9 +848,14 @@ async fn ws_full_recv_queue_disconnect_cancels() {
             let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
             assert_eq!(resp.status(), 101);
 
+            let mut full_notified = std::pin::pin!(super::ws::ws_test_hooks().on_inbound_full.notified());
+            full_notified.as_mut().enable();
             for i in 0..super::WS_QUEUE_CAPACITY {
                 ws.send(ClientWsMsg::Text(format!("msg-{i}").into())).await.unwrap();
             }
+            tokio::time::timeout(Duration::from_secs(3), full_notified)
+                .await
+                .expect("server should reach full inbound queue deterministically");
             ws.close(None).await.unwrap();
 
             tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
@@ -864,7 +869,7 @@ async fn ws_full_recv_queue_disconnect_cancels() {
 }
 
 #[tokio::test]
-async fn ws_backpressure_66th_message_and_resume_delivers_all() {
+async fn ws_slow_consumer_up_to_limit_delivers_all() {
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
@@ -922,7 +927,7 @@ async fn ws_backpressure_66th_message_and_resume_delivers_all() {
                 )
                 .unwrap();
 
-            let total = super::WS_QUEUE_CAPACITY + 11; // 75 messages (> 65)
+            let total = super::WS_QUEUE_CAPACITY;
             let srv: mlua::AnyUserData = lua
                 .load(format!(
                     r#"
@@ -957,21 +962,21 @@ async fn ws_backpressure_66th_message_and_resume_delivers_all() {
             let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
             assert_eq!(resp.status(), 101);
 
-            // Send 75 data frames (> 64 queued + 1 pending) while Lua is paused.
+            let mut full_notified = std::pin::pin!(super::ws::ws_test_hooks().on_inbound_full.notified());
+            full_notified.as_mut().enable();
             for i in 0..total {
                 ws.send(ClientWsMsg::Text(format!("msg-{i}").into())).await.unwrap();
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            assert!(
-                cancelled_rx.try_recv().is_err(),
-                "WS must stay open under backpressure even after 66th+ data frame"
-            );
+            tokio::time::timeout(Duration::from_secs(3), full_notified)
+                .await
+                .expect("server should reach bounded inbound queue capacity");
+            assert!(cancelled_rx.try_recv().is_err(), "WS must stay open up to bounded inbound limit");
 
-            // Resume consumption and verify all 75 messages are delivered intact.
+            // Resume consumption and verify all messages are delivered intact.
             let _ = resume_tx.send(());
             let msgs = tokio::time::timeout(Duration::from_secs(3), got_rx)
                 .await
-                .expect("consumer should receive all 75 messages after resuming")
+                .expect("consumer should receive all queued messages after resuming")
                 .unwrap();
             assert_eq!(msgs.len(), total);
             for (i, m) in msgs.iter().enumerate() {
@@ -1125,11 +1130,15 @@ async fn ws_outbound_blocked_send_disconnect_releases_cancel_and_permit() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
+            let mut blocked = std::pin::pin!(super::ws::ws_test_hooks().on_outbound_blocked.notified());
+            blocked.as_mut().enable();
             let (ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
             assert_eq!(resp.status(), 101);
 
             // Never read from `ws`, so outbound TCP buffer + out_tx fill and sink.send blocks.
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::timeout(Duration::from_secs(3), blocked)
+                .await
+                .expect("server outbound WS queue should reach blocked state deterministically");
             assert!(cancelled_rx.try_recv().is_err(), "WS should still be open while outbound is blocked");
 
             // Direct TCP drop while sink.send is blocked.
@@ -1199,11 +1208,15 @@ async fn ws_outbound_blocked_send_cancel_releases_permit() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
+            let mut blocked = std::pin::pin!(super::ws::ws_test_hooks().on_outbound_blocked.notified());
+            blocked.as_mut().enable();
             let (_ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
             assert_eq!(resp.status(), 101);
 
             // Wait until sink.send is blocked by non-reading peer.
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::timeout(Duration::from_secs(3), blocked)
+                .await
+                .expect("server outbound WS queue should reach blocked state deterministically");
 
             // Cancel req.cancel while sink.send is blocked; w_handle must unblock and drop permit.
             let tok = captured_tok.lock().unwrap().take().expect("cancel token captured");
@@ -1219,4 +1232,510 @@ async fn ws_outbound_blocked_send_cancel_releases_permit() {
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
         .await;
+}
+
+#[tokio::test]
+async fn post_expect_100_continue_unread_body_disconnect_cancels_and_releases_permits() {
+    use tokio::io::AsyncWriteExt;
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
+            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
+
+            lua.globals()
+                .set(
+                    "notify_started",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = started_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "notify_cancelled",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = cancelled_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        max_connections = 1,
+                        max_concurrency = 1,
+                        handler = function(req)
+                            if req.path == "/ping" then
+                                return { status = 200, body = "ok" }
+                            end
+                            notify_started()
+                            req.cancel:wait()
+                            notify_cancelled()
+                            return nil
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let mut stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
+            stream
+                .write_all(
+                    b"POST /hang HTTP/1.1\r\nHost: 127.0.0.1\r\nExpect: 100-continue\r\nContent-Length: 10\r\n\r\n",
+                )
+                .await
+                .unwrap();
+
+            started_rx.await.unwrap();
+            drop(stream);
+
+            tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
+                .await
+                .expect("req.cancel should be cancelled on Expect: 100-continue disconnect without body read")
+                .unwrap();
+
+            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+                .await
+                .expect("permits should be released after Expect: 100-continue disconnect")
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "ok");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
+    use tokio::io::AsyncWriteExt;
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+
+            lua.globals()
+                .set(
+                    "notify_started",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = started_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "hang_forever",
+                    lua.create_async_function(|_, ()| async move {
+                        std::future::pending::<()>().await;
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        max_connections = 1,
+                        max_concurrency = 1,
+                        handler = function(req)
+                            if req.path == "/ping" then
+                                return { status = 200, body = "ok" }
+                            end
+                            notify_started()
+                            hang_forever()
+                            return { status = 200, body = "unreachable" }
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let mut stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
+            stream.write_all(b"GET /stuck HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
+
+            started_rx.await.unwrap();
+            drop(stream);
+
+            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+                .await
+                .expect("handler ignoring req.cancel should be aborted on disconnect, releasing permits")
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "ok");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn plain_http_response_cancel_reflects_subsequent_connection_close() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (cancelled_tx, mut cancelled_rx) = oneshot::channel::<()>();
+            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
+            lua.globals()
+                .set(
+                    "watch_req_cancel",
+                    lua.create_function(move |_, tok: mlua::AnyUserData| {
+                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
+                        let tx_arc = cancelled_tx.clone();
+                        tokio::task::spawn_local(async move {
+                            t.cancelled().await;
+                            if let Some(tx) = tx_arc.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                        });
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        handler = function(req)
+                            watch_req_cancel(req.cancel)
+                            return { status = 200, body = "ok" }
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let mut stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
+            stream.write_all(b"GET /bg HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
+
+            let mut buf = vec![0u8; 512];
+            let mut acc = Vec::new();
+            loop {
+                let n = tokio::time::timeout(Duration::from_secs(3), stream.read(&mut buf)).await.unwrap().unwrap();
+                assert!(n > 0);
+                acc.extend_from_slice(&buf[..n]);
+                if acc.ends_with(b"\r\n\r\nok") {
+                    break;
+                }
+            }
+            tokio::task::yield_now().await;
+            assert!(cancelled_rx.try_recv().is_err(), "req.cancel must stay live while keep-alive conn is open");
+
+            drop(stream);
+            tokio::time::timeout(Duration::from_secs(3), &mut cancelled_rx)
+                .await
+                .expect("req.cancel should be cancelled when keep-alive connection closes")
+                .unwrap();
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ws_close_delivers_queued_frames_with_code_reason() {
+    use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (resume_tx, resume_rx) = oneshot::channel::<()>();
+            let resume_rx = Arc::new(tokio::sync::Mutex::new(Some(resume_rx)));
+            lua.globals()
+                .set(
+                    "wait_resume",
+                    lua.create_async_function(move |_, ()| {
+                        let rx_arc = resume_rx.clone();
+                        async move {
+                            if let Some(rx) = rx_arc.lock().await.take() {
+                                let _ = rx.await;
+                            }
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let (got_tx, got_rx) = oneshot::channel::<(Vec<String>, String)>();
+            let got_tx = Arc::new(std::sync::Mutex::new(Some(got_tx)));
+            lua.globals()
+                .set(
+                    "report_result",
+                    lua.create_function(move |_, (msgs, why): (Vec<String>, String)| {
+                        if let Some(tx) = got_tx.lock().unwrap().take() {
+                            let _ = tx.send((msgs, why));
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        handler = function(req)
+                            local ws, err = req:upgrade()
+                            assert(ws, err)
+                            wait_resume()
+                            local msgs = {}
+                            local close_why = ""
+                            while true do
+                                local data, cerr = ws:recv()
+                                if not data then
+                                    close_why = cerr or ""
+                                    break
+                                end
+                                table.insert(msgs, data)
+                            end
+                            report_result(msgs, close_why)
+                            return nil
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+            assert_eq!(resp.status(), 101);
+
+            let mut terminal_notified = std::pin::pin!(super::ws::ws_test_hooks().on_inbound_terminal.notified());
+            terminal_notified.as_mut().enable();
+            for i in 0..super::WS_QUEUE_CAPACITY {
+                ws.send(ClientWsMsg::Text(format!("msg-{i}").into())).await.unwrap();
+            }
+            ws.send(ClientWsMsg::Close(Some(CloseFrame { code: CloseCode::Library(4001), reason: "bye-now".into() })))
+                .await
+                .unwrap();
+
+            tokio::time::timeout(Duration::from_secs(3), terminal_notified)
+                .await
+                .expect("server should record terminal Close frame even when inbound queue is full");
+
+            let _ = resume_tx.send(());
+            let (msgs, why) = tokio::time::timeout(Duration::from_secs(3), got_rx)
+                .await
+                .expect("consumer should drain all queued frames before Close")
+                .unwrap();
+            assert_eq!(msgs.len(), super::WS_QUEUE_CAPACITY);
+            for (i, m) in msgs.iter().enumerate() {
+                assert_eq!(m, &format!("msg-{i}"));
+            }
+            assert_eq!(why, "closed (4001: bye-now)");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ws_client_close_flushes_close_reply() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        handler = function(req)
+                            local ws, err = req:upgrade()
+                            assert(ws, err)
+                            req.cancel:wait()
+                            return nil
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+            assert_eq!(resp.status(), 101);
+
+            ws.send(ClientWsMsg::Close(None)).await.unwrap();
+            let reply = tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .expect("server should flush Close reply frame")
+                .expect("stream should yield Close reply")
+                .expect("Close reply should not be a protocol error");
+            assert!(matches!(reply, ClientWsMsg::Close(_)), "expected Close reply, got {reply:?}");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ws_inbound_queue_overflow_closes_and_releases_permits() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
+            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
+            lua.globals()
+                .set(
+                    "watch_ws_cancel",
+                    lua.create_function(move |_, tok: mlua::AnyUserData| {
+                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
+                        let tx_arc = cancelled_tx.clone();
+                        tokio::task::spawn_local(async move {
+                            t.cancelled().await;
+                            if let Some(tx) = tx_arc.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                        });
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        max_connections = 1,
+                        handler = function(req)
+                            if req.path == "/ping" then
+                                return { status = 200, body = "ok" }
+                            end
+                            watch_ws_cancel(req.cancel)
+                            local ws, err = req:upgrade()
+                            assert(ws, err)
+                            req.cancel:wait()
+                            return nil
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+            assert_eq!(resp.status(), 101);
+
+            let mut full_notified = std::pin::pin!(super::ws::ws_test_hooks().on_inbound_full.notified());
+            full_notified.as_mut().enable();
+            for i in 0..super::WS_QUEUE_CAPACITY {
+                ws.send(ClientWsMsg::Text(format!("msg-{i}").into())).await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(3), full_notified)
+                .await
+                .expect("server should reach bounded inbound queue capacity");
+
+            // 65th message triggers explicit overflow policy and releases cancel + permit.
+            ws.send(ClientWsMsg::Text("overflow-65".into())).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
+                .await
+                .expect("inbound queue overflow should cancel req.cancel")
+                .unwrap();
+
+            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+                .await
+                .expect("conn_sem permit should be released after inbound queue overflow")
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "ok");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn non_loopback_bound_addr_rejected() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let opts: mlua::Table = lua
+                .load(
+                    r#"
+                    return {
+                        host = "localhost",
+                        handler = function() return { status = 200, body = "ok" } end
+                    }
+                "#,
+                )
+                .eval()
+                .unwrap();
+            let mv = super::serve_with_binder(lua.clone(), opts, |_host, _port| async move {
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let non_loopback: SocketAddr = "192.0.2.1:8080".parse().unwrap();
+                Ok((listener, non_loopback))
+            })
+            .await
+            .unwrap();
+            let vals: Vec<mlua::Value> = mv.into_iter().collect();
+            assert_eq!(vals.len(), 2);
+            assert!(matches!(vals[0], mlua::Value::Nil));
+            let err = match &vals[1] {
+                mlua::Value::String(s) => s.to_str().unwrap().to_string(),
+                other => panic!("expected error string, got {other:?}"),
+            };
+            assert!(err.contains("non-loopback address 192.0.2.1"), "unexpected err: {err}");
+        })
+        .await;
+}
+
+#[test]
+fn parse_limit_large_i64_clamps_safely() {
+    let lua = setup_lua();
+    let opts = lua.create_table().unwrap();
+    opts.set("max_connections", 1i64 << 32).unwrap();
+    let res = super::parse_limit(&opts, "max_connections", 256).unwrap().unwrap();
+    assert_eq!(res, (1usize << 32).min(Semaphore::MAX_PERMITS));
+
+    opts.set("max_connections", i64::MAX).unwrap();
+    let res_max = super::parse_limit(&opts, "max_connections", 256).unwrap().unwrap();
+    assert_eq!(res_max, Semaphore::MAX_PERMITS);
 }

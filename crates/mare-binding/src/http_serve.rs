@@ -6,6 +6,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
@@ -20,7 +21,8 @@ use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
 use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
 use subtle::ConstantTimeEq;
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
@@ -185,6 +187,8 @@ struct UpgradeState {
     ws_key: Option<String>,
     resp_tx: Option<oneshot::Sender<hyper::Response<ServeBody>>>,
     conn_permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
+    upgraded: Arc<AtomicBool>,
+    ws_drained: Arc<(AtomicBool, tokio::sync::Notify)>,
 }
 
 struct ReqBodyState {
@@ -314,7 +318,7 @@ impl UserData for HttpRequest {
         });
 
         m.add_async_method("upgrade", |lua, this, ()| async move {
-            let (on_upgrade, ws_key, resp_tx, conn_permit) = {
+            let (on_upgrade, ws_key, resp_tx, conn_permit, upgraded_flag, ws_drained) = {
                 let mut g = this.upgrade.lock().await;
                 let Some(on_upgrade) = g.on_upgrade.take() else {
                     return nil_err(&lua, "not a websocket upgrade request (or already upgraded)");
@@ -328,7 +332,8 @@ impl UserData for HttpRequest {
                 let Some(conn_permit) = g.conn_permit.take() else {
                     return nil_err(&lua, "connection permit already released");
                 };
-                (on_upgrade, ws_key, resp_tx, conn_permit)
+                g.upgraded.store(true, Ordering::Release);
+                (on_upgrade, ws_key, resp_tx, conn_permit, g.upgraded.clone(), g.ws_drained.clone())
             };
 
             let accept = derive_accept_key(ws_key.as_bytes());
@@ -349,8 +354,15 @@ impl UserData for HttpRequest {
                 Err(e) => return nil_err(&lua, format!("websocket upgrade failed: {e}")),
             };
 
+            let _ = upgraded_flag;
             let ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
-            let ud = lua.create_userdata(ServerWs::from_stream(ws, this.cancel.clone(), &this.tasks, conn_permit))?;
+            let ud = lua.create_userdata(ServerWs::from_stream(
+                ws,
+                this.cancel.clone(),
+                &this.tasks,
+                conn_permit,
+                ws_drained,
+            ))?;
             Ok(MultiValue::from_vec(vec![Value::UserData(ud)]))
         });
     }
@@ -512,23 +524,112 @@ async fn acquire_permit(
     }
 }
 
+#[derive(Clone)]
+struct ConnCtx {
+    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    conn_cancel: CancellationToken,
+    io_eof: CancellationToken,
+    upgraded: Arc<AtomicBool>,
+}
+
+struct PumpIo<R, W> {
+    reader: R,
+    writer: W,
+}
+
+impl<R: AsyncRead + Unpin, W: Unpin> AsyncRead for PumpIo<R, W> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.reader).poll_read(cx, buf)
+    }
+}
+
+impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for PumpIo<R, W> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.writer).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.writer).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.writer).poll_shutdown(cx)
+    }
+}
+
+async fn wait_handler_abort(
+    shutdown: &CancellationToken,
+    req_cancel: &CancellationToken,
+    upgraded: &AtomicBool,
+    ws_drained: &(AtomicBool, tokio::sync::Notify),
+) {
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => {}
+        _ = req_cancel.cancelled() => {
+            if upgraded.load(Ordering::Acquire) {
+                loop {
+                    let mut notified = std::pin::pin!(ws_drained.1.notified());
+                    notified.as_mut().enable();
+                    if ws_drained.0.load(Ordering::Acquire) {
+                        break;
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.cancelled() => break,
+                        _ = notified => {}
+                    }
+                }
+            }
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => {}
+                _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+            }
+        }
+    }
+}
+
+fn validate_request_host(headers: &HeaderMap) -> Option<hyper::Response<ServeBody>> {
+    let mut host_iter = headers.get_all(http::header::HOST).iter();
+    let Some(host_val) = host_iter.next() else {
+        return Some(plain_status_response(StatusCode::FORBIDDEN, "missing Host header"));
+    };
+    if host_iter.next().is_some() {
+        return Some(plain_status_response(StatusCode::BAD_REQUEST, "duplicate Host header"));
+    }
+    let Ok(host_str) = host_val.to_str() else {
+        return Some(plain_status_response(StatusCode::FORBIDDEN, "invalid Host header"));
+    };
+    if !is_valid_loopback_host_header(host_str) {
+        return Some(plain_status_response(StatusCode::FORBIDDEN, "forbidden Host header"));
+    }
+    None
+}
+
+fn collect_headers_vec(headers: &HeaderMap) -> Vec<(String, String)> {
+    let mut headers_vec: Vec<(String, String)> = Vec::new();
+    for (k, v) in headers {
+        let key = k.as_str().to_ascii_lowercase();
+        if let Ok(val) = v.to_str() {
+            if let Some((_, existing)) = headers_vec.iter_mut().find(|(ek, _)| ek == &key) {
+                existing.push_str(", ");
+                existing.push_str(val);
+            } else {
+                headers_vec.push((key, val.to_string()));
+            }
+        }
+    }
+    headers_vec
+}
+
 async fn handle_http_request(
     mut req: hyper::Request<Incoming>,
     ctx: ServeCtx,
-    conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    conn_ctx: ConnCtx,
 ) -> Result<hyper::Response<ServeBody>, std::convert::Infallible> {
-    let mut host_iter = req.headers().get_all(http::header::HOST).iter();
-    let Some(host_val) = host_iter.next() else {
-        return Ok(plain_status_response(StatusCode::FORBIDDEN, "missing Host header"));
-    };
-    if host_iter.next().is_some() {
-        return Ok(plain_status_response(StatusCode::BAD_REQUEST, "duplicate Host header"));
-    }
-    let Ok(host_str) = host_val.to_str() else {
-        return Ok(plain_status_response(StatusCode::FORBIDDEN, "invalid Host header"));
-    };
-    if !is_valid_loopback_host_header(host_str) {
-        return Ok(plain_status_response(StatusCode::FORBIDDEN, "forbidden Host header"));
+    if let Some(resp) = validate_request_host(req.headers()) {
+        return Ok(resp);
     }
 
     let method = req.method().as_str().to_string();
@@ -553,18 +654,7 @@ async fn handle_http_request(
         return Ok(resp);
     }
 
-    let mut headers_vec: Vec<(String, String)> = Vec::new();
-    for (k, v) in req.headers() {
-        let key = k.as_str().to_ascii_lowercase();
-        if let Ok(val) = v.to_str() {
-            if let Some((_, existing)) = headers_vec.iter_mut().find(|(ek, _)| ek == &key) {
-                existing.push_str(", ");
-                existing.push_str(val);
-            } else {
-                headers_vec.push((key, val.to_string()));
-            }
-        }
-    }
+    let headers_vec = collect_headers_vec(req.headers());
 
     let (on_upgrade, ws_key) = if is_ws_upgrade {
         let key = req.headers().get("sec-websocket-key").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
@@ -580,15 +670,38 @@ async fn handle_http_request(
 
     let incoming = req.into_body();
     let (resp_tx, resp_rx) = oneshot::channel::<hyper::Response<ServeBody>>();
+    let upgraded_flag = conn_ctx.upgraded;
+    let ws_drained = Arc::new((AtomicBool::new(false), tokio::sync::Notify::new()));
     let upgrade_state = Arc::new(AsyncMutex::new(UpgradeState {
         on_upgrade,
         ws_key,
         resp_tx: Some(resp_tx),
-        conn_permit: Some(conn_permit),
+        conn_permit: Some(conn_ctx.permit),
+        upgraded: upgraded_flag.clone(),
+        ws_drained: ws_drained.clone(),
     }));
 
-    let req_cancel = ctx.shutdown.child_token();
+    let req_cancel = conn_ctx.conn_cancel.child_token();
     let mut cancel_guard = CancelOnDrop::new(req_cancel.clone());
+    let io_eof_watch = conn_ctx.io_eof;
+    let req_cancel_eof = req_cancel.clone();
+    let upgraded_eof = upgraded_flag.clone();
+    ctx.tasks.push(tokio::task::spawn_local(async move {
+        tokio::select! {
+            biased;
+            _ = req_cancel_eof.cancelled() => {}
+            _ = io_eof_watch.cancelled() => {
+                if !upgraded_eof.load(Ordering::Acquire) {
+                    req_cancel_eof.cancel();
+                }
+            }
+        }
+    }));
+    let body_state = Arc::new(AsyncMutex::new(ReqBodyState {
+        incoming: Some(incoming),
+        max_body_bytes: ctx.max_body_bytes,
+        read_bytes: 0,
+    }));
     let req_ud = HttpRequest {
         method,
         path,
@@ -597,11 +710,7 @@ async fn handle_http_request(
         headers: headers_vec,
         cancel: req_cancel.clone(),
         tasks: ctx.tasks.clone(),
-        body: Arc::new(AsyncMutex::new(ReqBodyState {
-            incoming: Some(incoming),
-            max_body_bytes: ctx.max_body_bytes,
-            read_bytes: 0,
-        })),
+        body: body_state.clone(),
         upgrade: upgrade_state.clone(),
     };
 
@@ -609,8 +718,20 @@ async fn handle_http_request(
     let ectx_c = ctx.ectx.clone();
     let handler_c = ctx.handler.clone();
     let tasks_c = ctx.tasks.clone();
+    let shutdown_c = ctx.shutdown.clone();
     let handler_handle = tokio::task::spawn_local(async move {
-        let res = mare_shared::exec_ctx::call_in::<Value>(&lua_c, ectx_c.clone(), handler_c, req_ud).await;
+        let cancel_wait = req_cancel.clone();
+        let res = tokio::select! {
+            biased;
+            _ = wait_handler_abort(&shutdown_c, &cancel_wait, &upgraded_flag, &ws_drained) => {
+                body_state.lock().await.incoming.take();
+                let mut ug = upgrade_state.lock().await;
+                ug.conn_permit.take();
+                return;
+            }
+            r = mare_shared::exec_ctx::call_in::<Value>(&lua_c, ectx_c.clone(), handler_c, req_ud) => r,
+        };
+        body_state.lock().await.incoming.take();
         let resp = match res {
             Ok(val) => match build_lua_response(&lua_c, ectx_c, val, req_cancel, &tasks_c, permit) {
                 Ok(r) => r,
@@ -647,12 +768,37 @@ async fn handle_http_request(
     Ok(resp)
 }
 
-async fn serve_stream<S>(io: S, ctx: ServeCtx, conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>)
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
+async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>) {
     let shutdown = ctx.shutdown.clone();
-    let svc = service_fn(move |req| handle_http_request(req, ctx.clone(), conn_permit.clone()));
+    let conn_cancel = shutdown.child_token();
+    let mut conn_guard = CancelOnDrop::new(conn_cancel.clone());
+    let io_eof = CancellationToken::new();
+    let upgraded = Arc::new(AtomicBool::new(false));
+    let (mut read_half, write_half) = stream.into_split();
+    let (duplex_tx, duplex_rx) = tokio::io::duplex(64 * 1024);
+
+    let io_eof_pump = io_eof.clone();
+    let pump_handle = tokio::task::spawn_local(async move {
+        let mut buf = [0u8; 8192];
+        let mut writer = duplex_tx;
+        loop {
+            let n = match read_half.read(&mut buf).await {
+                Ok(0) | Err(_) => {
+                    io_eof_pump.cancel();
+                    break;
+                }
+                Ok(n) => n,
+            };
+            if writer.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    let tasks_c = ctx.tasks.clone();
+    let conn_ctx = ConnCtx { permit: conn_permit, conn_cancel, io_eof, upgraded: upgraded.clone() };
+    let svc = service_fn(move |req| handle_http_request(req, ctx.clone(), conn_ctx.clone()));
+    let io = PumpIo { reader: duplex_rx, writer: write_half };
     let mut conn = http1::Builder::new().serve_connection(TokioIo::new(io), svc).with_upgrades();
     tokio::select! {
         biased;
@@ -662,6 +808,12 @@ where
                 tracing::debug!("mare.http.serve connection ended: {e}");
             }
         }
+    }
+    if upgraded.load(Ordering::Acquire) {
+        conn_guard.disarm();
+        tasks_c.push(pump_handle);
+    } else {
+        pump_handle.abort();
     }
 }
 
@@ -717,12 +869,16 @@ impl UserData for HttpServer {
 fn parse_limit(opts: &Table, key: &str, default: usize) -> mlua::Result<Result<usize, String>> {
     match opts.get::<Option<i64>>(key)? {
         Some(n) if n <= 0 => Ok(Err(format!("{key} must be at least 1"))),
-        Some(n) => Ok(Ok((n as usize).min(Semaphore::MAX_PERMITS))),
+        Some(n) => Ok(Ok(usize::try_from(n).unwrap_or(usize::MAX).min(Semaphore::MAX_PERMITS))),
         None => Ok(Ok(default.min(Semaphore::MAX_PERMITS))),
     }
 }
 
-async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
+async fn serve_with_binder<F, Fut>(lua: Lua, opts: Table, binder: F) -> mlua::Result<MultiValue>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = Result<(TcpListener, SocketAddr), String>>,
+{
     let host: String = opts.get::<Option<String>>("host")?.unwrap_or_else(|| "127.0.0.1".into());
     let port: u16 = opts.get::<Option<u16>>("port")?.unwrap_or(0);
     let handler: mlua::Function = opts.get("handler")?;
@@ -741,13 +897,9 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
         return nil_err(&lua, format!("mare.http.serve only binds loopback addresses, got '{host}'"));
     }
 
-    let listener = match TcpListener::bind((host.as_str(), port)).await {
-        Ok(l) => l,
-        Err(e) => return nil_err(&lua, format!("cannot listen on {host}:{port}: {e}")),
-    };
-    let local_addr = match listener.local_addr() {
-        Ok(a) => a,
-        Err(e) => return nil_err(&lua, format!("local_addr: {e}")),
+    let (listener, local_addr) = match binder(host, port).await {
+        Ok(pair) => pair,
+        Err(msg) => return nil_err(&lua, msg),
     };
     if !is_loopback_ip(local_addr.ip()) {
         return nil_err(&lua, format!("mare.http.serve bound non-loopback address {}", local_addr.ip()));
@@ -795,6 +947,17 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
 
     let srv = HttpServer { addr: local_addr, shutdown, task: Arc::new(AsyncMutex::new(Some(task))), tasks };
     Ok(MultiValue::from_vec(vec![Value::UserData(lua.create_userdata(srv)?)]))
+}
+
+async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
+    serve_with_binder(lua, opts, |host, port| async move {
+        let listener = TcpListener::bind((host.as_str(), port))
+            .await
+            .map_err(|e| format!("cannot listen on {host}:{port}: {e}"))?;
+        let local_addr = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?;
+        Ok((listener, local_addr))
+    })
+    .await
 }
 
 pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
