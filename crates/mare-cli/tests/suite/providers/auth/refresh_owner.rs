@@ -213,7 +213,7 @@ async fn cancelled_oauth_lock_waiter_never_dispatches_a_refresh() {
             mare.lock.file=function(...)
                 entered_tx:send(true)
                 local ok,result=pcall(lock_file,...)
-                finished_tx:send(true)
+                finished_tx:send({ok=ok,result=tostring(result)})
                 if not ok then error(result,0) end
                 return result
             end
@@ -222,8 +222,11 @@ async fn cancelled_oauth_lock_waiter_never_dispatches_a_refresh() {
                 READY,REASON=LLM:prepare(nil,LLM:resolve(nil,'openai/gpt-6.1-terra'),{cancel=cancel})
             end)
             entered_rx:recv()
+            for _=1,10 do mare.task.yield() end
+            assert(finished_rx:try_recv()==nil,'lock_file returned before cancel')
             cancel:cancel(); prepare:wait()
-            finished_rx:recv() -- the independent owner actually left its lock wait
+            local lock_res=finished_rx:recv() -- the independent owner actually left its lock wait
+            assert(not lock_res.ok and (lock_res.result:find('aborted',1,true) or lock_res.result:find('cancelled',1,true)),lock_res.result)
             assert(not READY and REASON:find('cancelled',1,true))
             mare.lock.file=lock_file
             guard:release()
