@@ -1,0 +1,682 @@
+use super::*;
+
+#[tokio::test]
+async fn missing_sandbox_root_does_not_block_resume() {
+    local(async {
+        let env = TestEnv::new().await;
+        let missing = env.cwd.join("missing-root");
+        let kept = env.cwd.join("kept-root");
+        std::fs::create_dir(&kept).unwrap();
+        let path = env.write_session("missing-root.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[missing, kept]}})]);
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching): (bool, String, bool) = eval(&h, r#"
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), S:switching(nil)
+        "#).await;
+        assert!(ok && !switching, "{err}");
+        assert!(notices(&h).await.contains("no longer exists"));
+        assert_eq!(eval::<usize>(&h, "return #mare.proc.sandbox.current().writable").await, 1);
+        let entries = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(entries.lines().filter(|l| l.contains("sandbox/mode")).count(), 1);
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn model_setter_failures_warn_and_keep_the_session_usable() {
+    local(async {
+        for mode in ["throw", "nil", "false"] {
+            let env = TestEnv::new().await;
+            let path = env.write_session("model-failure.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"faux/echo", "at":"m1"})]);
+            let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(&h, "FAIL_MODE", mode);
+            let (ok, err, switching, events): (bool, String, bool, String) = eval(&h, r#"
+                EVENTS = {}
+                C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
+                C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
+                C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
+                local original = L.set_model
+                L.set_model = function()
+                    if FAIL_MODE == 'nil' then return nil, 'injected model failure' end
+                    if FAIL_MODE == 'false' then return false, 'injected model failure' end
+                    error('injected model failure')
+                end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                L.set_model = original
+                return ok, tostring(err), S:switching(nil), table.concat(EVENTS, ',')
+            "#).await;
+            assert!(ok && !switching, "{mode}: {err}");
+            assert_eq!(events, "messages,changed,loaded");
+            assert!(notices(&h).await.contains("injected model failure"));
+            assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
+            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+            h.shutdown().await;
+        }
+    }).await
+}
+
+#[tokio::test]
+async fn effort_setter_failures_warn_and_restore_the_model_default() {
+    local(async {
+        for mode in ["throw", "nil", "false"] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "effort-failure.jsonl",
+                &[
+                    msg("m1", None, "user", "TARGET"),
+                    json!({"type":"model", "model":"faux/echo", "effort":"high", "at":"m1"}),
+                ],
+            );
+            let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "L", h.service_table("llm").unwrap());
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            global(&h, "FAIL_MODE", mode);
+            let default_effort: Option<String> = eval(&h, "return L:raw_effort(nil)").await;
+            exec(&h, r#"L:set_effort(nil, "low", {save=false})"#).await;
+            let (ok, err, switching, model): (bool, String, bool, String) = eval(
+                &h,
+                r#"
+                local setter = L.set_effort
+                L.set_effort = function(_, effort)
+                    if FAIL_MODE == 'nil' then return nil, 'injected effort failure' end
+                    if FAIL_MODE == 'false' then return false, 'injected effort failure' end
+                    error('injected effort failure')
+                end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                L.set_effort = setter
+                return ok, tostring(err), S:switching(nil), L:current(nil).ref
+            "#,
+            )
+            .await;
+            assert!(ok && !switching, "{mode}: {err}");
+            assert_eq!(model, "faux/echo");
+            assert!(notices(&h).await.contains("injected effort failure"));
+            assert_eq!(eval::<Option<String>>(&h, "return L:raw_effort(nil)").await, default_effort);
+            assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unavailable_model_without_a_default_keeps_session_open_and_refuses_the_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "no-model-default.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"model", "model":"missing-provider/model", "effort":"invalid", "at":"m1"}),
+            ],
+        );
+        let h = env.host().build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching, model_selected): (bool, String, bool, bool) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), S:switching(nil), L:current(nil) ~= nil
+        "#,
+        )
+        .await;
+        assert!(ok && !switching && !model_selected, "{err}");
+        let notices = notices(&h).await;
+        assert!(notices.contains("session model not restored"), "{notices}");
+        assert!(notices.contains("no available default model"), "{notices}");
+        let request = h.prompt("NEXT", json!({})).await.unwrap();
+        assert_eq!(request["not_sent"], true, "{request}");
+        assert!(request["error"].as_str().unwrap().contains("no model"), "{request}");
+        assert!(!request["error"].as_str().unwrap().contains("session committed"), "{request}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn enabled_permissions_default_survives_resume_and_new_without_session_policy_records() {
+    local(async {
+        for (preset, expected) in [("auto", "workspace-write"), ("full-access", "")] {
+            let env = TestEnv::new().await;
+            let path = env.write_session("permissions-default.jsonl", &[msg("m1", None, "user", "HISTORY")]);
+            let mut builder = env
+                .host()
+                .faux(json!([{ "text": "OK" }]))
+                .args(json!({"trust":"trusted"}))
+                .config(json!({"permission":preset, "plugins":{"permissions":{"enabled":true}}}));
+            builder.opts.project_trusted = true;
+            let h = builder.build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let initial: String = eval(&h, "local p=mare.proc.sandbox.current(); return p and p.level or ''").await;
+            assert_eq!(initial, expected, "the enabled {preset} default is active at startup");
+            let (ok, err, switching, resumed): (bool, String, bool, String) = eval(
+                &h,
+                r#"
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                local p = mare.proc.sandbox.current()
+                return ok, tostring(err), S:switching(nil), p and p.level or ''
+            "#,
+            )
+            .await;
+            assert!(ok && !switching, "{preset}: {err}");
+            assert_eq!(resumed, expected, "a session without policy records keeps the configured default");
+
+            exec(&h, r#"S:set_sandbox_mode(nil, 'read-only')"#).await;
+            assert_eq!(eval::<String>(&h, "return mare.proc.sandbox.current().level").await, "read-only");
+            exec(&h, r#"S:new(nil)"#).await;
+            let new_session: String = eval(&h, "local p=mare.proc.sandbox.current(); return p and p.level or ''").await;
+            assert_eq!(new_session, expected, "new restores {preset} after a session override");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_restored_permission_preset_blocks_prompts_and_preserves_the_session_record() {
+    local(async {
+        for preset in ["read-only", "auto"] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "permission-restore-noop.jsonl",
+                &[
+                    msg("m1", None, "user", "HISTORY"),
+                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset}}),
+                ],
+            );
+            let mut builder = env
+                .host()
+                .faux(json!([{ "text": "MUST NOT BE SENT" }]))
+                .args(json!({"trust":"trusted"}))
+                .config(json!({"permission":"full-access", "plugins":{"permissions":{"enabled":true}}}));
+            builder.opts.project_trusted = true;
+            let h = builder.build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "S", h.service_table("session").unwrap());
+            global(&h, "P", h.service_table("permissions").unwrap());
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, err, current_is_full, active_preset): (bool, String, bool, String) = eval(
+                &h,
+                r#"
+                S.set_sandbox_mode = function() return nil end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                return ok, tostring(err), mare.proc.sandbox.current() == nil, P:preset()
+            "#,
+            )
+            .await;
+            assert!(ok, "session itself should load: {err}");
+            assert!(current_is_full, "fixture must expose the no-op setter hazard");
+            assert_eq!(active_preset, "off", "a failed restore must not claim a preset is active");
+            let request = h.prompt("NEXT", json!({})).await.unwrap();
+            assert_eq!(request["not_sent"], true, "unrestored {preset} must not run a prompt: {request}");
+            assert!(
+                request["error"].as_str().unwrap_or_default().contains("permission sandbox could not be restored"),
+                "the refusal needs a visible reason: {request}"
+            );
+            assert!(
+                notices(&h).await.contains("permission sandbox could not be restored"),
+                "notify the user when the persisted preset cannot be applied"
+            );
+            let (count, saved): (usize, String) =
+                eval(&h, "local rs=S:records(nil, 'permission/preset'); return #rs, rs[#rs].preset").await;
+            assert_eq!(
+                (count, saved.as_str()),
+                (1, preset),
+                "failed restoration must preserve saved permission intent"
+            );
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn replacement_session_setter_restores_saved_read_and_auto_presets() {
+    local(async {
+        for (preset, expected_level) in [("read-only", "read-only"), ("auto", "workspace-write")] {
+            let env = TestEnv::new().await;
+            let path = env.write_session(
+                "permission-restore-replacement.jsonl",
+                &[
+                    msg("m1", None, "user", "HISTORY"),
+                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset}}),
+                ],
+            );
+            let mut builder = env
+                .host()
+                .faux(json!([{ "text": "prompt completed" }]))
+                .args(json!({"trust":"trusted"}))
+                .config(json!({"permission":"full-access", "plugins":{"permissions":{"enabled":true}}}));
+            builder.opts.project_trusted = true;
+            let h = builder.build().await;
+            expose(&h);
+            fake_ui(&h).await;
+            global(&h, "S", h.service_table("session").unwrap());
+            global(&h, "P", h.service_table("permissions").unwrap());
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, err, level, active_preset): (bool, String, String, String) = eval(
+                &h,
+                r#"
+                local host_set = mare.proc.sandbox.set_current
+                S.set_sandbox_mode = function(_, _, spec) return host_set(spec) end
+                local ok, err = pcall(S.load, S, nil, TARGET)
+                local current = mare.proc.sandbox.current()
+                return ok, tostring(err), current and current.level or '', P:preset()
+            "#,
+            )
+            .await;
+            assert!(ok, "a replacement implementing set_sandbox_mode must restore {preset}: {err}");
+            assert_eq!(level, expected_level);
+            assert_eq!(active_preset, preset);
+            let request = h.prompt("NEXT", json!({})).await.unwrap();
+            assert_eq!(request["text"], "prompt completed", "a valid replacement remains usable: {request}");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn runtime_replacement_setter_mutation_restores_the_host_policy_and_blocks_prompts() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "MUST NOT BE SENT" }]))
+            .args(json!({"trust":"trusted"}))
+            .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "S", h.service_table("session").unwrap());
+        global(&h, "P", h.service_table("permissions").unwrap());
+        let (ok, err, level, preset): (bool, String, String, String) = eval(
+            &h,
+            r#"
+            local host_set = mare.proc.sandbox.set_current
+            S.set_sandbox_mode = function(_, _, _)
+                host_set(false)
+                return nil
+            end
+            local ok, err = P:set(nil, 'read-only')
+            local current = mare.proc.sandbox.current()
+            return ok ~= nil, tostring(err), current and current.level or '', P:preset()
+        "#,
+        )
+        .await;
+        assert!(!ok, "the replacement setter did not apply READ; this transition must fail: {err}");
+        assert_eq!(level, "workspace-write", "the prior host policy must be restored after the bad mutation");
+        assert_eq!(preset, "off", "failed switching must not claim READ or the prior preset is active");
+        let request = h.prompt("NEXT", json!({})).await.unwrap();
+        assert_eq!(request["not_sent"], true, "failed setter must block the next prompt: {request}");
+        assert!(
+            request["error"].as_str().unwrap_or_default().contains("permission sandbox could not be restored"),
+            "the blocked request needs a user-visible reason: {request}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn invalid_existing_sandbox_root_warns_and_falls_back_to_the_base_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let bad = env.cwd.join("not-a-directory");
+        std::fs::write(&bad, "file").unwrap();
+        let path = env.write_session(
+            "bad-root.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[bad]}}),
+            ],
+        );
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "OK" }]))
+            .args(json!({"trust":"trusted"}))
+            .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            local p = mare.proc.sandbox.current()
+            return ok, tostring(err), S:switching(nil), p and p.level or ''
+        "#,
+        )
+        .await;
+        assert!(ok && !switching, "{err}");
+        assert_eq!(level, "workspace-write", "invalid session roots fall back to the enabled permissions preset");
+        assert!(notices(&h).await.contains("sandbox mode not restored"));
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resume_setter_failure_after_mutation_must_poison() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "setter-after-mutation.jsonl",
+            &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"faux/echo2", "at":"m1"})],
+        );
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching): (bool, String, bool) = eval(
+            &h,
+            r#"
+            local setter = L.set_model
+            L.set_model = function(...)
+                setter(...)
+                error('setter failed after mutation')
+            end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            L.set_model = setter
+            return ok, tostring(err), S:switching(nil)
+        "#,
+        )
+        .await;
+        assert!(!ok && switching && err.contains("setter failed after mutation"), "{err}");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unavailable_record_restores_default_alias_pinned_effort() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session("default-alias.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"missing-provider/model", "at":"m1"})]);
+        let h = env.host().config(json!({"model":"fast", "model_aliases":{"fast":"faux/echo"}, "model_alias_params":{"fast":{"effort":"low"}}, "plugins":{"provider-faux":{"script_json":json!([{ "text":"OK" }]).to_string()}}})).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        exec(&h, r#"L:set_model(nil, "faux/echo", {save=false}); L:set_effort(nil, "high", {save=false}); S:load(nil, TARGET)"#).await;
+        assert_eq!(eval::<String>(&h, "return L:effort(nil)").await, "low");
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn fallback_must_not_select_unavailable_provider_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "unavailable-provider.jsonl",
+            &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"faux/echo", "at":"m1"})],
+        );
+        let h = env.host().faux(json!([{ "text":"OK" }])).build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (has_default, configured, selected): (bool, bool, bool) = eval(
+            &h,
+            r#"
+            local p = L:provider(nil, 'faux')
+            local current = L:current(nil)
+            local resolve = L.resolve
+            L.resolve = function(self, caller, ref)
+                if current and ref == current.ref then return nil end
+                return resolve(self, caller, ref)
+            end
+            p.unavailable_for = function() return 'route disabled' end
+            return p.default_model ~= nil, not p.is_configured or p.is_configured(), L:current(nil) ~= nil
+        "#,
+        )
+        .await;
+        assert!(has_default && configured, "fixture must have a configured default model");
+        assert!(!selected, "current() selected a configured provider's unavailable default");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn missing_root_beneath_symlink_is_not_silently_omitted() {
+    local(async {
+        let env = TestEnv::new().await;
+        let real = env.cwd.join("real");
+        std::fs::create_dir(&real).unwrap();
+        let child = real.join("child");
+        std::fs::create_dir(&child).unwrap();
+        let link = env.cwd.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let path = env.write_session("symlink-root.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[link.join("child").join("missing")]}})]);
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(&h, r#"
+            mare.proc.sandbox.set_current({level='read-only'})
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            local p = mare.proc.sandbox.current()
+            return ok, tostring(err), S:switching(nil), p and p.level or ''
+        "#).await;
+        assert!(ok && !switching, "{err}");
+        assert_eq!(level, "read-only");
+        assert!(notices(&h).await.contains("sandbox mode not restored"));
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+        h.shutdown().await;
+    }).await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_directory_sandbox_ancestor_falls_back_to_the_base_policy() {
+    local(async {
+        let env = TestEnv::new().await;
+        let parent = env.cwd.join("file-parent");
+        std::fs::write(&parent, "not a directory").unwrap();
+        let root = parent.join("root");
+        let path = env.write_session(
+            "invalid-root-ancestor.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[root]}}),
+            ],
+        );
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(
+            &h,
+            "mare.proc.sandbox.set_current({level='read-only'}); local ok, err = pcall(S.load, S, nil, TARGET); local p = mare.proc.sandbox.current(); return ok, tostring(err), S:switching(nil), p and p.level or ''",
+        )
+        .await;
+        assert!(ok && !switching, "{err}");
+        assert_eq!(level, "read-only");
+        assert!(notices(&h).await.contains("sandbox mode not restored"));
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn removed_root_in_captured_base_is_pruned_after_lua_setters_fail() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut default_roots = vec![env.cwd.clone()];
+        for path in [
+            Some(std::path::PathBuf::from("/tmp")),
+            Some(std::env::temp_dir()),
+            std::env::var_os("TMPDIR").map(Into::into),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Ok(path) = dunce::canonicalize(path) {
+                default_roots.push(path);
+            }
+        }
+        let mut candidates = vec![std::path::PathBuf::from("/var/tmp")];
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(home.into());
+        }
+        let parent = candidates
+            .into_iter()
+            .filter(|path| path.is_dir())
+            .map(|path| dunce::canonicalize(path).unwrap())
+            .find(|path| !default_roots.iter().any(|root| mare_binding::ossandbox::path_within(path, root)))
+            .expect("a temporary parent outside the default workspace/temp roots");
+        let outside = tempfile::Builder::new().prefix("mare-stale-extra-").tempdir_in(&parent).unwrap();
+        let extra = dunce::canonicalize(outside.path()).unwrap();
+        let extra_text = extra.to_string_lossy().to_string();
+        let mut builder = env
+            .host()
+            .faux(json!([{ "text": "OK" }]))
+            .args(json!({"trust":"trusted"}))
+            .config(json!({"permission":"auto", "plugins":{"permissions":{"enabled":true, "writable":[extra]}}}));
+        builder.opts.project_trusted = true;
+        let h = builder.build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        let current_roots: Vec<String> = eval(&h, "local p=mare.proc.sandbox.current(); return p.writable").await;
+        assert!(
+            current_roots.iter().any(|root| root == &extra_text),
+            "base preset must grant the configured extra: {current_roots:?}"
+        );
+        assert!(
+            !current_roots
+                .iter()
+                .map(std::path::PathBuf::from)
+                .filter(|root| root != &extra)
+                .any(|root| mare_binding::ossandbox::path_within(&extra, &root)),
+            "the extra must not be writable through a workspace/temp parent"
+        );
+        let session_path = env.write_session(
+            "stale-default-root.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"read-only"}}),
+            ],
+        );
+        global(&h, "TARGET", session_path.to_string_lossy().to_string());
+        std::fs::remove_dir(&extra).unwrap();
+
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            local setter = mare.proc.sandbox.set_current
+            mare.proc.sandbox.set_current = function(spec)
+                if spec then return nil, 'injected setter failure before mutation' end
+                return setter(spec)
+            end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            mare.proc.sandbox.set_current = setter
+            local p = mare.proc.sandbox.current()
+            return ok, tostring(err), S:switching(nil), p and p.level or ''
+        "#,
+        )
+        .await;
+        assert!(ok && !switching, "{err}");
+        assert_eq!(level, "workspace-write");
+        assert!(notices(&h).await.contains("no longer exists"));
+        std::fs::create_dir(&extra).unwrap();
+        global(&h, "OUTSIDE", extra.to_string_lossy().to_string());
+        let write_allowed: bool = eval(&h, "return mare.proc.sandbox.check('write', OUTSIDE .. '/new-file')").await;
+        assert!(!write_allowed, "a recreated root omitted during fallback must stay outside the policy");
+        assert_eq!(h.prompt("NEXT", json!({})).await.unwrap()["text"], "OK");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn sandbox_setter_failure_after_policy_mutation_keeps_the_poison_barrier() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "sandbox-setter-after-mutation.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write"}}),
+            ],
+        );
+        let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
+        expose(&h);
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, switching, level): (bool, String, bool, String) = eval(
+            &h,
+            r#"
+            mare.proc.sandbox.set_current({level='read-only'})
+            local setter = mare.proc.sandbox.set_current
+            mare.proc.sandbox.set_current = function(spec, ...)
+                local result = table.pack(setter(spec, ...))
+                if spec and spec.level == 'workspace-write' then error('setter failed after policy mutation') end
+                return table.unpack(result, 1, result.n)
+            end
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            mare.proc.sandbox.set_current = setter
+            local current = mare.proc.sandbox.current()
+            return ok, tostring(err), S:switching(nil), current and current.level or ''
+        "#,
+        )
+        .await;
+        assert!(!ok && switching && err.contains("setter failed after policy mutation"), "{err}");
+        assert_eq!(level, "workspace-write", "the policy did mutate before the setter failed");
+        assert!(h.prompt("MUST-NOT-RUN", json!({})).await.is_err());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn resume_model_listener_failure_poison_barrier() {
+    local(async {
+        for effort in [false, true] {
+            let env = TestEnv::new().await;
+            let record = if effort {
+                json!({"type":"model", "effort":"high", "at":"m1"})
+            } else {
+                json!({"type":"model", "model":"faux/echo2", "at":"m1"})
+            };
+            let path = env.write_session("listener-failure.jsonl", &[msg("m1", None, "user", "TARGET"), record]);
+            let h = env.host().faux(json!([{ "text":"OK" }])).build().await;
+            expose(&h);
+            global(&h, "TARGET", path.to_string_lossy().to_string());
+            let (ok, err, switching): (bool, String, bool) = eval(
+                &h,
+                r#"
+                C:on_local('llm/model-changed', function() error('listener failure') end, {priority=math.maxinteger})
+                local ok, e = pcall(S.load, S, nil, TARGET)
+                return ok, tostring(e), S:switching(nil)
+            "#,
+            )
+            .await;
+            assert!(!ok && switching && err.contains("listener failure"), "effort={effort}: {err}");
+            assert!(h.prompt("MMUST-NOT-RUN", json!({})).await.is_err());
+            h.shutdown().await;
+        }
+    })
+    .await
+}
