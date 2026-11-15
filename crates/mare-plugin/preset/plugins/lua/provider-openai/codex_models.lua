@@ -68,6 +68,9 @@ function M.is_array(t)
 	if type(t) ~= "table" then
 		return false
 	end
+	if mare.json and type(mare.json.is_array) == "function" then
+		return mare.json.is_array(t)
+	end
 	local n = #t
 	local count = 0
 	for k in pairs(t) do

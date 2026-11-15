@@ -624,6 +624,7 @@ async fn codex_models_discovery_rejects_non_array_models_payload_and_preserves_c
                     r#"{"models":[{"slug":"gpt-6-cached","display_name":"GPT-6 Cached","visibility":"list"}]}"#,
                 ),
                 Resp::status(200, r#"{"models":{"error":"rate_limited"}}"#),
+                Resp::status(200, r#"{"models":{}}"#),
             ],
         );
         let h = provider_host(
@@ -637,7 +638,7 @@ async fn codex_models_discovery_rejects_non_array_models_payload_and_preserves_c
             }),
         )
         .await;
-        let (first_ok, err_msg, still_present): (bool, String, bool) = eval(
+        let (first_ok, err_msg, empty_obj_err, still_present): (bool, String, String, bool) = eval(
             &h,
             r#"
 mare.fs.write(mare.paths.auth, mare.json.encode({
@@ -646,13 +647,15 @@ mare.fs.write(mare.paths.auth, mare.json.encode({
 local out1 = LLM:refresh_catalog(nil, { name = "openai", force = true })
 local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve(nil, "openai/gpt-6-cached") ~= nil
 local out2 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out3 = LLM:refresh_catalog(nil, { name = "openai", force = true })
 local r = LLM:resolve(nil, "openai/gpt-6-cached")
-return ok1, tostring(out2.openai), r ~= nil and r.listed == true
+return ok1, tostring(out2.openai), tostring(out3.openai), r ~= nil and r.listed == true
 "#,
         )
         .await;
         assert!(first_ok, "initial discovery should succeed");
         assert!(err_msg.contains("invalid response"), "non-array models must fail: {err_msg}");
+        assert!(empty_obj_err.contains("invalid response"), "empty object models must fail: {empty_obj_err}");
         assert!(still_present, "previously cached dynamic model must be preserved");
         let cache = std::fs::read_to_string(env.home.path().join("state/models-cache/openai.json")).unwrap();
         assert!(cache.contains("gpt-6-cached"), "disk cache must not be overwritten: {cache}");

@@ -110,8 +110,13 @@ return function(D)
 		if not resp.ok then
 			error(("openai GET /codex/models: HTTP %s"):format(tostring(resp.status)), 0)
 		end
-		local j = resp:json()
-		if type(j) ~= "table" or not codex_models.is_array(j.models) then
+		local raw = resp:text()
+		local lossless = mare.json.decode_lossless(raw)
+		if type(lossless) ~= "table" or not codex_models.is_array(lossless.models) then
+			error("openai GET /codex/models: invalid response", 0)
+		end
+		local j = mare.json.decode(raw)
+		if type(j) ~= "table" or type(j.models) ~= "table" then
 			error("openai GET /codex/models: invalid response", 0)
 		end
 		local out, seen = {}, {}
