@@ -425,6 +425,7 @@ async fn handle_http_request(
         conn_cancel: conn_ctx.conn_cancel.clone(),
         ws_drained: ws_drained.clone(),
         peer_eof: conn_ctx.peer_eof,
+        ws_stall_limit: ctx.body_stall,
         #[cfg(test)]
         test_hooks: ctx.test_hooks.clone(),
     }));

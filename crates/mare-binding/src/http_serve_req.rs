@@ -53,6 +53,7 @@ pub(super) struct UpgradeState {
     pub(super) conn_cancel: CancellationToken,
     pub(super) ws_drained: Arc<(AtomicBool, tokio::sync::Notify)>,
     pub(super) peer_eof: super::ws::PeerEof,
+    pub(super) ws_stall_limit: std::time::Duration,
     #[cfg(test)]
     pub(super) test_hooks: Option<Arc<super::ws::ServeTestHooks>>,
 }
@@ -210,6 +211,7 @@ impl UserData for HttpRequest {
                     g.peer_eof.clone(),
                 )
             };
+            let stall_limit = this.upgrade.lock().await.ws_stall_limit;
             #[cfg(test)]
             let test_hooks = this.upgrade.lock().await.test_hooks.clone();
 
@@ -244,6 +246,7 @@ impl UserData for HttpRequest {
                     cancel_guard: Arc::new(CancelOnDrop::new(conn_cancel)),
                     permit: conn_permit,
                     peer_eof,
+                    stall_limit,
                 },
                 &this.tasks,
                 ws_drained,

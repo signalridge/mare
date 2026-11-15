@@ -3,87 +3,6 @@
 use super::*;
 
 #[tokio::test]
-async fn ws_backpressured_inbound_stays_open_then_disconnect_releases_permits() {
-    let local = tokio::task::LocalSet::new();
-    local
-        .run_until(async {
-            let lua = setup_lua();
-            let (cancelled_tx, mut cancelled_rx) = oneshot::channel::<()>();
-            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
-            lua.globals()
-                .set(
-                    "watch_ws_cancel",
-                    lua.create_function(move |_, tok: mlua::AnyUserData| {
-                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
-                        let tx_arc = cancelled_tx.clone();
-                        tokio::task::spawn_local(async move {
-                            t.cancelled().await;
-                            if let Some(tx) = tx_arc.lock().unwrap().take() {
-                                let _ = tx.send(());
-                            }
-                        });
-                        Ok(())
-                    })
-                    .unwrap(),
-                )
-                .unwrap();
-
-            let (srv, hooks) = start_serve_with_hooks(
-                &lua,
-                r#"
-                    return {
-                        max_connections = 1,
-                        handler = function(req)
-                            if req.path == "/ping" then
-                                return { status = 200, body = "ok" }
-                            end
-                            watch_ws_cancel(req.cancel)
-                            local ws, err = req:upgrade()
-                            assert(ws, err)
-                            req.cancel:wait()
-                            return nil
-                        end
-                    }
-                "#,
-            )
-            .await;
-
-            let addr: String = srv.call_method("addr", ()).unwrap();
-            let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
-            assert_eq!(resp.status(), 101);
-
-            // The handler never reads: past the queue capacity the read task applies backpressure
-            // instead of closing the connection.
-            let mut backpressured = std::pin::pin!(hooks.on_inbound_backpressure.notified());
-            backpressured.as_mut().enable();
-            for i in 0..super::WS_QUEUE_CAPACITY + 11 {
-                ws.send(ClientWsMsg::Text(format!("msg-{i}").into())).await.unwrap();
-            }
-            tokio::time::timeout(Duration::from_secs(3), backpressured)
-                .await
-                .expect("server read task should apply backpressure once the inbound queue is full");
-            assert!(cancelled_rx.try_recv().is_err(), "a full inbound queue must not close the connection");
-
-            // A client disconnect while backpressured still cancels and releases the permit.
-            drop(ws);
-            tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
-                .await
-                .expect("disconnect while backpressured should cancel req.cancel")
-                .unwrap();
-
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("conn_sem permit should be released after disconnect while backpressured")
-                .unwrap();
-            assert_eq!(resp.status(), 200);
-            assert_eq!(resp.text().await.unwrap(), "ok");
-
-            srv.call_async_method::<()>("close", ()).await.unwrap();
-        })
-        .await;
-}
-
-#[tokio::test]
 async fn ws_direct_tcp_drop_releases_cancel_and_permit() {
     let local = tokio::task::LocalSet::new();
     local
@@ -705,6 +624,7 @@ async fn ws_dropping_all_handles_lets_read_and_write_tasks_finish() {
                     cancel_guard: Arc::new(CancelOnDrop::new(conn_cancel.clone())),
                     permit: conn_permit,
                     peer_eof: Arc::new((AtomicBool::new(false), tokio::sync::Notify::new())),
+                    stall_limit: Duration::from_secs(60),
                 },
                 &tasks,
                 Arc::new((AtomicBool::new(false), tokio::sync::Notify::new())),

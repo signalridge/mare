@@ -111,20 +111,32 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for TestWriteHalf<W> {
 /// Shared "peer finished sending" signal set by the connection read pump on TCP EOF/error.
 pub(super) type PeerEof = Arc<(AtomicBool, Notify)>;
 
+/// How the read task may wait for queue space (see [`push_inbound_data`]).
+struct BackpressureWait<'a> {
+    peer_eof: &'a (AtomicBool, Notify),
+    cancel: &'a CancellationToken,
+    /// Longest wait without consumer progress (`body_stall_ms`) before the connection is torn down.
+    stall_limit: Duration,
+}
+
 /// Queue one inbound data frame, applying backpressure when the queue is full: the read task
 /// waits for the consumer to make room and stops reading the socket meanwhile (TCP
 /// backpressure). Once the peer has finished sending (`peer_eof`), the remaining input is bounded
 /// by the connection's 64 KiB duplex buffer, so frames are queued past the capacity to let the
-/// read task observe EOF/Close and report the disconnect. Returns false when cancelled.
+/// read task observe EOF/Close and report the disconnect. A Close or FIN stuck behind unread
+/// data is not observable, so a wait without consumer progress for `stall_limit` gives up
+/// (no 1008 close frame); this bounds how long a healthy connection may stay backpressured.
+/// Returns false when cancelled or stalled.
 async fn push_inbound_data(
     inbound: &AsyncMutex<InboundState>,
     in_notify: &Notify,
     space_notify: &Notify,
-    peer_eof: &(AtomicBool, Notify),
-    cancel: &CancellationToken,
+    wait: &BackpressureWait<'_>,
     #[cfg(test)] test_hooks: Option<&ServeTestHooks>,
     msg: Message,
 ) -> bool {
+    let BackpressureWait { peer_eof, cancel, stall_limit } = *wait;
+    let mut stall = std::pin::pin!(tokio::time::sleep(stall_limit));
     loop {
         let mut space = std::pin::pin!(space_notify.notified());
         space.as_mut().enable();
@@ -154,6 +166,7 @@ async fn push_inbound_data(
             _ = cancel.cancelled() => return false,
             _ = space => {}
             _ = eof => {}
+            _ = &mut stall => return false,
         }
     }
 }
@@ -193,6 +206,8 @@ pub(super) struct WsConn {
     pub(super) permit: Arc<tokio::sync::OwnedSemaphorePermit>,
     /// Set by the connection read pump on peer EOF/error.
     pub(super) peer_eof: PeerEof,
+    /// Longest inbound backpressure wait without consumer progress (`body_stall_ms`).
+    pub(super) stall_limit: Duration,
 }
 
 impl ServerWs {
@@ -207,7 +222,7 @@ impl ServerWs {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
     {
-        let WsConn { cancel_guard: conn_cancel_guard, permit: conn_permit, peer_eof } = conn;
+        let WsConn { cancel_guard: conn_cancel_guard, permit: conn_permit, peer_eof, stall_limit } = conn;
         let (mut sink, mut stream) = ws.split();
         let (out_tx, mut out_rx) = mpsc::channel::<Message>(WS_QUEUE_CAPACITY);
         let inbound = Arc::new(AsyncMutex::new(InboundState {
@@ -322,8 +337,7 @@ impl ServerWs {
                             &inbound_r,
                             &in_notify_r,
                             &space_notify_r,
-                            &peer_eof,
-                            &cancel_r,
+                            &BackpressureWait { peer_eof: &peer_eof, cancel: &cancel_r, stall_limit },
                             #[cfg(test)]
                             hooks_ref,
                             msg,

@@ -35,5 +35,7 @@ mod plain;
 mod sse;
 #[path = "http_serve_tests_websocket.rs"]
 mod websocket;
+#[path = "http_serve_tests_websocket_backpressure.rs"]
+mod websocket_backpressure;
 #[path = "http_serve_tests_websocket_lifecycle.rs"]
 mod websocket_lifecycle;
