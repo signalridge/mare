@@ -378,3 +378,100 @@ fn headless_timeout_during_streaming_emits_turn_failed_and_settled() {
     assert_eq!(last["data"]["reason"], "timeout", "{last}");
     assert_eq!(last["data"]["exit_code"], 4, "{last}");
 }
+
+/// On exit, headless prints `Resume this session with: mare -r <id>` on stderr only when a
+/// session was persisted — never on stdout (to keep `-p` text and `--json` JSONL clean) and
+/// never under `--no-session`.
+/// Reference: `kimi-code/apps/kimi-code/src/cli/prompt-render.ts:390-410` and
+/// `kimi-code/apps/kimi-code/test/cli/run-prompt.test.ts:18-37`.
+#[test]
+fn headless_exit_prints_resume_hint_on_stderr_only_when_persisted() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "hello back" }]).to_string()).unwrap();
+    let script_resume = home.path().join("faux-resume.json");
+    std::fs::write(&script_resume, json!([{ "text": "resumed ok" }]).to_string()).unwrap();
+
+    // 1) Plain `-p` with persisted session: hint on stderr, stdout stays pure response text.
+    let out = Command::new(mare_bin())
+        .args(["--model", "faux/echo", "-p", "hi"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(stdout.trim(), "hello back", "stdout must only carry response text: {stdout}");
+    let hint_line = stderr
+        .lines()
+        .find(|l| l.starts_with("Resume this session with: mare -r "))
+        .unwrap_or_else(|| panic!("expected resume hint on stderr, got:\n{stderr}"));
+    let session_id = hint_line.strip_prefix("Resume this session with: mare -r ").unwrap().trim();
+    assert!(!session_id.is_empty(), "empty session id in hint: {hint_line}");
+
+    // The hinted `mare -r <id>` actually resumes the persisted session.
+    let resumed = Command::new(mare_bin())
+        .args(["--model", "faux/echo", "-r", session_id, "-p", "again"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script_resume)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{}", String::from_utf8_lossy(&resumed.stderr));
+    assert_eq!(String::from_utf8_lossy(&resumed.stdout).trim(), "resumed ok");
+
+    // 2) `--no-session` in plain `-p`: no resume hint on stderr.
+    let no_sess = Command::new(mare_bin())
+        .args(["--model", "faux/echo", "--no-session", "-p", "hi"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(no_sess.status.success(), "{}", String::from_utf8_lossy(&no_sess.stderr));
+    let no_sess_err = String::from_utf8_lossy(&no_sess.stderr);
+    assert!(!no_sess_err.contains("Resume this session with:"), "unexpected hint under --no-session:\n{no_sess_err}");
+
+    // 3) `--json` with persisted session: stdout stays valid JSONL, stderr carries the matching hint.
+    let json_out = Command::new(mare_bin())
+        .args(["--json", "--model", "faux/echo", "-p", "hi"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(json_out.status.success(), "{}", String::from_utf8_lossy(&json_out.stderr));
+    let events: Vec<Value> = String::from_utf8(json_out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("broken JSONL ({e}): {l}")))
+        .collect();
+    let json_id = events[0]["data"]["id"].as_str().expect("session.id");
+    let json_err = String::from_utf8(json_out.stderr).unwrap();
+    assert!(
+        json_err.lines().any(|l| l == format!("Resume this session with: mare -r {json_id}")),
+        "expected matching resume hint on stderr in --json mode, got:\n{json_err}"
+    );
+
+    // 4) `--json --no-session`: no resume hint on stderr.
+    let json_no_sess = Command::new(mare_bin())
+        .args(["--json", "--model", "faux/echo", "--no-session", "-p", "hi"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(json_no_sess.status.success(), "{}", String::from_utf8_lossy(&json_no_sess.stderr));
+    let json_no_sess_err = String::from_utf8_lossy(&json_no_sess.stderr);
+    assert!(
+        !json_no_sess_err.contains("Resume this session with:"),
+        "unexpected hint under --json --no-session:\n{json_no_sess_err}"
+    );
+}

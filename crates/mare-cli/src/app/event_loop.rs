@@ -531,7 +531,7 @@ pub async fn run(opts: HostOptions, initial_prompt: Option<String>, startuptime:
 /// The line printed on exit (Claude Code "Resume this session with: claude --resume <id>",
 /// Codex, Kimi): only for a session that is on disk — nothing for `--no-session` or a session
 /// that never got a message.
-pub(super) async fn resume_hint(host: &Host) -> Option<String> {
+pub(crate) async fn resume_hint(host: &Host) -> Option<String> {
     let s = host.service_table("session")?;
     let info = s.get::<mlua::Function>("info").ok()?;
     let mlua::Value::Table(t) = info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await.ok()? else {

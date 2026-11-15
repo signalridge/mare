@@ -37,8 +37,9 @@ mod term;
 pub mod testkit;
 mod view;
 
+use event_loop::handle_event;
+pub(crate) use event_loop::resume_hint;
 pub use event_loop::run;
-use event_loop::{handle_event, resume_hint};
 use input::completion::{CompletionItem, CompletionState};
 use input::prompt_history::PromptHistory;
 use startup::gate::StartupGate;

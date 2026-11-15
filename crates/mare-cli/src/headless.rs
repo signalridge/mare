@@ -665,6 +665,7 @@ async fn emit_settled_and_denials(
     invalid_output: bool,
     settled: &headless::Settled,
     denials: &[String],
+    resume_hint: Option<&str>,
 ) -> Result<i32> {
     if json {
         if let Some(e) = &settled.error {
@@ -688,6 +689,9 @@ async fn emit_settled_and_denials(
     }
     if let Some(e) = &settled.error {
         eprintln!("mare: {e}");
+    }
+    if let Some(hint) = resume_hint {
+        eprintln!("{hint}");
     }
     Ok(settled.exit_code)
 }
@@ -723,6 +727,7 @@ async fn run_inner(
     } else if !event_failed {
         drain_ready(&mut rx, &mut state, output, &mut res).await;
     }
+    let resume_hint = crate::app::resume_hint(&host).await;
     drain_shutdown(host.clone(), &mut rx, &mut tap_failure, &mut state, output, &mut event_failed, &mut res).await;
     if tap_failure.borrow().is_some() {
         event_failed = true;
@@ -746,7 +751,16 @@ async fn run_inner(
         return Ok(STDOUT_CLOSED_CODE);
     }
     let (settled, invalid_output) = build_settled(&res, forced, state.approval_abort, &mut state.run_cost);
-    emit_settled_and_denials(output, json, res.is_ok(), invalid_output, &settled, &state.denials).await
+    emit_settled_and_denials(
+        output,
+        json,
+        res.is_ok(),
+        invalid_output,
+        &settled,
+        &state.denials,
+        resume_hint.as_deref(),
+    )
+    .await
 }
 
 /// Widest a denied call's summary goes on its stderr line.
