@@ -455,7 +455,11 @@ async fn abandoned_target_is_protected_without_recovery_prompt() {
         let temporary = env.home.path().join("tmp");
         std::fs::create_dir(&temporary).unwrap();
         let mut child = ChildGroup(std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "suite::sandbox::separate_hosts_keep_concurrent_sandboxes_protected", "--nocapture"])
+            .args([
+                "--exact",
+                "suite::sandbox::protection::separate_hosts_keep_concurrent_sandboxes_protected",
+                "--nocapture",
+            ])
             .env("MARE_S7_SHARED_WORKSPACE", &env.cwd)
             .env("MARE_S7_HOST_LABEL", "crash")
             .env("TMPDIR", &temporary).env("TEMP", &temporary).env("TMP", &temporary)

@@ -73,7 +73,11 @@ async fn independent_hosts_clean_up_under_unrelated_process_churn() {
     }
     let churn = Churn::start();
     let child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "suite::sandbox::separate_hosts_keep_concurrent_sandboxes_protected", "--nocapture"])
+        .args([
+            "--exact",
+            "suite::sandbox::protection::separate_hosts_keep_concurrent_sandboxes_protected",
+            "--nocapture",
+        ])
         .env_remove("MARE_S7_SHARED_WORKSPACE")
         .env_remove("MARE_S7_HOST_LABEL")
         .env("MARE_S7_CHURN_STARTUP_SYNC", "1")
