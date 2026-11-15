@@ -527,6 +527,7 @@ return function(D)
 			type = "custom",
 			kind = "sandbox/mode",
 			data = S.sandbox_mode,
+			provenance = "session-host",
 			at = S.leaf or false,
 			timestamp = mare.task.now(),
 		}, S.file ~= nil)

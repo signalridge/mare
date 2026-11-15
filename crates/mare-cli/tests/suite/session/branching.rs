@@ -293,7 +293,7 @@ async fn a_fork_keeps_labels_prunes_the_model_and_the_message_count() {
                 json!({ "type": "label", "target": "m3", "label": "good point" }),
                 json!({ "type": "prune", "targets": { "m2": [{ "type": "text", "text": "[pruned]" }] } }),
                 json!({ "type": "model", "model": "faux/echo", "effort": "high", "at": "m3" }),
-                json!({ "type": "custom", "kind": "sandbox/mode", "data": { "level": "read-only" } }),
+                json!({ "type": "custom", "kind": "sandbox/mode", "provenance": "session-host", "data": { "level": "read-only" } }),
             ],
         );
         let h = env.host().build().await;
@@ -508,18 +508,18 @@ async fn undo_across_compactions_restores_branch_settings_for_requests_forks_and
         std::fs::create_dir(&branch_dir).unwrap();
         let path = env.write_session("undo-settings.jsonl", &[
             json!({"type":"model", "model":"faux/echo", "effort":"low", "at":false}),
-            json!({"type":"custom", "kind":"sandbox/mode", "at":false, "data":{"level":"workspace-write"}}),
+            json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "at":false, "data":{"level":"workspace-write"}}),
             msg("u1", None, "user", "first"),
             msg("a1", Some("u1"), "assistant", "first answer"),
             json!({"type":"custom", "kind":"agent/run-end", "data":{"session_id":"s1", "run_id":"r1", "leaf":"a1"}}),
             json!({"type":"model", "model":"faux/echo", "effort":"high", "at":"a1"}),
             // Legacy unanchored events must inherit a1, including after copying into a fork.
-            json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"read-only"}}),
+            json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"read-only"}}),
             json!({"type":"custom", "kind":"working-directory/change", "data":{"to":branch_dir}}),
             msg("u2", Some("a1"), "user", "second"),
             msg("a2", Some("u2"), "assistant", "second answer"),
             json!({"type":"model", "model":"faux/echo2", "at":"a2"}),
-            json!({"type":"custom", "kind":"sandbox/mode", "at":"a2", "data":{"level":"workspace-write"}}),
+            json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "at":"a2", "data":{"level":"workspace-write"}}),
             json!({"type":"custom", "kind":"working-directory/change", "at":"a2", "data":{"to":env.cwd}}),
             json!({"type":"compaction", "id":"c1", "parent":"a2", "summary":"first summary"}),
             msg("u3", Some("c1"), "user", "third"),
@@ -699,13 +699,13 @@ async fn navigation_retains_cli_model_precedence_and_filters_metadata_to_the_sel
         let path = env.write_session(
             "metadata-cli.jsonl",
             &[
-                json!({"type":"custom", "kind":"permission/preset", "at":false, "data":{"preset":"read-only"}}),
+                json!({"type":"custom", "kind":"permission/preset", "provenance":"session-host", "at":false, "data":{"preset":"read-only"}}),
                 msg("u1", None, "user", "first"),
                 msg("a1", Some("u1"), "assistant", "first answer"),
                 json!({"type":"model", "model":"faux/echo2", "at":"a1"}),
                 msg("u2", Some("a1"), "user", "second"),
                 msg("a2", Some("u2"), "assistant", "second answer"),
-                json!({"type":"custom", "kind":"permission/preset", "at":"a2", "data":{"preset":"full-access"}}),
+                json!({"type":"custom", "kind":"permission/preset", "provenance":"session-host", "at":"a2", "data":{"preset":"full-access"}}),
             ],
         );
         let h = env

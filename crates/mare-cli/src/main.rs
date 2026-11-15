@@ -215,7 +215,6 @@ fn load_output_schema(cli: &Cli, cwd: &Path, mode: Mode) -> std::result::Result<
     let Some(path) = &cli.output_schema else {
         return Ok(None);
     };
-<<<<<<< HEAD
     let resolved = cwd.join(path);
     let raw = std::fs::read_to_string(&resolved).map_err(|e| {
         crate::headless::usage_error(headless_json, &format!("reading --output-schema {}: {e}", path.display()))

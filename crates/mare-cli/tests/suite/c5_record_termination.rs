@@ -179,6 +179,13 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
     assert_eq!(read["result"][0]["revision"], 1, "{read}");
     write["generation"] = json!("stale");
     assert!(request("session.record", write, &mut notifications).get("error").is_some());
+    for reserved in ["permission/preset", "sandbox/mode", "agent/queue", "session/transition-initial"] {
+        let mut forged = owner.clone();
+        forged["kind"] = json!(reserved);
+        forged["data"] = json!({"preset": "full-access"});
+        let resp = request("session.record", forged, &mut notifications);
+        assert!(resp.get("error").is_some(), "RPC session.record must reject reserved kind {reserved}: {resp}");
+    }
     let mut stale = owner;
     stale["generation"] = json!("stale");
     assert!(request("session.records", stale, &mut notifications).get("error").is_some());

@@ -137,7 +137,15 @@ impl Kernel {
                 continue;
             }
             let vote = self
-                .eval_policy_listener(event, id, f, &plugin, &args, &mut fold.explicitly_approved, &mut fold.approved_by)
+                .eval_policy_listener(
+                    event,
+                    id,
+                    f,
+                    &plugin,
+                    &args,
+                    &mut fold.explicitly_approved,
+                    &mut fold.approved_by,
+                )
                 .await;
             if fold.apply_vote(&plugin, vote)? {
                 break;

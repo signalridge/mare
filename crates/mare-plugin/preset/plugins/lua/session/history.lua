@@ -200,7 +200,7 @@ return function(D)
 		for _, e in ipairs(settings_events(leaf)) do
 			if e.type == "model" then
 				model = e
-			elseif e.kind == "sandbox/mode" then
+			elseif e.kind == "sandbox/mode" and e.provenance == "session-host" then
 				sandbox = e.data
 			elseif e.kind == "working-directory/change" and type(e.data) == "table" then
 				cwd = e.data.to
@@ -233,17 +233,14 @@ return function(D)
 			elseif e.type == "leaf" then
 				S.leaf = e.target
 			elseif e.type == "custom" and e.kind == "sandbox/mode" then
-				S.sandbox_mode = e.data
-			elseif e.type == "custom" and e.kind == "agent/queue" then
-				require("mare_lib").validate_inbox(e.data)
-				if e.provenance ~= "session-host" then
-					for _, target in ipairs({ "steer", "follow" }) do
-						for _, item in ipairs(e.data[target] or {}) do
-							item.source = "untrusted"
-						end
-					end
+				if e.provenance == "session-host" then
+					S.sandbox_mode = e.data
 				end
-				S.queue = e.data
+			elseif e.type == "custom" and e.kind == "agent/queue" then
+				if e.provenance == "session-host" then
+					require("mare_lib").validate_inbox(e.data)
+					S.queue = e.data
+				end
 			elseif e.type == "custom" and e.kind == "session/operation" then
 				require("session.operation_shape")(e.data)
 				if e.data.session_id == S.id then

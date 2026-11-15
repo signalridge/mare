@@ -99,11 +99,7 @@ return function(D)
 		local recs = ctx.session:records("permission/preset", { current = true }) or {}
 		local last = recs[#recs]
 		if last and RANK[last.preset] then
-			if
-				last.provenance ~= "permissions"
-				or type(last.source) ~= "string"
-				or not TRUSTED_PRESET_SOURCES[last.source]
-			then
+			if type(last.source) ~= "string" or not TRUSTED_PRESET_SOURCES[last.source] then
 				ctx:log("warn", "permissions: ignoring unverified permission/preset record on resume")
 				return false
 			end

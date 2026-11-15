@@ -256,7 +256,6 @@ return function(T)
 				baseline_messages = spec.messages and #spec.messages or 0,
 				source = copy_bounded(source),
 				target = { session_id = target.session_id, generation = target.generation },
-				provenance = "session-transition",
 				initial = copy_bounded(spec.initial),
 			},
 		}
@@ -318,17 +317,8 @@ return function(T)
 			else
 				return nil, "recovered initial input content must be a non-empty string or content array"
 			end
-			local trusted_source = rec.provenance == "session-transition"
-				and type(initial.source) == "string"
-				and initial.source ~= ""
-				and initial.source ~= "peer"
-				and initial.source ~= "untrusted"
-			if not trusted_source then
-				if rec.provenance == "session-transition" and initial.source == "peer" then
-					initial.source = "peer"
-				else
-					initial.source = "untrusted"
-				end
+			if type(initial.source) ~= "string" or initial.source == "" then
+				initial.source = "untrusted"
 			end
 			return initial
 		elseif kind == "continue" then

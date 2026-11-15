@@ -23,9 +23,9 @@ pub(super) const AGENT_WORK: &[&str] =
     &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, methods::COMPACT];
 
 /// Protocol methods never granted to a peer: a slash command can do anything the user can
-/// (SPEC 5.8.1 part six, D16), and `session.transition` is `access = "primary"` in SPEC §5.8.1,
-/// so running either is the primary's.
-const PRIMARY_ONLY: &[&str] = &[methods::COMMAND_RUN, methods::SESSION_TRANSITION];
+/// (SPEC 5.8.1 part six, D16), and `session.transition` / `session.record` are `access = "primary"`
+/// in SPEC §5.8.1, so running them is the primary's.
+const PRIMARY_ONLY: &[&str] = &[methods::COMMAND_RUN, methods::SESSION_TRANSITION, methods::SESSION_RECORD];
 
 /// Every method this server implements (advertised to the primary frontend).
 pub(super) const ALL_METHODS: &[&str] = &[
@@ -283,10 +283,12 @@ mod tests {
     }
 
     #[test]
-    fn session_transition_is_primary_only() {
-        assert!(PRIMARY_ONLY.contains(&methods::SESSION_TRANSITION));
-        assert!(!PEER_DEFAULT.contains(&methods::SESSION_TRANSITION));
-        assert!(ALL_METHODS.contains(&methods::SESSION_TRANSITION));
+    fn session_transition_and_record_are_primary_only() {
+        for method in [methods::SESSION_TRANSITION, methods::SESSION_RECORD] {
+            assert!(PRIMARY_ONLY.contains(&method), "{method} must be PRIMARY_ONLY");
+            assert!(!PEER_DEFAULT.contains(&method), "{method} must not be PEER_DEFAULT");
+            assert!(ALL_METHODS.contains(&method), "{method} must be in ALL_METHODS");
+        }
     }
 
     #[test]

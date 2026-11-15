@@ -295,6 +295,8 @@ function Ctx:reload(name) end
 function Ctx:plugins() end
 ---@return string[]
 function Ctx:problems() end
+---@return boolean
+function Ctx:is_builtin() end
 
 ---@alias mare.ToolContext {cancel: mare.Token, update?: fun(partial: table), cwd: string, call_id: string, idempotency_key: string, permissions?: mare.PermissionProfile, permission_scope?: "turn"|"session"}
 

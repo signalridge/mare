@@ -318,6 +318,7 @@ fn add_introspection_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
         Ok(t)
     });
     m.add_method("problems", |_, this, ()| Ok(this.k()?.problems()));
+    m.add_method("is_builtin", |_, this, ()| Ok(this.k()?.ctx_is_builtin(this.id)));
     // profile() -> { {at=ms, took=ms, label=}, ... } startup timeline + plugin load times
     // ctx:profile_mark(label): add a point to the /profile timeline (e.g. a cache invalidation)
     m.add_method("profile_mark", |_, _, label: String| {

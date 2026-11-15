@@ -7,7 +7,7 @@ async fn missing_sandbox_root_does_not_block_resume() {
         let missing = env.cwd.join("missing-root");
         let kept = env.cwd.join("kept-root");
         std::fs::create_dir(&kept).unwrap();
-        let path = env.write_session("missing-root.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[missing, kept]}})]);
+        let path = env.write_session("missing-root.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"workspace-write", "writable":[missing, kept]}})]);
         let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
         expose(&h);
         fake_ui(&h).await;
@@ -196,7 +196,7 @@ async fn failed_restored_permission_preset_blocks_prompts_and_preserves_the_sess
                 "permission-restore-noop.jsonl",
                 &[
                     msg("m1", None, "user", "HISTORY"),
-                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset, "provenance":"permissions", "source":"user"}}),
+                    json!({"type":"custom", "kind":"permission/preset", "provenance":"session-host", "data":{"preset":preset, "source":"user"}}),
                 ],
             );
             let mut builder = env
@@ -255,7 +255,7 @@ async fn replacement_session_setter_restores_saved_read_and_auto_presets() {
                 "permission-restore-replacement.jsonl",
                 &[
                     msg("m1", None, "user", "HISTORY"),
-                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset, "provenance":"permissions", "source":"user"}}),
+                    json!({"type":"custom", "kind":"permission/preset", "provenance":"session-host", "data":{"preset":preset, "source":"user"}}),
                 ],
             );
             let mut builder = env
@@ -345,7 +345,7 @@ async fn invalid_existing_sandbox_root_warns_and_falls_back_to_the_base_policy()
             "bad-root.jsonl",
             &[
                 msg("m1", None, "user", "TARGET"),
-                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[bad]}}),
+                json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"workspace-write", "writable":[bad]}}),
             ],
         );
         let mut builder = env
@@ -469,7 +469,7 @@ async fn missing_root_beneath_symlink_is_not_silently_omitted() {
         std::fs::create_dir(&child).unwrap();
         let link = env.cwd.join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        let path = env.write_session("symlink-root.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[link.join("child").join("missing")]}})]);
+        let path = env.write_session("symlink-root.jsonl", &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"workspace-write", "writable":[link.join("child").join("missing")]}})]);
         let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
         expose(&h);
         fake_ui(&h).await;
@@ -500,7 +500,7 @@ async fn non_directory_sandbox_ancestor_falls_back_to_the_base_policy() {
             "invalid-root-ancestor.jsonl",
             &[
                 msg("m1", None, "user", "TARGET"),
-                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write", "writable":[root]}}),
+                json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"workspace-write", "writable":[root]}}),
             ],
         );
         let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
@@ -578,7 +578,7 @@ async fn removed_root_in_captured_base_is_pruned_after_lua_setters_fail() {
             "stale-default-root.jsonl",
             &[
                 msg("m1", None, "user", "TARGET"),
-                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"read-only"}}),
+                json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"read-only"}}),
             ],
         );
         global(&h, "TARGET", session_path.to_string_lossy().to_string());
@@ -620,7 +620,7 @@ async fn sandbox_setter_failure_after_policy_mutation_keeps_the_poison_barrier()
             "sandbox-setter-after-mutation.jsonl",
             &[
                 msg("m1", None, "user", "TARGET"),
-                json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write"}}),
+                json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"workspace-write"}}),
             ],
         );
         let h = env.host().faux(json!([{ "text": "OK" }])).build().await;

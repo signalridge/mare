@@ -293,7 +293,7 @@ return function(D)
 		P.approved = { session = {}, turn = {} }
 		P.streak = { key = nil, n = 0 }
 		if opts.source ~= "resume" then
-			record("preset", { preset = name, from = prev, source = opts.source, provenance = "permissions" })
+			record("preset", { preset = name, from = prev, source = opts.source })
 		end
 		emit()
 		return name

@@ -55,6 +55,7 @@ return function(D)
 				type = "custom",
 				kind = "sandbox/mode",
 				data = S.sandbox_mode,
+				provenance = "session-host",
 				at = id,
 				timestamp = mare.task.now(),
 			}

@@ -42,6 +42,10 @@ impl Kernel {
         self.st().ctxs.get(&ctx).map(|c| c.plugin.clone())
     }
 
+    pub fn ctx_is_builtin(&self, ctx: u64) -> bool {
+        self.st().ctxs.get(&ctx).is_some_and(|c| c.rank.0 == 0)
+    }
+
     pub(crate) fn ctx_config(&self, ctx: u64) -> Option<Table> {
         self.st().ctxs.get(&ctx).and_then(|c| c.config.clone())
     }

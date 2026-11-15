@@ -596,9 +596,33 @@ return function(D)
 		return value
 	end
 
+	local RESERVED_RECORD_PREFIXES = {
+		"permission/",
+		"sandbox/",
+		"approval/",
+		"agent/",
+		"session/",
+		"working-directory/",
+	}
+	local function is_reserved_record_kind(kind)
+		if type(kind) ~= "string" then
+			return false
+		end
+		if kind == "job" then
+			return true
+		end
+		for _, prefix in ipairs(RESERVED_RECORD_PREFIXES) do
+			if kind:sub(1, #prefix) == prefix then
+				return true
+			end
+		end
+		return false
+	end
+
 	return {
 		warn = warn,
 		warn_lossy_utf8 = warn_lossy_utf8,
+		is_reserved_record_kind = is_reserved_record_kind,
 		drain_side = sw.drain_side,
 		require_idle = sw.require_idle,
 		turn_active = sw.turn_active,

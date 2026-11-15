@@ -104,25 +104,6 @@ return function(D)
 				)
 			end
 
-			local RESERVED_RECORD_PREFIXES = {
-				"permission/",
-				"sandbox/",
-				"approval/",
-				"agent/",
-				"session/",
-				"working-directory/",
-			}
-			local function is_reserved_record_kind(kind)
-				if kind == "job" then
-					return true
-				end
-				for _, prefix in ipairs(RESERVED_RECORD_PREFIXES) do
-					if kind:sub(1, #prefix) == prefix then
-						return true
-					end
-				end
-				return false
-			end
 			if spec.records ~= nil then
 				assert(is_dense_array(spec.records), "transition records must be a dense array")
 				for _, rec in ipairs(spec.records) do
@@ -132,7 +113,7 @@ return function(D)
 					end
 					assert(type(rec.kind) == "string" and #rec.kind > 0, "transition record requires kind")
 					assert(
-						not is_reserved_record_kind(rec.kind),
+						not D.store.is_reserved_record_kind(rec.kind),
 						"transition record cannot write reserved internal kind: " .. rec.kind
 					)
 					assert(
@@ -253,6 +234,7 @@ return function(D)
 				kind = pending.kind,
 				data = pending.data,
 				scope = pending.scope,
+				provenance = "session-host",
 				timestamp = now,
 			}
 		end

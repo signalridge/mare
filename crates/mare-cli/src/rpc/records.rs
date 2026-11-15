@@ -1,7 +1,17 @@
 //! Custom records use the same public session service and durability barrier as Lua.
 use super::*;
 
+fn is_reserved_record_kind(kind: &str) -> bool {
+    kind == "job"
+        || ["permission/", "sandbox/", "approval/", "agent/", "session/", "working-directory/"]
+            .iter()
+            .any(|prefix| kind.starts_with(prefix))
+}
+
 pub(super) async fn write(host: &Host, params: proto::SessionRecordParams) -> Result<J> {
+    if is_reserved_record_kind(&params.kind) {
+        anyhow::bail!("session.record cannot write reserved internal kind: {}", params.kind);
+    }
     let lua = host.lua();
     let args = vec![
         json!(params.kind),

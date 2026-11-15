@@ -135,8 +135,8 @@ fn same_opened_path(opened: &std::path::Path, expected: &std::path::Path) -> boo
             return true;
         }
         for alias in ["var", "tmp", "etc"] {
-            if let Ok(rest) = expected.strip_prefix(Path::new("/").join(alias)) {
-                return opened == Path::new("/private").join(alias).join(rest);
+            if let Ok(rest) = expected.strip_prefix(std::path::Path::new("/").join(alias)) {
+                return opened == std::path::Path::new("/private").join(alias).join(rest);
             }
         }
         false

@@ -8,7 +8,7 @@ async fn completion_notification_failure_still_delivers_commit_events() {
             "completion-notification-error.jsonl",
             &[
                 msg("m1", None, "user", "TARGET"),
-                json!({"type":"custom", "kind":"agent/queue", "data":{"follow":[{"id":"queued-id","text":"queued"}]}}),
+                json!({"type":"custom", "kind":"agent/queue", "provenance":"session-host", "data":{"follow":[{"id":"queued-id","text":"queued"}]}}),
             ],
         );
         let h = env.host().build().await;
@@ -360,7 +360,7 @@ async fn pre_mutation_sandbox_restore_failure_falls_back_and_keeps_the_session_u
                 "pre-mutation-sandbox-error.jsonl",
                 &[
                     msg("m1", None, "user", "TARGET"),
-                    json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write"}}),
+                    json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"workspace-write"}}),
                 ],
             );
             let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
@@ -411,7 +411,7 @@ async fn double_pre_mutation_sandbox_failure_reestablishes_the_known_default() {
                 "double-pre-mutation-sandbox-error.jsonl",
                 &[
                     msg("m1", None, "user", "TARGET"),
-                    json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write"}}),
+                    json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"workspace-write"}}),
                 ],
             );
             let h = env.host().faux(json!([{ "text": "OK" }])).build().await;
@@ -465,7 +465,7 @@ async fn fallback_setter_errors_after_policy_mutation_keep_the_poison_barrier() 
                 "fallback-sandbox-after-mutation.jsonl",
                 &[
                     msg("m1", None, "user", "TARGET"),
-                    json!({"type":"custom", "kind":"sandbox/mode", "data":{"level":"workspace-write"}}),
+                    json!({"type":"custom", "kind":"sandbox/mode", "provenance":"session-host", "data":{"level":"workspace-write"}}),
                 ],
             );
             let h = env.host().faux(json!([{ "text": "OK" }])).build().await;

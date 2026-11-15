@@ -18,11 +18,27 @@ return function(D)
 		ctx:emit("session/named", { name = name })
 		return true
 	end
+	local function is_internal_caller(caller)
+		if type(caller) ~= "userdata" or type(caller.is_builtin) ~= "function" then
+			return false
+		end
+		local ok, builtin = pcall(caller.is_builtin, caller)
+		return ok and builtin == true
+	end
+	local TRUSTED_FILTERED_KINDS = {
+		["permission/preset"] = true,
+		["sandbox/mode"] = true,
+		["session/transition-initial"] = true,
+	}
+
 	--- record(kind, data, opts?) -> true | nil, err: a plugin's own entry outside the message
 	--- tree. By default recording alone never creates a session; opts.persist or opts.sync creates it.
-	function session.record(_, _, kind, data, opts)
+	function session.record(_, caller, kind, data, opts)
 		if type(kind) ~= "string" then
 			return nil, "session record kind must be a string"
+		end
+		if D.store.is_reserved_record_kind(kind) and not is_internal_caller(caller) then
+			return nil, "session.record cannot write reserved internal kind: " .. kind
 		end
 		if opts ~= nil then
 			if type(opts) ~= "table" then
@@ -50,6 +66,9 @@ return function(D)
 		end
 		data = D.store.copy_from_tool(data)
 		local e = { type = "custom", kind = kind, data = data, at = S.leaf or false, timestamp = mare.task.now() }
+		if D.store.is_reserved_record_kind(kind) then
+			e.provenance = "session-host"
+		end
 		local owner = { id = S.id, generation = S.generation }
 		local sync = type(opts) == "table" and opts.sync == true
 		if sync and (D.disabled or S.readonly or S.unstable) then
@@ -96,7 +115,9 @@ return function(D)
 		local entries = current and D.history.events_for(S.leaf) or S.list
 		for _, e in ipairs(entries) do
 			if e.type == "custom" and e.kind == kind then
-				out[#out + 1] = e.data
+				if not TRUSTED_FILTERED_KINDS[kind] or e.provenance == "session-host" then
+					out[#out + 1] = e.data
+				end
 			end
 		end
 		return out

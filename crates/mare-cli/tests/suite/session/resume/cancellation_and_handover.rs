@@ -645,7 +645,10 @@ async fn malformed_queued_inputs_cannot_partially_adopt_a_session() {
             let env = TestEnv::new().await;
             let target = env.write_session(
                 "bad-queue.jsonl",
-                &[msg("m1", None, "user", "TARGET"), json!({"type":"custom", "kind":"agent/queue", "data":queue})],
+                &[
+                    msg("m1", None, "user", "TARGET"),
+                    json!({"type":"custom", "kind":"agent/queue", "provenance":"session-host", "data":queue}),
+                ],
             );
             let body = std::fs::read_to_string(&target).unwrap();
             let h = env.host().faux(json!([{ "text": "OLD" }, { "text": "AFTER" }])).build().await;
