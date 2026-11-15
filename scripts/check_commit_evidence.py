@@ -81,7 +81,7 @@ SECTION_HEADER_RE = re.compile(
     r"(?i)^(?:Net diff|Reference|Refs|Counter-proofs(?:\s*/\s*TDD)?|Signed-off-by)\s*:"
 )
 TEST_CMD_RE = re.compile(
-    r"(?i)\b(?:cargo-slot|cargo\s+(?:test|nextest|clippy|fmt|check|deny)|nextest|python3?|pytest|unittest|just\b|stylua|shellcheck|(?:ba)?sh\s+scripts/|git\s+diff\b|mare\b)"
+    r"(?i)(?:\b(?:cargo-slot|cargo\s+(?:test|nextest|clippy|fmt|check|deny)|nextest|python3?|pytest|unittest|just\b|stylua|shellcheck|(?:ba)?sh\s+scripts/|git\s+diff\b|mare\b)|(?:^|(?<=[\s(`\[,;]))(?:\./)?scripts/accept\.sh\b)"
 )
 NET_DIFF_RE = re.compile(r"(?im)^Net diff:\s*\+(\d+)\s*/\s*-(\d+)\b")
 
@@ -96,7 +96,7 @@ FULL_SUITE_RE = re.compile(
     r"\bcargo(?:-slot)?\s+test\b[^;&|\n]*\s--workspace\b"
     r"|\b(?:cargo(?:-slot)?\s+)?nextest\s+run\b[^;&|\n]*\s--workspace\b"
     r"|\bjust\s+[A-Za-z_][A-Za-z0-9_-]*\b"
-    r"|\b(?:ba)?sh\s+scripts/accept\.sh\b"
+    r"|(?:^|(?<=[\s(`\[,;]))(?:(?:ba)?sh\s+(?:\./)?|\./)?scripts/accept\.sh\b"
     r")"
 )
 JUST_RECIPE_HEADER_RE = re.compile(
@@ -432,6 +432,43 @@ def _just_recipe_runs_full_suite(
     return False
 
 
+def _accept_sh_runs_full_suite(tokens: list[str]) -> bool:
+    """Return True only when accept.sh is invoked without partial/skipping flags or extra args."""
+    idx = 0
+    if idx < len(tokens) and tokens[idx].lower() in ("sh", "bash"):
+        idx += 1
+    if idx >= len(tokens):
+        return False
+    script_tok = tokens[idx]
+    idx += 1
+    if script_tok.rstrip(":,`").lower() not in ("scripts/accept.sh", "./scripts/accept.sh"):
+        return False
+    if script_tok.endswith(":"):
+        return True
+
+    while idx < len(tokens):
+        raw_tok = tokens[idx]
+        idx += 1
+        if raw_tok.startswith(("(", "[", ";", "&&", "||", "|")):
+            break
+        tok = raw_tok.rstrip(":,`")
+        if not tok:
+            break
+        if tok.lower() in {"pass", "passed", "ok", "exit", "rc"} or tok == "-":
+            break
+        if (
+            tok.isdigit()
+            and idx < len(tokens)
+            and tokens[idx].rstrip(":,").lower() in {"passed", "failed", "skipped"}
+        ):
+            break
+        # Any flag (--steps, --allow-missing-tools, --no-git, --help, -h, etc.)
+        # or positional argument disqualifies accept.sh as a full-suite run.
+        return False
+
+    return True
+
+
 def _is_full_suite_command_impl(
     cmd: str,
     repo_root: Path = ROOT,
@@ -442,11 +479,10 @@ def _is_full_suite_command_impl(
     if not match:
         return False
 
-    matched_cmd = match.group(0).lstrip().lower()
-    if matched_cmd.startswith(("sh ", "bash ")):
-        return True
-
     cmd_tail = cmd[match.start() :]
+    matched_cmd = match.group(0).lstrip().lower()
+    if matched_cmd.endswith("scripts/accept.sh"):
+        return _accept_sh_runs_full_suite(_split_tokens(cmd_tail))
     if matched_cmd.startswith("just "):
         invocation = _extract_just_invocation(cmd_tail)
         if invocation is None:
@@ -977,6 +1013,58 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             "- just test --no-fail-fast (100 passed)",
             "- just check (100 passed)",
             "- just accept (exit 0)",
+        )
+        for cmd in accepted_cmds:
+            with self.subTest(cmd=cmd):
+                good = CommitData(
+                    message=self._base_msg(
+                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                    ),
+                    files=files,
+                    added=12,
+                    deleted=4,
+                )
+                self.assertEqual(validate_commit_evidence(good), [])
+
+    def test_global_flag_rejects_partial_accept_sh(self) -> None:
+        files = ("Cargo.toml",)
+        rejected_cmds = (
+            '- sh scripts/accept.sh --steps "cargo fmt --check": exit 0',
+            "- sh scripts/accept.sh --steps nextest (exit 0)",
+            "- sh scripts/accept.sh --steps=fmt,clippy (exit 0)",
+            "- bash scripts/accept.sh --steps nextest (exit 0)",
+            "- ./scripts/accept.sh --steps nextest (exit 0)",
+            "- sh scripts/accept.sh --allow-missing-tools (exit 0)",
+            "- sh scripts/accept.sh --no-git (exit 0)",
+            "- sh scripts/accept.sh --help (exit 0)",
+            "- sh scripts/accept.sh -h (exit 0)",
+            "- bash scripts/accept.sh --allow-missing-tools --no-git (exit 0)",
+            "- ./scripts/accept.sh --no-git (exit 0)",
+            "- scripts/accept.sh --steps fmt (exit 0)",
+        )
+        for cmd in rejected_cmds:
+            with self.subTest(cmd=cmd):
+                bad = CommitData(
+                    message=self._base_msg(
+                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                    ),
+                    files=files,
+                    added=12,
+                    deleted=4,
+                )
+                errs = validate_commit_evidence(bad)
+                self.assertTrue(
+                    any("full test suite" in e for e in errs),
+                    f"expected full test suite rejection for {cmd!r}, got {errs}",
+                )
+
+        accepted_cmds = (
+            "- sh scripts/accept.sh (exit 0)",
+            "- bash scripts/accept.sh (exit 0)",
+            "- ./scripts/accept.sh (exit 0)",
+            "- sh ./scripts/accept.sh (exit 0)",
+            "- sh scripts/accept.sh: PASS",
+            "- scripts/accept.sh (exit 0)",
         )
         for cmd in accepted_cmds:
             with self.subTest(cmd=cmd):
