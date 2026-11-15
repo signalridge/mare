@@ -11,6 +11,7 @@ pub(super) struct Pressure {
     pub(super) child: ChildGroup,
     output: BufReader<std::fs::File>,
     writer: std::fs::File,
+    flood_barrier: std::sync::mpsc::Receiver<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>>,
     pub(super) _home: tempfile::TempDir,
 }
 
@@ -23,6 +24,12 @@ impl Pressure {
         let home = tempfile::tempdir().unwrap();
         let script = home.path().join("faux.json");
         std::fs::write(&script, json!([{ "text":"unused" }]).to_string()).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let flood_url = format!("http://127.0.0.1:{}/flood", listener.local_addr().unwrap().port());
+        let (flood_tx, flood_barrier) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = flood_tx.send(listener.accept());
+        });
         let config = home.path().join("config");
         std::fs::create_dir_all(config.join("plugins")).unwrap();
         std::fs::write(config.join("init.lua"), "mare.setup { plugins = { agent = { enabled = false }, status = { enabled = false }, jobs = { enabled = false } } }").unwrap();
@@ -35,17 +42,16 @@ impl Pressure {
                 ctx:on("frontend/prompt", function(req)
                     __PREPARE__
                     ctx:emit("agent/start", {turn_id=req.opts.turn_id or "pressure-turn",text=req.text})
-                    mare.task.sleep(50)
                     ctx:emit("agent/notice", {level="info",text="pressure-block:" .. string.rep("x",524288)})
                     for i=1,6000 do ctx:emit("agent/notice", {level="info",text="pressure:" .. i}) end
-                    local done = assert(io.open(__FLOOD_READY__, "w")); done:write("ready"); done:close()
+                    mare.http.request({ url = __FLOOD_BARRIER__, timeout_ms = 15000 })
                     local message = {id="pressure-final",role="assistant",content=mare.json.array({{type="text",text="pressure-done"}})}
                     ctx:emit("agent/message", {message=message})
                     ctx:emit("agent/end", {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"})
                     return {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"}
                 end)
             end }
-        "# .replace("__PREPARE__", &prepare).replace("__FLOOD_READY__", &json!(home.path().join("flood.ready")).to_string())).unwrap();
+        "# .replace("__PREPARE__", &prepare).replace("__FLOOD_BARRIER__", &json!(flood_url).to_string())).unwrap();
         let mut fds = [0; 2];
         assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
         let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
@@ -72,7 +78,7 @@ impl Pressure {
         let mut line = String::new();
         output.read_line(&mut line).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["type"], "session");
-        Self { child, output, writer, _home: home }
+        Self { child, output, writer, flood_barrier, _home: home }
     }
     pub(super) fn blocked(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -113,13 +119,18 @@ fn timeout_still_expires_when_an_open_stdout_reader_does_not_read() {
 
 #[test]
 fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
+    use std::io::Write;
     let mut pressure = Pressure::new(false);
     pressure.blocked();
-    let producer_deadline = Instant::now() + Duration::from_secs(15);
-    while !pressure._home.path().join("flood.ready").exists() {
-        assert!(Instant::now() < producer_deadline, "producer stopped polling behind stdout");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let mut stream = pressure
+        .flood_barrier
+        .recv_timeout(Duration::from_secs(15))
+        .expect("producer stopped polling behind stdout")
+        .unwrap()
+        .0;
+    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    let _ = stream.flush();
+    drop(stream);
     // There are no additional writers in the test. Closing this duplicate permits real EOF.
     drop(pressure.writer);
     let mut records = Vec::new();

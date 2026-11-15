@@ -153,15 +153,21 @@ quantette = { version = "0.6", default-features = false }
 jsonschema = { version = "0.61.2", default-features = false, features = ["arbitrary-precision"] }
 
 [workspace.lints.clippy]
-format_push_string   = "warn"
-if_same_then_else    = "allow"
-implicit_clone       = "warn"
-len_without_is_empty = "allow"
-missing_safety_doc   = "allow"
-module_inception     = "allow"
-option_map_unit_fn   = "allow"
-unit_arg             = "allow"
-use_self             = "warn"
+await_holding_invalid_type = "deny"
+await_holding_lock         = "deny"
+await_holding_refcell_ref  = "deny"
+dbg_macro                  = "deny"
+disallowed_methods         = "deny"
+format_push_string         = "warn"
+if_same_then_else          = "allow"
+implicit_clone             = "warn"
+len_without_is_empty       = "allow"
+missing_safety_doc         = "allow"
+module_inception           = "allow"
+option_map_unit_fn         = "allow"
+todo                       = "deny"
+unit_arg                   = "allow"
+use_self                   = "warn"
 
 [workspace.metadata.cargo-shear]
 ignored = [ "tracing" ]

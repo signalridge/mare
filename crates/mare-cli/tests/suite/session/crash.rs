@@ -22,17 +22,16 @@ async fn interrupted_turn_continues_without_a_new_prompt() {
 // persistence window, then resumed with `-c`; the verdicts must be in the session file itself.
 
 /// Test-only user plugin: an external tool `effect` (declared idempotent — which must not
-/// matter), a read-only `peek`, and park points that write `ready` and sleep at one window.
+/// matter), a read-only `peek`, and park points that block on the test barrier at one window.
 const FAULT_PLUGIN: &str = r#"
 return {
   name = "fault",
   inject = { "tools" },
   apply = function(ctx)
-    local window, dir = mare.env("FAULT_WINDOW"), mare.env("FAULT_DIR")
+    local window, dir, park_url = mare.env("FAULT_WINDOW"), mare.env("FAULT_DIR"), mare.env("FAULT_URL")
     local function park(tag)
       if tag ~= window then return end
-      mare.fs.write(dir .. "/ready", tag)
-      while true do mare.task.sleep(1000) end
+      mare.http.request({ url = park_url .. "?window=" .. tag, timeout_ms = 30000 })
     end
     local function obj() return { type = "object", properties = {} } end
     ctx.tools:register("effect", { description = "side effect", parameters = obj(),
@@ -77,6 +76,8 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
         json!([{ "tool_calls": [{ "name": "effect", "arguments": {} }, { "name": "peek", "arguments": {} }] }, { "text": "done" }]),
     );
     let second = script("s2.json", json!([{ "text": "ok" }]));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let park_url = format!("http://127.0.0.1:{}/park", listener.local_addr().unwrap().port());
     let run = |args: &[&str], faux: &std::path::Path, window: Option<&str>| {
         let mut c = mare_cmd();
         c.args(["--yolo", "--model", "faux/echo"])
@@ -85,25 +86,37 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
             .env("MARE_FAUX_SCRIPT", faux)
             .env("FAULT_DIR", &dir)
             .env_remove("FAULT_WINDOW")
+            .env_remove("FAULT_URL")
             .current_dir(&cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         if let Some(w) = window {
             c.env("FAULT_WINDOW", w);
+            c.env("FAULT_URL", &park_url);
         }
         c
     };
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = accept_tx.send(listener.accept());
+    });
     let mut child = run(&["-p", "go"], &first, Some(window)).spawn().unwrap();
-    let ready = dir.join("ready");
-    let t0 = std::time::Instant::now();
-    while !ready.exists() {
-        if let Some(st) = child.try_wait().unwrap() {
-            panic!("mare exited ({st}) before parking at {window}");
+    let _parked = match accept_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+        Ok(Ok((stream, _))) => stream,
+        Ok(Err(error)) => panic!("barrier listener failed at {window}: {error}"),
+        Err(_) => {
+            use std::io::Read;
+            let mut err = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut err);
+            }
+            if let Some(st) = child.try_wait().unwrap() {
+                panic!("mare exited ({st}) before parking at {window}; stderr:\n{err}");
+            }
+            panic!("never parked at {window}; stderr:\n{err}");
         }
-        assert!(t0.elapsed() < std::time::Duration::from_secs(30), "never parked at {window}");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    };
     child.kill().unwrap(); // SIGKILL: no cleanup, no flush
     child.wait().unwrap();
     let out = run(&["-c", "-p", "what happened?"], &second, None).output().unwrap();

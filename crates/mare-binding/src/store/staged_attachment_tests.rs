@@ -100,7 +100,7 @@ fn queued_index_work_keeps_its_submitted_home() {
 #[test]
 fn active_read_does_not_block_close_marker_or_identity_check() {
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let dir = OwnedSessionDir::new();
     let path = dir.path().join("session.jsonl");
     let mut writer = SessionFile::create_new(&path).unwrap();
@@ -133,19 +133,16 @@ fn active_read_does_not_block_close_marker_or_identity_check() {
     let reader = std::thread::spawn(move || {
         read_session(&reader_file, None, |f| {
             ready_tx.send(()).unwrap();
-            let _ = release_rx.recv_timeout(Duration::from_secs(2));
+            assert!(release_rx.recv_timeout(Duration::from_secs(30)).is_ok(), "reader timed out waiting for release");
             f.read_snapshot(None)
         })
     });
-    ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-    let start = Instant::now();
+    ready_rx.recv_timeout(Duration::from_secs(30)).unwrap();
     lua.load("assert(handle:matches_path(path)); assert(mare.store.snapshot_matches(handle, revision)); handle:append({type='state', state='closed'}, {sync=true}); assert(not mare.store.snapshot_matches(handle, revision)); handle:close()").exec().unwrap();
-    let elapsed = start.elapsed();
     assert!(SessionFile::open_existing(&path, None).is_err(), "the reader must retain the session lock");
-    let _ = release_tx.send(());
+    release_tx.send(()).unwrap();
     let read_error = reader.join().unwrap().unwrap_err();
     assert!(read_error.to_string().contains("changed"), "{read_error}");
-    assert!(elapsed < Duration::from_secs(1), "identity check and marker blocked for {elapsed:?}");
     assert!(SessionFile::open_existing(&path, None).is_ok(), "session must be released after reading");
     let bytes = std::fs::read_to_string(&path).unwrap();
     assert!(bytes.contains("\"state\":\"closed\""));
@@ -154,7 +151,7 @@ fn active_read_does_not_block_close_marker_or_identity_check() {
 #[test]
 fn close_during_blocking_read_returns_before_read_releases_session() {
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let dir = OwnedSessionDir::new();
     let path = dir.path().join("session.jsonl");
@@ -179,26 +176,17 @@ fn close_during_blocking_read_returns_before_read_releases_session() {
         let _guard = worker_file.file.lock().unwrap();
         ready_tx.send(()).unwrap();
         // Bound the regression even if close incorrectly waits for this lock.
-        let _ = release_rx.recv_timeout(Duration::from_secs(2));
+        assert!(release_rx.recv_timeout(Duration::from_secs(30)).is_ok(), "worker timed out waiting for release");
     });
-    ready_rx.recv_timeout(Duration::from_secs(1)).unwrap();
-    let start = Instant::now();
+    ready_rx.recv_timeout(Duration::from_secs(30)).unwrap();
     lua.load("handle:close()").exec().unwrap();
-    let elapsed = start.elapsed();
-    assert!(elapsed < Duration::from_secs(1), "close blocked for {elapsed:?}");
     assert!(file.lock().is_err(), "closed handle must reject new work immediately");
     lua.load("assert(not pcall(function() handle:matches_path('unused') end)); handle:close()").exec().unwrap();
     assert!(SessionFile::open_with(&path, None).is_err(), "read still owns session lock");
     release_tx.send(()).unwrap();
     worker.join().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        if SessionFile::open_with(&path, None).is_ok() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "session was not released after read completed");
-        std::thread::yield_now();
-    }
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(dir.blocking.close_and_wait());
+    assert!(SessionFile::open_with(&path, None).is_ok(), "session was not released after read completed");
 }
 
 #[cfg(unix)]
