@@ -13,8 +13,100 @@ pub fn json_to_lua(lua: &Lua, v: &serde_json::Value) -> mlua::Result<Value> {
     json_to_lua_value(lua, v, false)
 }
 
-/// Lua → JSON. Functions/userdata are skipped. Object keys come out sorted; explicitly
-/// marked tool schemas apply their ordering hint without changing ordinary JSON data.
+struct LossyJson(serde_json::Value);
+
+struct LossyJsonKey(String);
+
+impl<'de> serde::Deserialize<'de> for LossyJsonKey {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl<'de> serde::de::Visitor<'de> for KeyVisitor {
+            type Value = LossyJsonKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string or byte string key")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LossyJsonKey(v.to_owned()))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(LossyJsonKey(v))
+            }
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                Ok(LossyJsonKey(String::from_utf8_lossy(v).into_owned()))
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+                Ok(LossyJsonKey(String::from_utf8_lossy(&v).into_owned()))
+            }
+        }
+        deserializer.deserialize_any(KeyVisitor)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for LossyJson {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ValueVisitor;
+        impl<'de> serde::de::Visitor<'de> for ValueVisitor {
+            type Value = LossyJson;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("any valid JSON value")
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(LossyJson(serde_json::Value::Bool(v)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(LossyJson(serde_json::Value::Number(v.into())))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(LossyJson(serde_json::Value::Number(v.into())))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                Ok(LossyJson(
+                    serde_json::Number::from_f64(v).map_or(serde_json::Value::Null, serde_json::Value::Number),
+                ))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(LossyJson(serde_json::Value::String(v.to_owned())))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(LossyJson(serde_json::Value::String(v)))
+            }
+            fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                Ok(LossyJson(serde_json::Value::String(String::from_utf8_lossy(v).into_owned())))
+            }
+            fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
+                Ok(LossyJson(serde_json::Value::String(String::from_utf8_lossy(&v).into_owned())))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LossyJson(serde_json::Value::Null))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(LossyJson(serde_json::Value::Null))
+            }
+            fn visit_some<D2: serde::Deserializer<'de>>(self, deserializer: D2) -> Result<Self::Value, D2::Error> {
+                deserializer.deserialize_any(self)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut vec = Vec::new();
+                while let Some(LossyJson(elem)) = seq.next_element()? {
+                    vec.push(elem);
+                }
+                Ok(LossyJson(serde_json::Value::Array(vec)))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut obj = serde_json::Map::new();
+                while let Some((LossyJsonKey(k), LossyJson(v))) = map.next_entry()? {
+                    obj.insert(k, v);
+                }
+                Ok(LossyJson(serde_json::Value::Object(obj)))
+            }
+        }
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+/// Lua → JSON. Functions/userdata are skipped and non-UTF-8 byte strings are replaced lossily.
+/// Object keys come out sorted; explicitly marked tool schemas apply their ordering hint without
+/// changing ordinary JSON data.
 pub fn lua_to_json(lua: &Lua, v: Value) -> mlua::Result<serde_json::Value> {
     let source = v.clone();
     let mut j = match v {
@@ -22,7 +114,7 @@ pub fn lua_to_json(lua: &Lua, v: Value) -> mlua::Result<serde_json::Value> {
         Value::LightUserData(ud) if ud == lua.null().as_light_userdata().unwrap_or(ud) && ud.0.is_null() => {
             return Ok(serde_json::Value::Null);
         }
-        v => lua.from_value_with(v, de_opts())?,
+        v => lua.from_value_with::<LossyJson>(v, de_opts())?.0,
     };
     if sort_json(&mut j) {
         apply_marked_schemas(lua, source, &mut j, 0, &mut Vec::new())?;
@@ -1058,5 +1150,27 @@ mod tests {
         let fits = serde_json::json!({"a": [1, 2, {"b": null}]});
         assert!(super::json_to_lua_lossless_bounded(&lua, &fits, 6).is_ok());
         assert!(super::json_to_lua_lossless_bounded(&lua, &fits, 5).is_err());
+    }
+
+    #[test]
+    fn lua_to_json_converts_non_utf8_strings_lossily() {
+        let lua = mlua::Lua::new();
+        let bad = lua.create_string(b"prefix\xe4\xb8").unwrap();
+        let j = super::lua_to_json(&lua, mlua::Value::String(bad.clone())).unwrap();
+        assert_eq!(j, serde_json::json!("prefix\u{FFFD}"));
+
+        let tbl = lua.create_table().unwrap();
+        tbl.set("text", bad.clone()).unwrap();
+        let arr = lua.create_table().unwrap();
+        arr.set(1, bad.clone()).unwrap();
+        tbl.set("arr", arr).unwrap();
+        tbl.set(bad.clone(), "val").unwrap();
+        let nested = super::lua_to_json(&lua, mlua::Value::Table(tbl.clone())).unwrap();
+        assert_eq!(nested["text"], serde_json::json!("prefix\u{FFFD}"));
+        assert_eq!(nested["arr"], serde_json::json!(["prefix\u{FFFD}"]));
+        assert_eq!(nested["prefix\u{FFFD}"], serde_json::json!("val"));
+
+        // Strict conversion continues to reject non-UTF-8 strings.
+        assert!(super::strict_lua_to_json(&lua, mlua::Value::String(bad)).is_err());
     }
 }

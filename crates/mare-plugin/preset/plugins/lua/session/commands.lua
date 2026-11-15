@@ -477,7 +477,7 @@ return function(D)
 				end
 				local convo = table.concat(parts, "\n\n")
 				if #convo > 60000 then
-					convo = "…" .. string.sub(convo, -60000)
+					convo = "…" .. mare.text.cut(convo, 60000, { keep = "tail" })
 				end
 				mare.ui.working("Answering the side question", "not added to the conversation")
 				local ok, res = pcall(ctx.llm.complete, ctx.llm, {

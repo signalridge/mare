@@ -409,3 +409,56 @@ async fn prepared_session_journal_does_not_activate_before_commit() {
     })
     .await
 }
+
+#[tokio::test]
+async fn multibyte_prompt_crossing_changes_turn_cap_persists_cleanly() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        let prompt = format!("{}中tail", "a".repeat(1999));
+        let res = h.prompt(&prompt, json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "unexpected error: {res}");
+        assert_eq!(res["text"], "done", "{res}");
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let entries: Vec<serde_json::Value> =
+            std::fs::read_to_string(&path).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let turn = entries
+            .iter()
+            .find(|e| e["type"] == "custom" && e["kind"] == "changes/turn")
+            .expect("missing changes/turn entry");
+        assert_eq!(turn["data"]["text"], "a".repeat(1999));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn non_utf8_lua_string_in_session_record_persists_lossily() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let (ok, err, path): (bool, Option<String>, String) = eval(
+            &h,
+            r#"local sess = C:inject("session")
+               local ok, err = sess:record("test/bytes", { raw = "ab\228\184" }, { sync = true })
+               return ok == true, err, S:info(nil).path"#,
+        )
+        .await;
+        assert!(ok, "record failed: {err:?}");
+        h.shutdown().await;
+        let entries: Vec<serde_json::Value> =
+            std::fs::read_to_string(&path).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+        let rec = entries
+            .iter()
+            .find(|e| e["type"] == "custom" && e["kind"] == "test/bytes")
+            .expect("missing test/bytes entry");
+        assert_eq!(rec["data"]["raw"], "ab\u{FFFD}");
+    })
+    .await
+}

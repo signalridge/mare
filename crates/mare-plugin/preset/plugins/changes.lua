@@ -77,7 +77,7 @@ return {
 				pcall(ctx.session.record, ctx.session, "changes/turn", {
 					turn = id,
 					before = before,
-					text = type(text) == "string" and string.sub(text, 1, 2000) or nil,
+					text = type(text) == "string" and mare.text.cut(text, 2000) or nil,
 				})
 			end
 			mare.snapshot.begin_turn(id)

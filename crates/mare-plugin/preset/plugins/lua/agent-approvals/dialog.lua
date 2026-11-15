@@ -88,7 +88,7 @@ function M.ask(ev)
 	local what = a.command or a.path
 	what = what and (": " .. tostring(what)) or ""
 	if #what > 120 then
-		what = what:sub(1, 119) .. "…"
+		what = mare.text.cut(what, 119) .. "…"
 	end
 	local scoped = (info and info.permission_request) or (verdict and verdict.permission_scope ~= nil)
 	local session_allowed = not scoped or (verdict and verdict.permission_scope == "session")

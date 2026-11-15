@@ -19,7 +19,7 @@ return function(D)
 				content = "Not run: the arguments are not valid JSON ("
 					.. tostring(call.parse_error)
 					.. "): "
-					.. tostring(call.raw_arguments or ""):sub(1, 500),
+					.. mare.text.cut(tostring(call.raw_arguments or ""), 500),
 				is_error = true,
 			}
 		elseif token:is_cancelled() then
