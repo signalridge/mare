@@ -562,6 +562,9 @@ mod custom_messages_tests;
 #[path = "policy_hooks_nonpolicy_tests.rs"]
 mod policy_hooks_nonpolicy_tests;
 #[cfg(test)]
+#[path = "policy_hooks_request_build_tests.rs"]
+mod policy_hooks_request_build_tests;
+#[cfg(test)]
 #[path = "policy_hooks_tests.rs"]
 mod policy_hooks_tests;
 

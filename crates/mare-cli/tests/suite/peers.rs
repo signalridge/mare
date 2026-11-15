@@ -80,13 +80,19 @@ fn session(script: Value, peer: &str) -> Session {
 }
 
 fn session_ui(script: Value, peer: &str, ui: bool) -> Session {
-    session_env(script, peer, ui, &[])
+    session_env(script, peer, ui, &[], &[])
 }
 
-fn session_env(script: Value, peer: &str, ui: bool, env: &[(&str, &str)]) -> Session {
+/// `plugins`: (file name, source) pairs installed as user plugins before the host starts.
+fn session_env(script: Value, peer: &str, ui: bool, env: &[(&str, &str)], plugins: &[(&str, &str)]) -> Session {
     let home = tempfile::tempdir().unwrap();
     let work = home.path().join("work");
     std::fs::create_dir_all(&work).unwrap();
+    for (name, source) in plugins {
+        let dir = home.path().join("config/plugins");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), source).unwrap();
+    }
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, script.to_string()).unwrap();
     if !peer.is_empty() {
@@ -290,7 +296,7 @@ fn a_squatted_pipe_name_does_not_keep_the_session_from_listening() {
         let _g = rt.enter();
         tokio::net::windows::named_pipe::ServerOptions::new().first_pipe_instance(true).create(&squatted).unwrap()
     };
-    let s = session_env(json!([]), "", false, &[("MARE_TEST_PIPE_FIRST_NAME", &squatted)]);
+    let s = session_env(json!([]), "", false, &[("MARE_TEST_PIPE_FIRST_NAME", &squatted)], &[]);
     let name = std::fs::read_to_string(&s.sock).unwrap();
     assert!(name.starts_with(r"\\.\pipe\mare-") && name != squatted, "{name}");
     let info = peer_info_via_mare_client(&s.sock);
@@ -700,7 +706,24 @@ fn primary_output_loss_aborts_a_peer_started_turn() {
 
 #[test]
 fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
-    let mut s = session(json!([{ "text": "primary completed" }]), "allow = { 'events.subscribe' }");
+    // Built-in events encode; an internal event a plugin emits with a function value does not.
+    let unencodable = r#"
+        return {
+            name = "unencodable",
+            apply = function(ctx)
+                ctx:on("agent/start", function()
+                    ctx:emit("internal/unencodable", { bad = function() end })
+                end)
+            end,
+        }
+    "#;
+    let mut s = session_env(
+        json!([{ "text": "primary completed" }]),
+        "allow = { 'events.subscribe' }",
+        false,
+        &[],
+        &[("unencodable.lua", unencodable)],
+    );
     let _wd = watchdog(s.child.id(), 45);
     let mut peer = s.peer();
     peer.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));

@@ -1,4 +1,5 @@
 use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua_lossless_bounded, strict_lua_to_json_bounded};
+use mare_shared::schema::json_equal;
 use mlua::{Lua, LuaSerdeExt, MultiValue, Table, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -414,7 +415,7 @@ pub fn restore_event_result(
             ret_table.raw_set(*key, orig_val.clone())?;
         }
         if let Some((orig_model_val, orig_model_json)) = &pt.model
-            && returned.get("model") == Some(orig_model_json)
+            && returned.get("model").is_some_and(|model| json_equal(model, orig_model_json))
         {
             ret_table.raw_set("model", orig_model_val.clone())?;
         }
@@ -424,7 +425,7 @@ pub fn restore_event_result(
         {
             for (idx, ret_tool_json) in ret_tools_json.iter().enumerate() {
                 if let Some((orig_tool_val, _)) =
-                    pt.tools.iter().find(|(_, orig_tool_json)| orig_tool_json == ret_tool_json)
+                    pt.tools.iter().find(|(_, orig_tool_json)| json_equal(orig_tool_json, ret_tool_json))
                 {
                     ret_tools_table.raw_set(idx + 1, orig_tool_val.clone())?;
                 }
@@ -449,6 +450,7 @@ mod tests {
                     id = "m",
                     provider = "p",
                     ref = "p/m",
+                    cost = { input = 1.0 },
                     extra_array = setmetatable({}, arr_mt),
                     params = {
                         custom = {
@@ -522,6 +524,15 @@ mod tests {
                 .call::<bool>(restored_model)
                 .unwrap()
         );
+
+        // A JavaScript hook re-encodes 1.0 as 1: numerically equal, so identity is restored.
+        let mut reencoded = projected.json_args[0].clone();
+        assert_eq!(reencoded["model"]["cost"]["input"].to_string(), "1.0");
+        reencoded["model"]["cost"]["input"] = serde_json::json!(1);
+        let Value::Table(reencoded_req) = restore_event_result(&lua, &projected, &reencoded).unwrap() else {
+            panic!("expected table");
+        };
+        assert_eq!(reencoded_req.get::<Table>("model").unwrap().to_pointer(), orig_model_ptr);
 
         // Mutating model in the hook response must prevent identity restoration.
         let mut mutated = projected.json_args[0].clone();
