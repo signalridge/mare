@@ -155,7 +155,7 @@ return function(D)
 		return out
 	end
 
-	local function build_user(text, images, content)
+	local function build_user(text, images, content, source, peer_message)
 		local msg
 		if type(content) == "table" and #content > 0 then
 			msg = {
@@ -169,6 +169,12 @@ return function(D)
 				table.insert(msg.content, img)
 			end
 		end
+		if type(source) == "string" and source ~= "" then
+			msg.source = source
+		end
+		if peer_message == true then
+			msg.peer_message = true
+		end
 		return ctx:waterfall("input/transform", msg) or msg
 	end
 
@@ -180,7 +186,7 @@ return function(D)
 			msg._queue_id = e.id
 			return msg
 		end
-		local msg = build_user(e.text, e.images, e.content)
+		local msg = build_user(e.text, e.images, e.content, e.source, e.peer_message)
 		msg._queue_id = e.id
 		return msg
 	end
@@ -200,6 +206,8 @@ return function(D)
 			images = array_copy(opts and opts.images),
 			content = array_copy(opts and opts.content),
 			image_markers = array_copy(opts and opts.image_markers),
+			source = opts and opts.source or nil,
+			peer_message = opts and opts.peer_message == true or nil,
 			custom_message = opts and opts.custom_message and copy(opts.custom_message) or nil,
 		}
 	end

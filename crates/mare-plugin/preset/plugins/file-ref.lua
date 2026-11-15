@@ -94,10 +94,78 @@ return {
 			return out
 		end
 
+		local function check_read_policy(target)
+			if not ctx:service("permissions") then
+				return false, "permissions policy cannot adjudicate read access"
+			end
+			local okp, verdict = pcall(function()
+				return ctx:policy("tool/before", {
+					id = "file-ref",
+					name = "read",
+					arguments = { path = target },
+					cwd = mare.cwd,
+				}, { side_effect = "read", read_only = true, unconfined = false })
+			end)
+			if not okp or type(verdict) ~= "table" then
+				return false, tostring(verdict)
+			end
+			if verdict.decision ~= "allow" then
+				return false, verdict.reason or "denied by permissions policy"
+			end
+			if not verdict.permissions_approved then
+				return false, "permissions provider did not adjudicate read access"
+			end
+			local function sandbox_allows(spec)
+				local okc, allowed_sb, reason = pcall(mare.proc.sandbox.check, "read", target, spec, mare.cwd)
+				if not okc then
+					return false, tostring(allowed_sb)
+				end
+				if not allowed_sb then
+					return false, tostring(reason or "denied by sandbox policy")
+				end
+				return true
+			end
+			local policies = {}
+			local cur_spec, cur_snapshot = mare.proc.sandbox.snapshot_current()
+			local cur = (cur_snapshot and cur_snapshot ~= false) and cur_snapshot or nil
+			local policy = verdict.sandbox_grant or cur
+			if policy ~= nil then
+				local okp_sb, err = sandbox_allows(policy)
+				if not okp_sb then
+					return false, err
+				end
+				policies[#policies + 1] = policy
+			end
+			if
+				verdict.sandbox_grant ~= nil
+				and cur ~= nil
+				and type(cur_spec) == "table"
+				and (cur_spec.restrict_read or (cur_spec.deny_read and #cur_spec.deny_read > 0))
+			then
+				local okc_sb, err = sandbox_allows(cur)
+				if not okc_sb then
+					return false, err
+				end
+				policies[#policies + 1] = cur
+			end
+			for _, sb in ipairs(verdict.sandboxes or {}) do
+				local oksb, err = sandbox_allows(sb)
+				if not oksb then
+					return false, err
+				end
+				policies[#policies + 1] = sb
+			end
+			return true, nil, policies
+		end
+
 		--- (block, bytes) for one reference; a note instead of the contents when it can't be attached
 		local function attach(p, left)
 			local function skip(why)
 				return ("[@%s not attached: %s — use the read tool if it is needed]"):format(p, why), 0
+			end
+			local allowed, deny_why, policies = check_read_policy(p)
+			if not allowed then
+				return skip(deny_why)
 			end
 			local ok, st = pcall(mare.fs.stat, p)
 			if not ok then
@@ -106,16 +174,50 @@ return {
 			if not st then
 				return skip("no such file or directory")
 			end
+			local ok_real, real = pcall(mare.fs.realpath, p)
+			local target = (ok_real and type(real) == "string" and real ~= "") and real or p
+			if target ~= p then
+				local r_allowed, r_why, r_policies = check_read_policy(target)
+				if not r_allowed then
+					return skip(r_why)
+				end
+				policies = r_policies
+			end
 			if st.kind == "dir" then
-				local okl, list = pcall(mare.fs.list, p)
-				if not okl then
-					return skip(tostring(list))
+				local budget = math.min(cfg.max_bytes, left)
+				local header = ('<directory path="%s">\n'):format(p)
+				local footer = "\n</directory>"
+				if #header + #footer > left then
+					return skip(("the attachments of this message would exceed %d bytes"):format(cfg.max_total_bytes))
 				end
-				local names = {}
-				for _, e in ipairs(list or {}) do
-					names[#names + 1] = e.name .. (e.kind == "dir" and "/" or "")
+				local okl, list, list_err = pcall(mare.fs.list, target, {
+					no_follow = true,
+					policies = policies,
+					cwd = mare.cwd,
+					max_entries = 1000,
+				})
+				if not okl or not list then
+					return skip(tostring(okl and list_err or list))
 				end
-				local block = ('<directory path="%s">\n%s\n</directory>'):format(p, table.concat(names, "\n"))
+				local names, used = {}, #header + #footer
+				local trunc_note = "\n[... truncated]"
+				local truncated = list.truncated == true
+				for _, e in ipairs(list) do
+					local line = e.name .. (e.kind == "dir" and "/" or "")
+					local add = (#names > 0 and 1 or 0) + #line
+					local reserve = truncated and #trunc_note or 0
+					if used + add + reserve > budget then
+						truncated = true
+						break
+					end
+					names[#names + 1] = line
+					used = used + add
+				end
+				local body = table.concat(names, "\n")
+				if truncated and used + #trunc_note <= budget then
+					body = body .. trunc_note
+				end
+				local block = header .. body .. footer
 				return block, #block
 			end
 			if st.kind ~= "file" then
@@ -128,12 +230,21 @@ return {
 				return skip(("the attachments of this message would exceed %d bytes"):format(cfg.max_total_bytes))
 			end
 			-- a read the policy denies raises: one bad reference never aborts the message
-			local okr, data, err = pcall(mare.fs.read, p)
+			local limit = math.min(cfg.max_bytes, left)
+			local okr, data, err = pcall(mare.fs.read, target, {
+				max_bytes = limit,
+				no_follow = true,
+				policies = policies,
+				cwd = mare.cwd,
+			})
 			if not okr or not data then
 				return skip(tostring(okr and err or data))
 			end
 			if string.find(string.sub(data, 1, 4000), "\0", 1, true) then
 				return skip("binary file")
+			end
+			if not utf8.len(data) then
+				return skip("invalid UTF-8")
 			end
 			if string.sub(data, 1, 3) == "\239\187\191" then
 				data = string.sub(data, 4)
@@ -143,8 +254,38 @@ return {
 
 		-- attach referenced files' contents to the user message
 		ctx:on("input/transform", function(msg)
+			local seen, attached = {}, {}
+			local unescape_peer = { quot = '"', apos = "'", lt = "<", gt = ">", amp = "&" }
+			if msg.source == "peer" or msg.source == "untrusted" then
+				for _, block in ipairs(msg.content or {}) do
+					if block.type == "text" and type(block.text) == "string" then
+						local texts = {}
+						if msg.source == "peer" and msg.peer_message == true then
+							for body in string.gmatch(block.text, "<peer%-message [^>]*>(.-)</peer%-message>") do
+								texts[#texts + 1] = string.gsub(body, "&([a-z]+);", unescape_peer)
+							end
+							local outside = string.gsub(block.text, "<peer%-message [^>]*>.-</peer%-message>", " ")
+							texts[#texts + 1] = outside
+						else
+							texts[#texts + 1] = block.text
+						end
+						for _, t in ipairs(texts) do
+							for _, p in ipairs(refs_of(t)) do
+								if p ~= "" and not seen[p] then
+									seen[p] = true
+									attached[#attached + 1] = { type = "mention", path = p }
+								end
+							end
+						end
+					end
+				end
+				for _, m in ipairs(attached) do
+					table.insert(msg.content, m)
+				end
+				return msg
+			end
 			local text = msg.content[1] and msg.content[1].text or ""
-			local seen, attached, left = {}, {}, cfg.max_total_bytes
+			local left = cfg.max_total_bytes
 			for _, p in ipairs(refs_of(text)) do
 				if p ~= "" and not seen[p] then
 					seen[p] = true

@@ -66,6 +66,7 @@ impl Kernel {
         plugin: &str,
         args: &[Value],
         explicitly_approved: &mut bool,
+        approved_by: &mut Vec<String>,
     ) -> Vote {
         let f = self.policy_function(event, id, f);
         self.consume(event, id);
@@ -80,7 +81,10 @@ impl Kernel {
             Ok(v) => {
                 let vote = parse_vote(&v)
                     .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}")));
-                *explicitly_approved |= !v.is_nil() && vote.decision == "allow";
+                if !v.is_nil() && vote.decision == "allow" {
+                    *explicitly_approved = true;
+                    approved_by.push(plugin.to_string());
+                }
                 let status = if vote.decision == "deny" { "denied" } else { "completed" };
                 let err = if vote.decision == "deny" { vote.reason.as_deref() } else { None };
                 self.finish_hook(span, status, err).await;
@@ -132,12 +136,15 @@ impl Kernel {
             if losers.contains(&id) || !self.alive(event, id) {
                 continue;
             }
-            let vote = self.eval_policy_listener(event, id, f, &plugin, &args, &mut fold.explicitly_approved).await;
+            let vote = self
+                .eval_policy_listener(event, id, f, &plugin, &args, &mut fold.explicitly_approved, &mut fold.approved_by)
+                .await;
             if fold.apply_vote(&plugin, vote)? {
                 break;
             }
         }
-        fold.finalize(options.require_explicit_approval)
+        let permissions_provider = self.service_provider("permissions").map(|(p, _)| p);
+        fold.finalize(options.require_explicit_approval, permissions_provider.as_deref())
     }
 
     /// Strict rewrite chain (`tool/rewrite`, SPEC §3.2; Codex hook_runtime → exec_policy order):
@@ -214,6 +221,7 @@ struct PolicyFold<'a> {
     event: &'a str,
     decision: &'static str,
     explicitly_approved: bool,
+    approved_by: Vec<String>,
     reason: Option<String>,
     grant: &'static str,
     abort: bool,
@@ -240,6 +248,7 @@ impl<'a> PolicyFold<'a> {
             event,
             decision: "allow",
             explicitly_approved: false,
+            approved_by: Vec::new(),
             reason: None,
             grant: "allow",
             abort: false,
@@ -378,7 +387,7 @@ impl<'a> PolicyFold<'a> {
         }
     }
 
-    fn finalize(mut self, require_explicit_approval: bool) -> mlua::Result<Table> {
+    fn finalize(mut self, require_explicit_approval: bool, permissions_provider: Option<&str>) -> mlua::Result<Table> {
         // Approval is an affirmative grant, unlike ordinary policy's lack of objection.
         // Empty dispatches and abstaining observers must never authorize when the producer
         // requires explicit approval.
@@ -395,6 +404,9 @@ impl<'a> PolicyFold<'a> {
         out.set("categories", self.categories)?;
         out.set("reason", self.reason.clone())?;
         out.set("reasons", self.reasons)?;
+        let permissions_approved = permissions_provider.is_some_and(|p| self.approved_by.iter().any(|a| a == p));
+        out.set("permissions_approved", permissions_approved)?;
+        out.set("approved_by", self.lua.create_sequence_from(self.approved_by)?)?;
         match self.decision {
             "deny" => {
                 if self.abort {

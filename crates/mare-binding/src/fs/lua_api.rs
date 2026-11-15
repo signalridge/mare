@@ -6,7 +6,7 @@ use mlua::{Lua, MultiValue, Table, Value};
 
 use mare_shared::lua::{nil_err, rt_err};
 
-use super::dir::{WalkOpts, build_glob, list_dir_entries, walk};
+use super::dir::{WalkOpts, build_glob, walk};
 use super::read::{read_capped, read_window, sniff_kind};
 use super::write::{Beneath, WriteOptions, write_file};
 use super::{mtime, resolve};
@@ -112,16 +112,32 @@ fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
         lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
             let path = resolve(&c, &p);
             let denied = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
-            let max = opts.and_then(|o| o.get::<Option<u64>>("max_bytes").ok().flatten());
+            let max = opts.as_ref().and_then(|o| o.get::<Option<u64>>("max_bytes").ok().flatten());
+            let no_follow =
+                opts.as_ref().and_then(|o| o.get::<Option<bool>>("no_follow").ok().flatten()).unwrap_or(false);
+            let policy_cwd = opts
+                .as_ref()
+                .and_then(|o| o.get::<Option<String>>("cwd").ok().flatten())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| c.clone());
+            let policies = super::read::parse_policies_opt(&lua, opts.as_ref(), &policy_cwd);
             async move {
                 denied?;
+                let policies = policies?;
                 let shown = p.clone();
                 // the room for the NUL an external string appends is made here, off the Lua thread
                 let r = tokio::task::spawn_blocking(move || {
-                    read_capped(&path, max, &shown).map(|mut b| {
-                        b.reserve_exact(1);
-                        b
-                    })
+                    let mut b = if no_follow {
+                        let file = super::open_no_follow(&path, None)?;
+                        let opened = super::opened_path(&file)?;
+                        super::read::check_policies_read(&policies, &opened, &policy_cwd)?;
+                        super::read::read_file_capped(file, max, &shown)?
+                    } else {
+                        super::read::check_policies_read(&policies, &path, &policy_cwd)?;
+                        read_capped(&path, max, &shown)?
+                    };
+                    b.reserve_exact(1);
+                    Ok::<_, std::io::Error>(b)
                 })
                 .await
                 .map_err(rt_err)?;
@@ -377,15 +393,35 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 .map(|o| o.get::<Option<bool>>("strict"))
                 .transpose()
                 .map(|v| v.flatten().unwrap_or(false));
+            let no_follow = opts
+                .as_ref()
+                .map(|o| o.get::<Option<bool>>("no_follow"))
+                .transpose()
+                .map(|v| v.flatten().unwrap_or(false));
+            let max_entries =
+                opts.as_ref().map(|o| o.get::<Option<usize>>("max_entries")).transpose().map(|v| v.flatten());
+            let policy_cwd = opts
+                .as_ref()
+                .and_then(|o| o.get::<Option<String>>("cwd").ok().flatten())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| c.clone());
+            let extra_policies = super::read::parse_policies_opt(&lua, opts.as_ref(), &policy_cwd);
             async move {
                 denied?;
-                let policy = policy?;
+                let mut policies = extra_policies?;
+                if let Some(p) = policy? {
+                    policies.push(p);
+                }
                 let strict = strict?;
-                let r = tokio::task::spawn_blocking(move || list_dir_entries(&dir, policy.as_ref(), strict))
-                    .await
-                    .map_err(rt_err)?;
+                let no_follow = no_follow?;
+                let max_entries = max_entries?;
+                let r = tokio::task::spawn_blocking(move || {
+                    super::dir::list_dir_entries_checked(&dir, &policies, &policy_cwd, strict, no_follow, max_entries)
+                })
+                .await
+                .map_err(rt_err)?;
                 match r {
-                    Ok(mut v) => {
+                    Ok((mut v, truncated)) => {
                         v.sort();
                         let t = lua.create_table()?;
                         for (i, (n, d)) in v.into_iter().enumerate() {
@@ -393,6 +429,9 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                             e.set("name", n)?;
                             e.set("kind", if d { "dir" } else { "file" })?;
                             t.set(i + 1, e)?;
+                        }
+                        if truncated {
+                            t.set("truncated", true)?;
                         }
                         Ok(MultiValue::from_vec(vec![Value::Table(t)]))
                     }

@@ -236,6 +236,13 @@ return function(D)
 				S.sandbox_mode = e.data
 			elseif e.type == "custom" and e.kind == "agent/queue" then
 				require("mare_lib").validate_inbox(e.data)
+				if e.provenance ~= "session-host" then
+					for _, target in ipairs({ "steer", "follow" }) do
+						for _, item in ipairs(e.data[target] or {}) do
+							item.source = "untrusted"
+						end
+					end
+				end
 				S.queue = e.data
 			elseif e.type == "custom" and e.kind == "session/operation" then
 				require("session.operation_shape")(e.data)

@@ -323,8 +323,13 @@ return function(D)
 				}
 				next_leaf = id
 			end
-			entries[#entries + 1] =
-				{ type = "custom", kind = "agent/queue", data = batch.inbox, timestamp = mare.task.now() }
+			entries[#entries + 1] = {
+				type = "custom",
+				kind = "agent/queue",
+				data = batch.inbox,
+				provenance = "session-host",
+				timestamp = mare.task.now(),
+			}
 			if operation then
 				entries[#entries + 1] = operation.entry
 			end

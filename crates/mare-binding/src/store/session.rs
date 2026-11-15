@@ -389,6 +389,34 @@ pub(super) fn install_session_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
             })
         })?,
     )?;
+    // Read an attachment for `journal` by directory-handle constraint, refusing symlinked
+    // attachment directories/files and verifying content sha256 against the attachment name.
+    t.set(
+        "read_attachment",
+        lua.create_async_function(|lua, (journal, name, max_bytes): (String, String, Option<u64>)| {
+            let allowed = host_only(&lua, "read_attachment");
+            let max = max_bytes.unwrap_or(32 * 1024 * 1024);
+            async move {
+                allowed?;
+                let journal = PathBuf::from(journal);
+                match crate::blocking::spawn(&lua, move || {
+                    super::attachments::read_verified_attachment(&journal, &name, max)
+                })?
+                .await
+                {
+                    Ok(Ok(mut bytes)) => {
+                        bytes.reserve_exact(1);
+                        Ok(mlua::MultiValue::from_vec(vec![Value::String(lua.create_external_string(bytes)?)]))
+                    }
+                    Ok(Err(e)) => Ok(mlua::MultiValue::from_vec(vec![
+                        Value::Nil,
+                        Value::String(lua.create_string(e.to_string())?),
+                    ])),
+                    Err(e) => Err(rt_err(e)),
+                }
+            }
+        })?,
+    )?;
     // list(dir) -> { {path, header, mtime, size} } newest first
     // files(path) -> every file of a session (session, lock, migration backup) — for delete
     t.set(

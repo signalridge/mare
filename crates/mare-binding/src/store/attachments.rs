@@ -256,3 +256,99 @@ impl UserData for AttachmentStage {
         });
     }
 }
+
+fn parse_attachment_sha256(name: &str) -> std::io::Result<&str> {
+    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid attachment name"));
+    }
+    let Some((hex, ext)) = name.split_once('.') else {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "attachment name missing extension"));
+    };
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "attachment name missing sha256 digest"));
+    }
+    if ext.is_empty() || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid attachment extension"));
+    }
+    Ok(hex)
+}
+
+pub(super) fn read_verified_attachment(journal: &Path, name: &str, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    let expected_hex = parse_attachment_sha256(name)?;
+    let att_dir = attachment_dir(journal);
+    let parent = att_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "attachment path has no parent"))?;
+    let att_name = att_dir
+        .file_name()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "attachment directory has no name"))?;
+
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let canonical_parent = dunce::canonicalize(parent)?;
+        let parent_dir = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+            .open(&canonical_parent)?;
+        // Refuse symlinked `<session>.attachments` directory and bind reads to the directory fd.
+        let dir_fd = open_attachment_relative(&parent_dir, att_name, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+        open_attachment_relative(&dir_fd, std::ffi::OsStr::new(name), libc::O_RDONLY, 0)?
+    };
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+        let canonical_parent = dunce::canonicalize(parent)?;
+        let dir_path = canonical_parent.join(att_name);
+        let dir_handle = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(&dir_path)?;
+        let dir_meta = dir_handle.metadata()?;
+        if dir_meta.file_type().is_symlink()
+            || (dir_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || !dir_meta.is_dir()
+        {
+            return Err(std::io::Error::other("attachment directory cannot be a symlink or junction"));
+        }
+        let opened_dir = crate::fs::opened_path(&dir_handle)?;
+        if !dunce::simplified(&opened_dir).as_os_str().eq_ignore_ascii_case(dunce::simplified(&dir_path).as_os_str()) {
+            return Err(std::io::Error::other("attachment directory changed during open"));
+        }
+        let target_path = opened_dir.join(name);
+        let file =
+            std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&target_path)?;
+        let file_meta = file.metadata()?;
+        if file_meta.file_type().is_symlink()
+            || (file_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || !file_meta.is_file()
+        {
+            return Err(std::io::Error::other("attachment is not a regular file"));
+        }
+        let opened_file = crate::fs::opened_path(&file)?;
+        if !dunce::simplified(&opened_file)
+            .as_os_str()
+            .eq_ignore_ascii_case(dunce::simplified(&target_path).as_os_str())
+        {
+            return Err(std::io::Error::other("attachment target changed during open"));
+        }
+        file
+    };
+
+    let file_meta = file.metadata()?;
+    if file_meta.file_type().is_symlink() || !file_meta.is_file() {
+        return Err(std::io::Error::other("attachment is not a regular file"));
+    }
+    let bytes = crate::fs::read_file_capped(file, Some(max_bytes), name)?;
+    let actual_hex: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    if !actual_hex.eq_ignore_ascii_case(expected_hex) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "attachment content hash mismatch"));
+    }
+    Ok(bytes)
+}

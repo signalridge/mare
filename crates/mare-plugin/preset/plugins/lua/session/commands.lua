@@ -140,7 +140,10 @@ return function(D)
 			end
 			ctx:emit("session/retry", { from = last.id })
 			ctx:spawn(function()
-				ctx.agent:prompt(table.concat(texts, "\n"), { images = #images > 0 and images or nil })
+				ctx.agent:prompt(
+					table.concat(texts, "\n"),
+					{ images = #images > 0 and images or nil, source = last.message.source or "untrusted" }
+				)
 			end)
 		end,
 	})

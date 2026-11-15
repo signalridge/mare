@@ -122,6 +122,15 @@ function mare.store.snapshot_matches(file, revision) end
 ---@return mare.AttachmentStage
 function mare.store.reserve_staging_attachments(path) end
 
+--- Read a session attachment constrained to `<session>.attachments/` without following
+--- directory or file symlinks, bounded by `max_bytes` and verified against its SHA-256 name.
+---@async
+---@param journal string session file path
+---@param name string attachment filename (`<sha256>.<ext>`)
+---@param max_bytes? integer
+---@return string|nil bytes, string|nil err
+function mare.store.read_attachment(journal, name, max_bytes) end
+
 --- Read all entries, lock-free, up to the end as of the call; an unterminated final entry
 --- (still being written, or torn) never counts. Strict: any other unparseable line is an error
 --- ("session file is corrupt"). `lenient = true` (read-only views of a damaged file)

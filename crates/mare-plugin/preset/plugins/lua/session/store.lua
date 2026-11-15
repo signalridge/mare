@@ -261,15 +261,16 @@ return function(D)
 		if not (m and type(m.content) == "table") then
 			return
 		end
-		local dir = attachments_dir(path)
+		local max_attachment_bytes = 32 * 1024 * 1024
 		for _, b in ipairs(m.content) do
-			if b.type == "image" and b.attachment and not b.data and dir then
-				local bytes = mare.fs.read(dir .. "/" .. b.attachment)
-				if bytes then
+			if b.type == "image" and b.attachment and not b.data and path then
+				local okb, bytes = pcall(mare.store.read_attachment, path, b.attachment, max_attachment_bytes)
+				if okb and type(bytes) == "string" then
 					b.data = mare.crypto.base64_encode(bytes)
 				else
-					-- the file is gone: say so instead of sending an empty image
-					b.type, b.text = "text", "[image attachment missing: " .. b.attachment .. "]"
+					-- the file is gone or invalid: say so instead of sending an empty image
+					b.type, b.text = "text", "[image attachment missing: " .. tostring(b.attachment) .. "]"
+					b.attachment = nil
 				end
 			end
 		end

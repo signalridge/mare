@@ -18,7 +18,7 @@ function mare.fs.resolve(p) end
 ---@return string
 function mare.fs.relative(p) end
 ---@param p string
----@param opts? {max_bytes?:integer} Reject oversized files before reading and bound concurrent growth
+---@param opts? {max_bytes?:integer, no_follow?:boolean, policies?:any[], cwd?:string} Reject oversized files before reading and bound concurrent growth
 ---@return string|nil content, string|nil err
 function mare.fs.read(p, opts) end
 --- Read a 1-based line slice of `p`, returning `{lines, total, size, hash}` or `nil, err`.
@@ -62,10 +62,14 @@ function mare.fs.remove(p, recursive) end
 ---@param a string
 ---@param b string
 function mare.fs.rename(a, b) end
+---@class mare.FsListEntries
+---@field [integer] {name: string, kind: "file"|"dir"}
+---@field truncated? boolean
+
 ---@overload fun(p: string): {name: string, kind: "file"|"dir"}[]
 ---@param p string
----@param opts? {strict?: boolean} When `strict` is true, return `nil, err` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list
----@return {name: string, kind: "file"|"dir"}[]|nil entries, string|nil err
+---@param opts? {strict?: boolean, no_follow?: boolean, policies?: any[], cwd?: string, max_entries?: integer} When `strict` is true, return `nil, err` on `read_dir` / entry errors or policy-filtered entries instead of an empty/partial list
+---@return mare.FsListEntries|nil entries, string|nil err
 function mare.fs.list(p, opts) end
 ---@async
 ---@param dir? string

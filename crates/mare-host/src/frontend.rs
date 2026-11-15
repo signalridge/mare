@@ -81,7 +81,12 @@ impl Host {
     }
 
     pub async fn steer(&self, text: &str) -> Result<()> {
-        self.frontend_ack("frontend/steer", serde_json::json!({ "text": text })).await.map(|_| ())
+        self.steer_with(text, serde_json::json!({})).await
+    }
+
+    /// Queue a steering message with explicit options (e.g. `source`).
+    pub async fn steer_with(&self, text: &str, opts: serde_json::Value) -> Result<()> {
+        self.frontend_ack("frontend/steer", serde_json::json!({ "text": text, "opts": opts })).await.map(|_| ())
     }
 
     pub async fn follow_up(&self, text: &str) -> Result<()> {

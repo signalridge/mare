@@ -73,7 +73,7 @@ pub(super) struct ChildRuntimeArgs {
     pub(super) shares_rules: bool,
     pub(super) cancel: CancellationToken,
     pub(super) ev_tx: mpsc::Sender<TapEvent>,
-    pub(super) steer_rx: mpsc::UnboundedReceiver<String>,
+    pub(super) steer_rx: mpsc::UnboundedReceiver<(String, Option<String>)>,
     pub(super) res_tx: watch::Sender<Option<Result<serde_json::Value, String>>>,
     pub(super) lifecycle: Option<mpsc::UnboundedSender<ChildEvent>>,
     pub(super) registry: AgentRegistry,
@@ -221,7 +221,7 @@ struct ChildHostArgs {
     shares_rules: bool,
     cancel: CancellationToken,
     ev_tx: mpsc::Sender<TapEvent>,
-    steer_rx: mpsc::UnboundedReceiver<String>,
+    steer_rx: mpsc::UnboundedReceiver<(String, Option<String>)>,
     approvals: Option<mpsc::UnboundedSender<ChildEvent>>,
     child_id: u64,
 }
@@ -268,8 +268,12 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, St
     host.kernel.add_tap(args.ev_tx);
     let h2 = host.clone();
     let steer_task = tokio::task::spawn_local(async move {
-        while let Some(s) = args.steer_rx.recv().await {
-            let _ = h2.steer(&s).await;
+        while let Some((s, source)) = args.steer_rx.recv().await {
+            if let Some(src) = source {
+                let _ = h2.steer_with(&s, serde_json::json!({ "source": src })).await;
+            } else {
+                let _ = h2.steer(&s).await;
+            }
         }
     });
     let opts = serde_json::json!({
@@ -278,6 +282,7 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, St
         "system": args.spec.get("system").cloned().unwrap_or(serde_json::Value::Null),
         "tools": args.spec.get("tools").cloned().unwrap_or(serde_json::Value::Null),
         "output_schema": args.spec.get("output_schema").cloned().unwrap_or(serde_json::Value::Null),
+        "source": args.spec.get("source").cloned().unwrap_or(serde_json::Value::Null),
     });
     let r = tokio::select! {
         biased;

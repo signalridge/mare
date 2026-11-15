@@ -77,7 +77,7 @@ pub(crate) struct AgentEntry {
     pub info: AgentInfo,
     pub result_rx: watch::Receiver<Option<Result<serde_json::Value, String>>>,
     pub cancel: CancellationToken,
-    pub steer: mpsc::UnboundedSender<String>,
+    pub steer: mpsc::UnboundedSender<(String, Option<String>)>,
 }
 
 #[derive(Default)]
@@ -176,6 +176,10 @@ impl AgentRegistry {
     }
 
     pub fn steer(&self, id_or_name: &str, text: String) -> Result<bool, String> {
+        self.steer_with(id_or_name, text, None)
+    }
+
+    pub fn steer_with(&self, id_or_name: &str, text: String, source: Option<String>) -> Result<bool, String> {
         let sender = {
             let inner = self.inner.lock().unwrap();
             let id =
@@ -186,7 +190,7 @@ impl AgentRegistry {
             }
             entry.steer.clone()
         };
-        Ok(sender.send(text).is_ok())
+        Ok(sender.send((text, source)).is_ok())
     }
 
     pub fn cancel(&self, id_or_name: &str) -> Result<bool, String> {
@@ -307,8 +311,11 @@ impl AgentRegistry {
 mod tests {
     use super::*;
 
-    type DummyEntry =
-        (AgentEntry, watch::Sender<Option<Result<serde_json::Value, String>>>, mpsc::UnboundedReceiver<String>);
+    type DummyEntry = (
+        AgentEntry,
+        watch::Sender<Option<Result<serde_json::Value, String>>>,
+        mpsc::UnboundedReceiver<(String, Option<String>)>,
+    );
 
     fn dummy_entry(id_num: u64, name: Option<&str>) -> DummyEntry {
         let (res_tx, res_rx) = watch::channel(None);
@@ -376,7 +383,7 @@ mod tests {
 
         // Steer delivers
         assert!(reg.steer("alpha", "focus on tests".into()).unwrap());
-        assert_eq!(steer_rx.recv().await.as_deref(), Some("focus on tests"));
+        assert_eq!(steer_rx.recv().await, Some(("focus on tests".into(), None)));
 
         // Completion delivers to wait
         res_tx.send(Some(Ok(serde_json::json!({"text": "done!", "usage": {"input": 10}})))).unwrap();

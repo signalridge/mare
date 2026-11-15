@@ -168,13 +168,13 @@ fn escape_peer_data(text: &str) -> String {
 async fn deliver_inbound(host: &Arc<Host>, text: &str, payload: &J, queue_only: bool) {
     host.emit_json("peer/message", payload.clone()).await;
     if queue_only || host.is_busy().await {
-        let _ = host.follow_up(text).await;
+        let _ = host.follow_up_with(text, json!({ "source": "peer", "peer_message": true })).await;
     } else {
         // a plain prompt (not `submit`: a leading `/` in the text must never run a command)
         let h = host.clone();
         let t = text.to_string();
         // `source`: not the user's prompt (the jobs plugin's wake-up limit doesn't reset)
-        let opts = json!({ "turn_id": new_turn_id(), "source": "peer" });
+        let opts = json!({ "turn_id": new_turn_id(), "source": "peer", "peer_message": true });
         tokio::task::spawn_local(async move {
             let _ = h.prompt(&t, opts).await;
         });

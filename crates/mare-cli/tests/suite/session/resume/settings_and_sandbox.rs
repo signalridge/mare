@@ -196,7 +196,7 @@ async fn failed_restored_permission_preset_blocks_prompts_and_preserves_the_sess
                 "permission-restore-noop.jsonl",
                 &[
                     msg("m1", None, "user", "HISTORY"),
-                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset}}),
+                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset, "provenance":"permissions", "source":"user"}}),
                 ],
             );
             let mut builder = env
@@ -255,7 +255,7 @@ async fn replacement_session_setter_restores_saved_read_and_auto_presets() {
                 "permission-restore-replacement.jsonl",
                 &[
                     msg("m1", None, "user", "HISTORY"),
-                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset}}),
+                    json!({"type":"custom", "kind":"permission/preset", "data":{"preset":preset, "provenance":"permissions", "source":"user"}}),
                 ],
             );
             let mut builder = env

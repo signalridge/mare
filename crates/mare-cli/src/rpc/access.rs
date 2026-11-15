@@ -23,8 +23,9 @@ pub(super) const AGENT_WORK: &[&str] =
     &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, methods::COMPACT];
 
 /// Protocol methods never granted to a peer: a slash command can do anything the user can
-/// (SPEC 5.8.1 part six, D16), so running one is the primary's.
-const PRIMARY_ONLY: &[&str] = &[methods::COMMAND_RUN];
+/// (SPEC 5.8.1 part six, D16), and `session.transition` is `access = "primary"` in SPEC §5.8.1,
+/// so running either is the primary's.
+const PRIMARY_ONLY: &[&str] = &[methods::COMMAND_RUN, methods::SESSION_TRANSITION];
 
 /// Every method this server implements (advertised to the primary frontend).
 pub(super) const ALL_METHODS: &[&str] = &[
@@ -279,6 +280,13 @@ mod tests {
             missing_from_schema.is_empty() && missing_from_all.is_empty(),
             "ALL_METHODS and mare_protocol::schema().methods drifted: missing_from_schema={missing_from_schema:?}, missing_from_all={missing_from_all:?}"
         );
+    }
+
+    #[test]
+    fn session_transition_is_primary_only() {
+        assert!(PRIMARY_ONLY.contains(&methods::SESSION_TRANSITION));
+        assert!(!PEER_DEFAULT.contains(&methods::SESSION_TRANSITION));
+        assert!(ALL_METHODS.contains(&methods::SESSION_TRANSITION));
     }
 
     #[test]

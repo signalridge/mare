@@ -256,6 +256,7 @@ return function(T)
 				baseline_messages = spec.messages and #spec.messages or 0,
 				source = copy_bounded(source),
 				target = { session_id = target.session_id, generation = target.generation },
+				provenance = "session-transition",
 				initial = copy_bounded(spec.initial),
 			},
 		}
@@ -293,6 +294,52 @@ return function(T)
 		return outcome, false
 	end
 
+	local function validate_recovered_initial(rec)
+		if type(rec.initial) ~= "table" then
+			return nil, "recovered transition initial must be a table"
+		end
+		local initial = copy_bounded(rec.initial)
+		local kind = initial.kind
+		if kind == "input" then
+			local content = initial.content
+			if type(content) == "string" then
+				if content == "" then
+					return nil, "recovered initial input content cannot be empty"
+				end
+			elseif type(content) == "table" and #content > 0 then
+				for k, b in pairs(content) do
+					if type(k) ~= "number" or k % 1 ~= 0 or k < 1 or k > #content then
+						return nil, "recovered initial input content must be a dense array"
+					end
+					if type(b) == "table" and b.type == "image" and b.attachment ~= nil then
+						return nil, "recovered initial input cannot specify internal image attachment"
+					end
+				end
+			else
+				return nil, "recovered initial input content must be a non-empty string or content array"
+			end
+			local trusted_source = rec.provenance == "session-transition"
+				and type(initial.source) == "string"
+				and initial.source ~= ""
+				and initial.source ~= "peer"
+				and initial.source ~= "untrusted"
+			if not trusted_source then
+				if rec.provenance == "session-transition" and initial.source == "peer" then
+					initial.source = "peer"
+				else
+					initial.source = "untrusted"
+				end
+			end
+			return initial
+		elseif kind == "continue" then
+			if initial.opts ~= nil and type(initial.opts) ~= "table" then
+				return nil, "recovered initial continue opts must be a table"
+			end
+			return initial
+		end
+		return nil, "unsupported recovered transition initial kind"
+	end
+
 	local function recover_loaded()
 		if D.disabled or S.readonly or S.unstable then
 			return
@@ -310,8 +357,15 @@ return function(T)
 				if ctx.agent and ctx.agent:busy() then
 					return
 				end
-				local ok, err, failure_status, turn_id =
-					settle(rec.initial, target, rec.transition_id, rec.mode or "new", nil, rec.turn_id)
+				local validated_initial, val_err = validate_recovered_initial(rec)
+				local ok, err, failure_status, turn_id
+				if validated_initial then
+					ok, err, failure_status, turn_id =
+						settle(validated_initial, target, rec.transition_id, rec.mode or "new", nil, rec.turn_id)
+				else
+					record_status(rec.transition_id, rec.mode or "new", "failed", target, { error = val_err })
+					ok, err, failure_status = nil, val_err, "rejected"
+				end
 				if ok then
 					ctx:emit("session/transition-finished", {
 						status = "applied",

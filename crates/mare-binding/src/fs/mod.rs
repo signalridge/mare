@@ -4,13 +4,17 @@ use std::path::{Path, PathBuf};
 
 mod dir;
 mod lua_api;
+mod no_follow;
 mod read;
 #[cfg(all(test, unix))]
 mod tests;
 mod write;
 
 pub use lua_api::install;
-pub use read::read_capped;
+pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, opened_path};
+#[cfg(any(test, debug_assertions))]
+pub use read::testing;
+pub use read::{read_capped, read_file_capped};
 #[cfg(target_os = "linux")]
 pub(crate) use write::open_beneath_fd;
 pub use write::{Beneath, WriteOptions, write_file};

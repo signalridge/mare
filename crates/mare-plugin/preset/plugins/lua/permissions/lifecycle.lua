@@ -72,6 +72,17 @@ return function(D)
 		end
 	end)
 
+	local TRUSTED_PRESET_SOURCES = {
+		user = true,
+		cli = true,
+		api = true,
+		option = true,
+		config = true,
+		untrusted = true,
+		fallback = true,
+		rpc = true,
+	}
+
 	local function restore_from_session()
 		-- An invalid permission configuration keeps the safe failure state: a preset saved in
 		-- the session must not reopen tool execution over a configuration that failed validation.
@@ -88,6 +99,14 @@ return function(D)
 		local recs = ctx.session:records("permission/preset", { current = true }) or {}
 		local last = recs[#recs]
 		if last and RANK[last.preset] then
+			if
+				last.provenance ~= "permissions"
+				or type(last.source) ~= "string"
+				or not TRUSTED_PRESET_SOURCES[last.source]
+			then
+				ctx:log("warn", "permissions: ignoring unverified permission/preset record on resume")
+				return false
+			end
 			local ok, err = set_preset(last.preset, { source = "resume" })
 			if not ok then
 				return nil, err

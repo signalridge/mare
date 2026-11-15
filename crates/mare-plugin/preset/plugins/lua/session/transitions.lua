@@ -104,6 +104,25 @@ return function(D)
 				)
 			end
 
+			local RESERVED_RECORD_PREFIXES = {
+				"permission/",
+				"sandbox/",
+				"approval/",
+				"agent/",
+				"session/",
+				"working-directory/",
+			}
+			local function is_reserved_record_kind(kind)
+				if kind == "job" then
+					return true
+				end
+				for _, prefix in ipairs(RESERVED_RECORD_PREFIXES) do
+					if kind:sub(1, #prefix) == prefix then
+						return true
+					end
+				end
+				return false
+			end
 			if spec.records ~= nil then
 				assert(is_dense_array(spec.records), "transition records must be a dense array")
 				for _, rec in ipairs(spec.records) do
@@ -113,9 +132,23 @@ return function(D)
 					end
 					assert(type(rec.kind) == "string" and #rec.kind > 0, "transition record requires kind")
 					assert(
+						not is_reserved_record_kind(rec.kind),
+						"transition record cannot write reserved internal kind: " .. rec.kind
+					)
+					assert(
 						rec.scope == nil or rec.scope == "session" or rec.scope == "branch",
 						"transition record scope must be 'session' or 'branch'"
 					)
+				end
+			end
+
+			local function check_no_internal_attachments(content)
+				if type(content) == "table" then
+					for _, b in ipairs(content) do
+						if type(b) == "table" and b.type == "image" and b.attachment ~= nil then
+							error("transition content cannot specify internal image attachment", 0)
+						end
+					end
 				end
 			end
 
@@ -123,6 +156,7 @@ return function(D)
 				assert(is_dense_array(spec.messages), "transition messages must be a dense array")
 				for _, msg in ipairs(spec.messages) do
 					assert(type(msg) == "table" and type(msg.role) == "string", "transition message requires role")
+					check_no_internal_attachments(msg.content)
 				end
 			end
 
@@ -141,6 +175,7 @@ return function(D)
 						assert(#content > 0, "initial input content cannot be empty")
 					elseif is_dense_array(content) then
 						assert(#content > 0, "initial input content array cannot be empty")
+						check_no_internal_attachments(content)
 					else
 						error("initial input content must be a string or content block array", 0)
 					end

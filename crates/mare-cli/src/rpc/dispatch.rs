@@ -30,27 +30,181 @@ fn supports_realtime(host: &Host) -> bool {
 
 const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
 
-fn check_read_policy(host: &Host, raw_path: &str) -> Result<std::path::PathBuf, proto::RpcError> {
-    let path = mare_binding::fs::resolve_path(&host.cwd, raw_path);
-    let policy = super::fs_rpc::active_policy(host);
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &path, &host.cwd)
-        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
-    let physical = mare_binding::ossandbox::resolve(&path);
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &physical, &host.cwd)
-        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
-    Ok(physical)
+fn effective_verdict_policy(
+    host: &Host,
+    verdict: &mlua::Table,
+) -> Result<Option<mare_binding::ossandbox::Policy>, proto::RpcError> {
+    let lua = host.lua();
+    let grant_val: Value = verdict.get("sandbox_grant").unwrap_or(Value::Nil);
+    let mut policy = if !grant_val.is_nil() {
+        mare_binding::ossandbox::Policy::from_lua(lua, &grant_val, &host.cwd).map_err(|e| {
+            rpc_err(codes::INVALID_PARAMS, format!("image path attachment denied: invalid sandbox_grant: {e}"))
+        })?
+    } else {
+        mare_binding::ossandbox::current(lua)
+    };
+    if let Ok(Some(sandboxes)) = verdict.get::<Option<mlua::Table>>("sandboxes") {
+        for pair in sandboxes.sequence_values::<Value>() {
+            let v = pair.map_err(|e| {
+                rpc_err(codes::INVALID_PARAMS, format!("image path attachment denied: invalid sandbox: {e}"))
+            })?;
+            if v.is_nil() {
+                continue;
+            }
+            let constraint = mare_binding::ossandbox::Policy::from_lua(lua, &v, &host.cwd).map_err(|e| {
+                rpc_err(codes::INVALID_PARAMS, format!("image path attachment denied: invalid sandbox: {e}"))
+            })?;
+            policy = match (policy, constraint) {
+                (Some(a), Some(b)) => Some(a.intersect(&b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            };
+        }
+    }
+    let ceilinged = mare_binding::ossandbox::enforce_ceiling(lua, policy);
+    Ok(mare_binding::deny_read::keep(lua, ceilinged))
 }
 
-fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::image::Encoded, proto::RpcError> {
+async fn check_permissions_read(
+    host: &Host,
+    path: &std::path::Path,
+) -> Result<Option<mare_binding::ossandbox::Policy>, proto::RpcError> {
+    let Some((provider_plugin, _)) = host.kernel.service_provider("permissions") else {
+        return Err(rpc_err(
+            codes::INVALID_PARAMS,
+            "image path attachment denied: permissions policy cannot adjudicate read access",
+        ));
+    };
+    if host.kernel.listener_count("tool/before") == 0 {
+        return Err(rpc_err(
+            codes::INVALID_PARAMS,
+            "image path attachment denied: permissions policy cannot adjudicate read access",
+        ));
+    }
+    let lua = host.lua();
+    let lua_err = |e: mlua::Error| rpc_err(codes::INTERNAL_ERROR, e.to_string());
+    let args = lua.create_table().map_err(lua_err)?;
+    args.set("path", path.to_string_lossy().into_owned()).map_err(lua_err)?;
+    let call = lua.create_table().map_err(lua_err)?;
+    call.set("id", "rpc-image-attachment").map_err(lua_err)?;
+    call.set("name", "read").map_err(lua_err)?;
+    call.set("arguments", args).map_err(lua_err)?;
+    call.set("cwd", host.cwd.to_string_lossy().into_owned()).map_err(lua_err)?;
+
+    let info = lua.create_table().map_err(lua_err)?;
+    info.set("side_effect", "read").map_err(lua_err)?;
+    info.set("read_only", true).map_err(lua_err)?;
+    info.set("unconfined", false).map_err(lua_err)?;
+
+    let verdict = host
+        .kernel
+        .policy("tool/before", MultiValue::from_vec(vec![Value::Table(call), Value::Table(info)]))
+        .await
+        .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("image path attachment denied: {e}")))?;
+    let decision: Option<String> = verdict.get("decision").ok();
+    if decision.as_deref() != Some("allow") {
+        let reason: Option<String> = verdict.get("reason").ok();
+        return Err(rpc_err(
+            codes::INVALID_PARAMS,
+            reason.unwrap_or_else(|| "image path attachment denied by permissions policy".into()),
+        ));
+    }
+    let approved_by_provider = verdict
+        .get::<mlua::Table>("approved_by")
+        .ok()
+        .map(|t| t.sequence_values::<String>().any(|r| r.as_deref().ok() == Some(provider_plugin.as_str())))
+        .unwrap_or(false);
+    if !approved_by_provider {
+        return Err(rpc_err(
+            codes::INVALID_PARAMS,
+            "image path attachment denied: permissions provider did not adjudicate read access",
+        ));
+    }
+    effective_verdict_policy(host, &verdict)
+}
+
+fn same_opened_path(opened: &std::path::Path, expected: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        dunce::simplified(opened).as_os_str().eq_ignore_ascii_case(dunce::simplified(expected).as_os_str())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if opened == expected {
+            return true;
+        }
+        for alias in ["var", "tmp", "etc"] {
+            if let Ok(rest) = expected.strip_prefix(Path::new("/").join(alias)) {
+                return opened == Path::new("/private").join(alias).join(rest);
+            }
+        }
+        false
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        opened == expected
+    }
+}
+
+async fn read_policy_image(conn: &Conn, raw_path: &str) -> Result<mare_binding::image::Encoded, proto::RpcError> {
     if !conn.primary {
         return Err(rpc_err(
             codes::INVALID_PARAMS,
             "peer connections cannot attach image paths; pass inline base64 `data` instead",
         ));
     }
-    let physical = check_read_policy(&conn.host, raw_path)?;
-    let bytes = mare_binding::fs::read_capped(&physical, Some(MAX_ATTACHMENT_BYTES), raw_path)
-        .map_err(|e| rpc_err(codes::INVALID_PARAMS, e.to_string()))?;
+    let unresolved = mare_binding::fs::resolve_path(&conn.host.cwd, raw_path);
+    let path = mare_binding::fs::normalize_lexical(&unresolved);
+    let policy = check_permissions_read(&conn.host, &path).await?;
+    super::fs_rpc::check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)
+        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
+
+    let cwd = conn.host.cwd.clone();
+    let path_for_open = unresolved.clone();
+    let file = tokio::task::spawn_blocking(move || mare_binding::fs::open_no_follow(&path_for_open, Some(&cwd)))
+        .await
+        .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?
+        .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("cannot open image `{raw_path}`: {e}")))?;
+
+    let opened = mare_binding::fs::opened_path(&file)
+        .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("cannot verify opened image path `{raw_path}`: {e}")))?;
+    if !same_opened_path(&opened, &path) {
+        return Err(rpc_err(
+            codes::INVALID_PARAMS,
+            format!("image path `{raw_path}` resolved to unexpected target `{}`", opened.display()),
+        ));
+    }
+    super::fs_rpc::check_policy(policy.as_ref(), "read", &opened, &conn.host.cwd)
+        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
+    let reopened = mare_binding::fs::opened_path(&file)
+        .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("cannot re-verify opened image path `{raw_path}`: {e}")))?;
+    if !same_opened_path(&reopened, &opened) {
+        return Err(rpc_err(codes::INVALID_PARAMS, format!("image path `{raw_path}` changed during policy check")));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let handle_meta = file
+            .metadata()
+            .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("cannot stat opened image `{raw_path}`: {e}")))?;
+        let path_meta = std::fs::symlink_metadata(&opened)
+            .map_err(|e| rpc_err(codes::INVALID_PARAMS, format!("image path `{raw_path}` changed on disk: {e}")))?;
+        if handle_meta.dev() != path_meta.dev() || handle_meta.ino() != path_meta.ino() {
+            return Err(rpc_err(
+                codes::INVALID_PARAMS,
+                format!("image path `{raw_path}` identity changed during policy check"),
+            ));
+        }
+    }
+
+    let shown = raw_path.to_string();
+    let bytes = tokio::task::spawn_blocking(move || {
+        mare_binding::fs::read_file_capped(file, Some(MAX_ATTACHMENT_BYTES), &shown)
+    })
+    .await
+    .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?
+    .map_err(|e| rpc_err(codes::INVALID_PARAMS, e.to_string()))?;
     mare_binding::image::load_bytes(&bytes, 2000).map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))
 }
 
@@ -82,7 +236,7 @@ fn mention_block(path: &str, name: Option<&str>, mime: Option<&str>) -> J {
 /// File paths become typed `mention` reference blocks (path, name, mime) without reading disk
 /// contents; image paths are policy-checked and size-capped; video/audio inputs are rejected
 /// with a structured unsupported error when no capable backend/model exists.
-fn build_ordered_input(
+async fn build_ordered_input(
     conn: &Conn,
     text: &str,
     list: &[proto::Attachment],
@@ -135,7 +289,7 @@ fn build_ordered_input(
             return Err(rpc_err(codes::INVALID_PARAMS, "attachment requires `path`, `data`, or `url`"));
         };
         if a.kind != Some(proto::AttachmentKind::File) && mare_binding::image::is_image_path(std::path::Path::new(p)) {
-            let img = read_policy_image(conn, p)?;
+            let img = read_policy_image(conn, p).await?;
             let block = json!({ "type": "image", "data": img.data, "mime": img.mime });
             images.push(block.clone());
             blocks.push(block);
@@ -173,7 +327,7 @@ fn build_ordered_input(
                         "mime": mime.clone().unwrap_or_else(|| "image/png".into()),
                     })
                 } else if let Some(p) = path {
-                    let img = read_policy_image(conn, p)?;
+                    let img = read_policy_image(conn, p).await?;
                     json!({ "type": "image", "data": img.data, "mime": img.mime })
                 } else if let Some(u) = url {
                     image_block_from_url(u)?
@@ -622,13 +776,18 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
             }
             let video_supported = supports_video(host);
-            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &[], video_supported)?;
+            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &[], video_supported).await?;
             let mut options = serde_json::to_value(pp.options).map_err(|e| internal(e.into()))?;
             if !blocks.is_empty() {
                 options["content"] = json!(blocks);
             }
             options["images"] = json!(images);
-            if options.get("source").is_none() {
+            if let Some(obj) = options.as_object_mut() {
+                obj.remove("peer_message");
+            }
+            if !conn.primary {
+                options["source"] = json!("peer");
+            } else if options.get("source").is_none() {
                 options["source"] = json!("rpc");
             }
             call_service(
@@ -641,7 +800,42 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             .map_err(internal)
         }
         methods::SESSION_TRANSITION => {
-            let input: proto::mutation::TransitionParams = params_req(p).map_err(invalid)?;
+            let mut input: proto::mutation::TransitionParams = params_req(p).map_err(invalid)?;
+            let reject_attachment = |content: &J| -> Result<(), proto::RpcError> {
+                if let Some(arr) = content.as_array() {
+                    for b in arr {
+                        if b.get("type").and_then(J::as_str) == Some("image")
+                            && b.get("attachment").is_some_and(|v| !v.is_null())
+                        {
+                            return Err(rpc_err(
+                                codes::INVALID_PARAMS,
+                                "external transition content cannot specify internal image `attachment`",
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            };
+            if let Some(initial) = input.spec.get_mut("initial").and_then(J::as_object_mut) {
+                if let Some(content) = initial.get("content") {
+                    reject_attachment(content)?;
+                }
+                if !conn.primary && matches!(initial.get("kind").and_then(J::as_str), None | Some("input")) {
+                    initial.insert("source".into(), json!("peer"));
+                }
+            }
+            if let Some(messages) = input.spec.get_mut("messages").and_then(J::as_array_mut) {
+                for m in messages.iter_mut() {
+                    if let Some(obj) = m.as_object_mut() {
+                        if let Some(content) = obj.get("content") {
+                            reject_attachment(content)?;
+                        }
+                        if !conn.primary {
+                            obj.insert("source".into(), json!("peer"));
+                        }
+                    }
+                }
+            }
             let mut opts = json!(input.expected);
             if input.defer {
                 opts["defer"] = J::Bool(true);
@@ -790,7 +984,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 }
             };
             let video_supported = supports_video(host);
-            let (blocks, images) = build_ordered_input(conn, &pp.text, &pp.attachments, &pp.content, video_supported)?;
+            let (blocks, images) =
+                build_ordered_input(conn, &pp.text, &pp.attachments, &pp.content, video_supported).await?;
             let text = pp.text;
             let busy = tokio::select! {
                 biased;
@@ -808,6 +1003,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 if !blocks.is_empty() {
                     follow_opts["content"] = json!(blocks);
                 }
+                if !conn.primary {
+                    follow_opts["source"] = json!("peer");
+                }
                 host.follow_up_with(&text, follow_opts).await.map_err(internal)?;
                 let v =
                     serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null);
@@ -819,6 +1017,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let mut opts = json!({ "images": images, "turn_id": turn_id });
             if !blocks.is_empty() {
                 opts["content"] = json!(blocks);
+            }
+            if !conn.primary {
+                opts["source"] = json!("peer");
             }
             if let Some(schema) = validated_schema {
                 opts["output_schema"] = schema;
@@ -843,12 +1044,20 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::STEER => {
             let tp: proto::TextParams = params_req(p).map_err(invalid)?;
-            host.steer(&tp.text).await.map_err(internal)?;
+            if !conn.primary {
+                host.steer_with(&tp.text, json!({ "source": "peer" })).await.map_err(internal)?;
+            } else {
+                host.steer(&tp.text).await.map_err(internal)?;
+            }
             Ok(ok())
         }
         methods::FOLLOW_UP => {
             let tp: proto::TextParams = params_req(p).map_err(invalid)?;
-            host.follow_up(&tp.text).await.map_err(internal)?;
+            if !conn.primary {
+                host.follow_up_with(&tp.text, json!({ "source": "peer" })).await.map_err(internal)?;
+            } else {
+                host.follow_up(&tp.text).await.map_err(internal)?;
+            }
             Ok(ok())
         }
         methods::ABORT => {

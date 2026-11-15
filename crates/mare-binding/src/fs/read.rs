@@ -22,25 +22,105 @@ pub(super) fn sniff_kind(head: &[u8]) -> Option<&'static str> {
     MAGIC.iter().find(|(m, _)| head.starts_with(m)).map(|(_, k)| *k)
 }
 
-/// Read a whole file, refusing one larger than `max` bytes — checked by the size first, and again
-/// while reading (one byte past the cap), so growth after the stat is caught too.
-pub fn read_capped(path: &Path, max: Option<u64>, shown: &str) -> std::io::Result<Vec<u8>> {
+/// Read an already-opened file, refusing one larger than `max` bytes — checked by the size first,
+/// and again while reading (one byte past the cap), so growth after the stat is caught too.
+pub fn read_file_capped(f: std::fs::File, max: Option<u64>, shown: &str) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    let Some(max) = max else { return std::fs::read(path) };
+    let meta = f.metadata()?;
+    #[cfg(unix)]
+    let regular_or_fifo = {
+        use std::os::unix::fs::FileTypeExt;
+        meta.is_file() || meta.file_type().is_fifo()
+    };
+    #[cfg(not(unix))]
+    let regular_or_fifo = meta.is_file();
+    if meta.file_type().is_symlink() || !regular_or_fifo {
+        return Err(std::io::Error::other(format!("cannot read {shown}: not a regular file")));
+    }
+    let Some(max) = max else {
+        let mut f = f;
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf)?;
+        return Ok(buf);
+    };
     let too_large = |what: String| {
         std::io::Error::other(format!("cannot read {shown}: {what} exceeds the {max}-byte limit (too_large)"))
     };
-    let f = std::fs::File::open(path)?;
-    let size = f.metadata()?.len();
+    let size = meta.len();
     if size > max {
         return Err(too_large(format!("{size} bytes")));
     }
+    #[cfg(any(test, debug_assertions))]
+    testing::run_read_capped_after_stat_hook();
     let mut buf = Vec::with_capacity(size as usize);
     f.take(max + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > max {
         return Err(too_large("the content".into()));
     }
     Ok(buf)
+}
+
+#[cfg(any(test, debug_assertions))]
+pub mod testing {
+    use std::sync::{Mutex, OnceLock};
+
+    type AfterStatHook = Box<dyn FnOnce() + Send>;
+    static HOOK: OnceLock<Mutex<Option<AfterStatHook>>> = OnceLock::new();
+
+    pub fn set_read_capped_after_stat_hook(hook: impl FnOnce() + Send + 'static) {
+        *HOOK.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(Box::new(hook));
+    }
+
+    pub(super) fn run_read_capped_after_stat_hook() {
+        if let Some(lock) = HOOK.get()
+            && let Some(hook) = lock.lock().unwrap().take()
+        {
+            hook();
+        }
+    }
+}
+
+/// Read a whole file, refusing one larger than `max` bytes — checked by the size first, and again
+/// while reading (one byte past the cap), so growth after the stat is caught too.
+pub fn read_capped(path: &Path, max: Option<u64>, shown: &str) -> std::io::Result<Vec<u8>> {
+    read_file_capped(std::fs::File::open(path)?, max, shown)
+}
+
+pub(super) fn parse_policies_opt(
+    lua: &mlua::Lua,
+    opts: Option<&mlua::Table>,
+    cwd: &Path,
+) -> mlua::Result<Vec<crate::ossandbox::Policy>> {
+    let Some(opts) = opts else {
+        return Ok(Vec::new());
+    };
+    let Some(val) = opts.get::<Option<mlua::Value>>("policies")? else {
+        return Ok(Vec::new());
+    };
+    let mlua::Value::Table(t) = val else {
+        return Err(mlua::Error::RuntimeError("policies must be a table".into()));
+    };
+    let mut out = Vec::new();
+    for item in t.sequence_values::<mlua::Value>() {
+        if let Some(pol) = crate::ossandbox::Policy::from_lua(lua, &item?, cwd)? {
+            out.push(pol);
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn check_policies_read(
+    policies: &[crate::ossandbox::Policy],
+    path: &Path,
+    cwd: &Path,
+) -> std::io::Result<()> {
+    let target = path.to_string_lossy();
+    for pol in policies {
+        if let Err(err) = pol.check("read", &target, cwd) {
+            return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, pol.denial_marker(&err)));
+        }
+    }
+    Ok(())
 }
 
 /// Stream `path` line by line, keeping lines `offset..offset+limit` (1-based, without their line

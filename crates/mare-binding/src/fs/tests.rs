@@ -108,6 +108,21 @@ fn read_capped_checks_the_size_and_the_bytes_read() {
 }
 
 #[test]
+fn read_file_capped_rejects_post_stat_growth() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = dir.path().join("grow.txt");
+    std::fs::write(&f, [b'a'; 10]).unwrap();
+    let f_hook = f.clone();
+    super::testing::set_read_capped_after_stat_hook(move || {
+        use std::io::Write;
+        let mut w = std::fs::OpenOptions::new().append(true).open(&f_hook).unwrap();
+        w.write_all(&[b'b'; 20]).unwrap();
+    });
+    let err = read_capped(&f, Some(16), "grow.txt").unwrap_err().to_string();
+    assert!(err.contains("the content exceeds") && err.contains("(too_large)"), "{err}");
+}
+
+#[test]
 fn list_dir_entries_strict_surfaces_missing_and_unreadable_dirs() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();

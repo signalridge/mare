@@ -33,7 +33,7 @@ pub struct AgentHandle {
     events: AsyncMutex<mpsc::Receiver<TapEvent>>,
     result: watch::Receiver<Option<Result<serde_json::Value, String>>>,
     cancel: CancellationToken,
-    steer: mpsc::UnboundedSender<String>,
+    steer: mpsc::UnboundedSender<(String, Option<String>)>,
 }
 
 impl UserData for AgentHandle {
@@ -71,7 +71,7 @@ impl UserData for AgentHandle {
             this.cancel.cancel();
             Ok(())
         });
-        m.add_method("steer", |_, this, text: String| Ok(this.steer.send(text).is_ok()));
+        m.add_method("steer", |_, this, text: String| Ok(this.steer.send((text, None)).is_ok()));
     }
 }
 
@@ -172,7 +172,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         spec["agent_label"] = l;
     }
 
-    let (steer_tx, steer_rx) = mpsc::unbounded_channel::<String>();
+    let (steer_tx, steer_rx) = mpsc::unbounded_channel::<(String, Option<String>)>();
     let cancel = scope.cancel.clone();
     let entry_info = AgentInfo {
         id: agent_id.clone(),
@@ -267,6 +267,10 @@ impl Host {
 
     pub fn agent_steer(&self, id_or_name: &str, text: String) -> Result<bool, String> {
         self.agent_registry().steer(id_or_name, text)
+    }
+
+    pub fn agent_steer_with(&self, id_or_name: &str, text: String, source: Option<String>) -> Result<bool, String> {
+        self.agent_registry().steer_with(id_or_name, text, source)
     }
 
     pub fn agent_cancel(&self, id_or_name: &str) -> Result<bool, String> {

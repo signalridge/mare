@@ -16,7 +16,6 @@ mod app;
 pub use app::testkit;
 #[cfg(unix)]
 mod askpass;
-mod attachments;
 mod cli;
 mod commands;
 mod diagnostics;
@@ -40,10 +39,27 @@ use mare_config::Config;
 use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
-use attachments::expand_attachments;
 use cli::{Cli, Cmd, parse_cli};
 use diagnostics::{CrashGuard, init_logging, install_crash_hook};
 pub(crate) use diagnostics::{TUI_ACTIVE, write_crash_report};
+
+fn join_prompt_args(args: &[String], cwd: &std::path::Path) -> String {
+    args.iter()
+        .map(|a| {
+            if let Some(p) = a.strip_prefix('@')
+                && p.chars().any(char::is_whitespace)
+                && !p.starts_with('"')
+                && !p.starts_with('\'')
+                && std::fs::symlink_metadata(cwd.join(p)).is_ok()
+            {
+                format!("@\"{p}\"")
+            } else {
+                a.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// The `mare` binary's entry point (`src/bin/mare.rs` calls this).
 pub fn main() -> Result<()> {
@@ -199,6 +215,7 @@ fn load_output_schema(cli: &Cli, cwd: &Path, mode: Mode) -> std::result::Result<
     let Some(path) = &cli.output_schema else {
         return Ok(None);
     };
+<<<<<<< HEAD
     let resolved = cwd.join(path);
     let raw = std::fs::read_to_string(&resolved).map_err(|e| {
         crate::headless::usage_error(headless_json, &format!("reading --output-schema {}: {e}", path.display()))
@@ -217,14 +234,14 @@ fn load_output_schema(cli: &Cli, cwd: &Path, mode: Mode) -> std::result::Result<
 
 fn resolve_prompt(cli: &Cli, cwd: &Path, mode: Mode) -> std::result::Result<String, i32> {
     if !matches!(mode, Mode::Print | Mode::Json) {
-        return Ok(expand_attachments(&cli.prompt, cwd));
+        return Ok(join_prompt_args(&cli.prompt, cwd));
     }
     let headless_json = mode == Mode::Json;
     // `-` (or no prompt with piped stdin) reads the prompt from stdin; a prompt argument
     // gets piped stdin appended as <stdin>…</stdin> (Codex exec/src/lib.rs:1900-1952)
     let dash = cli.prompt.len() == 1 && cli.prompt[0] == "-";
     let args: &[String] = if dash { &[] } else { &cli.prompt };
-    let mut prompt = expand_attachments(args, cwd);
+    let mut prompt = join_prompt_args(args, cwd);
     let piped = !std::io::stdin().is_terminal();
     if dash || (prompt.is_empty() && piped && !cli.continue_) {
         match read_stdin_prompt(None) {
@@ -519,5 +536,21 @@ pub(crate) fn start_peer(host: &std::sync::Arc<Host>) {
         eprintln!("mare: warning: {msg}");
     } else if let Err(e) = notify() {
         tracing::warn!("peer socket notice: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_prompt_args;
+
+    #[test]
+    fn join_prompt_args_preserves_inline_mentions_and_quotes_real_space_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(join_prompt_args(&["@a.txt summarize it".into()], dir.path()), "@a.txt summarize it");
+        let spaced = dir.path().join("my file.txt");
+        std::fs::write(&spaced, "ok").unwrap();
+        let abs_arg = format!("@{}", spaced.display());
+        assert_eq!(join_prompt_args(&[abs_arg], dir.path()), format!("@\"{}\"", spaced.display()));
+        assert_eq!(join_prompt_args(&["@my file.txt".into()], dir.path()), "@\"my file.txt\"");
     }
 }
