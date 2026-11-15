@@ -230,6 +230,48 @@ fn project_param_def_table(lua: &Lua, def: &Table) -> mlua::Result<Option<Table>
     .map(Some)
 }
 
+/// Whether a model's parameter rules hold functions (`params.*.wire.*`, `options[*].wire.*`, a
+/// bool map's values): what a projection leaves out. A projection may also only rename a bool
+/// map's keys for JSON, which loses nothing.
+fn param_rules_hold_functions(model: &Table) -> mlua::Result<bool> {
+    fn wire_holds(wire: &Table) -> mlua::Result<bool> {
+        for pair in wire.pairs::<Value, Value>() {
+            match pair?.1 {
+                Value::Function(_) => return Ok(true),
+                Value::Table(map) => {
+                    for entry in map.pairs::<Value, Value>() {
+                        if matches!(entry?.1, Value::Function(_)) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+    let Value::Table(params) = model.raw_get::<Value>("params")? else { return Ok(false) };
+    for pair in params.pairs::<Value, Value>() {
+        let Value::Table(def) = pair?.1 else { continue };
+        if let Value::Table(wire) = def.raw_get::<Value>("wire")?
+            && wire_holds(&wire)?
+        {
+            return Ok(true);
+        }
+        if let Value::Table(options) = def.raw_get::<Value>("options")? {
+            for opt in options.pairs::<Value, Value>() {
+                if let Value::Table(opt) = opt?.1
+                    && let Value::Table(wire) = opt.raw_get::<Value>("wire")?
+                    && wire_holds(&wire)?
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn project_model_table(lua: &Lua, model: &Table) -> mlua::Result<Option<Table>> {
     if model.metatable().is_some() {
         return Ok(None);
@@ -303,11 +345,16 @@ pub(crate) fn project_value_for_strict_json(
             } else {
                 None
             };
-            let model_lossy = projected_model.is_some();
+            let model_lossy = match (&projected_model, &orig_model) {
+                (Some(_), Value::Table(m)) => param_rules_hold_functions(m)?,
+                _ => false,
+            };
             let mut whole = None;
             let json = if let Some(self_model) = projected_self_model {
                 let json = strict_lua_to_json_bounded(lua, Value::Table(self_model), max_nodes)?;
-                whole = Some((Value::Table(table.clone()), json.clone()));
+                if param_rules_hold_functions(&table)? {
+                    whole = Some((Value::Table(table.clone()), json.clone()));
+                }
                 json
             } else if fields.is_empty() && projected_model.is_none() {
                 strict_lua_to_json_bounded(lua, Value::Table(table), max_nodes)?
@@ -400,6 +447,15 @@ pub fn project_event_args(lua: &Lua, event: &str, args: MultiValue) -> mlua::Res
     Ok(ProjectedEventArgs { json_args, cancel_token, first_table })
 }
 
+/// A hook's answer that is not a replacement of its argument (a policy vote, a bail result):
+/// converted on its own, never measured against the projected argument.
+pub fn answer_to_lua(lua: &Lua, returned: &serde_json::Value) -> mlua::Result<Value> {
+    if returned.is_null() {
+        return Ok(Value::Nil);
+    }
+    json_to_lua_lossless_bounded(lua, returned, HISTORY_LOSSLESS_MAX_NODES)
+}
+
 /// Restore a hook's JSON return value back to Lua using lossless bounded conversion, reattaching
 /// projected runtime-only fields and preserving the original `model` table identity when the
 /// returned `model` JSON is unchanged.
@@ -411,9 +467,18 @@ pub fn restore_event_result(
     if returned.is_null() {
         return Ok(Value::Nil);
     }
-    // Every projected original is restorable or the answer is refused: never a lossy merge.
-    if let Some(ProjectedTable { whole: Some((original, sent)), .. }) = &projected.first_table {
-        return if json_equal(returned, sent) { Ok(original.clone()) } else { Err(mlua::Error::runtime(LOSSY_MODEL)) };
+    // Every projected original is restorable or the replacement is refused: never a lossy merge.
+    if let Some(pt) = &projected.first_table {
+        if let Some((original, sent)) = &pt.whole {
+            return if json_equal(returned, sent) {
+                Ok(original.clone())
+            } else {
+                Err(mlua::Error::runtime(LOSSY_MODEL))
+            };
+        }
+        if pt.model_lossy && !returned.is_object() {
+            return Err(mlua::Error::runtime(LOSSY_MODEL));
+        }
     }
     let value = json_to_lua_lossless_bounded(lua, returned, HISTORY_LOSSLESS_MAX_NODES)?;
     if let Some(pt) = &projected.first_table
@@ -615,6 +680,52 @@ mod tests {
                 .err()
                 .expect("unsupported function on model must still be rejected");
             assert!(err.to_string().contains("unsupported JSON value"), "unexpected error: {err}");
+        }
+    }
+
+    /// A bool parameter's map with no function (`[true] = { flag = true }`) only has its keys
+    /// renamed for JSON: nothing is lost, so a change to that model is an ordinary lossless
+    /// conversion — as the whole argument and as a request's `model` field.
+    #[test]
+    fn a_model_whose_bool_map_holds_no_function_takes_changes() {
+        let lua = Lua::new();
+        let src = r#"return { id = "m", provider = "p", name = "M",
+            params = { flag = { type = "bool", default = true, wire = { chat = { [true] = { flag = true } } } } } }"#;
+        let model: Table = lua.load(src).eval().unwrap();
+        let projected =
+            project_event_args(&lua, "probe/model", MultiValue::from_vec(vec![Value::Table(model)])).unwrap();
+        let mut renamed = projected.json_args[0].clone();
+        renamed["name"] = serde_json::json!("other");
+        let Value::Table(back) = restore_event_result(&lua, &projected, &renamed).unwrap() else { panic!("table") };
+        assert_eq!(back.get::<String>("name").unwrap(), "other");
+
+        let req: Table =
+            lua.load(format!("return {{ system = 's', model = (function() {src} end)() }}")).eval().unwrap();
+        let projected =
+            project_event_args(&lua, "request/build", MultiValue::from_vec(vec![Value::Table(req)])).unwrap();
+        let mut renamed = projected.json_args[0].clone();
+        renamed["model"]["name"] = serde_json::json!("other");
+        let Value::Table(back) = restore_event_result(&lua, &projected, &renamed).unwrap() else { panic!("table") };
+        assert_eq!(back.get::<Table>("model").unwrap().get::<String>("name").unwrap(), "other");
+    }
+
+    /// A replacement that is not a table cannot hold the request's model either: refused when
+    /// that model lost functions (null stays “no change”, handled by the caller).
+    #[test]
+    fn a_scalar_replacement_of_a_request_with_a_lossy_model_is_refused() {
+        let lua = Lua::new();
+        let req: Table = lua
+            .load(
+                r#"return { system = "s", model = { id = "m", provider = "p",
+                params = { custom = { wire = { responses = function() end } } } } }"#,
+            )
+            .eval()
+            .unwrap();
+        let projected =
+            project_event_args(&lua, "request/build", MultiValue::from_vec(vec![Value::Table(req)])).unwrap();
+        for scalar in [serde_json::json!("x"), serde_json::json!(5), serde_json::json!(true)] {
+            let err = restore_event_result(&lua, &projected, &scalar).unwrap_err().to_string();
+            assert!(err.contains("functions"), "{scalar}: {err}");
         }
     }
 }

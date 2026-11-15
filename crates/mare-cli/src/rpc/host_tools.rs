@@ -446,11 +446,12 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategor
                 | (proto::HookMode::Emit, _)
                 | (_, None)
                 | (_, Some(J::Null)) => Ok(Value::Nil),
-                (_, Some(v)) => match mare_kernel::restore_event_result(&lua, &projected, &v) {
+                // a vote is its own value: it need not carry the (projected) argument back
+                (proto::HookMode::Policy, Some(v)) => match mare_kernel::answer_to_lua(&lua, &v) {
                     Ok(value) => Ok(value),
-                    Err(e) if policy => deny(&lua, &format!("invalid answer: {e}")),
-                    Err(e) => Err(e),
+                    Err(e) => deny(&lua, &format!("invalid answer: {e}")),
                 },
+                (_, Some(v)) => mare_kernel::restore_event_result(&lua, &projected, &v),
             }
         }
     })

@@ -405,7 +405,18 @@ async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
                     }
                 }
             });
+            // a listener after the RPC hook sees what the hook handed on
+            host.lua()
+                .load(
+                    r#"NEXT_SAW = nil
+                    rb_ctx:on("probe/model", function(m)
+                        NEXT_SAW = type(m.params.custom.wire.responses) == "function"
+                    end, { priority = -10 })"#,
+                )
+                .exec()
+                .unwrap();
             let run = r#"
+                NEXT_SAW = nil
                 local M = { id = "m", provider = "p", name = "M",
                     params = { custom = { default = true, wire = { responses = function(r) r.x = true end } } } }
                 local ok, out = pcall(rb_ctx.waterfall_checked, rb_ctx, "probe/model", M)
@@ -414,9 +425,70 @@ async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
             "#;
             let same: String = host.lua().load(run).eval_async().await.unwrap();
             assert_eq!(same, "same", "returned as is: the original model");
+            let next: Option<bool> = host.lua().load("return NEXT_SAW").eval().unwrap();
+            assert_eq!(next, Some(true), "the next listener got the original table, functions included");
             change.set(true);
             let changed: String = host.lua().load(run).eval_async().await.unwrap();
             assert!(changed.starts_with("error:") && changed.contains("functions"), "{changed}");
+            client.abort();
+            finish(host, server).await;
+        })
+        .await;
+}
+
+/// api1c-r1 P1: a policy vote is not a replacement value. With a current model whose parameter
+/// rules hold functions, an RPC `request/ready` hook voting `{"decision":"allow"}` lets the request
+/// go: the vote is not required to carry the model back.
+#[tokio::test]
+async fn rpc_policy_vote_allows_a_request_whose_model_rules_hold_functions() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":9,"method":"hooks.subscribe",
+                       "params":{"hooks":[{"event":"request/ready","mode":"policy"}]}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 9 {}
+            host.lua()
+                .load(
+                    r#"
+                    rb_llm:register_provider(rb_ctx, {
+                        name = "primary",
+                        is_configured = function() return true end,
+                        models = { { id = "m", context_window = 100000, max_output = 4096,
+                            params = { custom = { default = true, wire = { responses = function(r) r.x = true end } } } } },
+                        stream = function()
+                            return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "sent" } } }
+                        end,
+                    })
+                    rb_llm:set_model(nil, "primary/m", { save = false })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+            let votes = std::rc::Rc::new(std::cell::Cell::new(0));
+            let counted = votes.clone();
+            let client = tokio::task::spawn_local(async move {
+                while let Some(msg) = read_until_eof(&mut cr).await {
+                    if msg["method"] == methods::HOOK_CALL {
+                        // the rig's request/build waterfall gets its argument back unchanged
+                        let answer = if msg["params"]["event"] == "request/ready" {
+                            counted.set(counted.get() + 1);
+                            json!({"decision":"allow"})
+                        } else {
+                            msg["params"]["args"][0].clone()
+                        };
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":answer}})).await;
+                    }
+                }
+            });
+            let result = host.prompt("hello", json!({})).await.unwrap();
+            assert!(result["error"].is_null(), "{result}");
+            assert_eq!(result["text"], "sent", "{result}");
+            assert!(votes.get() > 0, "the RPC policy hook voted");
             client.abort();
             finish(host, server).await;
         })
