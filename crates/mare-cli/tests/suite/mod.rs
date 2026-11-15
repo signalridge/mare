@@ -43,6 +43,7 @@ mod prompt_registry;
 mod providers;
 mod readiness;
 mod render;
+mod replay_corpus;
 mod rpc_tool_updates;
 mod sandbox;
 mod service_exports;
