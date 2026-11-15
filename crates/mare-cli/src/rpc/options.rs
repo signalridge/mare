@@ -96,6 +96,22 @@ async fn llm_operation(conn: &Rc<Conn>, method: &str, mut arguments: J) -> std::
     super::services::call(conn, "llm", method, arguments).await.map(|_| ())
 }
 
+/// Set an option backed by a service operation: `llm` through its contract (above), any other
+/// service through its Lua operation.
+async fn service_set(
+    conn: &Rc<Conn>,
+    host: &Host,
+    service: &str,
+    method: &str,
+    value: J,
+) -> std::result::Result<(), proto::RpcError> {
+    if service == "llm" {
+        let key = if method == "set_model" { "ref" } else { "effort" };
+        return llm_operation(conn, method, json!({ key: value })).await;
+    }
+    call_service(host, service, method, vec![value]).await.map(|_| ()).map_err(super::failure)
+}
+
 pub(super) async fn options_set(
     conn: &Rc<Conn>,
     values: serde_json::Map<String, J>,
@@ -122,38 +138,90 @@ pub(super) async fn options_set(
         }
     }
     let internal = super::failure;
-    // Model admission can compact or fail. Do it before effort or other settings mutate so a
-    // rejected model switch cannot leave half of the requested settings behind.
-    if let Some(model) = values.get("model") {
-        llm_operation(conn, "set_model", json!({ "ref": model })).await?;
+    let invalid = |m: String| refuse(codes::INVALID_PARAMS, m);
+    if values.contains_key("approval_constraints") {
+        return Err(invalid("approval_constraints is read-only".into()));
     }
-    for (k, v) in values {
-        match k.as_str() {
-            // model / effort go through the llm service (validation, state.json, events)
-            "approval_constraints" => return Err(internal(anyhow::anyhow!("approval_constraints is read-only"))),
-            "approval_policy" => {
-                call_service(host, "approvals", "set", vec![v]).await.map_err(internal)?;
-            }
-            "model" => {}
-            "effort" => {
-                llm_operation(conn, "set_effort", json!({ "effort": v })).await?;
-            }
-            _ => {
-                let lua = host.lua();
-                let f: Function = lua
-                    .load(
-                        r#"local k, v = ...
-                        local o = rawget(mare, "o")
-                        if o then o[k] = v else mare.config[k] = v end"#,
-                    )
-                    .set_name("=rpc/options.set")
-                    .into_function()
-                    .map_err(|e| internal(e.into()))?;
-                f.call_async::<()>((k, json_to_lua(lua, &v).map_err(|e| internal(e.into()))?))
-                    .await
-                    .map_err(|e| internal(e.into()))?;
+    // SPEC 5.8.2 第 6 条: the whole candidate is validated before anything is committed. The
+    // registry options are checked here; model, effort and the approval policy are checked by
+    // their own operation, and a later refusal rolls back what this call already committed.
+    let generic: serde_json::Map<String, J> = values
+        .iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "model" | "effort" | "approval_policy"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let lua = host.lua();
+    let problems: Vec<String> = {
+        let f: Function = lua
+            .load("return mare._validate_options(...)")
+            .set_name("=rpc/options.set validate")
+            .into_function()
+            .map_err(|e| internal(e.into()))?;
+        let t = json_to_lua(lua, &J::Object(generic.clone())).map_err(|e| internal(e.into()))?;
+        f.call_async(t).await.map_err(|e| internal(e.into()))?
+    };
+    if !problems.is_empty() {
+        return Err(invalid(problems.join("; ")));
+    }
+    let previous = read_options(host, Some(vec!["model".into(), "effort".into(), "approval_policy".into()]), false)
+        .await
+        .map_err(internal)?;
+    let raw: Function = lua
+        .load(
+            r#"local op, k, v = ...
+            if op == "get" then return mare._deepcopy(mare.config[k]) end
+            if op == "restore" then
+                mare.config[k] = v
+                if mare._option_changed then mare._option_changed(k, v) end
+                return
+            end
+            local o = rawget(mare, "o")
+            if o then o[k] = v else mare.config[k] = v end"#,
+        )
+        .set_name("=rpc/options.set")
+        .into_function()
+        .map_err(|e| internal(e.into()))?;
+    // (what to undo) in commit order
+    enum Undo {
+        Service(&'static str, &'static str, J),
+        Option(String, Value),
+    }
+    let mut done: Vec<Undo> = vec![];
+    let result: std::result::Result<(), proto::RpcError> = async {
+        // Model admission can compact or fail: it goes first, so nothing else is applied yet.
+        for (key, service, method) in
+            [("model", "llm", "set_model"), ("effort", "llm", "set_effort"), ("approval_policy", "approvals", "set")]
+        {
+            if let Some(v) = values.get(key) {
+                service_set(conn, host, service, method, v.clone()).await?;
+                if let Some(old) = previous.get(key).filter(|old| !old.is_null()) {
+                    done.push(Undo::Service(service, method, old.clone()));
+                }
             }
         }
+        for (k, v) in &generic {
+            let old: Value = raw.call_async(("get", k.as_str())).await.map_err(|e| internal(e.into()))?;
+            raw.call_async::<()>(("set", k.as_str(), json_to_lua(lua, v).map_err(|e| internal(e.into()))?))
+                .await
+                .map_err(|e| internal(e.into()))?;
+            done.push(Undo::Option(k.clone(), old));
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(e) = result {
+        for undo in done.into_iter().rev() {
+            let restored = match undo {
+                Undo::Service(service, method, old) => {
+                    service_set(conn, host, service, method, old).await.map_err(|e| anyhow::anyhow!(e.message))
+                }
+                Undo::Option(k, old) => raw.call_async::<()>(("restore", k, old)).await.map_err(Into::into),
+            };
+            if let Err(why) = restored {
+                tracing::warn!("options.set rollback failed: {why}");
+            }
+        }
+        return Err(e);
     }
     Ok(())
 }

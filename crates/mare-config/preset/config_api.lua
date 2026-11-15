@@ -302,7 +302,13 @@ local function where()
 end
 
 local validation_layer
+-- while set, problems are collected here instead of becoming warnings (mare._validate_options)
+local collecting
 local function warn(msg)
+	if collecting then
+		table.insert(collecting, msg)
+		return
+	end
 	local at = validation_layer or where()
 	if at then
 		msg = msg .. " (" .. at .. ")"
@@ -311,6 +317,13 @@ local function warn(msg)
 	if mare.log then
 		pcall(mare.log, "warn", "config: " .. msg)
 	end
+end
+--- a notice that never refuses a write (a deprecated option, an invocation-only one)
+local function notice(msg)
+	local previous = collecting
+	collecting = nil
+	warn(msg)
+	collecting = previous
 end
 mare._warn = warn
 
@@ -503,12 +516,12 @@ local function check_option(name, value)
 			end
 		end
 		if not seen then
-			warn(msg)
+			notice(msg)
 		end
 	end
 	if o.invocation_only and value ~= nil and not validation_layer then
 		local note = o.invocation_note and (" (" .. o.invocation_note .. ")") or ""
-		warn(name .. " only takes effect via --set or MARE_" .. name:upper() .. note)
+		notice(name .. " only takes effect via --set or MARE_" .. name:upper() .. note)
 	end
 	return true
 end
@@ -621,6 +634,20 @@ check_options = function(t)
 		end
 	end
 end
+--- The problems `t` (option → value, `plugins` included) has, without warning or writing
+--- anything: what a runtime write must not commit (SPEC 5.8.2 第 6 条).
+function mare._validate_options(t)
+	local previous = collecting
+	collecting = {}
+	local ok, err = pcall(check_options, t)
+	local problems = collecting
+	collecting = previous
+	if not ok then
+		problems[#problems + 1] = tostring(err)
+	end
+	return problems
+end
+
 function mare._check_config(t, layer)
 	local previous = validation_layer
 	validation_layer = layer
@@ -772,7 +799,15 @@ mare.o = setmetatable({}, {
 	end,
 	__newindex = function(_, name, value)
 		guard_option_write()
-		check_options({ [name] = value })
+		if mare._in_config and mare._config_coroutine == coroutine.running() then
+			check_options({ [name] = value })
+		else
+			-- a runtime write commits only a valid candidate; the old value stays otherwise
+			local problems = mare._validate_options({ [name] = value })
+			if #problems > 0 then
+				error(table.concat(problems, "; "), 2)
+			end
+		end
 		C[name] = value
 		record(name, mare._layer_runtime or nil, where())
 		if mare._option_changed then

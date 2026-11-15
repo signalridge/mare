@@ -125,13 +125,15 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
     let _ = child.wait();
 }
 
+/// SPEC 5.8.2 第 6 条: `options.set` validates the whole candidate before anything is committed
+/// — an unknown key, a wrong type or a value an operation refuses fails the call and leaves every
+/// value as it was (no half-applied batch); a valid batch commits.
 #[test]
-fn rpc_options_set_obeys_soft_registry_and_rejects_invalid_approval_policy() {
+fn rpc_options_set_validates_the_whole_batch_before_committing() {
     let home = tempfile::tempdir().unwrap();
     let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
-        .env("MARE_LOG", "warn")
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -141,23 +143,31 @@ fn rpc_options_set_obeys_soft_registry_and_rejects_invalid_approval_policy() {
     let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     let init = rpc.call("initialize", json!({}), |_| panic!("unexpected callback"));
     assert!(init.get("error").is_none(), "{init}");
-    let soft = rpc.call("options.set", json!({"values": {"reduce_motion": "oops", "modle": "x"}}), |_| {
-        panic!("unexpected callback")
-    });
-    assert!(soft.get("error").is_none(), "soft warnings should not fail options.set: {soft}");
-    let got = rpc.call("options.get", json!({"keys": ["reduce_motion", "modle"]}), |_| panic!("unexpected callback"));
-    assert_eq!(got["result"]["reduce_motion"], "oops", "{got}");
-    assert_eq!(got["result"]["modle"], "x", "{got}");
-    let bad_policy =
-        rpc.call("options.set", json!({"values": {"approval_policy": 42}}), |_| panic!("unexpected callback"));
-    assert!(bad_policy.get("error").is_some(), "{bad_policy}");
-    let policy = rpc.call("options.get", json!({"keys": ["approval_policy"]}), |_| panic!("unexpected callback"));
-    assert_eq!(policy["result"]["approval_policy"], "ask", "{policy}");
+    let mut get = |rpc: &mut LineRpc<_, _>| {
+        let got =
+            rpc.call("options.get", json!({"keys": ["reduce_motion", "modle", "effort", "approval_policy"]}), |_| {
+                panic!("unexpected callback")
+            });
+        got["result"].clone()
+    };
+    let before = get(&mut rpc);
+    for values in [
+        json!({"reduce_motion": "oops"}),
+        json!({"reduce_motion": true, "modle": "x"}),
+        json!({"reduce_motion": true, "effort": "not-an-effort"}),
+        json!({"reduce_motion": true, "approval_policy": 42}),
+    ] {
+        let r = rpc.call("options.set", json!({ "values": values }), |_| panic!("unexpected callback"));
+        assert!(r["error"].is_object(), "{values}: {r}");
+        assert_eq!(get(&mut rpc), before, "{values}: nothing of a refused batch is committed");
+    }
+    let unknown = rpc.call("options.set", json!({"values": {"modle": "x"}}), |_| panic!("unexpected callback"));
+    assert!(unknown["error"]["message"].as_str().unwrap_or_default().contains("did you mean `model`"), "{unknown}");
+    let ok = rpc.call("options.set", json!({"values": {"reduce_motion": true}}), |_| panic!("unexpected callback"));
+    assert!(ok.get("error").is_none(), "{ok}");
+    assert_eq!(get(&mut rpc)["reduce_motion"], true);
     let shutdown = rpc.call("shutdown", json!({}), |_| panic!("unexpected callback"));
     assert!(shutdown.get("error").is_none(), "{shutdown}");
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
-    let log = std::fs::read_to_string(home.path().join("state/log/mare.log")).unwrap();
-    assert!(log.contains("option `reduce_motion` expects a boolean, got string"), "{log}");
-    assert!(log.contains("unknown option `modle` — did you mean `model`?"), "{log}");
 }
