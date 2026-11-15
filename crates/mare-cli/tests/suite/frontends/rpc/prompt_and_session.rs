@@ -772,16 +772,20 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
-        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+    let mut cmd = Command::new(mare_bin());
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        cmd.process_group(0);
+    }
+    let mut child = cmd.spawn().unwrap();
     let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
     c.call("events.subscribe", json!({ "include": ["agent/end", "agent/error", "agent/start"] }), |_| json!(null));
@@ -799,15 +803,74 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
     let _ = child.wait();
 }
 
+fn read_stderr_bounded(mut err: std::process::ChildStderr, timeout: std::time::Duration) -> String {
+    use std::io::Read as _;
+    const MAX_BYTES: usize = 64 * 1024;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match err.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let mut out = Vec::new();
+    let mut timed_out = false;
+    loop {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        if rem.is_zero() {
+            timed_out = true;
+            break;
+        }
+        match rx.recv_timeout(rem) {
+            Ok(chunk) => {
+                let avail = MAX_BYTES.saturating_sub(out.len());
+                out.extend_from_slice(&chunk[..chunk.len().min(avail)]);
+                if out.len() >= MAX_BYTES {
+                    break;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                timed_out = true;
+                break;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    let mut s = String::from_utf8_lossy(&out).into_owned();
+    if timed_out {
+        s.push_str("\n[stderr read timed out]");
+    }
+    s
+}
+
 fn kill_and_collect_diagnostics(child: &mut std::process::Child) -> String {
-    // Kill first so draining stderr / reaping cannot block on a hung child or open pipe.
+    // Kill the whole process group (when isolated) before reaping / reading stderr so a
+    // descendant holding the stderr write end cannot block diagnostics indefinitely.
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        let pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+        if pgid == pid as libc::pid_t {
+            mare_binding::platform::signal_tree(Some(pid), mare_binding::platform::Signal::Kill);
+        }
+    }
+    #[cfg(not(unix))]
+    mare_binding::platform::signal_tree(Some(child.id()), mare_binding::platform::Signal::Kill);
     let _ = child.kill();
     let status = child.wait().map(|s| s.to_string()).unwrap_or_else(|e| format!("wait err: {e}"));
-    let mut stderr = String::new();
-    if let Some(mut err) = child.stderr.take() {
-        use std::io::Read as _;
-        let _ = err.read_to_string(&mut stderr);
-    }
+    let stderr = child
+        .stderr
+        .take()
+        .map(|err| read_stderr_bounded(err, std::time::Duration::from_millis(500)))
+        .unwrap_or_default();
     format!("status={status}; stderr={stderr:?}")
 }
 
@@ -873,6 +936,53 @@ fn wait_end_times_out_and_kills_hung_child_before_collecting_diagnostics() {
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
             panic!("wait_end hung past 2s watchdog for pid {pid} (timeout=200ms did not fire)");
+        }
+        Err(e) => {
+            panic!("watchdog recv error: {e}");
+        }
+    }
+}
+
+/// Regression test (TDD): when a hung child has a descendant holding `stderr` open
+/// (`sleep 60 &`), `kill_and_collect_diagnostics` must kill the process group and bound stderr
+/// reads so `wait_end` still returns by the deadline with `hung-diag` diagnostics.
+#[cfg(unix)]
+#[test]
+fn wait_end_kills_descendant_holding_stderr_and_returns_diagnostics_within_deadline() {
+    use std::os::unix::process::CommandExt as _;
+    struct PgGuard(u32);
+    impl Drop for PgGuard {
+        fn drop(&mut self) {
+            mare_binding::platform::signal_tree(Some(self.0), mare_binding::platform::Signal::Kill);
+        }
+    }
+
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "echo hung-diag >&2; sleep 60 & exec sleep 60"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id();
+    let _guard = PgGuard(pid);
+    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_millis(200));
+        let exited = child.try_wait().map(|s| s.is_some()).unwrap_or(false);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = tx.send((res, exited));
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok((res, exited)) => {
+            let err = res.expect_err("expected timeout failure, got Ok");
+            assert!(exited, "child {pid} should already be killed and reaped on timeout: {err}");
+            assert!(err.contains("hung-diag"), "expected stderr diagnostics in error: {err}");
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("wait_end hung past 2s watchdog for pid {pid} with descendant holding stderr");
         }
         Err(e) => {
             panic!("watchdog recv error: {e}");
