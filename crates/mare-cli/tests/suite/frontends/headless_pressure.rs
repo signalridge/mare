@@ -41,8 +41,8 @@ impl Pressure {
                     local done = assert(io.open(__FLOOD_READY__, "w")); done:write("ready"); done:close()
                     local message = {id="pressure-final",role="assistant",content=mare.json.array({{type="text",text="pressure-done"}})}
                     ctx:emit("agent/message", {message=message})
-                    ctx:emit("agent/end", {text="pressure-done",messages=mare.json.array({message}),usage={}})
-                    return {text="pressure-done",messages=mare.json.array({message}),usage={}}
+                    ctx:emit("agent/end", {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"})
+                    return {text="pressure-done",messages=mare.json.array({message}),usage={},termination_reason="completed"}
                 end)
             end }
         "# .replace("__PREPARE__", &prepare).replace("__FLOOD_READY__", &json!(home.path().join("flood.ready")).to_string())).unwrap();
