@@ -498,6 +498,10 @@ fn fs_checks(fix: bool) -> Vec<(&'static str, String, bool)> {
             }
         };
         check(paths::auth_file(), 0o600);
+        if let Some(host_dir) = paths::host_token_file().parent() {
+            check(host_dir.to_path_buf(), 0o700);
+        }
+        check(paths::host_token_file(), 0o600);
         check(paths::sessions_dir(), 0o700);
         check(paths::state_dir(), 0o700);
         visit_session_jsonl(&paths::sessions_dir(), &mut |p| check(p, 0o600));

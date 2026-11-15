@@ -358,29 +358,76 @@ impl Policy {
         })
     }
 
-    pub(super) fn host_protect_unavailable(&self, backend: Backend) -> bool {
-        self.profile.is_some()
-            || (backend == Backend::Bwrap
-                && super::protected::host_protected().into_iter().any(|entry| {
-                    let resolved = crate::realpath::resolve(&entry.path);
-                    resolved.starts_with("/proc") || resolved.starts_with("/dev")
-                }))
+    /// W4: `fs_host_protect` is satisfied ONLY if:
+    /// (a) the selected backend declares `FsHostProtect`, uses a generated profile (`profile.is_none()`),
+    ///     and the mask actually entered the args/profile for this invocation; OR
+    /// (b) `FsRead` is actually declared and enforced (`restrict_read && profile.is_none()`), and the
+    ///     full effective read set (`read_mask::visible` unioned with `writable` and `extra_binds`)
+    ///     neither covers nor lies within any registered `Refuse` host-protected path.
+    pub(super) fn host_protect_satisfied(
+        &self,
+        backend: Backend,
+        extra_binds: &[std::path::PathBuf],
+        mask_in_args: bool,
+    ) -> bool {
+        if self.profile.is_some() {
+            return false;
+        }
+        let caps = backend.caps();
+        if caps.contains(&Cap::FsHostProtect) && mask_in_args {
+            return true;
+        }
+        if caps.contains(&Cap::FsRead)
+            && self.restrict_read
+            && let Some(read_set) = crate::read_mask::effective_read_set(self, extra_binds)
+        {
+            return !host_protected_touched_by_read_set(&read_set);
+        }
+        false
     }
 
     /// Required dimensions `backend` can't enforce.
     pub fn missing(&self, backend: Backend) -> Vec<Cap> {
         let have = backend.caps();
         let protect_unavailable = self.profile.is_some() || (backend == Backend::Bwrap && self.bwrap_metadata_gap());
-        let host_protect_unavailable = self.host_protect_unavailable(backend);
+        let mask_in_args = self.profile.is_none()
+            && match backend {
+                Backend::Bwrap => !super::protected::host_protected().into_iter().any(|entry| {
+                    entry.on_gap == super::protected::GapAction::Refuse && {
+                        let resolved = crate::realpath::resolve(&entry.path);
+                        resolved.starts_with("/proc") || resolved.starts_with("/dev")
+                    }
+                }),
+                Backend::Seatbelt => true,
+                Backend::WinUser => crate::winsandbox_user::host_protect_covered(),
+                _ => false,
+            };
+        let host_protect_satisfied = self.host_protect_satisfied(backend, &[], mask_in_args);
         self.required()
             .into_iter()
             .filter(|c| {
-                !have.contains(c)
-                    || (*c == Cap::FsProtect && protect_unavailable)
-                    || (*c == Cap::FsHostProtect && host_protect_unavailable)
+                if *c == Cap::FsHostProtect {
+                    return !host_protect_satisfied;
+                }
+                !have.contains(c) || (*c == Cap::FsProtect && protect_unavailable)
             })
             .collect()
     }
+}
+
+fn host_protected_touched_by_read_set(read_set: &[std::path::PathBuf]) -> bool {
+    super::protected::host_protected().into_iter().filter(|e| e.on_gap == super::protected::GapAction::Refuse).any(
+        |entry| {
+            let entry_resolved = crate::realpath::resolve(&entry.path);
+            read_set.iter().any(|r| {
+                let r_resolved = crate::realpath::resolve(r);
+                crate::realpath::path_within(&entry_resolved, &r_resolved)
+                    || crate::realpath::path_within(&r_resolved, &entry_resolved)
+                    || crate::realpath::path_within(&entry.path, &r_resolved)
+                    || crate::realpath::path_within(&r_resolved, &entry.path)
+            })
+        },
+    )
 }
 
 /// OS sandbox backends (SPEC §5.9): which mechanism can confine processes here.

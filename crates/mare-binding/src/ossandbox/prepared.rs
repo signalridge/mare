@@ -384,19 +384,13 @@ impl Prepared {
                 }
             }
         }
-        let required_caps = policy.required_for_paths(&protected_paths);
+        let mut required_caps = policy.required_for_paths(&protected_paths);
+        let host_dir_ok =
+            if backend == Backend::Bwrap { super::protected::ensure_host_protected_dirs().is_ok() } else { true };
+        if !host_dir_ok && !required_caps.contains(&Cap::FsHostProtect) {
+            required_caps.push(Cap::FsHostProtect);
+        }
         let available = backend.caps();
-        let host_protect_unavailable = policy.host_protect_unavailable(backend);
-        let missing_caps: Vec<Cap> = required_caps
-            .iter()
-            .copied()
-            .filter(|c| {
-                !available.contains(c)
-                    || (*c == Cap::FsProtect && (policy.profile.is_some() || protection_gap))
-                    || (*c == Cap::FsHostProtect && host_protect_unavailable)
-            })
-            .collect();
-        check_supported(&policy, backend, &missing_caps)?;
         let bwrap_protection = super::bwrap::ProtectionPlan { binds, masks, grants };
         #[cfg(target_os = "linux")]
         let bwrap_protection = if backend == Backend::Bwrap && policy.level == Level::WorkspaceWrite {
@@ -413,6 +407,35 @@ impl Prepared {
         } else {
             bwrap_protection
         };
+        #[cfg(target_os = "linux")]
+        let extra_binds: Vec<PathBuf> =
+            netns.as_ref().map(|b| b.mounts().map(Path::to_path_buf).to_vec()).unwrap_or_default();
+        #[cfg(not(target_os = "linux"))]
+        let extra_binds: Vec<PathBuf> = Vec::new();
+        let mask_in_args = policy.profile.is_none()
+            && match backend {
+                Backend::Bwrap => {
+                    let mount_refs: Option<Vec<&Path>> =
+                        (!extra_binds.is_empty()).then(|| extra_binds.iter().map(PathBuf::as_path).collect());
+                    let args = policy.bwrap_args_with_plan(cwd, mount_refs.as_deref(), Some(&bwrap_protection));
+                    host_dir_ok && super::bwrap::args_mask_host_protected(&args)
+                }
+                Backend::Seatbelt => super::seatbelt::profile_masks_host_protected(&policy.seatbelt(None)),
+                Backend::WinUser => crate::winsandbox_user::host_protect_covered(),
+                _ => false,
+            };
+        let host_protect_satisfied = policy.host_protect_satisfied(backend, &extra_binds, mask_in_args);
+        let missing_caps: Vec<Cap> = required_caps
+            .iter()
+            .copied()
+            .filter(|c| {
+                if *c == Cap::FsHostProtect {
+                    return !host_protect_satisfied;
+                }
+                !available.contains(c) || (*c == Cap::FsProtect && (policy.profile.is_some() || protection_gap))
+            })
+            .collect();
+        check_supported(&policy, backend, &missing_caps)?;
         #[cfg(target_os = "linux")]
         let lifecycle_gate = if !protected_mounts.is_empty() && super::bwrap_lifecycle::supported() {
             Some(super::bwrap_lifecycle::Gate::new().map_err(rt_err)?)
@@ -690,7 +713,10 @@ fn check_supported(policy: &Policy, b: Backend, missing: &[Cap]) -> mlua::Result
                 }
             )
         } else if refused.contains(&Cap::FsHostProtect) {
-            "; delete the host token file (<state>/host/token) if unused, or accept fs_host_protect".to_string()
+            "; delete the host token dir (<state>/host/) if unused, or accept fs_host_protect \
+             (note: full-access, disabled permissions, approved unconfined escalations, custom static tokens, \
+             raw Seatbelt profiles, and pre-existing processes on partial backends are not protected)"
+                .to_string()
         } else {
             String::new()
         };

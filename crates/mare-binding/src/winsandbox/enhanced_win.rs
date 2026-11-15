@@ -537,11 +537,18 @@ pub fn setup(opts: &SetupOpts, log: &mut dyn FnMut(&str)) -> Result<SetupState, 
     std::fs::write(&canary, b"mare sandbox canary").map_err(|e| e.to_string())?;
     set_ace(&canary_dir, &group_sid, DENY_ACCESS, READ_MASK)?;
 
-    let host_token_dir = mare_shared::paths::host_token_file().parent().map(Path::to_path_buf);
+    let protected_dirs: Vec<PathBuf> = crate::ossandbox::protected::host_protected()
+        .into_iter()
+        .filter(|e| e.shape == crate::ossandbox::protected::HostShape::Dir)
+        .map(|e| e.path)
+        .collect();
     let mut denied = vec![];
     for p in &opts.deny_read {
-        if host_token_dir.as_deref() == Some(p.as_path()) && !p.exists() {
-            let _ = mare_shared::private::create_dir_all(p);
+        if protected_dirs.iter().any(|d| d == p) && !p.exists() {
+            if let Err(e) = mare_shared::private::create_dir_all(p) {
+                log(&format!("deny-read create {}: {e}", p.display()));
+                continue;
+            }
         }
         if !p.exists() {
             continue;

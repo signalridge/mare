@@ -101,8 +101,33 @@ impl Policy {
             }
         }
         for entry in super::protected::host_protected() {
-            if entry.shape == super::protected::HostShape::Dir && !entry.path.exists() {
-                let _ = mare_shared::private::create_dir_all(&entry.path);
+            if entry.shape == super::protected::HostShape::Dir {
+                if let Err(e) = mare_shared::private::create_dir_all(&entry.path) {
+                    tracing::warn!(
+                        path = %entry.path.display(),
+                        error = %e,
+                        "bwrap: cannot create protected host dir; skipping tmpfs mask"
+                    );
+                    continue;
+                }
+                match std::fs::symlink_metadata(&entry.path) {
+                    Ok(m) if !m.file_type().is_symlink() && m.file_type().is_dir() => {}
+                    Ok(_) => {
+                        tracing::warn!(
+                            path = %entry.path.display(),
+                            "bwrap: protected host path is not a real directory; skipping tmpfs mask"
+                        );
+                        continue;
+                    }
+                    Err(e) => {
+                        tracing::warn!(
+                            path = %entry.path.display(),
+                            error = %e,
+                            "bwrap: cannot stat protected host dir; skipping tmpfs mask"
+                        );
+                        continue;
+                    }
+                }
             }
             let resolved = crate::realpath::resolve(&entry.path);
             if resolved.starts_with("/proc")
@@ -132,4 +157,21 @@ impl Policy {
         a.extend(["--chdir".into(), cwd.to_string_lossy().into_owned()]);
         a
     }
+}
+
+/// Whether `args` contains the unconditional `--perms 000 --tmpfs <dir> --remount-ro <dir>` mask
+/// for every `Refuse` `Dir` entry in [`super::protected::host_protected`] (W4(a)).
+pub(super) fn args_mask_host_protected(args: &[String]) -> bool {
+    super::protected::host_protected()
+        .into_iter()
+        .filter(|e| e.on_gap == super::protected::GapAction::Refuse && e.shape == super::protected::HostShape::Dir)
+        .all(|entry| {
+            let resolved = crate::realpath::resolve(&entry.path);
+            if resolved.starts_with("/proc") || resolved.starts_with("/dev") {
+                return false;
+            }
+            let s = resolved.to_string_lossy();
+            let needle = ["--perms", "000", "--tmpfs", s.as_ref(), "--remount-ro", s.as_ref()];
+            args.windows(needle.len()).any(|w| w.iter().map(String::as_str).eq(needle.iter().copied()))
+        })
 }

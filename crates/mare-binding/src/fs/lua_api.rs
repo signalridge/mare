@@ -448,9 +448,11 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
             let root = resolve(&c, p.as_deref().unwrap_or("."));
             let denied = crate::exec_ctx::check(&lua, "read", &root.to_string_lossy());
             let recursive = crate::exec_ctx::refuse_deny_read(&lua, "mare.fs.walk");
+            let policy = crate::exec_ctx::active(&lua);
             async move {
                 denied?;
                 recursive?;
+                let policy = policy?.map(|a| a.policy);
                 let get_b =
                     |k: &str, d: bool| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(d);
                 let globs: Option<Vec<String>> = match opts.as_ref().map(|o| o.get::<Value>("glob")).transpose()? {
@@ -466,7 +468,7 @@ fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                     limit: opts.as_ref().and_then(|o| o.get::<Option<usize>>("limit").ok().flatten()).unwrap_or(20000),
                     glob: globs.map(|g| build_glob(&g)).transpose()?,
                 };
-                tokio::task::spawn_blocking(move || walk(&root, &o)).await.map_err(rt_err)
+                tokio::task::spawn_blocking(move || walk(&root, &o, policy.as_ref())).await.map_err(rt_err)
             }
         })?,
     )?;

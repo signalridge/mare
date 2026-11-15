@@ -75,25 +75,26 @@ impl Index {
         Self { root, opts, state: Arc::default() }
     }
 
-    fn walker(&self, from: &Path, depth: Option<usize>) -> ignore::Walk {
+    fn walker(&self, from: &Path, depth: Option<usize>, policy: Option<&crate::ossandbox::Policy>) -> ignore::Walk {
         let g = self.opts.gitignore;
         let mut b = ignore::WalkBuilder::new(from);
         // parents(true) (the default): rules of the directories above `from` still apply
         b.hidden(!self.opts.hidden).git_ignore(g).git_global(g).git_exclude(g).ignore(g);
         b.max_depth(depth);
-        b.filter_entry(|e| e.file_name() != ".git");
+        let pol = policy.cloned();
+        b.filter_entry(move |e| e.file_name() != ".git" && pol.as_ref().is_none_or(|p| p.can_read(e.path())));
         b.build()
     }
 
     /// Walk `rel` (and everything below it) into `st`.
-    fn walk_into(&self, st: &mut State, rel: &str) {
+    fn walk_into(&self, st: &mut State, rel: &str, policy: Option<&crate::ossandbox::Policy>) {
         let from = self.root.join(rel);
         let now = SystemTime::now();
         st.dirs.insert(
             rel.to_string(),
             Dir { mtime: mtime_of(&from), listed: Some(now), ignores: ignores_of(&from), ..Default::default() },
         );
-        for e in self.walker(&from, None).flatten() {
+        for e in self.walker(&from, None, policy).flatten() {
             if e.depth() == 0 {
                 continue;
             }
@@ -140,10 +141,10 @@ impl Index {
     }
 
     /// Re-list one directory's direct children; walk new subdirectories, drop vanished ones.
-    fn relist(&self, st: &mut State, rel: &str) {
+    fn relist(&self, st: &mut State, rel: &str, policy: Option<&crate::ossandbox::Policy>) {
         let from = self.root.join(rel);
         let (mut files, mut subdirs) = (vec![], vec![]);
-        for e in self.walker(&from, Some(1)).flatten() {
+        for e in self.walker(&from, Some(1), policy).flatten() {
             if e.depth() == 0 {
                 continue;
             }
@@ -168,16 +169,21 @@ impl Index {
         st.dirs.insert(rel.to_string(), d);
         for s in fresh {
             // walk_into re-inserts the directory itself; its entry in `subdirs` is already counted
-            self.walk_into(st, &s);
+            self.walk_into(st, &s, policy);
         }
     }
 
     /// Build on first use, else bring the index up to date. Returns the generation (changes
     /// whenever the file list did).
+    #[cfg_attr(not(test), allow(dead_code))]
     fn refresh(&self, min_interval: Duration) -> u64 {
+        self.refresh_with_policy(min_interval, None)
+    }
+
+    fn refresh_with_policy(&self, min_interval: Duration, policy: Option<&crate::ossandbox::Policy>) -> u64 {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.checked.is_none() {
-            self.walk_into(&mut st, "");
+            self.walk_into(&mut st, "", policy);
             st.generation += 1;
             st.checked = Some(Instant::now());
             return st.generation;
@@ -204,11 +210,11 @@ impl Index {
             if ignores_of(&path) != d.ignores {
                 // other rules for the whole subtree: walk it again
                 self.drop_tree(&mut st, &rel);
-                self.walk_into(&mut st, &rel);
+                self.walk_into(&mut st, &rel, policy);
                 changed = true;
             } else if now_mtime != d.mtime || racy {
                 let before = (d.files.clone(), d.subdirs.clone());
-                self.relist(&mut st, &rel);
+                self.relist(&mut st, &rel, policy);
                 let after = st.dirs.get(&rel).map(|d| (d.files.clone(), d.subdirs.clone()));
                 changed |= after.as_ref() != Some(&before);
             }
@@ -247,11 +253,15 @@ impl UserData for LuaIndex {
         m.add_async_method("refresh", |lua, this, opts: Option<Table>| {
             let allowed = crate::exec_ctx::check(&lua, "read", &this.0.root.to_string_lossy())
                 .and_then(|()| crate::exec_ctx::refuse_deny_read(&lua, "file index refresh"));
+            let policy = crate::exec_ctx::active(&lua);
             async move {
                 allowed?;
+                let policy = policy?.map(|a| a.policy);
                 let ms = opts.and_then(|o| o.get::<Option<u64>>("min_interval_ms").ok().flatten()).unwrap_or(1000);
                 let idx = this.0.clone();
-                tokio::task::spawn_blocking(move || idx.refresh(Duration::from_millis(ms))).await.map_err(rt_err)
+                tokio::task::spawn_blocking(move || idx.refresh_with_policy(Duration::from_millis(ms), policy.as_ref()))
+                    .await
+                    .map_err(rt_err)
             }
         });
         // files() -> relative paths (directories end in "/" with `dirs`)

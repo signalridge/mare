@@ -984,6 +984,26 @@ where
     {
         return nil_err(&lua, msg);
     }
+    if matches!(token_source, TokenSource::Static(_)) {
+        static WARNED_STATIC_TOKEN: std::sync::Once = std::sync::Once::new();
+        WARNED_STATIC_TOKEN.call_once(|| {
+            tracing::warn!(
+                "mare.http.serve: custom static token is not stored in <state>/host/ and its source file is NOT \
+                 hidden from sandboxed processes by fs_host_protect"
+            );
+        });
+    }
+    if matches!(token_source, TokenSource::RuntimeFile { .. } | TokenSource::Static(_))
+        && crate::ossandbox::current(&lua).is_some_and(|p| p.profile.is_some())
+    {
+        static WARNED_RAW_PROFILE: std::sync::Once = std::sync::Once::new();
+        WARNED_RAW_PROFILE.call_once(|| {
+            tracing::warn!(
+                "mare.http.serve: a raw (custom) Seatbelt profile is configured; restricted processes launched with a \
+                 raw profile before token creation are NOT claimed to be protected by fs_host_protect"
+            );
+        });
+    }
     let mut auth = match AuthState::new(token_source) {
         Ok(a) => a,
         Err(msg) => return nil_err(&lua, msg),

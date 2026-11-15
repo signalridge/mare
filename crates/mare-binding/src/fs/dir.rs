@@ -13,11 +13,12 @@ pub(super) struct WalkOpts {
     pub(super) dirs: bool,
 }
 
-pub(super) fn walk(root: &Path, o: &WalkOpts) -> Vec<String> {
+pub(super) fn walk(root: &Path, o: &WalkOpts, policy: Option<&crate::ossandbox::Policy>) -> Vec<String> {
     let mut b = ignore::WalkBuilder::new(root);
     b.hidden(!o.hidden).git_ignore(o.gitignore).git_global(o.gitignore).git_exclude(o.gitignore).ignore(o.gitignore);
     b.max_depth(o.max_depth);
-    b.filter_entry(|e| e.file_name() != ".git");
+    let pol = policy.cloned();
+    b.filter_entry(move |e| e.file_name() != ".git" && pol.as_ref().is_none_or(|p| p.can_read(e.path())));
     let mut out = Vec::new();
     for e in b.build().flatten() {
         if e.depth() == 0 {

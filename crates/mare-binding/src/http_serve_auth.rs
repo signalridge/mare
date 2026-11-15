@@ -91,67 +91,41 @@ fn ensure_private_parent(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn try_publish_new_token(path: &Path, token: &str) -> Result<Option<String>, String> {
-    use std::io::Write;
-    let tmp = mare_shared::paths::temp_sibling(path);
-    let open_res = {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
-        }
-        #[cfg(windows)]
-        {
-            mare_shared::private::create_new(&tmp)
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
-        }
-    };
-    let mut file = open_res.map_err(|e| format!("cannot create temp token file {}: {e}", tmp.display()))?;
-    if let Err(e) = file.write_all(token.as_bytes()).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("cannot write temp token file {}: {e}", tmp.display()));
-    }
-    drop(file);
-    let link_res = std::fs::hard_link(&tmp, path);
-    let _ = std::fs::remove_file(&tmp);
-    match link_res {
-        Ok(()) => Ok(Some(token.to_string())),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
-        Err(e) => Err(format!("cannot publish token file {}: {e}", path.display())),
-    }
+fn acquire_token_lock(path: &Path) -> Result<std::fs::File, String> {
+    let lock_path = path.with_file_name(".token.lock");
+    let file =
+        mare_shared::private::open(std::fs::OpenOptions::new().create(true).truncate(false).write(true), &lock_path)
+            .map_err(|e| format!("cannot open token lock {}: {e}", lock_path.display()))?;
+    file.lock().map_err(|e| format!("cannot lock token lock {}: {e}", lock_path.display()))?;
+    Ok(file)
 }
 
 /// Load the persisted host token at `path`, or atomically create a new `0600` 32-byte random token
-/// if absent without overwriting a concurrent creator's token.
+/// under a cross-process lock: read if present, write only if absent (W9 / M5 R7).
 pub fn ensure_host_token_at(path: &Path) -> Result<String, String> {
     ensure_private_parent(path)?;
-    for _ in 0..8 {
-        match std::fs::read_to_string(path) {
-            Ok(raw) => {
-                let trimmed = raw.trim();
-                if !trimmed.is_empty() {
-                    ensure_private_permissions(path, 0o600)?;
-                    return Ok(trimmed.to_string());
-                }
+    let _lock = acquire_token_lock(path)?;
+    match std::fs::read_to_string(path) {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                ensure_private_permissions(path, 0o600)?;
+                return Ok(trimmed.to_string());
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("cannot read token file {}: {e}", path.display())),
         }
-        let candidate = generate_token();
-        if let Some(published) = try_publish_new_token(path, &candidate)? {
-            return Ok(published);
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot read token file {}: {e}", path.display())),
     }
-    read_runtime_token(path).ok_or_else(|| format!("cannot initialize token file {}", path.display()))
+    let token = generate_token();
+    mare_shared::paths::write_atomic(path, token.as_bytes(), Some(0o600))
+        .map_err(|e| format!("cannot write token file {}: {e}", path.display()))?;
+    Ok(token)
 }
 
 /// Generate and atomically persist a new `0600` 32-byte random host token at `path`.
 pub fn rotate_host_token_at(path: &Path) -> Result<String, String> {
     ensure_private_parent(path)?;
+    let _lock = acquire_token_lock(path)?;
     let token = generate_token();
     mare_shared::paths::write_atomic(path, token.as_bytes(), Some(0o600))
         .map_err(|e| format!("cannot write token file {}: {e}", path.display()))?;

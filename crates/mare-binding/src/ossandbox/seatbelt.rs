@@ -80,3 +80,16 @@ impl Policy {
         s
     }
 }
+
+/// Whether a generated Seatbelt `profile` contains the deny rule for every `Refuse` entry in
+/// [`super::protected::host_protected`] (W4(a)).
+pub(super) fn profile_masks_host_protected(profile: &str) -> bool {
+    let q = |p: &Path| p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    super::protected::host_protected().into_iter().filter(|e| e.on_gap == super::protected::GapAction::Refuse).all(
+        |entry| {
+            let resolved = crate::realpath::resolve(&entry.path);
+            let rule = format!("(deny file-read* file-write* (subpath \"{}\"))", q(&resolved));
+            profile.contains(&rule)
+        },
+    )
+}

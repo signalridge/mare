@@ -284,8 +284,12 @@ function HttpServer:close() end
 --- Rejects non-loopback `host` binds, validates `Host` against loopback names/IPs (and optional `trusted_hosts`)
 --- (DNS rebinding protection), and enforces `Sec-Fetch-Site` / `Origin` checks (rejects cross-site browser requests and WebSockets).
 --- Token authentication is mandatory by default: when `token` is omitted, uses the persisted 32-byte random
---- runtime token (`<state>/host/token`, `0600`, rotated via `mare token rotate`); pass `token = false` to
---- explicitly disable authentication, or pass a non-empty string for a custom token.
+--- runtime token (`<state>/host/token`, `0600`, rotated via `mare token rotate` for new requests/connections);
+--- pass `token = false` to explicitly disable authentication, or pass a non-empty string for a custom static token.
+--- `<state>/host/` is protected by the `fs_host_protect` sandbox capability (gated before creation/rotation unless
+--- `accept_partial = { "fs_host_protect" }` is set). Not protected by `fs_host_protect`: `danger-full-access`,
+--- disabled permissions plugin, approved unconfined escalations, custom static tokens, restricted processes launched
+--- with a raw Seatbelt profile before token creation, and pre-existing or external-process sandboxes on partial backends.
 --- Accepts `Authorization: Bearer <token>`, `x-mare-token`, or browser `GET ?token=<token>` (exchanged via
 --- `303 See Other` for an in-memory `HttpOnly; SameSite=Strict` session cookie); WebSocket upgrades also accept `?token=`.
 --- `header_read_timeout_ms` sets the HTTP header read timeout (default `30000`, at least 1) to mitigate slowloris.

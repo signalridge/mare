@@ -37,6 +37,16 @@ pub fn visible(policy: &Policy) -> Option<Vec<PathBuf>> {
     Some(outermost(v.into_iter().filter(|p| p.exists()).collect()))
 }
 
+/// Full effective read set for W4(b): `visible(policy)` unioned with `policy.writable` (temp
+/// roots, workspace roots, and approved writable grants) and any backend `extra_binds` (such as
+/// the netns proxy bridge). `None` when `policy.restrict_read` is false.
+pub fn effective_read_set(policy: &Policy, extra_binds: &[PathBuf]) -> Option<Vec<PathBuf>> {
+    let mut v = visible(policy)?;
+    v.extend(policy.writable.iter().cloned());
+    v.extend(extra_binds.iter().cloned());
+    Some(outermost(v))
+}
+
 fn system_roots() -> Vec<PathBuf> {
     crate::ossandbox::SYSTEM_READ_ROOTS.iter().map(PathBuf::from).collect()
 }
