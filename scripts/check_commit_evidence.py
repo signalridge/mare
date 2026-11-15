@@ -7,6 +7,7 @@ import argparse
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,11 @@ DOCS_PREFIXES = ("docs/", "review/")
 
 UI_PREFIXES = (
     "crates/mare-tui/",
+    "crates/mare-cli/src/app/view/",
+    "crates/mare-cli/tests/suite/tui/",
+    "crates/mare-plugin/preset/plugins/lua/ui/",
+    "crates/mare-plugin/preset/plugins/lua/statusline/",
+    "crates/mare-plugin/preset/plugins/lua/theme-default/",
 )
 UI_EXACT_FILES = {
     "crates/mare-plugin/preset/plugins/ui.lua",
@@ -27,11 +33,15 @@ UI_EXACT_FILES = {
     "crates/mare-plugin/preset/plugins/onboarding.lua",
     "crates/mare-plugin/preset/plugins/terminal.lua",
     "crates/mare-plugin/preset/plugins/changes.lua",
+    "crates/mare-plugin/preset/ui_components.lua",
+    "crates/mare-plugin/preset/ui_prelude.lua",
+    "crates/mare-plugin/preset/ui_shell.lua",
 }
 
 PROVIDER_PROTOCOL_PREFIXES = (
     "crates/mare-protocol/",
     "crates/mare-plugin/preset/plugins/provider-",
+    "crates/mare-plugin/preset/plugins/lua/provider-",
     "crates/mare-plugin/preset/plugins/lua/llm/",
     "crates/mare-cli/src/rpc/",
     "crates/mare-cli/src/acp/",
@@ -46,6 +56,7 @@ PERSISTENCE_PREFIXES = (
     "crates/mare-binding/src/store/",
     "crates/mare-binding/src/session_query/",
     "crates/mare-binding/src/state_namespace/",
+    "crates/mare-plugin/preset/plugins/lua/session/",
 )
 PERSISTENCE_EXACT = {
     "crates/mare-plugin/preset/plugins/session.lua",
@@ -54,10 +65,10 @@ PERSISTENCE_EXACT = {
 GLOBAL_FLAG_EXACT = {
     "Cargo.toml",
     "Cargo.lock",
+    "crates/mare-plugin/preset/types/mare/flags.lua",
 }
 GLOBAL_FLAG_PREFIXES = (
     "crates/mare-config/",
-    ".config/",
 )
 
 FILE_LINE_RE = re.compile(
@@ -65,11 +76,11 @@ FILE_LINE_RE = re.compile(
 )
 REF_HEADER_RE = re.compile(r"(?im)^(?:Reference|Refs)\s*:")
 TESTS_HEADER_RE = re.compile(r"(?im)^(?:Tests run|Tests|Verified)\b[^:\n]*:")
-TEST_CMD_RE = re.compile(
-    r"(?i)\b(?:cargo-slot|cargo\s+(?:test|nextest|clippy|fmt|check)|nextest|python3?|pytest|unittest|just\b|stylua|sh\s+scripts/|mare\b)"
+SECTION_HEADER_RE = re.compile(
+    r"(?i)^(?:Net diff|Reference|Refs|Counter-proofs(?:\s*/\s*TDD)?|Signed-off-by)\s*:"
 )
-TEST_RESULT_RE = re.compile(
-    r"(?i)(?:\b(?:passed|failed|pass|ok)\b|\bexit\s+0\b|\b\d+/\d+\b|\b0\s+failed\b)"
+TEST_CMD_RE = re.compile(
+    r"(?i)\b(?:cargo-slot|cargo\s+(?:test|nextest|clippy|fmt|check|deny)|nextest|python3?|pytest|unittest|just\b|stylua|shellcheck|(?:ba)?sh\s+scripts/|git\s+diff\b|mare\b)"
 )
 NET_DIFF_RE = re.compile(r"(?im)^Net diff:\s*\+(\d+)\s*/\s*-(\d+)\b")
 
@@ -129,6 +140,87 @@ def classify_change_types(files: tuple[str, ...]) -> set[str]:
     return types
 
 
+NOT_RUN_RE = re.compile(r"(?i)\b(?:not\s+run|unrun)\b|未运行|未跑")
+SKIPPED_RE = re.compile(r"(?i)\b(?:skipped|skip)\b")
+ZERO_SKIPPED_RE = re.compile(r"(?i)\b0\s+skipped\b")
+FAIL_TOKEN_RE = re.compile(r"(?i)(?<![-\w])(?:(\d+)\s+)?fail(?:ed|ure)?(?![-\w])")
+ZERO_PASSED_RE = re.compile(r"(?i)\b0\s+passed\b")
+NONZERO_EXIT_RE = re.compile(r"(?i)\b(?:exit|rc)\s*[=:]?\s*[1-9]\d*\b")
+PENDING_RE = re.compile(r"(?i)\b(?:pending|blocked|timed?\s*out)\b")
+
+PASS_COUNT_RE = re.compile(r"(?i)\b[1-9]\d*\s+passed\b")
+ZERO_FAILED_RE = re.compile(r"(?i)\b0\s+failed\b")
+EXIT_ZERO_RE = re.compile(r"(?i)\b(?:exit|rc)\s*[=:]?\s*0\b")
+PASS_WORD_RE = re.compile(r"(?i)(?<![-\w])(?:passed|pass|ok)(?![-\w])")
+FRACTION_RE = re.compile(r"(?<!\d/)\b(\d+)/(\d+)\b(?!/\d)")
+
+
+def extract_tests_lines(msg: str) -> list[str]:
+    tests_match = TESTS_HEADER_RE.search(msg)
+    if not tests_match:
+        return []
+    tail = msg[tests_match.start() :]
+    lines = tail.splitlines()
+    result: list[str] = []
+    first = lines[0]
+    colon_idx = first.find(":")
+    if colon_idx != -1:
+        inline = first[colon_idx + 1 :].strip()
+        if inline:
+            result.append(inline)
+    for raw in lines[1:]:
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        if SECTION_HEADER_RE.match(stripped):
+            break
+        if stripped.startswith(("- ", "* ")):
+            stripped = stripped[2:].strip()
+        if stripped:
+            result.append(stripped)
+    return result
+
+
+def has_non_passing_result(line: str) -> str | None:
+    if NOT_RUN_RE.search(line):
+        return "not run"
+    if SKIPPED_RE.search(line) and not ZERO_SKIPPED_RE.search(line):
+        return "skipped"
+    for match in FAIL_TOKEN_RE.finditer(line):
+        count_str = match.group(1)
+        if count_str is None or int(count_str) > 0:
+            return match.group(0).strip()
+    if ZERO_PASSED_RE.search(line):
+        return "0 passed"
+    if NONZERO_EXIT_RE.search(line):
+        return "non-zero exit"
+    if PENDING_RE.search(line):
+        return "pending/blocked/timeout"
+    for match in FRACTION_RE.finditer(line):
+        num, den = int(match.group(1)), int(match.group(2))
+        if den > 0 and num < den:
+            return f"{num}/{den}"
+    return None
+
+
+def has_passing_result(line: str) -> bool:
+    if has_non_passing_result(line) is not None:
+        return False
+    if PASS_COUNT_RE.search(line) or ZERO_FAILED_RE.search(line) or EXIT_ZERO_RE.search(line):
+        return True
+    if PASS_WORD_RE.search(line):
+        return True
+    for match in FRACTION_RE.finditer(line):
+        num, den = int(match.group(1)), int(match.group(2))
+        if num > 0 and num == den:
+            return True
+    return False
+
+
+def is_passing_command_line(line: str) -> bool:
+    return bool(TEST_CMD_RE.search(line)) and has_passing_result(line)
+
+
 def validate_commit_evidence(commit: CommitData) -> list[str]:
     """Return a list of violation messages; empty list means valid."""
     errors: list[str] = []
@@ -146,16 +238,24 @@ def validate_commit_evidence(commit: CommitData) -> list[str]:
     if not FILE_LINE_RE.search(msg):
         errors.append("missing file:line reference (e.g. path/to/file.rs:42)")
 
-    # 2. Tests run with command and result
+    # 2. Tests run with actual command and passing result (reject non-passing results)
     tests_match = TESTS_HEADER_RE.search(msg)
+    tests_lines: list[str] = []
     if not tests_match:
         errors.append("missing 'Tests run:' / 'Tests:' / 'Verified:' section")
     else:
-        tests_tail = msg[tests_match.start() :]
-        if not TEST_CMD_RE.search(tests_tail):
+        tests_lines = extract_tests_lines(msg)
+        bad_lines = [
+            (line, reason)
+            for line in tests_lines
+            if (reason := has_non_passing_result(line)) is not None
+        ]
+        for line, reason in bad_lines:
+            errors.append(f"tests section contains non-passing result ({reason}): {line}")
+        if not any(TEST_CMD_RE.search(line) for line in tests_lines):
             errors.append("tests section missing an executed test command")
-        if not TEST_RESULT_RE.search(tests_tail):
-            errors.append("tests section missing an observed test result (e.g. passed, exit 0)")
+        if not any(is_passing_command_line(line) for line in tests_lines):
+            errors.append("tests section missing an observed passing test result (e.g. passed, exit 0)")
 
     # 3. Net diff
     net_match = NET_DIFF_RE.search(msg)
@@ -172,33 +272,36 @@ def validate_commit_evidence(commit: CommitData) -> list[str]:
                 f"actual git diff is +{commit.added}/-{commit.deleted}"
             )
 
-    # 4. Change-type-specific evidence (SPEC 3.7.1 row 16)
-    if "ui" in change_types and not SNAPSHOT_RE.search(msg):
-        errors.append("UI change missing snapshot evidence (SPEC 3.7.1 row 13/16)")
+    # 4. Change-type-specific evidence (SPEC 3.7.1 row 16) — requires executed command + passing result
+    def has_category_evidence(pattern: re.Pattern[str]) -> bool:
+        return any(is_passing_command_line(line) and pattern.search(line) for line in tests_lines)
+
+    if "ui" in change_types and not has_category_evidence(SNAPSHOT_RE):
+        errors.append("UI change missing passing snapshot command evidence (SPEC 3.7.1 row 13/16)")
 
     if "provider_protocol" in change_types:
-        if not REPLAY_RE.search(msg):
+        if not has_category_evidence(REPLAY_RE):
             errors.append(
-                "provider/protocol change missing replay test evidence (SPEC 3.7.1 row 15/16)"
+                "provider/protocol change missing passing replay command evidence (SPEC 3.7.1 row 15/16)"
             )
-        if not LIVE_RE.search(msg):
+        if not has_category_evidence(LIVE_RE):
             errors.append(
-                "provider/protocol change missing live test evidence (SPEC 3.7.1 row 15/16)"
+                "provider/protocol change missing passing live command evidence (SPEC 3.7.1 row 15/16)"
             )
 
-    if "persistence" in change_types and not ROUNDTRIP_RE.search(msg):
+    if "persistence" in change_types and not has_category_evidence(ROUNDTRIP_RE):
         errors.append(
-            "session/persistence change missing roundtrip/boundary test evidence (SPEC 3.7.1 row 16)"
+            "session/persistence change missing passing roundtrip/boundary command evidence (SPEC 3.7.1 row 16)"
         )
 
     if "global_flag" in change_types:
-        if not FULL_SUITE_RE.search(msg):
+        if not has_category_evidence(FULL_SUITE_RE):
             errors.append(
-                "global feature/config change missing full test suite evidence (SPEC 3.7.1 row 16)"
+                "global feature/config change missing passing full test suite command evidence (SPEC 3.7.1 row 16)"
             )
-        if not REPLAY_RE.search(msg):
+        if not has_category_evidence(REPLAY_RE):
             errors.append(
-                "global feature/config change missing replay test evidence (SPEC 3.7.1 row 16)"
+                "global feature/config change missing passing replay command evidence (SPEC 3.7.1 row 16)"
             )
 
     return errors
@@ -245,6 +348,46 @@ def load_git_commit(rev: str, repo_root: Path = ROOT) -> CommitData:
         added=added,
         deleted=deleted,
     )
+
+
+def resolve_commit_revs(
+    revs: list[str],
+    rev_range: str | None,
+    repo_root: Path = ROOT,
+) -> list[str]:
+    if rev_range:
+        out = subprocess.check_output(
+            ["git", "rev-list", "--reverse", rev_range],
+            cwd=repo_root,
+            text=True,
+        )
+        resolved = [line.strip() for line in out.splitlines() if line.strip()]
+        if not resolved:
+            raise ValueError(f"commit range '{rev_range}' resolved to 0 commits")
+        return resolved
+    return revs if revs else ["HEAD"]
+
+
+def check_revs(revs: list[str], repo_root: Path = ROOT) -> int:
+    any_failed = False
+    for rev in revs:
+        commit = load_git_commit(rev, repo_root)
+        errors = validate_commit_evidence(commit)
+        change_types = sorted(classify_change_types(commit.files))
+        if errors:
+            any_failed = True
+            print(
+                f"commit evidence FAIL ({rev}, types={','.join(change_types)}):",
+                file=sys.stderr,
+            )
+            for err in errors:
+                print(f"  - {err}", file=sys.stderr)
+        else:
+            print(
+                f"commit evidence OK ({rev}, types={','.join(change_types)}, "
+                f"+{commit.added}/-{commit.deleted}, {len(commit.files)} file(s))"
+            )
+    return 1 if any_failed else 0
 
 
 class CommitEvidenceSelfTests(unittest.TestCase):
@@ -299,7 +442,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             deleted=4,
         )
         errors = validate_commit_evidence(commit)
-        self.assertTrue(any("observed test result" in e for e in errors), errors)
+        self.assertTrue(any("observed passing test result" in e for e in errors), errors)
         self.assertTrue(any("Net diff mismatch" in e for e in errors), errors)
 
     def test_ui_requires_snapshot_evidence(self) -> None:
@@ -313,7 +456,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             any("snapshot" in e.lower() for e in validate_commit_evidence(bad))
         )
         good = CommitData(
-            message=self._base_msg("- INSTA_UPDATE=no snapshot tests (4 passed)"),
+            message=self._base_msg("- INSTA_UPDATE=no cargo-slot test -p mare-tui snapshot (4 passed)"),
             files=("crates/mare-tui/src/editor/mod.rs",),
             added=12,
             deleted=4,
@@ -328,7 +471,7 @@ class CommitEvidenceSelfTests(unittest.TestCase):
         self.assertTrue(any("live" in e for e in errs), errs)
 
         only_replay = CommitData(
-            message=self._base_msg("- replay corpus (10 passed)"),
+            message=self._base_msg("- cargo-slot test -p mare-cli replay (10 passed)"),
             files=files,
             added=12,
             deleted=4,
@@ -338,7 +481,9 @@ class CommitEvidenceSelfTests(unittest.TestCase):
         self.assertTrue(any("live" in e for e in errs), errs)
 
         both = CommitData(
-            message=self._base_msg("- replay corpus (10 passed)\n- just live (1 passed)"),
+            message=self._base_msg(
+                "- cargo-slot test -p mare-cli replay (10 passed)\n- just live (1 passed)"
+            ),
             files=files,
             added=12,
             deleted=4,
@@ -352,7 +497,9 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             any("roundtrip" in e for e in validate_commit_evidence(bad))
         )
         good = CommitData(
-            message=self._base_msg("- proptest roundtrip boundary tests (8 passed)"),
+            message=self._base_msg(
+                "- cargo-slot test -p mare-store proptest roundtrip boundary (8 passed)"
+            ),
             files=files,
             added=12,
             deleted=4,
@@ -368,7 +515,8 @@ class CommitEvidenceSelfTests(unittest.TestCase):
 
         good = CommitData(
             message=self._base_msg(
-                "- cargo nextest run --workspace (500 passed)\n- replay corpus (10 passed)"
+                "- cargo nextest run --workspace (500 passed)\n"
+                "- cargo-slot test -p mare-cli replay (10 passed)"
             ),
             files=files,
             added=12,
@@ -385,6 +533,228 @@ class CommitEvidenceSelfTests(unittest.TestCase):
         )
         self.assertEqual(validate_commit_evidence(good), [])
 
+    def test_counter_rejects_failed_test_result(self) -> None:
+        msg_fmt_failed = (
+            "fix(core): sample\n\n"
+            "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+            "Tests: cargo fmt (failed)\n\n"
+            "Net diff: +1/-1\n"
+        )
+        errs = validate_commit_evidence(
+            CommitData(
+                message=msg_fmt_failed,
+                files=("crates/mare-shared/src/lib.rs",),
+                added=1,
+                deleted=1,
+            )
+        )
+        self.assertTrue(errs, "expected 'cargo fmt (failed)' to be rejected")
+
+        msg_partial_fail = (
+            "fix(core): sample\n\n"
+            "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+            "Tests run:\n"
+            "- cargo-slot test -p mare-shared (2 passed, 1 failed)\n\n"
+            "Net diff: +1/-1\n"
+        )
+        errs2 = validate_commit_evidence(
+            CommitData(
+                message=msg_partial_fail,
+                files=("crates/mare-shared/src/lib.rs",),
+                added=1,
+                deleted=1,
+            )
+        )
+        self.assertTrue(errs2, "expected '1 failed' to be rejected")
+
+    def test_counter_rejects_not_run_and_skipped(self) -> None:
+        files = ("crates/mare-plugin/preset/plugins/provider-openai.lua",)
+        not_run = CommitData(
+            message=self._base_msg(
+                "- cargo-slot test -p mare-cli replay (10 passed)\n- just live (not run)"
+            ),
+            files=files,
+            added=12,
+            deleted=4,
+        )
+        self.assertTrue(
+            validate_commit_evidence(not_run),
+            "expected 'not run' live test to be rejected",
+        )
+
+        skipped = CommitData(
+            message=self._base_msg(
+                "- cargo-slot test -p mare-cli replay (10 passed)\n- just live (skipped)"
+            ),
+            files=files,
+            added=12,
+            deleted=4,
+        )
+        self.assertTrue(
+            validate_commit_evidence(skipped),
+            "expected 'skipped' live test to be rejected",
+        )
+
+    def test_counter_rejects_zero_passed_and_keyword_without_command(self) -> None:
+        zero_passed = CommitData(
+            message=(
+                "fix(core): zero passed\n\n"
+                "Reference: crates/mare-shared/src/lib.rs:10\n\n"
+                "Tests run:\n"
+                "- cargo-slot test -p mare-shared (0 passed, 0 failed)\n\n"
+                "Net diff: +1/-1\n"
+            ),
+            files=("crates/mare-shared/src/lib.rs",),
+            added=1,
+            deleted=1,
+        )
+        self.assertTrue(
+            validate_commit_evidence(zero_passed),
+            "expected '0 passed' to be rejected",
+        )
+
+        keyword_only = CommitData(
+            message=self._base_msg("- replay and live verified manually"),
+            files=("crates/mare-plugin/preset/plugins/provider-openai.lua",),
+            added=12,
+            deleted=4,
+        )
+        self.assertTrue(
+            validate_commit_evidence(keyword_only),
+            "expected replay/live without actual executed command + pass result to be rejected",
+        )
+
+    def test_allows_zero_failed_and_no_fail_fast(self) -> None:
+        good = CommitData(
+            message=self._base_msg(
+                "- cargo-slot nextest run --workspace --no-fail-fast (500 passed, 0 failed)\n"
+                "- cargo-slot test -p mare-cli replay (10 passed, 0 failed)"
+            ),
+            files=("Cargo.toml",),
+            added=12,
+            deleted=4,
+        )
+        self.assertEqual(validate_commit_evidence(good), [])
+
+    def test_ui_classifies_app_view_and_lua_ui(self) -> None:
+        for path in (
+            "crates/mare-cli/src/app/view/render.rs",
+            "crates/mare-plugin/preset/plugins/lua/ui/transcript.lua",
+        ):
+            bad = CommitData(
+                message=self._base_msg(),
+                files=(path,),
+                added=12,
+                deleted=4,
+            )
+            errs = validate_commit_evidence(bad)
+            self.assertTrue(
+                any("snapshot" in e.lower() for e in errs),
+                f"expected snapshot requirement for {path}, got {errs}",
+            )
+
+    def test_provider_classifies_lua_provider_subdirs(self) -> None:
+        path = "crates/mare-plugin/preset/plugins/lua/provider-openai/requests.lua"
+        bad = CommitData(message=self._base_msg(), files=(path,), added=12, deleted=4)
+        errs = validate_commit_evidence(bad)
+        self.assertTrue(any("replay" in e for e in errs), errs)
+        self.assertTrue(any("live" in e for e in errs), errs)
+
+    def test_persistence_classifies_lua_session_subdirs(self) -> None:
+        path = "crates/mare-plugin/preset/plugins/lua/session/lifecycle.lua"
+        bad = CommitData(message=self._base_msg(), files=(path,), added=12, deleted=4)
+        errs = validate_commit_evidence(bad)
+        self.assertTrue(any("roundtrip" in e for e in errs), errs)
+
+    def test_local_config_not_treated_as_global_flag(self) -> None:
+        local_cfg = CommitData(
+            message=self._base_msg(),
+            files=(".config/nextest.toml",),
+            added=12,
+            deleted=4,
+        )
+        self.assertEqual(
+            validate_commit_evidence(local_cfg),
+            [],
+            ".config/nextest.toml is local runner config, not global_flag",
+        )
+
+    def test_range_and_multiple_revs_validation(self) -> None:
+        # Scenario adapted from dsh scripts/change-scope.spec.ts:50-76,129-143
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=repo, check=True)
+
+            (repo / "README.md").write_text("init\n")
+            subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "docs: init\n\nTests: docs only\n"],
+                cwd=repo,
+                check=True,
+            )
+            c1 = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
+
+            (repo / "a.rs").write_text("fn a() {}\n")
+            subprocess.run(["git", "add", "a.rs"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat: add a\n\n"
+                        "Reference: a.rs:1\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p a (1 passed, 0 failed)\n\n"
+                        "Net diff: +1/-0\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            c2 = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
+
+            (repo / "b.rs").write_text("fn b() {}\n")
+            subprocess.run(["git", "add", "b.rs"], cwd=repo, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat: add b\n\n"
+                        "Reference: b.rs:1\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p b (not run)\n\n"
+                        "Net diff: +1/-0\n"
+                    ),
+                ],
+                cwd=repo,
+                check=True,
+            )
+            c3 = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
+
+            revs_ok = resolve_commit_revs(revs=[], rev_range=f"{c1}..{c2}", repo_root=repo)
+            self.assertEqual(revs_ok, [c2])
+            self.assertEqual(check_revs(revs_ok, repo_root=repo), 0)
+
+            revs_bad = resolve_commit_revs(revs=[], rev_range=f"{c1}..{c3}", repo_root=repo)
+            self.assertEqual(revs_bad, [c2, c3])
+            self.assertEqual(check_revs(revs_bad, repo_root=repo), 1)
+
+            self.assertEqual(check_revs([c2, c3], repo_root=repo), 1)
+
 
 def run_self_test() -> int:
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(CommitEvidenceSelfTests)
@@ -395,7 +765,20 @@ def run_self_test() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rev", default="HEAD", help="git revision to inspect (default: HEAD)")
+    target_group = parser.add_mutually_exclusive_group()
+    target_group.add_argument(
+        "--rev",
+        action="append",
+        dest="revs",
+        default=[],
+        help="git revision to inspect (repeatable; default: HEAD)",
+    )
+    target_group.add_argument(
+        "--range",
+        dest="rev_range",
+        default=None,
+        help="git revision range to inspect (e.g. A..B)",
+    )
     parser.add_argument("--self-test", action="store_true", help="run positive and counter-proof self-tests")
     args = parser.parse_args()
 
@@ -409,23 +792,13 @@ def main() -> int:
         print("commit evidence: error: neither .git nor .shipped-sha found", file=sys.stderr)
         return 2
 
-    commit = load_git_commit(args.rev, ROOT)
-    errors = validate_commit_evidence(commit)
-    change_types = sorted(classify_change_types(commit.files))
-    if errors:
-        print(
-            f"commit evidence FAIL ({args.rev}, types={','.join(change_types)}):",
-            file=sys.stderr,
-        )
-        for err in errors:
-            print(f"  - {err}", file=sys.stderr)
-        return 1
+    try:
+        revs = resolve_commit_revs(revs=args.revs, rev_range=args.rev_range, repo_root=ROOT)
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        print(f"commit evidence: error: {exc}", file=sys.stderr)
+        return 2
 
-    print(
-        f"commit evidence OK ({args.rev}, types={','.join(change_types)}, "
-        f"+{commit.added}/-{commit.deleted}, {len(commit.files)} file(s))"
-    )
-    return 0
+    return check_revs(revs, repo_root=ROOT)
 
 
 if __name__ == "__main__":
