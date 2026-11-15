@@ -115,7 +115,7 @@ pub use web::*;
 pub mod mutation;
 
 /// Current protocol version (`major.minor`).
-pub const PROTOCOL_VERSION: &str = "2.2";
+pub const PROTOCOL_VERSION: &str = "2.3";
 /// Longest accepted `prompt` `requestId`, in UTF-8 bytes (the schema states it as `maxLength`,
 /// which counts characters, so for non-ASCII ids the byte limit is the binding one).
 pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
@@ -1234,6 +1234,8 @@ pub struct UiInputParams {
     pub title: String,
     #[serde(default)]
     pub placeholder: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
     #[serde(default)]
     pub secret: bool,
 }

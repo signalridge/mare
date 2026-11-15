@@ -73,6 +73,7 @@ async fn ask_trust(host: &std::sync::Arc<Host>) -> Result<()> {
         highlight: None,
         reply: tx,
         token: 0,
+        modal_id: 0,
     });
     let choice = match if sent { rx.await.ok().flatten() } else { None } {
         Some(r) if r.index == 0 => TrustChoice::Trust,

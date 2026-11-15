@@ -699,11 +699,21 @@ end
 -- replaceable UI functions (vim.ui-style). select/input/notify are core functions on this
 -- table; confirm is built on select. Replace any of them and every caller uses yours.
 ---------------------------------------------------------------------------
---- confirm(prompt, default?) -> boolean
-function ui.confirm(prompt, default)
+--- confirm(prompt, default?, opts?) -> boolean
+function ui.confirm(prompt, default, opts)
 	-- centered dialog with [Y]es [N]o (Yazi confirm); y / n answer directly
-	local i =
-		ui.select({ title = prompt, kind = "confirm", items = { "Yes", "No" }, selected = default == false and 2 or 1 })
+	if type(prompt) == "table" then
+		opts = prompt
+		prompt = opts.prompt or opts.title or ""
+		default = opts.default
+	end
+	local i = ui.select({
+		title = prompt,
+		kind = "confirm",
+		items = { "Yes", "No" },
+		selected = default == false and 2 or 1,
+		cancel = opts and opts.cancel or nil,
+	})
 	return i == 1
 end
 

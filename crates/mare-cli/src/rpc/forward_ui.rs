@@ -21,6 +21,32 @@ impl Drop for SelectGuard<'_> {
     }
 }
 
+fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::CancellationToken>> {
+    let Some(ud) = t.get::<Option<mlua::AnyUserData>>("cancel")? else {
+        return Ok(None);
+    };
+    Ok(Some(ud.borrow::<mare_binding::task::Token>()?.0.clone()))
+}
+
+async fn call_with_cancel(
+    conn: &Conn,
+    method: &str,
+    params: J,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Option<J>, ()> {
+    if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+        return Err(());
+    }
+    let fut = conn.call_with_timeout(method, params, None);
+    match cancel {
+        Some(c) => tokio::select! {
+            r = fut => Ok(r),
+            _ = c.cancelled() => Err(()),
+        },
+        None => Ok(fut.await),
+    }
+}
+
 fn parse_select_item(shared: &UiShared, v: Value) -> mlua::Result<Option<proto::UiSelectItem>> {
     match v {
         Value::String(s) => Ok(Some(proto::UiSelectItem { label: s.to_str()?.to_string(), ..Default::default() })),
@@ -258,7 +284,17 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     vim: t.get("vim")?,
                     has_highlight: on_highlight.as_ref().map(|_| true),
                 };
+                let cancel = parse_cancel(&t)?;
+                if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                    return Ok((None, None, None, None));
+                }
                 let payload = serde_json::to_value(params).unwrap_or(J::Null);
+                let cancel_fut = async {
+                    match cancel.as_ref() {
+                        Some(c) => c.cancelled().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
                 let r = if let (Some(f), Some(sid)) = (on_open, select_id) {
                     let handle = make_select_handle(&lua, &conn, sid, open)?;
                     let call_fut = conn.call_with_timeout(methods::UI_SELECT, payload, None);
@@ -266,14 +302,23 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     let open_fut = f.call_async::<()>(handle);
                     tokio::select! {
                         biased;
+                        _ = cancel_fut => None,
                         res = &mut call_fut => res,
                         open_res = open_fut => {
                             open_res?;
-                            call_fut.await
+                            tokio::select! {
+                                _ = async {
+                                    match cancel.as_ref() {
+                                        Some(c) => c.cancelled().await,
+                                        None => std::future::pending::<()>().await,
+                                    }
+                                } => None,
+                                res = call_fut => res,
+                            }
                         }
                     }
                 } else {
-                    conn.call_with_timeout(methods::UI_SELECT, payload, None).await
+                    call_with_cancel(&conn, methods::UI_SELECT, payload, cancel.as_ref()).await.ok().flatten()
                 };
                 let r: proto::UiSelectResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
                 Ok((r.index.map(|i| i + 1), r.tab.map(|t| t + 1), r.key, r.filter))
@@ -288,14 +333,23 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
             let w = w.clone();
             async move {
                 let Some(conn) = w.upgrade() else { return Ok(None) };
+                let cancel = parse_cancel(&t)?;
                 let params = proto::UiInputParams {
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     placeholder: t.get::<Option<String>>("placeholder")?.unwrap_or_default(),
+                    default: t.get("default")?,
                     secret: t.get::<Option<bool>>("secret")?.unwrap_or(false),
                 };
-                let r = conn
-                    .call_with_timeout(methods::UI_INPUT, serde_json::to_value(params).unwrap_or(J::Null), None)
-                    .await;
+                let Ok(r) = call_with_cancel(
+                    &conn,
+                    methods::UI_INPUT,
+                    serde_json::to_value(params).unwrap_or(J::Null),
+                    cancel.as_ref(),
+                )
+                .await
+                else {
+                    return Ok(None);
+                };
                 let r: proto::UiInputResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
                 Ok(r.text)
             }
@@ -309,13 +363,21 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
             let w = w.clone();
             async move {
                 let Some(conn) = w.upgrade() else { return Ok(None) };
+                let cancel = parse_cancel(&t)?;
                 let params = proto::UiEditorParams {
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
                     prefill: t.get::<Option<String>>("prefill")?.unwrap_or_default(),
                 };
-                let r = conn
-                    .call_with_timeout(methods::UI_EDITOR, serde_json::to_value(params).unwrap_or(J::Null), None)
-                    .await;
+                let Ok(r) = call_with_cancel(
+                    &conn,
+                    methods::UI_EDITOR,
+                    serde_json::to_value(params).unwrap_or(J::Null),
+                    cancel.as_ref(),
+                )
+                .await
+                else {
+                    return Ok(None);
+                };
                 let r: proto::UiEditorResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
                 Ok(r.text)
             }
@@ -364,11 +426,19 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                         });
                     }
                 }
+                let cancel = parse_cancel(&t)?;
                 let params = proto::UiQuestionsParams { title: t.get("title")?, questions };
-                let Some(r) = conn
-                    .call_with_timeout(methods::UI_QUESTIONS, serde_json::to_value(params).unwrap_or(J::Null), None)
-                    .await
+                let Ok(r_opt) = call_with_cancel(
+                    &conn,
+                    methods::UI_QUESTIONS,
+                    serde_json::to_value(params).unwrap_or(J::Null),
+                    cancel.as_ref(),
+                )
+                .await
                 else {
+                    return Ok((Value::Nil, Some("cancelled".to_string())));
+                };
+                let Some(r) = r_opt else {
                     return Ok((Value::Nil, Some("ui.questions: RPC UI request failed".to_string())));
                 };
                 let Ok(res) = serde_json::from_value::<proto::UiQuestionsResult>(r) else {
@@ -383,14 +453,37 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
     let w = Rc::downgrade(conn);
     ui.set(
         "confirm",
-        lua.create_async_function(move |_, (prompt, default): (String, Option<bool>)| {
+        lua.create_async_function(move |_, (prompt_or_tbl, default, opts): (Value, Option<bool>, Option<Table>)| {
             let w = w.clone();
             async move {
                 let Some(conn) = w.upgrade() else { return Ok(false) };
+                let (prompt, default, cancel) = match prompt_or_tbl {
+                    Value::Table(t) => {
+                        let p = t
+                            .get::<Option<String>>("prompt")?
+                            .or(t.get::<Option<String>>("title")?)
+                            .unwrap_or_default();
+                        let d = t.get::<Option<bool>>("default")?;
+                        let c = parse_cancel(&t)?;
+                        (p, d, c)
+                    }
+                    Value::String(s) => {
+                        let c = opts.as_ref().map(parse_cancel).transpose()?.flatten();
+                        (s.to_str()?.to_string(), default, c)
+                    }
+                    _ => return Ok(false),
+                };
                 let params = proto::UiConfirmParams { prompt, default };
-                let r = conn
-                    .call_with_timeout(methods::UI_CONFIRM, serde_json::to_value(params).unwrap_or(J::Null), None)
-                    .await;
+                let Ok(r) = call_with_cancel(
+                    &conn,
+                    methods::UI_CONFIRM,
+                    serde_json::to_value(params).unwrap_or(J::Null),
+                    cancel.as_ref(),
+                )
+                .await
+                else {
+                    return Ok(false);
+                };
                 let r: proto::UiConfirmResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
                 Ok(r.confirmed)
             }

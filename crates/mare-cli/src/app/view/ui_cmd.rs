@@ -19,6 +19,7 @@ impl App {
             | UiCmd::SelectUpdate { .. }
             | UiCmd::SelectPreview { .. }
             | UiCmd::Input { .. }
+            | UiCmd::CancelModal { .. }
             | UiCmd::Overlay { .. }
             | UiCmd::TranscriptView { .. }
             | UiCmd::TranscriptClose { .. } => self.handle_modal_cmd(cmd),
@@ -171,6 +172,7 @@ impl App {
                 highlight,
                 reply,
                 token,
+                modal_id,
             } => {
                 // a search given up front is a search: the first Esc clears it
                 let searching = !filter.is_empty();
@@ -202,6 +204,7 @@ impl App {
                     last_hl: None,
                     reply: Some(reply),
                     token,
+                    modal_id,
                 });
                 self.notify_highlight();
             }
@@ -224,10 +227,26 @@ impl App {
                     }
                 }
             }
-            UiCmd::Input { title, placeholder, secret, reply } => {
-                self.modal =
-                    Some(Modal::Input { title, editor: Editor::new(), secret, placeholder, reply: Some(reply) });
+            UiCmd::Input { title, placeholder, default, secret, reply, modal_id } => {
+                let mut editor = Editor::new();
+                if !default.is_empty() {
+                    editor.set_text(&default);
+                }
+                self.modal = Some(Modal::Input { title, editor, secret, placeholder, reply: Some(reply), modal_id });
             }
+            UiCmd::CancelModal { modal_id } if modal_id != 0 => {
+                if self.modal.as_ref().and_then(Modal::modal_id) == Some(modal_id) {
+                    self.modal = self.modal_stack.pop();
+                } else if matches!(self.modal, Some(Modal::Help { .. }))
+                    && self.modal_stack.iter().any(|m| m.modal_id() == Some(modal_id))
+                {
+                    self.modal_stack.retain(|m| m.modal_id() != Some(modal_id));
+                    self.modal = self.modal_stack.pop();
+                } else {
+                    self.modal_stack.retain(|m| m.modal_id() != Some(modal_id));
+                }
+            }
+            UiCmd::CancelModal { .. } => {}
             UiCmd::Overlay { title, node } => {
                 self.info_scroll_max = usize::MAX;
                 self.modal = Some(Modal::Info { title, node, scroll: 0 });

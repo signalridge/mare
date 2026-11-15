@@ -357,7 +357,8 @@ function ui.notify(text, level) end
 --- the items in place while the user is in it (an index that caught up, a list still loading),
 --- keeping the search text, the searching state and the highlighted item — found again by the
 --- item's `id`, else by its label. The index the select returns refers to the latest items.
----@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, on_highlight?: (fun(index: integer, tab: integer): mare.Node|nil), on_open?: fun(sel: mare.SelectHandle)}
+--- `cancel`: cancelling closes the dialog and returns `nil, nil, nil, nil`.
+---@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, cancel?: mare.Token, on_highlight?: (fun(index: integer, tab: integer): mare.Node|nil), on_open?: fun(sel: mare.SelectHandle)}
 ---@return integer|nil index, integer|nil tab, string|nil key, string|nil filter
 function ui.select(t) end
 
@@ -380,11 +381,13 @@ function SelectHandle:update(t) end
 ---@return boolean
 function SelectHandle:is_open() end
 ---@async
----@param t {title?: string, placeholder?: string, secret?: boolean}
+--- Returns `nil` when dismissed or cancelled via `cancel`.
+---@param t {title?: string, placeholder?: string, default?: string, secret?: boolean, cancel?: mare.Token}
 ---@return string|nil
 function ui.input(t) end
 ---@async
----@param t {title?: string, prefill?: string}
+--- Returns `nil` when dismissed or cancelled via `cancel`.
+---@param t {title?: string, prefill?: string, cancel?: mare.Token}
 ---@return string|nil
 function ui.editor(t) end
 ---@class mare.UiQuestionOption
@@ -407,7 +410,9 @@ function ui.editor(t) end
 ---@field dismissed? boolean
 ---@field note? string
 ---@async
----@param t {title?: string, questions: mare.UiQuestionItem[]}
+--- Returns `{ answers = {}, dismissed = true }` when dismissed by the user, or `nil, "cancelled"`
+--- when cancelled via `cancel`.
+---@param t {title?: string, questions: mare.UiQuestionItem[], cancel?: mare.Token}
 ---@return mare.UiQuestionsResult|nil, string? error
 function ui.questions(t) end
 ---@param title string
@@ -513,10 +518,12 @@ function ui.style_overrides() end
 ---@param name string
 ---@param spec? table
 function ui.reset_style(name, spec) end
----@param prompt string
+--- Returns `false` when dismissed or cancelled via `opts.cancel`.
+---@param prompt string|{prompt?: string, title?: string, default?: boolean, cancel?: mare.Token}
 ---@param default? boolean
+---@param opts? {cancel?: mare.Token}
 ---@return boolean
-function ui.confirm(prompt, default) end
+function ui.confirm(prompt, default, opts) end
 ---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: mare.StyleName, shell?: {placeholder?: string, private_placeholder?: string, border?: mare.StyleName}|false}
 function ui.editor_config(t) end
 --- Register a renderer. kind: "tool:<name>", "message:user", "message:assistant", "message:thinking".

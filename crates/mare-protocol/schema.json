@@ -1,6 +1,6 @@
 {
   "$comment": "mare RPC protocol — JSON-RPC 2.0, one message per line on stdin/stdout (mare --rpc)",
-  "protocolVersion": "2.2",
+  "protocolVersion": "2.3",
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
@@ -14662,6 +14662,12 @@
           "placeholder": {
             "type": "string",
             "default": ""
+          },
+          "default": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "secret": {
             "type": "boolean",

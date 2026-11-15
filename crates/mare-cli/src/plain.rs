@@ -483,8 +483,15 @@ mod tests {
                 };
                 let host = Host::with_ui(opts, ui.clone()).await.unwrap();
                 let (input_tx, input_rx) = oneshot::channel();
-                tx.send(UiCmd::Input { title: "input".into(), placeholder: "".into(), secret: false, reply: input_tx })
-                    .unwrap();
+                tx.send(UiCmd::Input {
+                    title: "input".into(),
+                    placeholder: "".into(),
+                    default: "".into(),
+                    secret: false,
+                    reply: input_tx,
+                    modal_id: 0,
+                })
+                .unwrap();
                 let (select_tx, select_rx) = oneshot::channel();
                 let delayed_tx = tx.clone();
                 let (eof_tx, eof_rx) = oneshot::channel();
@@ -498,8 +505,10 @@ mod tests {
                         .send(UiCmd::Input {
                             title: "late input".into(),
                             placeholder: "".into(),
+                            default: "".into(),
                             secret: false,
                             reply: late_tx,
+                            modal_id: 0,
                         })
                         .unwrap();
                     assert_eq!(
@@ -527,6 +536,7 @@ mod tests {
                     highlight: None,
                     reply: select_tx,
                     token: 0,
+                    modal_id: 0,
                 })
                 .unwrap();
                 let mut out = Vec::new();

@@ -443,13 +443,18 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 // on_highlight(index, tab) -> node | nil: a preview pane computed only for the
                 // item the user is on (1-based, like the reply)
                 let on_highlight = t.get::<Option<mlua::Function>>("on_highlight")?;
-                let (htx, mut hrx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize)>();
+                let (htx, hrx) = tokio::sync::mpsc::unbounded_channel::<(usize, usize)>();
                 let highlight = on_highlight.is_some().then_some(htx);
                 // on_open(sel): the handle whose :update(items) replaces the items in place
                 let on_open = t.get::<Option<mlua::Function>>("on_open")?;
+                let cancel = parse_cancel(&t)?;
+                if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                    return Ok((None, None, None, None));
+                }
                 let token = if on_open.is_some() { s.next_id.fetch_add(1, Ordering::Relaxed) } else { 0 };
+                let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
                 let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
-                let (tx, mut rx) = oneshot::channel();
+                let (tx, rx) = oneshot::channel();
                 let cmd = UiCmd::Select {
                     title,
                     title_right,
@@ -466,6 +471,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     highlight,
                     reply: tx,
                     token,
+                    modal_id,
                 };
                 if !s.send(cmd) {
                     return Ok((None, None, None, None));
@@ -474,25 +480,9 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     let handle = crate::ui_select::SelectHandle { token, ui: s.clone(), open: open.clone() };
                     f.call_async::<()>(handle).await?;
                 }
-                let reply = loop {
-                    tokio::select! {
-                        r = &mut rx => break r.ok().flatten(),
-                        Some((tab, index)) = hrx.recv(), if on_highlight.is_some() => {
-                            // only the newest highlight matters (scrolling sends many)
-                            let (mut tab, mut index) = (tab, index);
-                            while let Ok((t2, i2)) = hrx.try_recv() {
-                                (tab, index) = (t2, i2);
-                            }
-                            let f = on_highlight.as_ref().expect("checked");
-                            if let Ok(v) = f.call_async::<Value>((index + 1, tab + 1)).await
-                                && !v.is_nil()
-                                && let Ok(node) = node_from(&s.theme.read().unwrap().clone(), v)
-                            {
-                                s.send(UiCmd::SelectPreview { tab, index, node });
-                            }
-                        }
-                    }
-                };
+                let reply = wait_select(&s, modal_id, rx, on_highlight.as_ref(), Some(hrx), cancel.as_ref())
+                    .await
+                    .unwrap_or(None);
                 open.store(false, Ordering::SeqCst);
                 // -> index (1-based), tab (1-based), key (when an extra key chose the item), and
                 // the search text then (re-open a picker after an action without losing it)
@@ -515,60 +505,31 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
             }
         })?,
     )?;
-    // input{title, placeholder, secret} -> string | nil
+    // input{title, placeholder, default, secret, cancel} -> string | nil
     let s = sh!();
     ui.set(
         "input",
         lua.create_async_function(move |_, t: Table| {
             let s = s.clone();
-            async move {
-                let (tx, rx) = oneshot::channel();
-                let ok = s.send(UiCmd::Input {
-                    title: t.get::<Option<String>>("title")?.unwrap_or_default(),
-                    placeholder: t.get::<Option<String>>("placeholder")?.unwrap_or_default(),
-                    secret: t.get::<Option<bool>>("secret")?.unwrap_or(false),
-                    reply: tx,
-                });
-                if !ok {
-                    return Ok(None);
-                }
-                Ok(rx.await.ok().flatten())
-            }
+            async move { run_input_modal(&s, t, false).await }
         })?,
     )?;
-    // editor{title, prefill} -> string | nil
+    // editor{title, prefill, cancel} -> string | nil
     let s = sh!();
     ui.set(
         "editor",
         lua.create_async_function(move |_, t: Table| {
             let s = s.clone();
-            async move {
-                let (tx, rx) = oneshot::channel();
-                let ok = s.send(UiCmd::Input {
-                    title: t.get::<Option<String>>("title")?.unwrap_or_default(),
-                    placeholder: t.get::<Option<String>>("prefill")?.unwrap_or_default(),
-                    secret: false,
-                    reply: tx,
-                });
-                if !ok {
-                    return Ok(None);
-                }
-                Ok(rx.await.ok().flatten())
-            }
+            async move { run_input_modal(&s, t, true).await }
         })?,
     )?;
-    // questions{title, questions} -> result | nil, err
+    // questions{title, questions, cancel} -> result | nil, err
     let s = sh!();
     ui.set(
         "questions",
-        lua.create_async_function(move |_, _t: Table| {
+        lua.create_async_function(move |lua, t: Table| {
             let s = s.clone();
-            async move {
-                if !s.connected() {
-                    return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
-                }
-                Ok((Value::Nil, Some("ui.questions: structured questions require an RPC UI host".to_string())))
-            }
+            async move { crate::ui_questions::run_questions(&lua, &s, t).await }
         })?,
     )?;
     // overlay(title, node): read-only popup (Esc closes)
@@ -885,4 +846,126 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     )?;
     mare.set("ui", ui)?;
     Ok(())
+}
+
+pub(crate) fn parse_cancel(t: &Table) -> mlua::Result<Option<tokio_util::sync::CancellationToken>> {
+    let Some(ud) = t.get::<Option<mlua::AnyUserData>>("cancel")? else {
+        return Ok(None);
+    };
+    Ok(Some(ud.borrow::<crate::task::Token>()?.0.clone()))
+}
+
+struct ModalCancelGuard {
+    ui: Arc<UiShared>,
+    modal_id: u64,
+    armed: bool,
+}
+
+impl Drop for ModalCancelGuard {
+    fn drop(&mut self) {
+        if self.armed && self.modal_id != 0 {
+            self.ui.send(UiCmd::CancelModal { modal_id: self.modal_id });
+        }
+    }
+}
+
+async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>) {
+    match cancel {
+        Some(c) => c.cancelled().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+/// Wait for a `Select` reply, supporting `on_highlight` updates and `cancel` token.
+/// Returns `Err(())` if cancelled by `cancel`, `Ok(reply)` otherwise.
+pub(crate) async fn wait_select(
+    s: &Arc<UiShared>,
+    modal_id: u64,
+    mut rx: oneshot::Receiver<Option<mare_shared::ui::SelectReply>>,
+    on_highlight: Option<&mlua::Function>,
+    mut hrx: Option<tokio::sync::mpsc::UnboundedReceiver<(usize, usize)>>,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Option<mare_shared::ui::SelectReply>, ()> {
+    let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true };
+    let res = loop {
+        tokio::select! {
+            r = &mut rx => {
+                guard.armed = false;
+                break Ok(r.ok().flatten());
+            }
+            _ = cancel_or_pending(cancel) => {
+                break Err(());
+            }
+            Some((tab, index)) = async {
+                match hrx.as_mut() {
+                    Some(ch) => ch.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if on_highlight.is_some() => {
+                let (mut tab, mut index) = (tab, index);
+                if let Some(ch) = hrx.as_mut() {
+                    while let Ok((t2, i2)) = ch.try_recv() {
+                        (tab, index) = (t2, i2);
+                    }
+                }
+                let f = on_highlight.expect("checked");
+                if let Ok(v) = f.call_async::<Value>((index + 1, tab + 1)).await
+                    && !v.is_nil()
+                    && let Ok(node) = node_from(&s.theme.read().unwrap().clone(), v)
+                {
+                    s.send(UiCmd::SelectPreview { tab, index, node });
+                }
+            }
+        }
+    };
+    drop(guard);
+    res
+}
+
+/// Wait for an `Input` reply with `cancel` token support.
+/// Returns `Err(())` if cancelled by `cancel`, `Ok(text)` otherwise.
+pub(crate) async fn wait_input(
+    s: &Arc<UiShared>,
+    modal_id: u64,
+    mut rx: oneshot::Receiver<Option<String>>,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Option<String>, ()> {
+    let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true };
+    let res = tokio::select! {
+        r = &mut rx => {
+            guard.armed = false;
+            Ok(r.ok().flatten())
+        }
+        _ = cancel_or_pending(cancel) => Err(()),
+    };
+    drop(guard);
+    res
+}
+
+async fn run_input_modal(s: &Arc<UiShared>, t: Table, is_editor: bool) -> mlua::Result<Option<String>> {
+    let cancel = parse_cancel(&t)?;
+    if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+        return Ok(None);
+    }
+    let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = oneshot::channel();
+    let default = if is_editor {
+        t.get::<Option<String>>("prefill")?.unwrap_or_default()
+    } else {
+        t.get::<Option<String>>("default")?.unwrap_or_default()
+    };
+    let placeholder = t.get::<Option<String>>("placeholder")?.unwrap_or_default();
+    let secret = if is_editor { false } else { t.get::<Option<bool>>("secret")?.unwrap_or(false) };
+    let ok = s.send(UiCmd::Input {
+        title: t.get::<Option<String>>("title")?.unwrap_or_default(),
+        placeholder,
+        default,
+        secret,
+        reply: tx,
+        modal_id,
+    });
+    if !ok {
+        return Ok(None);
+    }
+    Ok(wait_input(s, modal_id, rx, cancel.as_ref()).await.unwrap_or(None))
 }

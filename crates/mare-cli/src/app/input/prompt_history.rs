@@ -143,6 +143,7 @@ impl App {
             last_hl: None,
             reply: Some(tx),
             token: 0,
+            modal_id: 0,
         });
         let app_tx = self.app_tx.clone();
         tokio::task::spawn_local(async move {

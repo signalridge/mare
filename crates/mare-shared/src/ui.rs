@@ -325,6 +325,8 @@ pub enum UiCmd {
         reply: oneshot::Sender<Option<SelectReply>>,
         /// names this select for [`UiCmd::SelectUpdate`] (0: no updates)
         token: u64,
+        /// unique modal id for [`UiCmd::CancelModal`] (0: none)
+        modal_id: u64,
     },
     /// replace the items of the open select `token` in place, keeping its search text, searching
     /// state and highlighted item (by id, else label); `tabs` non-empty: every tab's items
@@ -342,8 +344,14 @@ pub enum UiCmd {
     Input {
         title: String,
         placeholder: String,
+        default: String,
         secret: bool,
         reply: oneshot::Sender<Option<String>>,
+        modal_id: u64,
+    },
+    /// Close an open modal if its `modal_id` matches (e.g. `cancel` token fired or caller dropped).
+    CancelModal {
+        modal_id: u64,
     },
     Overlay {
         title: String,

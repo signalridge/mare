@@ -406,3 +406,242 @@ async fn select_items_of_several_lines_scroll_and_search() {
     })
     .await
 }
+
+/// UI-CANCEL: `cancel` (`mare.Token`) closes open `ui.select`, `ui.input`, and `ui.confirm`
+/// dialogs (ref: Kimi `question-dialog.ts:665`, Codex `async_questions/input.rs:274-284`).
+#[tokio::test]
+async fn ui_cancel_closes_select_input_and_confirm_dialogs() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+
+        // 1. ui.select cancelled while open
+        exec(
+            &t.vt.host,
+            r#"TOK = mare.task.token()
+               R = "pending"
+               C:spawn(function()
+                 local i, tab, key, flt = mare.ui.select({ title = "CancelSelect", items = { "a", "b" }, cancel = TOK })
+                 R = { i = i, tab = tab, key = key, flt = flt }
+               end)"#,
+        )
+        .await;
+        t.until("select open", |s| s.contains("CancelSelect")).await;
+        exec(&t.vt.host, "TOK:cancel()").await;
+        t.until("select closed by cancel", |s| !s.contains("CancelSelect")).await;
+        assert!(eval::<bool>(&t.vt.host, "return type(R) == 'table' and R.i == nil").await);
+
+        // 2. ui.input cancelled while open
+        exec(
+            &t.vt.host,
+            r#"TOK2 = mare.task.token()
+               R2 = "pending"
+               C:spawn(function()
+                 R2 = mare.ui.input({ title = "CancelInput", cancel = TOK2 })
+               end)"#,
+        )
+        .await;
+        t.until("input open", |s| s.contains("CancelInput")).await;
+        exec(&t.vt.host, "TOK2:cancel()").await;
+        t.until("input closed by cancel", |s| !s.contains("CancelInput")).await;
+        assert!(eval::<bool>(&t.vt.host, "return R2 == nil").await);
+
+        // 3. ui.confirm cancelled while open
+        exec(
+            &t.vt.host,
+            r#"TOK3 = mare.task.token()
+               R3 = "pending"
+               C:spawn(function()
+                 R3 = mare.ui.confirm("CancelConfirm?", true, { cancel = TOK3 })
+               end)"#,
+        )
+        .await;
+        t.until("confirm open", |s| s.contains("CancelConfirm?")).await;
+        exec(&t.vt.host, "TOK3:cancel()").await;
+        t.until("confirm closed by cancel", |s| !s.contains("CancelConfirm?")).await;
+        assert!(eval::<bool>(&t.vt.host, "return R3 == false").await);
+    })
+    .await
+}
+
+/// UI-ARGS: `ui.editor{prefill=...}` and `ui.input{default=...}` set initial editable text,
+/// not `placeholder` (ref: `types/mare/ui.lua:387`, `ui.rs:540-555`).
+#[tokio::test]
+async fn ui_editor_prefill_and_input_default_set_initial_text() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+
+        // 1. ui.editor prefill is returned on immediate Enter (not placeholder)
+        exec(
+            &t.vt.host,
+            r#"C:spawn(function()
+                 E1 = mare.ui.editor({ title = "EditPrefill", prefill = "hello world" })
+               end)"#,
+        )
+        .await;
+        t.until("editor open with prefill", |s| s.contains("EditPrefill") && s.contains("hello world")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("editor closed", |s| !s.contains("EditPrefill")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return E1").await.as_deref(), Some("hello world"));
+
+        // 2. ui.editor prefill can be appended to
+        exec(
+            &t.vt.host,
+            r#"C:spawn(function()
+                 E2 = mare.ui.editor({ title = "EditAppend", prefill = "hello" })
+               end)"#,
+        )
+        .await;
+        t.until("editor 2 open", |s| s.contains("EditAppend") && s.contains("hello")).await;
+        t.vt.type_str("!");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("editor 2 closed", |s| !s.contains("EditAppend")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return E2").await.as_deref(), Some("hello!"));
+
+        // 3. ui.input default sets initial text
+        exec(
+            &t.vt.host,
+            r#"C:spawn(function()
+                 I1 = mare.ui.input({ title = "InputDefault", default = "abc", placeholder = "empty" })
+               end)"#,
+        )
+        .await;
+        t.until("input open with default", |s| s.contains("InputDefault") && s.contains("abc")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("input closed", |s| !s.contains("InputDefault")).await;
+        assert_eq!(eval::<Option<String>>(&t.vt.host, "return I1").await.as_deref(), Some("abc"));
+    })
+    .await
+}
+
+/// UI-QUESTIONS: `mare.ui.questions` works in TUI (single-select, multi-select, custom, skip,
+/// dismiss, and cancel; ref: Kimi `question-dialog.test.ts:65-100`).
+#[tokio::test]
+async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"C:spawn(function()
+                 Q_RES, Q_ERR = mare.ui.questions({
+                   title = "Setup",
+                   questions = {
+                     {
+                       id = "q1",
+                       header = "Step 1",
+                       question = "Pick a letter?",
+                       options = {
+                         { label = "Alpha", description = "first", recommended = true },
+                         { label = "Beta" },
+                       },
+                     },
+                     {
+                       id = "q2",
+                       header = "Step 2",
+                       question = "Pick multiple?",
+                       multi_select = true,
+                       options = {
+                         { label = "One" },
+                         { label = "Two" },
+                       },
+                     },
+                     {
+                       id = "q3",
+                       question = "Custom?",
+                       options = { { label = "Preset" } },
+                     },
+                     {
+                       id = "q4",
+                       question = "Optional?",
+                       options = { { label = "Yes" } },
+                     },
+                   },
+                 })
+               end)"#,
+        )
+        .await;
+
+        // Q1: single select "Alpha"
+        t.until("Q1 open", |s| s.contains("Pick a letter?") && s.contains("Alpha")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        // Q2: multi-select "One" + "Two", then Done
+        t.until("Q2 open", |s| s.contains("Pick multiple?") && s.contains("One")).await;
+        t.key(KeyCode::Enter, Modifiers::NONE); // toggle One -> [x] One
+        t.until("One checked", |s| s.contains("[x] One")).await;
+        t.key(KeyCode::Down, Modifiers::NONE);
+        t.key(KeyCode::Enter, Modifiers::NONE); // toggle Two -> [x] Two
+        t.until("Two checked", |s| s.contains("[x] Two")).await;
+        t.key(KeyCode::Down, Modifiers::NONE); // move to Done
+        t.key(KeyCode::Enter, Modifiers::NONE); // Done
+
+        // Q3: choose "Other (custom answer)..."
+        t.until("Q3 open", |s| s.contains("Custom?") && s.contains("Other")).await;
+        t.key(KeyCode::Down, Modifiers::NONE); // Other
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("Q3 custom input", |s| s.contains("Custom?")).await;
+        t.vt.type_str("my custom");
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        // Q4: choose "Skip"
+        t.until("Q4 open", |s| s.contains("Optional?") && s.contains("Skip")).await;
+        t.key(KeyCode::Down, Modifiers::NONE); // Other
+        t.key(KeyCode::Down, Modifiers::NONE); // Skip
+        t.key(KeyCode::Enter, Modifiers::NONE);
+
+        t.until("questions finished", |s| !s.contains("Optional?")).await;
+        let ok: bool = eval(
+            &t.vt.host,
+            r#"return Q_ERR == nil
+              and Q_RES ~= nil
+              and not Q_RES.dismissed
+              and Q_RES.answers.q1.selected[1] == "Alpha"
+              and Q_RES.answers.q2.selected[1] == "One"
+              and Q_RES.answers.q2.selected[2] == "Two"
+              and Q_RES.answers.q3.custom == "my custom"
+              and Q_RES.answers.q4.skipped == true"#,
+        )
+        .await;
+        assert!(
+            ok,
+            "unexpected Q_RES: {:?}",
+            eval::<String>(&t.vt.host, "return mare.json.encode({Q_RES, Q_ERR})").await
+        );
+
+        // Dismiss with Esc
+        exec(
+            &t.vt.host,
+            r#"C:spawn(function()
+                 D_RES, D_ERR = mare.ui.questions({
+                   questions = { { id = "qd", question = "DismissMe?", options = { { label = "A" } } } },
+                 })
+               end)"#,
+        )
+        .await;
+        t.until("dismiss dialog open", |s| s.contains("DismissMe?")).await;
+        t.key(KeyCode::Escape, Modifiers::NONE);
+        t.until("dismiss dialog closed", |s| !s.contains("DismissMe?")).await;
+        assert!(eval::<bool>(&t.vt.host, "return D_ERR == nil and D_RES ~= nil and D_RES.dismissed == true").await);
+
+        // Cancel with token
+        exec(
+            &t.vt.host,
+            r#"QTOK = mare.task.token()
+               C:spawn(function()
+                 C_RES, C_ERR = mare.ui.questions({
+                   cancel = QTOK,
+                   questions = { { id = "qc", question = "CancelMe?", options = { { label = "A" } } } },
+                 })
+               end)"#,
+        )
+        .await;
+        t.until("cancel dialog open", |s| s.contains("CancelMe?")).await;
+        exec(&t.vt.host, "QTOK:cancel()").await;
+        t.until("cancel dialog closed", |s| !s.contains("CancelMe?")).await;
+        assert!(eval::<bool>(&t.vt.host, "return C_RES == nil and C_ERR == 'cancelled'").await);
+    })
+    .await
+}

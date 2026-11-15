@@ -33,6 +33,8 @@ pub(in crate::app) enum Modal {
         reply: Option<oneshot::Sender<Option<SelectReply>>>,
         /// names it for `UiCmd::SelectUpdate` (0: none)
         token: u64,
+        /// unique modal id for `UiCmd::CancelModal` (0: none)
+        modal_id: u64,
     },
     /// `?`: every key of the current context, searchable; Enter runs it (lazygit keybindings menu)
     Help {
@@ -47,12 +49,22 @@ pub(in crate::app) enum Modal {
         secret: bool,
         placeholder: String,
         reply: Option<oneshot::Sender<Option<String>>>,
+        modal_id: u64,
     },
     Info {
         title: String,
         node: Node,
         scroll: usize,
     },
+}
+
+impl Modal {
+    pub(in crate::app) fn modal_id(&self) -> Option<u64> {
+        match self {
+            Self::Select { modal_id, .. } | Self::Input { modal_id, .. } if *modal_id != 0 => Some(*modal_id),
+            _ => None,
+        }
+    }
 }
 
 /// What a `?` help entry does when chosen.
