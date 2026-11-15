@@ -1317,6 +1317,7 @@ async fn post_expect_100_continue_unread_body_disconnect_cancels_and_releases_pe
                     return mare.http.serve {
                         max_connections = 1,
                         max_concurrency = 1,
+                        close_grace_ms = 80,
                         handler = function(req)
                             if req.path == "/ping" then
                                 return { status = 200, body = "ok" }
@@ -1402,6 +1403,7 @@ async fn handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
                     return mare.http.serve {
                         max_connections = 1,
                         max_concurrency = 1,
+                        close_grace_ms = 80,
                         handler = function(req)
                             if req.path == "/ping" then
                                 return { status = 200, body = "ok" }
@@ -1814,6 +1816,7 @@ async fn ws_handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
                     return mare.http.serve {
                         max_connections = 1,
                         max_concurrency = 1,
+                        close_grace_ms = 80,
                         handler = function(req)
                             if req.path == "/ping" then
                                 return { status = 200, body = "ok" }
@@ -2093,6 +2096,7 @@ async fn failed_upgrade_cancels_tokens_and_releases_permits() {
                     return mare.http.serve {
                         max_connections = 1,
                         max_concurrency = 1,
+                        close_grace_ms = 80,
                         handler = function(req)
                             if req.path == "/ping" then
                                 return { status = 200, body = "ok" }
@@ -2406,8 +2410,17 @@ async fn queued_expect_continue_disconnect_releases_conn_permit() {
                 .expect("queued request must enter req_sem permit wait");
             drop(conn2);
 
-            // Release conn1's request while keeping conn1's keep-alive TCP socket open
-            // (so conn1 still holds 1 of 2 connection permits).
+            // While conn1 STILL holds req_sem (and 1 of 2 connection permits), conn3 must be
+            // accepted and enter req_sem permit wait, proving conn2 released its connection permit.
+            let mut permit_wait3 = std::pin::pin!(hooks.on_req_permit_wait.notified());
+            permit_wait3.as_mut().enable();
+            let mut conn3 = TcpStream::connect(&addr).await.unwrap();
+            conn3.write_all(format!("GET /ping HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), permit_wait3)
+                .await
+                .expect("conn3 must be accepted and enter req_sem permit wait before conn1 releases");
+
+            // Now release conn1's request while keeping conn1's keep-alive TCP socket open.
             hold_release.notify_one();
             let mut buf = [0u8; 256];
             let n = tokio::time::timeout(Duration::from_secs(3), tokio::io::AsyncReadExt::read(&mut conn1, &mut buf))
@@ -2416,14 +2429,16 @@ async fn queued_expect_continue_disconnect_releases_conn_permit() {
                 .unwrap();
             assert!(String::from_utf8_lossy(&buf[..n]).contains("held"));
 
-            // Connection 3 can only succeed if disconnected conn2 released its connection permit.
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+            let mut buf3 = [0u8; 256];
+            let n3 = tokio::time::timeout(Duration::from_secs(3), tokio::io::AsyncReadExt::read(&mut conn3, &mut buf3))
                 .await
-                .expect("connection permit must be released when queued request disconnects")
+                .unwrap()
                 .unwrap();
-            assert_eq!(resp.status(), 200);
-            assert_eq!(resp.text().await.unwrap(), "ok");
+            let resp3 = String::from_utf8_lossy(&buf3[..n3]);
+            assert!(resp3.contains("200 OK"), "expected 200 OK for conn3, got: {resp3}");
+            assert!(resp3.contains("ok"), "expected ok body for conn3, got: {resp3}");
 
+            drop(conn3);
             drop(conn1);
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
@@ -2483,6 +2498,7 @@ async fn ws_last_frame_processing_over_20ms_not_aborted_before_next_recv() {
                 &lua,
                 r#"
                     {
+                        close_grace_ms = 500,
                         handler = function(req)
                             local ws, err = req:upgrade()
                             assert(ws, err)
@@ -2492,7 +2508,7 @@ async fn ws_last_frame_processing_over_20ms_not_aborted_before_next_recv() {
                             req.cancel:wait()
                             local data, cerr = ws:recv()
                             assert(data == "last-frame", "expected last-frame, got: " .. tostring(cerr))
-                            -- Process last frame for >20ms; must not be aborted before next recv().
+                            -- Process last frame within close_grace_ms (500ms); must not be aborted before next recv().
                             sleep_ms(60)
                             local next_data, next_err = ws:recv()
                             assert(next_data == nil, "expected closed on next recv")
@@ -2526,6 +2542,163 @@ async fn ws_last_frame_processing_over_20ms_not_aborted_before_next_recv() {
             assert!(why.contains("closed"), "unexpected close reason: {why}");
 
             drop(ws);
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn stalled_request_body_closes_connection_when_client_unread_large_response() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+
+            lua.globals()
+                .set(
+                    "notify_stall_started",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = started_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let (srv, hooks) = start_serve_with_hooks(
+                &lua,
+                r#"
+                    {
+                        max_connections = 1,
+                        max_concurrency = 1,
+                        handler = function(req)
+                            if req.path == "/ping" then
+                                return { status = 200, body = "ok" }
+                            end
+                            notify_stall_started()
+                            req.cancel:wait()
+                            return { status = 200, body = string.rep("x", 8 * 1024 * 1024) }
+                        end
+                    }
+                "#,
+            )
+            .await;
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let mut stalled_notified = std::pin::pin!(hooks.on_duplex_stalled.notified());
+            stalled_notified.as_mut().enable();
+
+            // Client sends >64 KiB body, keeps TCP socket open, and never reads the response.
+            let mut stream = TcpStream::connect(&addr).await.unwrap();
+            let body = vec![b'a'; 128 * 1024];
+            let header = format!("POST /stall HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n", body.len());
+            stream.write_all(header.as_bytes()).await.unwrap();
+            stream.write_all(&body).await.unwrap();
+            stream.flush().await.unwrap();
+
+            tokio::time::timeout(Duration::from_secs(3), started_rx).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(3), stalled_notified).await.expect("64 KiB duplex must saturate");
+
+            // Connection task must close the HTTP connection on conn_cancel and release permits
+            // even while the client keeps `stream` open and unread.
+            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+                .await
+                .expect("permits must be released even when client never reads large response")
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "ok");
+
+            drop(stream);
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn close_grace_ms_validation_and_timeout_aborts_stuck_ws_handler() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (srv_bad, err): (Option<mlua::AnyUserData>, Option<String>) = lua
+                .load(r#"return mare.http.serve { close_grace_ms = -1, handler = function() return nil end }"#)
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(srv_bad.is_none());
+            assert!(err.as_deref().unwrap_or("").contains("close_grace_ms"));
+
+            let (frame_rx_tx, frame_rx_rx) = oneshot::channel::<()>();
+            let frame_rx_tx = Arc::new(std::sync::Mutex::new(Some(frame_rx_tx)));
+            lua.globals()
+                .set(
+                    "notify_ws_frame_received",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = frame_rx_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "hang_after_frame",
+                    lua.create_async_function(|_, ()| async move {
+                        std::future::pending::<()>().await;
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        max_connections = 1,
+                        max_concurrency = 1,
+                        close_grace_ms = 60,
+                        handler = function(req)
+                            if req.path == "/ping" then
+                                return { status = 200, body = "ok" }
+                            end
+                            local ws, uerr = req:upgrade()
+                            assert(ws, uerr)
+                            local msg = ws:recv()
+                            assert(msg == "hello")
+                            notify_ws_frame_received()
+                            hang_after_frame()
+                            return nil
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+            assert_eq!(resp.status(), 101);
+            ws.send(ClientWsMsg::Text("hello".into())).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), frame_rx_rx).await.unwrap().unwrap();
+
+            ws.send(ClientWsMsg::Close(None)).await.unwrap();
+            drop(ws);
+
+            let ping = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+                .await
+                .expect("stuck WS handler must be aborted when close_grace_ms expires")
+                .unwrap();
+            assert_eq!(ping.status(), 200);
+            assert_eq!(ping.text().await.unwrap(), "ok");
+
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
         .await;

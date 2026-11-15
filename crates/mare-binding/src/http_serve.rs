@@ -32,6 +32,8 @@ use mare_shared::lua::{nil_err, rt_err};
 const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_MAX_CONCURRENCY: usize = 64;
 const DEFAULT_MAX_CONNECTIONS: usize = 256;
+const DEFAULT_CLOSE_GRACE_MS: u64 = 5000;
+const MAX_CLOSE_GRACE_MS: u64 = 3_600_000;
 const STREAM_QUEUE_CAPACITY: usize = 16;
 const WS_QUEUE_CAPACITY: usize = 64;
 
@@ -226,6 +228,7 @@ struct ServeCtx {
     handler: mlua::Function,
     token: Option<Arc<String>>,
     max_body_bytes: usize,
+    close_grace: std::time::Duration,
     shutdown: CancellationToken,
     tasks: ActiveTasks,
     req_sem: Arc<Semaphore>,
@@ -281,25 +284,28 @@ async fn wait_handler_abort(
     req_cancel: &CancellationToken,
     upgrade_phase: &AtomicU8,
     ws_drained: &(AtomicBool, tokio::sync::Notify),
+    close_grace: std::time::Duration,
 ) {
     tokio::select! {
         biased;
         _ = shutdown.cancelled() => {}
         _ = req_cancel.cancelled() => {
             if upgrade_phase.load(Ordering::Acquire) == UPGRADE_SUCCEEDED {
-                loop {
-                    let mut notified = std::pin::pin!(ws_drained.1.notified());
-                    notified.as_mut().enable();
-                    if ws_drained.0.load(Ordering::Acquire) {
-                        break;
+                let _ = tokio::time::timeout(close_grace, async {
+                    loop {
+                        let mut notified = std::pin::pin!(ws_drained.1.notified());
+                        notified.as_mut().enable();
+                        if ws_drained.0.load(Ordering::Acquire) {
+                            break;
+                        }
+                        tokio::select! {
+                            biased;
+                            _ = shutdown.cancelled() => break,
+                            _ = notified => {}
+                        }
                     }
-                    tokio::select! {
-                        biased;
-                        _ = shutdown.cancelled() => break,
-                        _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => break,
-                        _ = notified => {}
-                    }
-                }
+                })
+                .await;
             }
             tokio::select! {
                 biased;
@@ -434,11 +440,12 @@ async fn handle_http_request(
     let handler_c = ctx.handler.clone();
     let tasks_c = ctx.tasks.clone();
     let shutdown_c = ctx.shutdown.clone();
+    let close_grace = ctx.close_grace;
     let handler_handle = tokio::task::spawn_local(async move {
         let cancel_wait = req_cancel.clone();
         let res = tokio::select! {
             biased;
-            _ = wait_handler_abort(&shutdown_c, &cancel_wait, &upgrade_phase, &ws_drained) => {
+            _ = wait_handler_abort(&shutdown_c, &cancel_wait, &upgrade_phase, &ws_drained, close_grace) => {
                 body_state.lock().await.incoming.take();
                 let mut ug = upgrade_state.lock().await;
                 ug.conn_permit.take();
@@ -549,7 +556,8 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     }));
 
     let tasks_c = ctx.tasks.clone();
-    let conn_ctx = ConnCtx { permit: conn_permit, conn_cancel, upgrade_phase: upgrade_phase.clone() };
+    let conn_ctx =
+        ConnCtx { permit: conn_permit, conn_cancel: conn_cancel.clone(), upgrade_phase: upgrade_phase.clone() };
     #[cfg(test)]
     let write_half = ws::TestWriteHalf {
         inner: write_half,
@@ -563,6 +571,7 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     tokio::select! {
         biased;
         _ = shutdown.cancelled() => {}
+        _ = conn_cancel.cancelled() => {}
         res = &mut conn => {
             if let Err(e) = res {
                 tracing::debug!("mare.http.serve connection ended: {e}");
@@ -689,6 +698,11 @@ where
         Ok(n) => n,
         Err(msg) => return nil_err(&lua, msg),
     };
+    let close_grace_ms = match opts.get::<Option<i64>>("close_grace_ms")? {
+        Some(n) if n < 0 => return nil_err(&lua, "close_grace_ms must be non-negative"),
+        Some(n) => u64::try_from(n).unwrap_or(u64::MAX).min(MAX_CLOSE_GRACE_MS),
+        None => DEFAULT_CLOSE_GRACE_MS,
+    };
     let token: Option<String> = opts.get::<Option<String>>("token")?.filter(|s| !s.is_empty());
 
     if !is_loopback_host(&host) {
@@ -714,6 +728,7 @@ where
         handler,
         token: token.map(Arc::new),
         max_body_bytes,
+        close_grace: std::time::Duration::from_millis(close_grace_ms),
         shutdown: shutdown.clone(),
         tasks: tasks.clone(),
         req_sem: Arc::new(Semaphore::new(max_concurrency)),

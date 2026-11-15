@@ -387,7 +387,6 @@ impl UserData for ServerWs {
                         // Do not mark `drained` when popping the last queued frame; only mark
                         // drained once the consumer observes closure on the subsequent `recv()`.
                         st.needs_close_recv = true;
-                        this.drained.1.notify_waiters();
                         return match msg {
                             Message::Text(t) => Ok((Some(lua.create_string(t.as_bytes())?), None, Some(false))),
                             Message::Binary(b) => Ok((Some(lua.create_string(&b)?), None, Some(true))),
