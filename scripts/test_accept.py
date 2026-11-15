@@ -28,7 +28,8 @@ class AcceptanceTempTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="mare-accept-preexisting-", dir=native_path("/tmp")
         ) as old:
-            leaks = ("none", "legacy", "hidden", "askpass")
+            # "nobinary": no debug mare binary, so the required docs check cannot run
+            leaks = ("none", "legacy", "hidden", "askpass", "nobinary")
             # Creating real dangling symlinks requires optional Windows privileges.
             if not WINDOWS:
                 leaks += ("symlink",)
@@ -54,6 +55,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         command.write_text(
                             "#!/bin/sh\n"
                             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+                            'case "$*" in *--doc*) echo "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured";; esac\n'
                             'printf "%s|%s|%s|%s|%s\\n" "$CARGO_TARGET_DIR" "$TMPDIR" "$TEMP" "$TMP" "$MBX_DISABLE" >> "$LOG"\n'
                             'case "$MAKE_LEAK" in legacy) mkdir -p "$RESIDUE";; hidden) mkdir -p "$TMPDIR/.tmp-leak";; askpass) mkdir -p "$TMPDIR/mare-askpass-leak";; symlink) ln -sf missing "$TMPDIR/dangling";; esac\n'
                         )
@@ -83,6 +85,11 @@ class AcceptanceTempTests(unittest.TestCase):
                         MAKE_LEAK=leak,
                         RESIDUE=shell_path(residue),
                     )
+                    if leak != "nobinary":
+                        binary = root / target_relative / "debug" / "mare"
+                        binary.parent.mkdir(parents=True)
+                        binary.write_text("#!/bin/sh\nexit 0\n")
+                        binary.chmod(0o755)
                     temp_root = root / "home" / "mare-tmp"
                     sibling = temp_root / "parallel-owned"
                     sibling.mkdir(parents=True)
@@ -109,6 +116,13 @@ class AcceptanceTempTests(unittest.TestCase):
                             leak in ("hidden", "askpass", "symlink"),
                         )
                         self.assertIn("acceptance selftests", result.stdout)
+                        # doctest totals come from the doctest step, not a later one
+                        self.assertIn("- doctests: 3 passed, 0 failed, 1 ignored", result.stdout)
+                        self.assertEqual(
+                            "| generated docs current | FAIL (no debug mare binary" in result.stdout,
+                            leak == "nobinary",
+                            result.stdout,
+                        )
                         self.assertIn("PTY cleanup selftests", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
                         self.assertIn("scripts/test_accept.py", invocations)
