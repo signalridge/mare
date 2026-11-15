@@ -4,7 +4,7 @@
   "envelope": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Message",
-    "description": "Any incoming line: request (method + id), notification (method, no id) or response (id +\nresult/error).",
+    "description": "Any incoming line: request (method + id), notification (method, no id) or response (id +\nresult/error). An error response always carries `id`, `null` when the request's id could not\nbe read (JSON-RPC 2.0 §5).",
     "type": "object",
     "properties": {
       "jsonrpc": {

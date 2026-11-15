@@ -290,3 +290,72 @@ fn rpc_command_run_returns_real_outcome() {
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+/// JSON-RPC 2.0 envelope (RPC1): a line that is not JSON gets a parse error with `"id": null`;
+/// any `jsonrpc` other than "2.0" (or none) is an invalid request (-32600) and is not executed —
+/// the session stays usable and its state unchanged.
+#[test]
+fn rpc_envelope_requires_jsonrpc_2_0_and_parse_errors_carry_a_null_id() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+
+    {
+        use std::io::Write;
+        writeln!(rpc.w, "{{not json").unwrap();
+        rpc.w.flush().unwrap();
+    }
+    let parse = rpc.read();
+    assert_eq!(parse["error"]["code"], -32700, "{parse}");
+    assert!(parse.as_object().unwrap().get("id").is_some_and(Value::is_null), "id must be present and null: {parse}");
+
+    let before = rpc.call("options.get", json!({ "keys": ["effort"] }), |_| json!(null))["result"]["effort"].clone();
+    let target = if before == "low" { "high" } else { "low" };
+    // "1.0", a number, and a missing member: each refused with the request's id, nothing run
+    for (id, envelope) in [
+        (
+            11,
+            json!({ "jsonrpc": "1.0", "id": 11, "method": "options.set", "params": { "values": { "effort": target } } }),
+        ),
+        (
+            12,
+            json!({ "jsonrpc": 2.0, "id": 12, "method": "options.set", "params": { "values": { "effort": target } } }),
+        ),
+        (13, json!({ "id": 13, "method": "options.set", "params": { "values": { "effort": target } } })),
+    ] {
+        rpc.send(envelope.clone());
+        let r = rpc.read();
+        // a missing or non-string member fails parsing; a wrong string is an invalid request
+        let code = r["error"]["code"].as_i64().unwrap();
+        assert!(code == -32600 || code == -32700, "{envelope}: {r}");
+        if code == -32600 {
+            assert_eq!(r["id"], id, "{r}");
+        } else {
+            assert!(r["id"].is_null(), "{r}");
+        }
+    }
+    let effort = rpc.call("options.get", json!({ "keys": ["effort"] }), |_| json!(null));
+    assert_eq!(effort["result"]["effort"], before, "a refused envelope was executed: {effort}");
+    // the same request with "2.0" does run (the check above is not vacuous)
+    let set = rpc.call("options.set", json!({ "values": { "effort": target } }), |_| json!(null));
+    assert!(set["error"].is_null(), "{set}");
+    let after = rpc.call("options.get", json!({ "keys": ["effort"] }), |_| json!(null));
+    assert_eq!(after["result"]["effort"], target, "{after}");
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}

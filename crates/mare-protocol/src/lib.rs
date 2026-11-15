@@ -138,8 +138,9 @@ pub enum RequestId {
 }
 
 /// Any incoming line: request (method + id), notification (method, no id) or response (id +
-/// result/error).
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+/// result/error). An error response always carries `id`, `null` when the request's id could not
+/// be read (JSON-RPC 2.0 §5).
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct Message {
     pub jsonrpc: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -153,6 +154,30 @@ pub struct Message {
     #[serde(default, deserialize_with = "present_error", skip_serializing_if = "Option::is_none")]
     #[schemars(with = "RpcError")]
     pub error: Option<RpcError>,
+}
+
+impl Serialize for Message {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("jsonrpc", &self.jsonrpc)?;
+        if self.id.is_some() || self.error.is_some() {
+            map.serialize_entry("id", &self.id)?;
+        }
+        if let Some(method) = &self.method {
+            map.serialize_entry("method", method)?;
+        }
+        if let Some(params) = &self.params {
+            map.serialize_entry("params", params)?;
+        }
+        if let Some(result) = &self.result {
+            map.serialize_entry("result", result)?;
+        }
+        if let Some(error) = &self.error {
+            map.serialize_entry("error", error)?;
+        }
+        map.end()
+    }
 }
 
 // JSON-RPC distinguishes an explicit null result from a missing result member.

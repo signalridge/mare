@@ -118,3 +118,11 @@ fn schema_includes_realtime_video_and_capabilities() {
     assert!(attachment["kind"].is_object());
     assert!(attachment["url"].is_object());
 }
+
+#[test]
+fn error_responses_always_carry_an_id() {
+    let parse = serde_json::to_value(Message::error(None, codes::PARSE_ERROR, "bad")).unwrap();
+    assert!(parse.as_object().unwrap().get("id").is_some_and(serde_json::Value::is_null), "{parse}");
+    let notification = serde_json::to_value(Message::notification("event", serde_json::json!({}))).unwrap();
+    assert!(notification.get("id").is_none(), "{notification}");
+}

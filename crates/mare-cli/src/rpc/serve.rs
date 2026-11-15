@@ -360,6 +360,13 @@ async fn serve_inner<R, W>(
                 continue;
             }
         };
+        // JSON-RPC 2.0 only: any other version is an invalid request, never processed. A reply to
+        // one of our callbacks carries no request of its own, so its error is not tied to its id.
+        if msg.jsonrpc != proto::JSONRPC {
+            let id = msg.method.as_ref().and(msg.id.clone());
+            conn.send(&Message::error(id, codes::INVALID_REQUEST, "jsonrpc must be \"2.0\""));
+            continue;
+        }
         match (msg.method.clone(), msg.id.clone()) {
             // response to one of our callbacks
             (None, Some(id)) => {
