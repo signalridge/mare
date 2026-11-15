@@ -109,41 +109,21 @@ pub fn is_loopback_host(host: &str) -> bool {
 /// Rejects non-loopback hosts, malformed ports, and unbracketed IPv6 literals (DNS rebinding protection).
 pub fn is_valid_loopback_host_header(raw: &str) -> bool {
     let s = raw.trim();
-    if s.is_empty() {
-        return false;
-    }
     if let Some(rest) = s.strip_prefix('[') {
-        let Some(end) = rest.find(']') else {
+        let Some((addr, after)) = rest.split_once(']') else {
             return false;
         };
-        let addr = &rest[..end];
-        let after = &rest[end + 1..];
-        if !after.is_empty() {
-            let Some(port_str) = after.strip_prefix(':') else {
-                return false;
-            };
-            if port_str.parse::<u16>().is_err() {
-                return false;
-            }
-        }
-        return addr
-            .parse::<Ipv6Addr>()
-            .is_ok_and(|v6| v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()));
-    }
-
-    let host_part = if let Some((h, port_str)) = s.rsplit_once(':') {
-        if port_str.parse::<u16>().is_err() {
+        if !after.is_empty() && after.strip_prefix(':').is_none_or(|p| p.parse::<u16>().is_err()) {
             return false;
         }
-        h
-    } else {
-        s
-    };
-
-    if host_part.eq_ignore_ascii_case("localhost") {
-        return true;
+        return addr.parse::<Ipv6Addr>().is_ok_and(|v6| is_loopback_ip(IpAddr::V6(v6)));
     }
-    host_part.parse::<Ipv4Addr>().is_ok_and(|v4| v4.is_loopback())
+    let host_part = match s.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => h,
+        Some(_) => return false,
+        None => s,
+    };
+    host_part.eq_ignore_ascii_case("localhost") || host_part.parse::<Ipv4Addr>().is_ok_and(|v4| v4.is_loopback())
 }
 
 #[derive(Clone, Default)]
@@ -210,7 +190,12 @@ pub struct ServerWs {
 }
 
 impl ServerWs {
-    fn from_stream<S>(ws: WebSocketStream<S>, cancel: CancellationToken, tasks: &ActiveTasks) -> Self
+    fn from_stream<S>(
+        ws: WebSocketStream<S>,
+        cancel: CancellationToken,
+        tasks: &ActiveTasks,
+        conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Self
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
     {
@@ -223,8 +208,10 @@ impl ServerWs {
         let cancel_w = cancel.clone();
         let cancel_r = cancel.clone();
         let pong_tx = out_tx.clone();
+        let conn_permit_w = conn_permit.clone();
 
         let w_handle = tokio::task::spawn_local(async move {
+            let _conn_permit = conn_permit_w;
             loop {
                 let msg = tokio::select! {
                     _ = cancel_w.cancelled() => break,
@@ -234,19 +221,18 @@ impl ServerWs {
                     }
                 };
                 let is_close = matches!(msg, Message::Close(_));
-                if sink.send(msg).await.is_err() {
-                    break;
-                }
-                if is_close {
+                if sink.send(msg).await.is_err() || is_close {
                     break;
                 }
             }
             closed_w.store(true, std::sync::atomic::Ordering::SeqCst);
+            cancel_w.cancel();
             let _ = sink.close().await;
         });
         tasks.push(w_handle);
 
         let r_handle = tokio::task::spawn_local(async move {
+            let _conn_permit = conn_permit;
             loop {
                 let item = tokio::select! {
                     _ = cancel_r.cancelled() => break,
@@ -257,22 +243,21 @@ impl ServerWs {
                 };
                 match item {
                     Ok(Message::Ping(p)) => {
-                        if pong_tx.send(Message::Pong(p)).await.is_err() {
-                            break;
-                        }
+                        let _ = pong_tx.try_send(Message::Pong(p));
                     }
                     Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
-                    Ok(msg @ (Message::Text(_) | Message::Binary(_) | Message::Close(_))) => {
-                        let is_close = matches!(msg, Message::Close(_));
-                        if in_tx.send(Ok(msg)).await.is_err() {
-                            break;
-                        }
-                        if is_close {
-                            break;
+                    Ok(msg @ Message::Close(_)) => {
+                        let _ = in_tx.try_send(Ok(msg));
+                        break;
+                    }
+                    Ok(msg @ (Message::Text(_) | Message::Binary(_))) => {
+                        tokio::select! {
+                            _ = cancel_r.cancelled() => break,
+                            res = in_tx.send(Ok(msg)) => if res.is_err() { break; }
                         }
                     }
                     Err(e) => {
-                        let _ = in_tx.send(Err(e.to_string())).await;
+                        let _ = in_tx.try_send(Err(e.to_string()));
                         break;
                     }
                 }
@@ -382,6 +367,7 @@ struct UpgradeState {
     on_upgrade: Option<OnUpgrade>,
     ws_key: Option<String>,
     resp_tx: Option<oneshot::Sender<hyper::Response<ServeBody>>>,
+    conn_permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
 }
 
 struct ReqBodyState {
@@ -511,7 +497,7 @@ impl UserData for HttpRequest {
         });
 
         m.add_async_method("upgrade", |lua, this, ()| async move {
-            let (on_upgrade, ws_key, resp_tx) = {
+            let (on_upgrade, ws_key, resp_tx, conn_permit) = {
                 let mut g = this.upgrade.lock().await;
                 let Some(on_upgrade) = g.on_upgrade.take() else {
                     return nil_err(&lua, "not a websocket upgrade request (or already upgraded)");
@@ -522,7 +508,10 @@ impl UserData for HttpRequest {
                 let Some(resp_tx) = g.resp_tx.take() else {
                     return nil_err(&lua, "response already sent");
                 };
-                (on_upgrade, ws_key, resp_tx)
+                let Some(conn_permit) = g.conn_permit.take() else {
+                    return nil_err(&lua, "connection permit already released");
+                };
+                (on_upgrade, ws_key, resp_tx, conn_permit)
             };
 
             let accept = derive_accept_key(ws_key.as_bytes());
@@ -544,7 +533,7 @@ impl UserData for HttpRequest {
             };
 
             let ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
-            let ud = lua.create_userdata(ServerWs::from_stream(ws, this.cancel.clone(), &this.tasks))?;
+            let ud = lua.create_userdata(ServerWs::from_stream(ws, this.cancel.clone(), &this.tasks, conn_permit))?;
             Ok(MultiValue::from_vec(vec![Value::UserData(ud)]))
         });
     }
@@ -632,32 +621,30 @@ fn build_lua_response(
                                 Ok(Value::Nil) => break,
                                 Ok(Value::String(s)) => {
                                     let b = Bytes::copy_from_slice(&s.as_bytes());
-                                    if tx.send(Ok(Frame::data(b))).await.is_err() {
-                                        break;
+                                    tokio::select! {
+                                        _ = req_cancel.cancelled() => break,
+                                        res = tx.send(Ok(Frame::data(b))) => if res.is_err() { break; }
                                     }
                                 }
                                 Ok(Value::Table(ev)) => match format_sse_event(&ev) {
-                                    Ok(s) => {
-                                        if tx.send(Ok(Frame::data(Bytes::from(s)))).await.is_err() {
-                                            break;
-                                        }
-                                    }
+                                    Ok(s) => tokio::select! {
+                                        _ = req_cancel.cancelled() => break,
+                                        res = tx.send(Ok(Frame::data(Bytes::from(s)))) => if res.is_err() { break; }
+                                    },
                                     Err(e) => {
-                                        let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                                        let _ = tx.try_send(Err(std::io::Error::other(e.to_string())));
                                         break;
                                     }
                                 },
                                 Ok(other) => {
-                                    let _ = tx
-                                        .send(Err(std::io::Error::other(format!(
-                                            "stream generator yielded unsupported type: {}",
-                                            other.type_name()
-                                        ))))
-                                        .await;
+                                    let _ = tx.try_send(Err(std::io::Error::other(format!(
+                                        "stream generator yielded unsupported type: {}",
+                                        other.type_name()
+                                    ))));
                                     break;
                                 }
                                 Err(e) => {
-                                    let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                                    let _ = tx.try_send(Err(std::io::Error::other(e.to_string())));
                                     break;
                                 }
                             }
@@ -711,6 +698,7 @@ async fn acquire_permit(
 async fn handle_http_request(
     mut req: hyper::Request<Incoming>,
     ctx: ServeCtx,
+    conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<hyper::Response<ServeBody>, std::convert::Infallible> {
     let mut host_iter = req.headers().get_all(http::header::HOST).iter();
     let Some(host_val) = host_iter.next() else {
@@ -775,7 +763,12 @@ async fn handle_http_request(
 
     let incoming = req.into_body();
     let (resp_tx, resp_rx) = oneshot::channel::<hyper::Response<ServeBody>>();
-    let upgrade_state = Arc::new(AsyncMutex::new(UpgradeState { on_upgrade, ws_key, resp_tx: Some(resp_tx) }));
+    let upgrade_state = Arc::new(AsyncMutex::new(UpgradeState {
+        on_upgrade,
+        ws_key,
+        resp_tx: Some(resp_tx),
+        conn_permit: Some(conn_permit),
+    }));
 
     let req_cancel = ctx.shutdown.child_token();
     let mut cancel_guard = CancelOnDrop::new(req_cancel.clone());
@@ -814,7 +807,9 @@ async fn handle_http_request(
                 plain_status_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error")
             }
         };
-        if let Some(tx) = upgrade_state.lock().await.resp_tx.take() {
+        let mut ug = upgrade_state.lock().await;
+        ug.conn_permit.take();
+        if let Some(tx) = ug.resp_tx.take() {
             let _ = tx.send(resp);
         }
     });
@@ -835,12 +830,12 @@ async fn handle_http_request(
     Ok(resp)
 }
 
-async fn serve_stream<S>(io: S, ctx: ServeCtx)
+async fn serve_stream<S>(io: S, ctx: ServeCtx, conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>)
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     let shutdown = ctx.shutdown.clone();
-    let svc = service_fn(move |req| handle_http_request(req, ctx.clone()));
+    let svc = service_fn(move |req| handle_http_request(req, ctx.clone(), conn_permit.clone()));
     let mut conn = http1::Builder::new().serve_connection(TokioIo::new(io), svc).with_upgrades();
     tokio::select! {
         biased;
@@ -902,15 +897,27 @@ impl UserData for HttpServer {
     }
 }
 
+fn parse_limit(opts: &Table, key: &str, default: usize) -> mlua::Result<Result<usize, String>> {
+    match opts.get::<Option<i64>>(key)? {
+        Some(n) if n <= 0 => Ok(Err(format!("{key} must be at least 1"))),
+        Some(n) => Ok(Ok((n as usize).min(Semaphore::MAX_PERMITS))),
+        None => Ok(Ok(default.min(Semaphore::MAX_PERMITS))),
+    }
+}
+
 async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
     let host: String = opts.get::<Option<String>>("host")?.unwrap_or_else(|| "127.0.0.1".into());
     let port: u16 = opts.get::<Option<u16>>("port")?.unwrap_or(0);
     let handler: mlua::Function = opts.get("handler")?;
     let max_body_bytes = opts.get::<Option<usize>>("max_body_bytes")?.unwrap_or(DEFAULT_MAX_BODY_BYTES);
-    let max_concurrency = opts.get::<Option<usize>>("max_concurrency")?.unwrap_or(DEFAULT_MAX_CONCURRENCY);
-    if max_concurrency == 0 {
-        return nil_err(&lua, "max_concurrency must be at least 1");
-    }
+    let max_concurrency = match parse_limit(&opts, "max_concurrency", DEFAULT_MAX_CONCURRENCY)? {
+        Ok(n) => n,
+        Err(msg) => return nil_err(&lua, msg),
+    };
+    let max_connections = match parse_limit(&opts, "max_connections", max_concurrency.max(DEFAULT_MAX_CONNECTIONS))? {
+        Ok(n) => n,
+        Err(msg) => return nil_err(&lua, msg),
+    };
     let token: Option<String> = opts.get::<Option<String>>("token")?.filter(|s| !s.is_empty());
 
     if !is_loopback_host(&host) {
@@ -933,7 +940,7 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
     let shutdown_loop = shutdown.clone();
     let tasks = ActiveTasks::default();
     let tasks_loop = tasks.clone();
-    let conn_sem = Arc::new(Semaphore::new(max_concurrency.max(DEFAULT_MAX_CONNECTIONS)));
+    let conn_sem = Arc::new(Semaphore::new(max_connections));
     let ctx = ServeCtx {
         lua: lua.clone(),
         ectx: mare_shared::exec_ctx::current(&lua),
@@ -961,9 +968,9 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
                 }
             };
             let ctx_conn = ctx.clone();
+            let conn_permit = Arc::new(conn_permit);
             let conn_handle = tokio::task::spawn_local(async move {
-                let _conn_permit = conn_permit;
-                serve_stream(stream, ctx_conn).await;
+                serve_stream(stream, ctx_conn, conn_permit).await;
             });
             tasks_loop.push(conn_handle);
         }
