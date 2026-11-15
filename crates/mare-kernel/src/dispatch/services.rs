@@ -13,7 +13,8 @@ pub(crate) const PRELUDE: &str = r#"
 -- (caller, name); bound methods are memoized per method name.
 local check = ... -- host-owned poisoned-session admission barrier
 local resolve -- set by the kernel: name -> current implementation (or nil)
-local guard -- set by the kernel: (name, method) -> nil | {remote_only, args, result}
+local guard -- set by the kernel: (name, method, pinned?) -> nil | false | guard
+local restricted -- set by the kernel: () -> whether this work runs for a peer
 local cache = setmetatable({}, { __mode = "k" })
 local NOCALLER = {}
 -- `ctx:service("agent")` retains a particular provider and does not bind a caller.
@@ -53,20 +54,34 @@ local function agent_view(impl)
 end
 -- Errors raised here are values {code, message}, like the kernel's guard errors.
 local ERROR = { __name = "mare.Error", __tostring = function(e) return e.code .. ": " .. e.message end }
--- Call `fn` under the contract guard of the provider it belongs to (`pinned` for a view that
--- holds one provider). A pinned provider that is gone has no guard: its old view is refused
--- rather than running the withdrawn implementation.
-local function guarded(name, k, pinned, fn, cur, caller, ...)
+local function deny(name, k, level)
+  error(setmetatable({ code = "denied", message = ("%s.%s is not in its contract; not allowed for the connection this runs for")
+    :format(name, tostring(k)) }, ERROR), level)
+end
+-- Authorize a call before anything reads the implementation (a provider's __index runs no code
+-- for a refused call). The guard of the provider being called (`pinned` for a view that holds
+-- one): nil = no full contract; false = a full contract without this method, refused for a peer;
+-- a guard checks the caller's grant and the arguments. A withdrawn pinned provider is refused.
+local function admit(name, k, pinned, ...)
   local g = guard(name, k, pinned)
+  if g == false then
+    if restricted() then deny(name, k, 4) end
+    return nil
+  end
   if g == nil then
     if pinned ~= nil then
       error(setmetatable({ code = "unavailable",
-        message = ("service `%s` was withdrawn; this view is no longer valid"):format(name) }, ERROR), 3)
+        message = ("service `%s` was withdrawn; this view is no longer valid"):format(name) }, ERROR), 4)
     end
-    return fn(cur, caller, ...)
+    return nil
   end
   local err = g.enter(...)
-  if err ~= nil then error(err, 3) end
+  if err ~= nil then error(err, 4) end
+  return g
+end
+-- Run an admitted call and settle its result under the guard.
+local function finish(g, fn, cur, caller, ...)
+  if g == nil then return fn(cur, caller, ...) end
   -- the provider's own errors become error values too (a value it raised passes unchanged)
   local r = table.pack(pcall(fn, cur, caller, ...))
   if not r[1] then
@@ -81,6 +96,14 @@ local function guarded(name, k, pinned, fn, cur, caller, ...)
   if failure ~= nil then error(failure, 3) end
   return value
 end
+-- For work done for a peer, a key a full contract does not declare is refused before the
+-- provider is read; a declared method is handed out without reading it.
+local function restricted_key(name, k, pinned)
+  if type(k) ~= "string" or not restricted() then return nil end
+  local g = guard(name, k, pinned)
+  if g == false then deny(name, k, 3) end
+  return g ~= nil
+end
 -- `ctx:service(name)` outside the provider's own unrestricted code: the selected provider,
 -- pinned (identity is stable per provider), called like the implementation itself
 -- (`view:method(caller, ...)`), every method under its contract guard.
@@ -89,24 +112,29 @@ local function pinned_view(name, impl)
   local p = pinned_views[impl]
   if p then return p end
   local bound = {}
+  local function bind(k)
+    local b = bound[k]
+    if not b then
+      b = function(_, caller, ...)
+        check(name, k)
+        local g = admit(name, k, impl, ...)
+        local fn = impl[k]
+        if type(fn) ~= "function" then
+          error(("service `%s` has no method `%s`"):format(name, tostring(k)), 2)
+        end
+        return finish(g, fn, impl, caller, ...)
+      end
+      bound[k] = b
+    end
+    return b
+  end
   p = setmetatable({}, {
     __index = function(_, k)
       if type(k) == "string" then check(name, k) end
+      if restricted_key(name, k, impl) then return bind(k) end
       local v = impl[k]
       if type(v) ~= "function" then return v end
-      local b = bound[k]
-      if not b then
-        b = function(_, caller, ...)
-          check(name, k)
-          local fn = impl[k]
-          if type(fn) ~= "function" then
-            error(("service `%s` has no method `%s`"):format(name, tostring(k)), 2)
-          end
-          return guarded(name, k, impl, fn, impl, caller, ...)
-        end
-        bound[k] = b
-      end
-      return b
+      return bind(k)
     end,
     __newindex = function() error(("service view `%s` is read-only"):format(name), 2) end,
     __tostring = function() return "service view: " .. name end,
@@ -131,30 +159,35 @@ local function make_proxy(name, caller)
   local p = by_caller[name]
   if p then return p end
   local bound = {}
+  -- resolved again at call time: a method reference kept across a provider change still reaches
+  -- the live implementation, under that provider's contract guard, authorized before it is read
+  -- (SPEC 5.8.1: one semantics for Lua and JSON callers)
+  local function bind(k)
+    local b = bound[k]
+    if not b then
+      b = function(_, ...)
+        check(name, k)
+        local g = admit(name, k, nil, ...)
+        local cur = current(name)
+        local fn = cur[k]
+        if type(fn) ~= "function" then
+          error(("service `%s` has no method `%s`"):format(name, tostring(k)), 2)
+        end
+        return finish(g, fn, cur, caller, ...)
+      end
+      bound[k] = b
+    end
+    return b
+  end
   p = setmetatable({}, {
     __index = function(_, k)
       -- A provider's __index may run arbitrary Lua. Check before resolving it, not only
       -- when the bound function is called.
       if type(k) == "string" then check(name, k) end
+      if restricted_key(name, k, nil) then return bind(k) end
       local v = current(name)[k]
       if type(v) ~= "function" then return v end
-      local b = bound[k]
-      if not b then
-        -- resolved again at call time: a method reference kept across a provider change
-        -- still reaches the live implementation, under that provider's contract guard
-        -- (SPEC 5.8.1: one semantics for Lua and JSON callers)
-        b = function(_, ...)
-          check(name, k)
-          local cur = current(name)
-          local fn = cur[k]
-          if type(fn) ~= "function" then
-            error(("service `%s` has no method `%s`"):format(name, tostring(k)), 2)
-          end
-          return guarded(name, k, nil, fn, cur, caller, ...)
-        end
-        bound[k] = b
-      end
-      return b
+      return bind(k)
     end,
     __newindex = function(_, k, v) current(name)[k] = v end,
     __tostring = function() return "service proxy: " .. name end,
@@ -162,7 +195,7 @@ local function make_proxy(name, caller)
   by_caller[name] = p
   return p
 end
-return make_proxy, function(f, g) resolve, guard = f, g end, agent_view, pinned_view
+return make_proxy, function(f, g, r) resolve, guard, restricted = f, g, r end, agent_view, pinned_view
 "#;
 
 pub(crate) use super::contracts::parse_contracts;

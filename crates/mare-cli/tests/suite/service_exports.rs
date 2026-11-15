@@ -512,3 +512,43 @@ async fn metatable_providers_expose_the_same_methods_to_lua_and_json() {
     })
     .await
 }
+
+/// For work done for a peer, a method a full contract does not declare is refused, and the
+/// refusal happens before the provider is read (its `__index` runs no code).
+#[tokio::test]
+async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provider_runs() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        exec(&host, r#"
+            READS = 0
+            local base = {get = function() return {} end, secret = function() return 'leaked' end}
+            C:provide('undeclared-probe', setmetatable({}, {__index = function(_, k) READS = READS + 1; return base[k] end}),
+                {contract = {methods = {get = {doc = 'g', expose = 'both', access = 'peer', result = {type = 'object'}}}}})
+            PROBE = C:inject('undeclared-probe')
+            LLM = C:inject('llm')
+            READS = 0
+        "#).await;
+        let peer: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, access| access == "peer");
+        let run = host.lua().load(r#"
+            local secret = pcall(function() return PROBE.secret end)
+            local reads_after_refusal = READS
+            local get = PROBE.get
+            local reads_after_bind = READS
+            local ok = pcall(get, PROBE)
+            local login = pcall(function() return LLM:login_api_key('openai', 'API key', { key = 'sk-x' }) end)
+            return secret, reads_after_refusal, reads_after_bind, ok, login
+        "#).into_function().unwrap();
+        let (secret, refused_reads, bind_reads, ok, login): (bool, i64, i64, bool, bool) =
+            mare_shared::authority::scope(peer, run.call_async(())).await.unwrap();
+        assert!(!secret, "an undeclared method was reachable for a peer");
+        assert_eq!(refused_reads, 0, "the provider ran before the refusal");
+        assert_eq!(bind_reads, 0, "binding a declared method read the provider");
+        assert!(ok, "a declared, granted method still works");
+        assert!(!login, "llm.login_api_key is not in the contract: refused for a peer");
+        exec(&host, "assert(PROBE.secret ~= nil, 'host code is not restricted')").await;
+        host.shutdown().await;
+    })
+    .await
+}

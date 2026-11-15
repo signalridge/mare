@@ -242,6 +242,7 @@ impl Kernel {
                     _ => Value::Nil,
                 })
             })?,
+            k.lua().create_function(|_, ()| Ok(mare_shared::authority::restricted()))?,
         ))?;
         Ok(k)
     }

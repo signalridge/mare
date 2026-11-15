@@ -453,11 +453,14 @@ impl Kernel {
             Some(pinned) => entries.iter().rev().find(|e| !e.lifetime.is_cancelled() && &e.value == pinned),
             None => entries.iter().rev().find(|e| !e.lifetime.is_cancelled()),
         };
-        entry
-            .and_then(|entry| entry.exports.as_ref())
-            .and_then(|exports| exports.guards.get(method))
-            .map(|guard| Value::Table(guard.clone()))
-            .unwrap_or(Value::Nil)
+        // nil: no full contract (or a withdrawn pinned provider); false: a full contract that
+        // does not declare `method`
+        match entry.and_then(|entry| entry.exports.as_ref()) {
+            Some(exports) => {
+                exports.guards.get(method).map(|guard| Value::Table(guard.clone())).unwrap_or(Value::Boolean(false))
+            }
+            None => Value::Nil,
+        }
     }
 
     /// Would work done now be allowed to call `name.method`? Services without a full contract
