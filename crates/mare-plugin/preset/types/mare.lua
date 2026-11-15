@@ -71,17 +71,3 @@ mare.trusted = false
 --- true in development builds (debug assertions on)
 ---@type boolean
 mare.debug_build = false
-
----@class mare.workspace
-mare.workspace = {}
----@return string[]
-function mare.workspace.dirs() end
----@param path string
----@return boolean
-function mare.workspace.add(path) end
----@param path string
----@return boolean
-function mare.workspace.remove(path) end
----@param path string
----@return boolean
-function mare.workspace.contains(path) end

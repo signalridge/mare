@@ -375,14 +375,13 @@
 
 ## mare.schema
 
-定义于 `types/mare/schema.lua`, `types/mare/text.lua`.
+定义于 `types/mare/schema.lua`.
 
 | | |
 |---|---|
 | `mare.schema.compile(schema)` |  |
-| `mare.schema.compile_value(schema)` | Canonical outputs may be any JSON type; does not relax argument-schema validation. |
-| `mare.schema.compile(value)` |  |
 | `mare.schema.compile_output(schema)` |  |
+| `mare.schema.compile_value(schema)` | Canonical outputs may be any JSON type; does not relax argument-schema validation. |
 
 ## mare.snapshot
 
@@ -541,7 +540,7 @@
 
 ## mare.workspace
 
-定义于 `types/mare.lua`, `types/mare/workspace.lua`.
+定义于 `types/mare/workspace.lua`.
 
 | | |
 |---|---|
@@ -549,6 +548,3 @@
 | `mare.workspace.add(dir)` | Add a workspace directory (resolved via `mare.fs.resolve`); returns true if newly added. |
 | `mare.workspace.remove(dir)` | Remove an added workspace directory (the primary root cannot be removed). |
 | `mare.workspace.contains(p)` | Whether path `p` lies inside any active workspace directory. |
-| `mare.workspace.add(path)` |  |
-| `mare.workspace.remove(path)` |  |
-| `mare.workspace.contains(path)` |  |

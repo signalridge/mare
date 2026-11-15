@@ -22,21 +22,6 @@ function Regex:replace(s, rep, all) end
 ---@return string[]
 function Regex:split(s) end
 
----@class mare.ToolSchema
-local ToolSchema = {}
----@return table
-function ToolSchema:value() end
----@param value any
-function ToolSchema:validate(value) end
----@return string
-function ToolSchema:fingerprint() end
-
----@class mare.schema
-mare.schema = {}
----@param value table
----@return mare.ToolSchema
-function mare.schema.compile(value) end
-
 ---@class mare.json
 mare.json = {}
 ---@param v any
@@ -67,34 +52,6 @@ function mare.json.array(t) end
 ---@return boolean
 function mare.json.is_array(t) end
 mare.json.null = nil
-
----@class mare.ToolSchema
-local ToolSchema = {}
----@return table
-function ToolSchema:value() end
----@param value any
-function ToolSchema:validate(value) end
----@return string
-function ToolSchema:fingerprint() end
-
----@class mare.OutputSchema
-local OutputSchema = {}
----@return table
-function OutputSchema:value() end
----@param value any
-function OutputSchema:validate(value) end
----@param text string
----@return any
-function OutputSchema:validate_text(text) end
-
----@class mare.schema
-mare.schema = {}
----@param schema table
----@return mare.ToolSchema
-function mare.schema.compile(schema) end
----@param schema table|mare.OutputSchema
----@return mare.OutputSchema
-function mare.schema.compile_output(schema) end
 
 ---@class mare.crypto
 mare.crypto = {}
