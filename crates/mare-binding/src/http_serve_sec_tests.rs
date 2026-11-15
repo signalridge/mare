@@ -212,6 +212,31 @@ async fn runtime_token_persisted_0600_cookie_exchange_and_immediate_rotation() {
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "/app:v");
 
+            // Valid cookie + ?token= in GET URL still redirects (303) to strip ?token= while preserving other params.
+            let resp = no_redirect
+                .get(format!("http://{addr}/app?k=v&token={tok1}"))
+                .header("cookie", &cookie_pair)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 303);
+            assert_eq!(resp.headers().get("location").unwrap().to_str().unwrap(), "/app?k=v");
+            assert_eq!(resp.headers().get("cache-control").unwrap().to_str().unwrap(), "no-store");
+            assert_eq!(resp.headers().get("referrer-policy").unwrap().to_str().unwrap(), "no-referrer");
+            assert!(resp.headers().get("set-cookie").is_none());
+
+            // Valid cookie + ?token= alone strips query string completely.
+            let resp = no_redirect
+                .get(format!("http://{addr}/app?token={tok1}"))
+                .header("cookie", &cookie_pair)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 303);
+            assert_eq!(resp.headers().get("location").unwrap().to_str().unwrap(), "/app");
+            assert_eq!(resp.headers().get("cache-control").unwrap().to_str().unwrap(), "no-store");
+            assert_eq!(resp.headers().get("referrer-policy").unwrap().to_str().unwrap(), "no-referrer");
+
             // Restarting server reuses the same persisted token.
             srv.call_async_method::<()>("close", ()).await.unwrap();
             let srv2 = start_with_token_path(
@@ -523,7 +548,7 @@ fn host_token_path_is_protected_by_sandbox_policies() {
 
     let win_defaults = crate::winsandbox::enhanced::default_deny_read(Path::new("/home/u"), None, None);
     assert!(
-        win_defaults.iter().any(|p| p.ends_with("mare/host/token") || p.ends_with(r"mare\host\token")),
-        "windows default_deny_read must include host token file: {win_defaults:?}"
+        win_defaults.iter().any(|p| p.ends_with("mare/host") || p.ends_with(r"mare\host")),
+        "windows default_deny_read must include host token dir: {win_defaults:?}"
     );
 }

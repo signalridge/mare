@@ -245,6 +245,18 @@ impl AuthState {
             && inner.sessions.iter().any(|s| ct_eq(s.as_bytes(), session_id.as_bytes()))
         {
             inner.failures.remove(&ip);
+            if *method == Method::GET && !is_ws_upgrade && query.iter().any(|(k, _)| k == "token") {
+                let location = strip_token_from_location(path, query);
+                tracing::info!(
+                    target: "mare::http_auth",
+                    remote = %peer_addr,
+                    method = %method,
+                    path = %path,
+                    auth_method = "cookie_token_strip",
+                    "http auth succeeded"
+                );
+                return AuthOutcome::Redirect(build_token_strip_redirect(&location, None));
+            }
             tracing::info!(
                 target: "mare::http_auth",
                 remote = %peer_addr,
@@ -288,7 +300,7 @@ impl AuthState {
                         auth_method = "query_cookie_exchange",
                         "http auth succeeded"
                     );
-                    return AuthOutcome::Redirect(build_cookie_redirect(&location, &session_id));
+                    return AuthOutcome::Redirect(build_token_strip_redirect(&location, Some(&session_id)));
                 }
             }
             record_failure(&mut inner.failures, ip, now);
@@ -360,8 +372,7 @@ fn strip_token_from_location(path: &str, query: &[(String, String)]) -> String {
     format!("{path}?{qs}")
 }
 
-fn build_cookie_redirect(location: &str, session_id: &str) -> hyper::Response<ServeBody> {
-    let cookie = format!("{SESSION_COOKIE_NAME}={session_id}; Path=/; HttpOnly; SameSite=Strict");
+fn build_token_strip_redirect(location: &str, session_id: Option<&str>) -> hyper::Response<ServeBody> {
     let mut builder = hyper::Response::builder()
         .status(StatusCode::SEE_OTHER)
         .header(http::header::CACHE_CONTROL, "no-store")
@@ -369,8 +380,11 @@ fn build_cookie_redirect(location: &str, session_id: &str) -> hyper::Response<Se
     if let Ok(loc) = HeaderValue::from_str(location) {
         builder = builder.header(http::header::LOCATION, loc);
     }
-    if let Ok(sc) = HeaderValue::from_str(&cookie) {
-        builder = builder.header(http::header::SET_COOKIE, sc);
+    if let Some(session_id) = session_id {
+        let cookie = format!("{SESSION_COOKIE_NAME}={session_id}; Path=/; HttpOnly; SameSite=Strict");
+        if let Ok(sc) = HeaderValue::from_str(&cookie) {
+            builder = builder.header(http::header::SET_COOKIE, sc);
+        }
     }
     builder.body(super::empty_body()).unwrap_or_else(|_| plain_status_response(StatusCode::SEE_OTHER, ""))
 }

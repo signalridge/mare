@@ -244,3 +244,74 @@ fn bwrap_masks_files_and_directories_after_all_binds() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(p.missing(Backend::Bwrap).contains(&Cap::FsDenyRead));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_masks_host_token_dir_even_when_token_created_after_start() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    if backend() != Backend::Bwrap {
+        return;
+    }
+
+    struct EnvGuard(Option<std::ffi::OsString>);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("MARE_HOME", v),
+                    None => std::env::remove_var("MARE_HOME"),
+                }
+            }
+        }
+    }
+
+    let mare_home = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let _env_guard = EnvGuard(std::env::var_os("MARE_HOME"));
+    unsafe { std::env::set_var("MARE_HOME", mare_home.path()) };
+
+    let token_file = mare_shared::paths::host_token_file();
+    assert!(!token_file.exists(), "token file must not exist before sandbox starts");
+
+    let p = make(&Lua::new(), ws.path(), &[]).unwrap();
+    let mut args = p.bwrap_args(ws.path());
+    args.extend([
+        "--".into(),
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo READY; read _; cat \"$1\" 2>&1".into(),
+        "sh".into(),
+        token_file.to_string_lossy().into_owned(),
+    ]);
+
+    let mut child = Command::new("bwrap")
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ready = String::new();
+    stdout.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim(), "READY", "sandboxed process must start before token creation");
+
+    // Now create the token file on the host while the sandbox is already running.
+    std::fs::write(&token_file, "host-secret-created-after-sandbox-start").unwrap();
+
+    // Release the sandboxed process to attempt reading the newly created token file.
+    child.stdin.take().unwrap().write_all(b"go\n").unwrap();
+
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
+    let status = child.wait().unwrap();
+
+    assert!(!status.success(), "sandboxed process must fail to read host token: stdout={rest:?}");
+    assert!(
+        !rest.contains("host-secret-created-after-sandbox-start"),
+        "sandboxed process leaked host token created after start: {rest:?}"
+    );
+}

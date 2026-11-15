@@ -271,7 +271,7 @@ pub fn default_deny_read(home: &Path, local_appdata: Option<&Path>, appdata: Opt
         ".config/gcloud",
         ".config/gh",
         ".config/mare/auth.json",
-        ".local/state/mare/host/token",
+        ".local/state/mare/host",
     ]
     .iter()
     .map(|p| home.join(p))

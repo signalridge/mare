@@ -99,10 +99,16 @@ impl Policy {
                 a.extend(["--ro-bind".into(), "/dev/null".into(), s]);
             }
         }
-        // Always mask the host runtime token file so confined commands cannot read it.
+        // Always mask the host runtime token directory unconditionally so confined commands cannot
+        // read the token even if it is generated after the sandbox starts.
         let token_file = mare_shared::paths::host_token_file();
-        if token_file.exists() && !covered.iter().any(|parent| token_file.starts_with(parent)) {
-            a.extend(["--ro-bind".into(), "/dev/null".into(), token_file.to_string_lossy().into_owned()]);
+        let host_dir = token_file.parent().unwrap_or(&token_file);
+        if !covered.iter().any(|parent| host_dir.starts_with(parent)) {
+            if !host_dir.exists() {
+                let _ = mare_shared::private::create_dir_all(host_dir);
+            }
+            let s = host_dir.to_string_lossy().into_owned();
+            a.extend(["--perms".into(), "000".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
         }
         if masked {
             a.extend(crate::read_mask::BWRAP_SEAL.iter().map(|s| (*s).to_string()));

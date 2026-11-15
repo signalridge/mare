@@ -234,7 +234,10 @@ fn bwrap_profile() {
     // the workspace bind comes after the /tmp tmpfs so a workspace under /tmp stays visible
     assert!(a.find("--tmpfs").unwrap() < a.find(&format!("--bind {}", cwd.display())).unwrap());
     let ro = ws(&cwd, &[]).with_level(Level::ReadOnly).unwrap().bwrap_args(&cwd).join(" ");
-    assert!(!ro.contains("--tmpfs") && !ro.contains("--bind "), "{ro}");
+    assert!(!ro.contains("--tmpfs /tmp") && !ro.contains("--bind "), "{ro}");
+    let token_file = mare_shared::paths::host_token_file();
+    let host_dir = token_file.parent().unwrap().to_string_lossy();
+    assert!(ro.contains(&format!("--perms 000 --tmpfs {host_dir} --remount-ro {host_dir}")), "{ro}");
 }
 
 /// Linux `net_proxy`: through the bridge the network namespace is unshared and the bridge's
