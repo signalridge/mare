@@ -321,6 +321,18 @@ fn rpc_envelope_requires_jsonrpc_2_0_and_parse_errors_carry_a_null_id() {
     assert_eq!(parse["error"]["code"], -32700, "{parse}");
     assert!(parse.as_object().unwrap().get("id").is_some_and(Value::is_null), "id must be present and null: {parse}");
 
+    // the whole line's syntax decides -32700, whatever its first token: an unfinished array is
+    // a parse error; a complete JSON value that is not an object is an invalid request
+    for (line, code) in [("[", -32700), ("[1,", -32700), ("{\"jsonrpc\":", -32700), ("[1]", -32600), ("5", -32600)] {
+        {
+            use std::io::Write;
+            writeln!(rpc.w, "{line}").unwrap();
+            rpc.w.flush().unwrap();
+        }
+        let r = rpc.read();
+        assert_eq!(r["error"]["code"], code, "{line}: {r}");
+        assert!(r.as_object().unwrap().get("id").is_some_and(Value::is_null), "{line}: {r}");
+    }
     let before = rpc.call("options.get", json!({ "keys": ["effort"] }), |_| json!(null))["result"]["effort"].clone();
     let target = if before == "low" { "high" } else { "low" };
     // "1.0", a number, and a missing member: each refused with the request's id, nothing run

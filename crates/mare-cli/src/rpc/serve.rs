@@ -360,12 +360,13 @@ async fn serve_inner<R, W>(
         // two `method`s) is seen, not resolved to the last one; `Message` is decoded from the
         // raw line, whose duplicate fields serde refuses. A reply to one of our callbacks
         // carries no request of its own, so its error is not tied to its id.
+        if let Err(e) = serde_json::from_str::<serde::de::IgnoredAny>(&line) {
+            // the whole line, first: `[` or `[1,` is a parse error, not a wrong type
+            conn.send(&Message::error(None, codes::PARSE_ERROR, format!("parse error: {e}")));
+            continue;
+        }
         let members = match serde_json::from_str::<envelope::Members>(&line) {
             Ok(members) => members,
-            Err(e) if e.is_syntax() || e.is_eof() => {
-                conn.send(&Message::error(None, codes::PARSE_ERROR, format!("parse error: {e}")));
-                continue;
-            }
             Err(e) => {
                 conn.send(&Message::error(None, codes::INVALID_REQUEST, format!("invalid request: {e}")));
                 continue;
