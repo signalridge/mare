@@ -1,0 +1,421 @@
+use super::policy_eval;
+use crate::common::*;
+use serde_json::json;
+
+#[tokio::test]
+async fn policy_reasons_retain_each_ask_proposal_in_either_order() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (first, second): (String, String) = eval(
+            &h,
+            r#"
+            local function add(event, kind)
+              C:on(event, function() return { decision = "ask", reason = "ask",
+                amendment = { kind = kind } } end)
+            end
+            add("test/ask-first", "marker")
+            add("test/ask-first", "other")
+            add("test/ask-last", "other")
+            add("test/ask-last", "marker")
+            local function kinds(event)
+              local v = C:policy(event, {})
+              return v.amendment.kind .. ":" .. v.reasons[1].amendment.kind .. ":" .. v.reasons[2].amendment.kind
+            end
+            return kinds("test/ask-first"), kinds("test/ask-last")"#,
+        )
+        .await;
+        assert_eq!(first, "marker:marker:other");
+        assert_eq!(second, "other:other:marker");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn policy_hook_timeout_denies_the_tool() {
+    local(async {
+        let env = TestEnv::new().await;
+        let marker = env.cwd.join("ran");
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": create_file_cmd(&marker) } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(&h, r#"C:on("tool/before", function() mare.task.sleep(600000) end, { timeout_ms = 100 })"#).await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert!(!marker.exists(), "tool ran although its policy hook timed out");
+        assert!(res.to_string().contains("timed out"), "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn policy_hook_error_or_invalid_vote_denies() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (on_error, on_invalid): (String, String) = eval(
+            &h,
+            r#"local off = C:on("tool/before", function() error("boom") end)
+               local v1 = C:policy("tool/before", { name = "x" }).decision
+               off()
+               C:on("tool/before", function() return 42 end)
+               return v1, C:policy("tool/before", { name = "x" }).decision"#,
+        )
+        .await;
+        assert_eq!((on_error.as_str(), on_invalid.as_str()), ("deny", "deny"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn approval_decisions_fold_into_the_three_way_vote() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (d1, g1, a1, d2, ab2): (String, String, String, String, bool) = eval(
+            &h,
+            r#"local off = C:on("tool/approval", function() return { decision = "allow", grant = "allow_amend", amendment = { rule = "git push" } } end)
+               local v1 = C:policy("tool/approval", { name = "x" })
+               off()
+               C:on("tool/approval", function() return { decision = "deny", abort = true } end)
+               local v2 = C:policy("tool/approval", { name = "x" })
+               return v1.decision, v1.grant, v1.amendment.rule, v2.decision, v2.abort == true"#,
+        )
+        .await;
+        assert_eq!((d1.as_str(), g1.as_str(), a1.as_str()), ("allow", "allow_amend", "git push"));
+        assert_eq!((d2.as_str(), ab2), ("deny", true));
+        h.shutdown().await;
+    })
+    .await
+}
+
+// Also the Windows regression test for a persistent shell that outlived shutdown: its open output
+// pipes kept a blocking read on the runtime's blocking pool, and the test process never exited
+// (see tools/shell_lifecycle.rs and trees.rs `Tree`).
+#[tokio::test]
+async fn approval_abort_ends_the_turn_and_allow_session_runs_the_tool() {
+    local(async {
+        let env = TestEnv::new().await;
+        let (one, two) = (env.cwd.join("one"), env.cwd.join("two"));
+        let script = json!([
+            { "tool_calls": [
+                { "name": "bash", "arguments": { "command": create_file_cmd(&one) } },
+                { "name": "bash", "arguments": { "command": create_file_cmd(&two) } }
+            ] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RESULTS = {}
+               C:on("tool/before", function() return "ask" end)
+               C:on("tool/approval", function(call)
+                   if call.arguments.command:find("one") then return { decision = "allow", grant = "allow_session" } end
+                   return { decision = "deny", abort = true }
+               end)
+               C:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
+        )
+        .await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert!(one.exists(), "allow_session must run the call: {res}");
+        assert!(!two.exists(), "abort must not run the call");
+        assert_eq!(res["error"], "aborted", "abort ends the turn: {res}");
+        let results: Vec<String> = eval(&h, "return RESULTS").await;
+        assert_eq!(results, ["allow_session", "abort"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unknown_host_asks_net_approval_once_per_session() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"ASKED, OUTCOMES = {}, {}
+               C:on("net/approval", function(req) ASKED[#ASKED + 1] = req.host .. ":" .. req.port; return { decision = "allow", grant = "allow_session" } end)
+               C:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#,
+        )
+        .await;
+        let proxy = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h.lua()),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let mut s = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+            s.write_all(b"CONNECT approve-me.invalid:443 HTTP/1.1\r\nHost: approve-me.invalid:443\r\n\r\n").await.unwrap();
+            let mut buf = [0u8; 256];
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), s.read(&mut buf)).await;
+        }
+        let (asked, outcomes): (Vec<String>, Vec<String>) = eval(&h, "return ASKED, OUTCOMES").await;
+        assert_eq!(asked, ["approve-me.invalid:443"], "asked once, then cached for the session");
+        assert_eq!(outcomes, ["allow_session"]);
+        // a deny-listed / local host is never offered for approval
+        assert!(proxy.denied().iter().all(|(h, _)| h != "localhost"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn net_approval_is_isolated_per_session() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    local(async {
+        let env = TestEnv::new().await;
+        let h1 = env.host().no_session().build().await;
+        let h2 = env.host().no_session().build().await;
+        expose(&h1);
+        expose(&h2);
+        exec(
+            &h1,
+            r#"ASKED = {}
+               C:on("net/approval", function(req)
+                   ASKED[#ASKED + 1] = req.host .. ":" .. req.port
+                   return { decision = "allow", grant = "allow_session" }
+               end)"#,
+        )
+        .await;
+        exec(
+            &h2,
+            r#"ASKED = {}
+               C:on("net/approval", function(req)
+                   ASKED[#ASKED + 1] = req.host .. ":" .. req.port
+                   return { decision = "deny" }
+               end)"#,
+        )
+        .await;
+
+        let proxy1 = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h1.lua()),
+        )
+        .unwrap();
+        let proxy2 = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h2.lua()),
+        )
+        .unwrap();
+
+        let mut s1 = tokio::net::TcpStream::connect(("127.0.0.1", proxy1.port())).await.unwrap();
+        s1.write_all(b"CONNECT s1-only.invalid:443 HTTP/1.1\r\nHost: s1-only.invalid:443\r\n\r\n").await.unwrap();
+        let mut buf = [0u8; 256];
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), s1.read(&mut buf)).await;
+
+        let asked1: Vec<String> = eval(&h1, "return ASKED").await;
+        let asked2: Vec<String> = eval(&h2, "return ASKED").await;
+        assert_eq!(asked1, ["s1-only.invalid:443"]);
+        assert!(asked2.is_empty(), "session 2 must not receive session 1's net approval: {asked2:?}");
+
+        // Shutting down session 2 must not break session 1's network approver.
+        h2.shutdown().await;
+        let mut s1b = tokio::net::TcpStream::connect(("127.0.0.1", proxy1.port())).await.unwrap();
+        s1b.write_all(b"CONNECT s1-after.invalid:443 HTTP/1.1\r\nHost: s1-after.invalid:443\r\n\r\n").await.unwrap();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), s1b.read(&mut buf)).await;
+        let asked1_after: Vec<String> = eval(&h1, "return ASKED").await;
+        assert_eq!(asked1_after, ["s1-only.invalid:443", "s1-after.invalid:443"]);
+
+        let _ = proxy2;
+        h1.shutdown().await;
+    })
+    .await
+}
+
+/// Run a Lua snippet with a fresh host and return its results (policy rule tests).
+
+#[tokio::test]
+async fn policy_stops_at_the_first_deny() {
+    local(async {
+        let (d, later_ran): (String, bool) = policy_eval(
+            r#"LATER = false
+               C:on("tool/before", function() return "deny" end)
+               C:on("tool/before", function() LATER = true return "allow" end)
+               return C:policy("tool/before", { name = "x" }).decision, LATER"#,
+        )
+        .await;
+        assert_eq!(d, "deny");
+        assert!(!later_ran, "listeners after a deny don't run (and can't override it)");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unknown_decisions_and_extra_fields_are_invalid_votes() {
+    local(async {
+        let (unknown, extra, legacy): (String, String, String) = policy_eval(
+            r#"local off = C:on("tool/before", function() return { decision = "maybe" } end)
+               local a = C:policy("tool/before", { name = "x" }).decision
+               off()
+               off = C:on("tool/before", function() return { decision = "allow", note = "hi" } end)
+               local b = C:policy("tool/before", { name = "x" }).decision
+               off()
+               -- approval vocabulary goes in `grant` / `abort`, never in `decision`
+               C:on("tool/before", function() return "allow_session" end)
+               return a, b, C:policy("tool/before", { name = "x" }).decision"#,
+        )
+        .await;
+        assert_eq!((unknown.as_str(), extra.as_str(), legacy.as_str()), ("deny", "deny", "deny"));
+    })
+    .await
+}
+
+/// Host with an `echo` tool and the services exposed; returns (env, host).
+
+#[tokio::test]
+async fn a_stateful_policy_slot_has_one_decider() {
+    local(async {
+        let (d, second_ran): (String, bool) = policy_eval(
+            r#"SECOND = false
+               C:on("tool/before", function() return "allow" end, { slot = "fs-observation" })
+               C:on("tool/before", function() SECOND = true return "deny" end, { slot = "fs-observation" })
+               return C:policy("tool/before", { name = "x" }).decision, SECOND"#,
+        )
+        .await;
+        assert_eq!(d, "allow", "the first registered listener of the slot decides");
+        assert!(!second_ran);
+    })
+    .await
+}
+
+#[tokio::test]
+async fn nobody_to_answer_is_unavailable_and_recorded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let marker = env.cwd.join("ran");
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": create_file_cmd(&marker) } }] },
+            { "text": "done" }
+        ]);
+        // headless: no UI and no approval listener can answer the `ask`
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RESULTS = {}
+               C:on("tool/before", function() return "ask" end)
+               C:on("tool/approval-result", function(e) RESULTS[#RESULTS + 1] = e.decision end)"#,
+        )
+        .await;
+        h.prompt("go", json!({})).await.unwrap();
+        assert!(!marker.exists(), "unavailable counts as deny");
+        let results: Vec<String> = eval(&h, "return RESULTS").await;
+        assert_eq!(results, ["unavailable"]);
+        let recorded: i64 = eval(&h, r#"return #S:records(C, "approval/unavailable")"#).await;
+        assert_eq!(recorded, 1, "what was asked and the outcome are recorded in the session");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn dropping_proxy_cancels_an_unanswered_network_approval() {
+    use tokio::io::AsyncWriteExt;
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        exec(&h, r#"ASKED, OUTCOMES = false, {}
+          C:on("net/approval", function() ASKED = true; mare.task.sleep(60000); return { decision = "allow", grant = "allow_session" } end, { timeout_ms = false })
+          C:on("net/approval-result", function(e) OUTCOMES[#OUTCOMES + 1] = e.decision end)"#).await;
+        let proxy = mare_binding::netproxy::ProxyHandle::start_in_with_approver(
+            mare_binding::netproxy::NetPolicy::deny_all(),
+            None,
+            mare_binding::netproxy::approver(h.lua()),
+        )
+        .unwrap();
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", proxy.port())).await.unwrap();
+        s.write_all(b"CONNECT cancel-me.invalid:443 HTTP/1.1\r\nHost: cancel-me.invalid:443\r\n\r\n").await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !eval::<bool>(&h, "return ASKED").await { tokio::task::yield_now().await; }
+        }).await.expect("approval never began");
+        drop(proxy);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while eval::<i64>(&h, "return #OUTCOMES").await == 0 { tokio::task::yield_now().await; }
+        }).await.expect("network approval was left pending");
+        let outcomes: Vec<String> = eval(&h, "return OUTCOMES").await;
+        assert_eq!(outcomes, ["deny"]);
+        h.shutdown().await;
+    }).await
+}
+
+#[tokio::test]
+async fn cancellation_leaves_the_approval_queue_without_waiting_for_others() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (finished, denied, ran): (bool, bool, i64) = eval(
+            &h,
+            r#"
+            local entered, ran = false, 0
+            local release, wait = mare.task.channel()
+            C:on("tool/before", function() return "ask" end)
+            C:on("tool/approval", function()
+                entered = true
+                wait:recv()
+                return { decision = "deny" }
+            end, { timeout_ms = false })
+            T:register(C, "approval_queue_probe", { description = "probe", parameters = { type = "object" },
+                execute = function() ran = ran + 1; return "ok" end })
+            local first = mare.task.spawn(function()
+                return T:execute(nil, { id = "one", name = "approval_queue_probe", arguments = {} }, {})
+            end)
+            while not entered do mare.task.sleep(5) end
+            local token = mare.task.token()
+            local second = mare.task.spawn(function()
+                return T:execute(nil, { id = "two", name = "approval_queue_probe", arguments = {} }, { cancel = token })
+            end)
+            mare.task.sleep(20)
+            token:cancel()
+            local finished, result = mare.task.timeout(500, function() return second:wait() end)
+            release:send(true)
+            first:wait()
+            return finished, finished and result.is_error == true, ran
+        "#,
+        )
+        .await;
+        assert!(finished && denied, "queued cancellation must complete without waiting for the first approval");
+        assert_eq!(ran, 0);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn net_approval_needs_an_affirmative_vote_instead_of_an_observer() {
+    local(async {
+        let (empty, observer, approved, denied, ordinary): (String, String, String, String, String) = policy_eval(
+            r#"local empty = C:policy("net/approval", {}).decision
+               local off = C:on("net/approval", function() return nil end)
+               local observer = C:policy("net/approval", {}).decision
+               local allow = C:on("net/approval", function() return "allow" end)
+               local approved = C:policy("net/approval", {}).decision
+               C:on("net/approval", function() return "deny" end)
+               local denied = C:policy("net/approval", {}).decision
+               C:on("tool/before", function() return nil end)
+               return empty, observer, approved, denied, C:policy("tool/before", {}).decision"#,
+        )
+        .await;
+        assert_eq!(
+            (empty.as_str(), observer.as_str(), approved.as_str(), denied.as_str(), ordinary.as_str()),
+            ("deny", "deny", "allow", "deny", "allow")
+        );
+    })
+    .await
+}
