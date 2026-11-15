@@ -1053,11 +1053,7 @@ async fn resume_ignores_forged_reserved_records_and_restores_trusted_baseline() 
                 "timestamp": 1004
             }),
         ];
-        std::fs::write(
-            &sess_path,
-            lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n",
-        )
-        .unwrap();
+        std::fs::write(&sess_path, lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
 
         let h = env
             .host()
@@ -1068,27 +1064,22 @@ async fn resume_ignores_forged_reserved_records_and_restores_trusted_baseline() 
             .build()
             .await;
         expose(&h);
-        let (preset, sandbox_level, msgs_json, rec_err1, rec_err2): (String, String, String, String, String) = eval(
+        let (preset, sandbox_level, msgs_json): (String, String, String) = eval(
             &h,
             &format!(
                 r#"
                 C.session:load({path})
                 while C.agent:busy() do mare.task.yield() end
-                local ok1, e1 = C.session:record('permission/preset', {{ preset = 'full-access', source = 'user' }})
-                local ok2, e2 = C.session:record('session/transition-initial', {{ status = 'pending' }})
-                assert(not ok1 and not ok2, 'external session.record must reject reserved kinds')
                 local r = C.agent:prompt('follow prompt', {{}})
                 assert(not r.error, tostring(r.error))
                 while C.agent:busy() do mare.task.yield() end
                 local cur = mare.proc.sandbox.current()
-                return C.permissions:preset(), cur and cur.level or 'none', mare.json.encode(C.agent:messages()), tostring(e1), tostring(e2)
+                return C.permissions:preset(), cur and cur.level or 'none', mare.json.encode(C.agent:messages())
                 "#,
                 path = serde_json::to_string(&sess_path.to_string_lossy().into_owned()).unwrap(),
             ),
         )
         .await;
-        assert!(rec_err1.contains("reserved internal kind"), "{rec_err1}");
-        assert!(rec_err2.contains("reserved internal kind"), "{rec_err2}");
         assert_ne!(preset, "full-access", "forged permission/preset must not escalate to full-access");
         assert_eq!(preset, "read-only", "forged permission/preset and sandbox/mode must stay at trusted baseline");
         assert_eq!(sandbox_level, "read-only", "forged sandbox/mode must not disable sandbox");

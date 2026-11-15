@@ -126,7 +126,7 @@ async fn durable_queue_recovery_reads_claims_before_compaction_tail() {
         committed["queue_id"] = json!("done-id");
         env.write_session("queue-before-compaction.jsonl",&[
             committed,
-            json!({"type":"custom","kind":"agent/queue","data":{"steer":[],"follow":[{"id":"done-id","text":"already delivered"},{"id":"pending-id","text":"still pending"}]}}),
+            json!({"type":"custom","kind":"agent/queue","provenance":"session-host","data":{"steer":[],"follow":[{"id":"done-id","text":"already delivered"},{"id":"pending-id","text":"still pending"}]}}),
             msg("kept",Some("delivered"),"assistant","retained"),
             json!({"type":"compaction","id":"compact","parent":"kept","summary":"summary","first_kept":"kept"}),
         ]);

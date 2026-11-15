@@ -139,7 +139,7 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             .await;
             assert_eq!(app["result"]["ok"], true, "{app}");
 
-            let rec = rpc_call_handling_callbacks(
+            let peer_rec = rpc_call_handling_callbacks(
                 &mut cr,
                 &mut cw,
                 6,
@@ -154,6 +154,72 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
                 &mut callbacks,
             )
             .await;
+            assert_eq!(peer_rec["error"]["code"], -32601, "{peer_rec}");
+            assert!(
+                peer_rec["error"]["message"].as_str().unwrap_or("").contains("not allowed on the peer socket"),
+                "expected peer rejection on session.record: {peer_rec}"
+            );
+
+            let (p_client, p_server) = tokio::io::duplex(65536);
+            let (psr, psw) = tokio::io::split(p_server);
+            let primary_task = tokio::task::spawn_local(serve(host.clone(), psr, psw, true, std::future::pending()));
+            let (pcr, mut pcw) = tokio::io::split(p_client);
+            let mut pcr = BufReader::new(pcr);
+            let mut primary_callbacks = vec![];
+            let p_init = rpc_call_handling_callbacks(
+                &mut pcr,
+                &mut pcw,
+                1,
+                "initialize",
+                json!({ "protocolVersion": "2.1", "capabilities": {} }),
+                &mut primary_callbacks,
+            )
+            .await;
+            assert!(p_init["error"].is_null(), "{p_init}");
+
+            let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
+            let peer_cb_fut = async {
+                loop {
+                    tokio::select! {
+                        _ = &mut done_rx => break,
+                        msg = rpc_read(&mut cr) => {
+                            if let Some(cb_method) = msg.get("method").and_then(|v| v.as_str())
+                                && let Some(cb_id) = msg.get("id")
+                            {
+                                callbacks.push(cb_method.to_string());
+                                let result = match cb_method {
+                                    "entry.render" => {
+                                        let expanded = msg["params"]["expanded"].as_bool().unwrap_or(false);
+                                        json!({ "node": if expanded { "ENTRY_EXPANDED" } else { "ENTRY_COMPACT" } })
+                                    }
+                                    _ => json!(null),
+                                };
+                                rpc_send(&mut cw, json!({ "jsonrpc": "2.0", "id": cb_id, "result": result })).await;
+                            }
+                        }
+                    }
+                }
+            };
+            let primary_rec_fut = async {
+                let rec = rpc_call_handling_callbacks(
+                    &mut pcr,
+                    &mut pcw,
+                    2,
+                    "session.record",
+                    json!({
+                        "kind": "disconnect/entry",
+                        "data": { "x": 1 },
+                        "sessionId": sess["result"]["id"],
+                        "generation": sess["result"]["generation"],
+                        "persist": true,
+                    }),
+                    &mut primary_callbacks,
+                )
+                .await;
+                let _ = done_tx.send(());
+                rec
+            };
+            let (rec, ()) = tokio::join!(primary_rec_fut, peer_cb_fut);
             assert_eq!(rec["result"]["written"], true, "{rec}");
 
             let xform = rpc_call_handling_callbacks(
@@ -192,6 +258,10 @@ async fn rpc_render_callbacks_and_disconnect_cleanup() {
             let ctx_lua = json_to_lua(host.lua(), &json!({ "message_type": "custom" })).unwrap();
             let out: String = xform_fn.call_async((ui_svc, Value::Nil, "RAW", ctx_lua)).await.unwrap();
             assert_eq!(out, "RAW", "markdown transform must be cleaned up on disconnect");
+
+            drop(pcw);
+            drop(pcr);
+            tokio::time::timeout(Duration::from_secs(5), primary_task).await.unwrap().unwrap();
         })
         .await;
 }

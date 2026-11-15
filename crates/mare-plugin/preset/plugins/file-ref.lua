@@ -95,26 +95,6 @@ return {
 		end
 
 		local function check_read_policy(target)
-			if not ctx:service("permissions") then
-				return false, "permissions policy cannot adjudicate read access"
-			end
-			local okp, verdict = pcall(function()
-				return ctx:policy("tool/before", {
-					id = "file-ref",
-					name = "read",
-					arguments = { path = target },
-					cwd = mare.cwd,
-				}, { side_effect = "read", read_only = true, unconfined = false })
-			end)
-			if not okp or type(verdict) ~= "table" then
-				return false, tostring(verdict)
-			end
-			if verdict.decision ~= "allow" then
-				return false, verdict.reason or "denied by permissions policy"
-			end
-			if not verdict.permissions_approved then
-				return false, "permissions provider did not adjudicate read access"
-			end
 			local function sandbox_allows(spec)
 				local okc, allowed_sb, reason = pcall(mare.proc.sandbox.check, "read", target, spec, mare.cwd)
 				if not okc then
@@ -125,10 +105,31 @@ return {
 				end
 				return true
 			end
+			local verdict = nil
+			if ctx:service("permissions") then
+				local okp
+				okp, verdict = pcall(function()
+					return ctx:policy("tool/before", {
+						id = "file-ref",
+						name = "read",
+						arguments = { path = target },
+						cwd = mare.cwd,
+					}, { side_effect = "read", read_only = true, unconfined = false })
+				end)
+				if not okp or type(verdict) ~= "table" then
+					return false, tostring(verdict)
+				end
+				if verdict.decision ~= "allow" then
+					return false, verdict.reason or "denied by permissions policy"
+				end
+				if not verdict.permissions_approved then
+					return false, "permissions provider did not adjudicate read access"
+				end
+			end
 			local policies = {}
 			local cur_spec, cur_snapshot = mare.proc.sandbox.snapshot_current()
 			local cur = (cur_snapshot and cur_snapshot ~= false) and cur_snapshot or nil
-			local policy = verdict.sandbox_grant or cur
+			local policy = (verdict and verdict.sandbox_grant) or cur
 			if policy ~= nil then
 				local okp_sb, err = sandbox_allows(policy)
 				if not okp_sb then
@@ -137,7 +138,8 @@ return {
 				policies[#policies + 1] = policy
 			end
 			if
-				verdict.sandbox_grant ~= nil
+				verdict
+				and verdict.sandbox_grant ~= nil
 				and cur ~= nil
 				and type(cur_spec) == "table"
 				and (cur_spec.restrict_read or (cur_spec.deny_read and #cur_spec.deny_read > 0))
@@ -148,7 +150,7 @@ return {
 				end
 				policies[#policies + 1] = cur
 			end
-			for _, sb in ipairs(verdict.sandboxes or {}) do
+			for _, sb in ipairs((verdict and verdict.sandboxes) or {}) do
 				local oksb, err = sandbox_allows(sb)
 				if not oksb then
 					return false, err

@@ -18,13 +18,6 @@ return function(D)
 		ctx:emit("session/named", { name = name })
 		return true
 	end
-	local function is_internal_caller(caller)
-		if type(caller) ~= "userdata" or type(caller.is_builtin) ~= "function" then
-			return false
-		end
-		local ok, builtin = pcall(caller.is_builtin, caller)
-		return ok and builtin == true
-	end
 	local TRUSTED_FILTERED_KINDS = {
 		["permission/preset"] = true,
 		["sandbox/mode"] = true,
@@ -33,12 +26,9 @@ return function(D)
 
 	--- record(kind, data, opts?) -> true | nil, err: a plugin's own entry outside the message
 	--- tree. By default recording alone never creates a session; opts.persist or opts.sync creates it.
-	function session.record(_, caller, kind, data, opts)
+	function session.record(_, _, kind, data, opts)
 		if type(kind) ~= "string" then
 			return nil, "session record kind must be a string"
-		end
-		if D.store.is_reserved_record_kind(kind) and not is_internal_caller(caller) then
-			return nil, "session.record cannot write reserved internal kind: " .. kind
 		end
 		if opts ~= nil then
 			if type(opts) ~= "table" then
