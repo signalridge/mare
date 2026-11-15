@@ -183,6 +183,7 @@ export default defineConfig({
 					items: [
 						{ label: 'CLI', translations: { 'zh-CN': '命令行', ja: 'CLI' }, slug: 'reference/cli' },
 						{ label: 'Slash commands', translations: { 'zh-CN': '斜杠命令', ja: 'スラッシュコマンド' }, slug: 'reference/slash-commands' },
+						{ label: 'RPC reference', translations: { 'zh-CN': 'RPC 参考', ja: 'RPC リファレンス' }, slug: 'reference/rpc' },
 						{ label: 'Environment variables', translations: { 'zh-CN': '环境变量', ja: '環境変数' }, slug: 'reference/environment' },
 						{ label: 'Files and directories', translations: { 'zh-CN': '文件与目录', ja: 'ファイルとディレクトリ' }, slug: 'reference/files' },
 						{ label: 'Exit codes', translations: { 'zh-CN': '退出码', ja: '終了コード' }, slug: 'reference/exit-codes' },

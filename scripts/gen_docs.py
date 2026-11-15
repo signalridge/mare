@@ -6,6 +6,7 @@ Sources of truth:
   docs/<lang>/reference/slash-commands.md  command registrations in the built-in plugins
   docs/<lang>/configure/options.md         the option registry (mare-config/preset/config_api.lua)
   docs/<lang>/extend/lua-api.md            the LuaLS definitions (mare-plugin/preset/types)
+  docs/<lang>/reference/rpc.md             `mare rpc schema` (mare-protocol)
 
     scripts/gen_docs.py --mare target/debug/mare           # write
     scripts/gen_docs.py --mare target/debug/mare --check   # fail when a page is stale
@@ -85,6 +86,50 @@ STRINGS = {
         "ja": "公開されている `mare.*` 関数。mare に同梱される LuaLS 定義から抽出しています。`mare init` を実行すると、エディターで補完とインラインドキュメントが使えます。",
     },
     "lua.source": {"en": "Defined in", "zh": "定义于", "ja": "定義元"},
+    "rpc.title": {"en": "RPC reference", "zh": "RPC 参考", "ja": "RPC リファレンス"},
+    "rpc.intro": {
+        "en": "Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names are camelCase. How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).",
+        "zh": "`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。字段名使用 camelCase。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。",
+        "ja": "`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。フィールド名は camelCase です。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。",
+    },
+    "rpc.version": {
+        "en": "Protocol version",
+        "zh": "协议版本",
+        "ja": "プロトコルバージョン",
+    },
+    "rpc.methods": {
+        "en": "Methods (client → mare)",
+        "zh": "方法（客户端 → mare）",
+        "ja": "メソッド（クライアント → mare）",
+    },
+    "rpc.notifications": {
+        "en": "Notifications (mare → client)",
+        "zh": "通知（mare → 客户端）",
+        "ja": "通知（mare → クライアント）",
+    },
+    "rpc.client_notifications": {
+        "en": "Notifications (client → mare)",
+        "zh": "通知（客户端 → mare）",
+        "ja": "通知（クライアント → mare）",
+    },
+    "rpc.callbacks": {
+        "en": "Callbacks (mare → client requests)",
+        "zh": "回调（mare → 客户端的请求）",
+        "ja": "コールバック（mare → クライアントへのリクエスト）",
+    },
+    "rpc.errors": {"en": "Error codes", "zh": "错误码", "ja": "エラーコード"},
+    "rpc.cols": {
+        "en": ("Field", "Type", "Required", "Description"),
+        "zh": ("字段", "类型", "必填", "说明"),
+        "ja": ("フィールド", "型", "必須", "説明"),
+    },
+    "rpc.result": {"en": "Result", "zh": "结果", "ja": "結果"},
+    "rpc.noparams": {
+        "en": "No parameters.",
+        "zh": "无参数。",
+        "ja": "パラメーターなし。",
+    },
+    "rpc.yes": {"en": "yes", "zh": "是", "ja": "はい"},
 }
 
 
@@ -361,6 +406,170 @@ def gen_lua_api(lang: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+# --- RPC -----------------------------------------------------------------------------------
+
+
+def rpc_schema(mare: str) -> dict:
+    out = subprocess.run(
+        [mare, "--clean", "rpc", "schema"],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={"NO_COLOR": "1", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
+    )
+    return json.loads(out.stdout)
+
+
+def rpc_resolve(catalog: dict, node: dict) -> dict:
+    """Follow `$ref` (a JSON pointer into the whole catalog) until a concrete schema."""
+    seen = 0
+    while isinstance(node, dict) and "$ref" in node and seen < 20:
+        target: object = catalog
+        for part in node["$ref"].lstrip("#/").split("/"):
+            target = target[part.replace("~1", "/").replace("~0", "~")]
+        node = target  # type: ignore[assignment]
+        seen += 1
+    return node
+
+
+def rpc_type(node: object) -> str:
+    """A short type label: referenced type names stay names, unions are joined with |."""
+    if node is True or node == {}:
+        return "any"
+    if not isinstance(node, dict):
+        return "any"
+    if "$ref" in node:
+        return node["$ref"].rsplit("/", 1)[-1]
+    if "const" in node:
+        return json.dumps(node["const"], ensure_ascii=False)
+    if "enum" in node:
+        return " | ".join(json.dumps(v, ensure_ascii=False) for v in node["enum"])
+    for key in ("anyOf", "oneOf"):
+        if key in node:
+            labels = []
+            for alt in node[key]:
+                label = rpc_type(alt)
+                if label not in labels:
+                    labels.append(label)
+            return " | ".join(labels)
+    if "allOf" in node and len(node["allOf"]) == 1:
+        return rpc_type(node["allOf"][0])
+    kind = node.get("type")
+    if isinstance(kind, list):
+        return " | ".join(
+            rpc_type({**node, "type": k}) if k in ("array", "object") else k
+            for k in kind
+        )
+    if kind == "array":
+        return rpc_type(node.get("items", True)) + "[]"
+    if kind == "object":
+        extra = node.get("additionalProperties")
+        if isinstance(extra, dict) and "properties" not in node:
+            return "map<string, " + rpc_type(extra) + ">"
+        return node.get("title", "object")
+    if kind == "integer" and str(node.get("format", "")).startswith("uint"):
+        return "integer ≥ 0"
+    return kind or "any"
+
+
+def rpc_fields(catalog: dict, schema: dict, lang: str) -> list[str]:
+    root = rpc_resolve(catalog, schema)
+    props: dict = {}
+    required: set = set()
+    for part in [root, *root.get("allOf", [])]:
+        part = rpc_resolve(catalog, part)
+        props.update(part.get("properties", {}))
+        required.update(part.get("required", []))
+    if not props:
+        return [STRINGS["rpc.noparams"][lang], ""]
+    cols = STRINGS["rpc.cols"][lang]
+    out = ["| " + " | ".join(cols) + " |", "|---|---|---|---|"]
+    yes = STRINGS["rpc.yes"][lang]
+    for name, prop in props.items():
+        desc = prop.get("description", "") if isinstance(prop, dict) else ""
+        if isinstance(prop, dict) and "default" in prop and prop["default"] is not None:
+            desc = (
+                desc + f" (default `{json.dumps(prop['default'], ensure_ascii=False)}`)"
+            ).strip()
+        out.append(
+            f"| `{name}` | `{cell(rpc_type(prop))}` | {yes if name in required else ''} | {cell(desc)} |"
+        )
+    out.append("")
+    return out
+
+
+def rpc_entry(catalog: dict, name: str, spec: dict, lang: str, level: str) -> list[str]:
+    params = spec.get("params", spec)
+    out = [f"{level} `{name}`", ""]
+    desc = rpc_resolve(catalog, params).get("description", "")
+    if desc:
+        out += [desc.strip(), ""]
+    out += rpc_fields(catalog, params, lang)
+    if "result" in spec:
+        result = spec["result"]
+        label = (
+            rpc_type(result)
+            if "$ref" in result
+            else result.get("title") or rpc_type(result)
+        )
+        out += [f"{STRINGS['rpc.result'][lang]}: `{cell(label)}`", ""]
+    return out
+
+
+# Hand-written pages quote the protocol version in examples; keep them on the current one.
+VERSION_QUOTES = re.compile(
+    r'("protocolVersion": ?"|"protocol_version": ?"|# mare RPC \(protocol |current )(\d+\.\d+)'
+)
+
+
+def sync_versions(version: str, check: bool) -> list[str]:
+    paths = [ROOT / "docs/rpc.md"]
+    for lang in LANGS:
+        paths += [
+            ROOT / f"docs/{lang}/integrate/rpc.md",
+            ROOT / f"docs/{lang}/integrate/json-stream.md",
+        ]
+    stale = []
+    for path in paths:
+        if not path.exists():
+            continue
+        text = path.read_text(encoding="utf-8")
+        new = VERSION_QUOTES.sub(lambda m: m.group(1) + version, text)
+        if new != text:
+            stale.append(path.relative_to(ROOT).as_posix())
+            if not check:
+                path.write_text(new, encoding="utf-8")
+    return stale
+
+
+def gen_rpc(catalog: dict, lang: str) -> str:
+    out = header(lang, "rpc")
+    out += [f"{STRINGS['rpc.version'][lang]}: **{catalog['protocolVersion']}**", ""]
+    out += [f"## {STRINGS['rpc.methods'][lang]}", ""]
+    families: dict[str, list[str]] = {}
+    for name in sorted(catalog["methods"]):
+        families.setdefault(name.split(".", 1)[0], []).append(name)
+    for family, names in families.items():
+        if names == [family]:
+            out += rpc_entry(catalog, family, catalog["methods"][family], lang, "###")
+            continue
+        out += [f"### {family}", ""]
+        for name in names:
+            out += rpc_entry(catalog, name, catalog["methods"][name], lang, "####")
+    for key, section in (
+        ("notifications", "rpc.notifications"),
+        ("clientNotifications", "rpc.client_notifications"),
+        ("callbacks", "rpc.callbacks"),
+    ):
+        out += [f"## {STRINGS[section][lang]}", ""]
+        for name in sorted(catalog.get(key, {})):
+            out += rpc_entry(catalog, name, catalog[key][name], lang, "###")
+    out += [f"## {STRINGS['rpc.errors'][lang]}", "", "| code | name |", "|---|---|"]
+    for name, code in sorted(catalog.get("errors", {}).items(), key=lambda kv: -kv[1]):
+        out.append(f"| `{code}` | `{name}` |")
+    return "\n".join(out).rstrip() + "\n"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -382,12 +591,14 @@ def main() -> int:
 
     stale = []
     commands = registered_commands(args.mare)
+    catalog = rpc_schema(args.mare)
     for lang in LANGS:
         pages = {
             f"docs/{lang}/reference/cli.md": gen_cli(args.mare, lang),
             f"docs/{lang}/reference/slash-commands.md": gen_slash(commands, lang),
             f"docs/{lang}/configure/options.md": gen_options(args.lua, lang),
             f"docs/{lang}/extend/lua-api.md": gen_lua_api(lang),
+            f"docs/{lang}/reference/rpc.md": gen_rpc(catalog, lang),
         }
         for rel, content in pages.items():
             path = ROOT / rel
@@ -397,6 +608,9 @@ def main() -> int:
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8")
+    synced = sync_versions(catalog["protocolVersion"], args.check)
+    if args.check:
+        stale += synced
     if stale:
         print(
             "stale generated docs (run scripts/gen_docs.py):",

@@ -69,7 +69,7 @@ def call(method, params=None):
 
 
 call("initialize", {
-    "protocolVersion": "2.0",
+    "protocolVersion": "2.2",
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
@@ -87,7 +87,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocolVersion":"2.0",
+  "protocolVersion":"2.2",
   "client":{"name":"my-host","version":"1.0"},
   "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
   "callbackTimeoutMs":30000,
@@ -96,7 +96,7 @@ mare からのリクエスト (コールバック) には `id` と `method` が�
 
 | パラメーター | 意味 |
 |---|---|
-| `protocolVersion` | `major.minor`。不正な値や異なるメジャーバージョンは `-32002` で失敗します。省略すると、サーバーの現在のバージョン (`2.0`) が選ばれます。 |
+| `protocolVersion` | `major.minor`。不正な値や異なるメジャーバージョンは `-32002` で失敗します。省略すると、サーバーの現在のバージョンが選ばれます（[RPC リファレンス](../reference/rpc.md) を参照）。 |
 | `client` | `{name, version?}`。情報提供用。 |
 | `capabilities` | 応答できるコールバック: `tools`、`hooks`、`ui`、`approvals`、`services`。すべて既定は `false` です。mare は、宣言していないコールバックを送りません。 |
 | `callbackTimeoutMs` | 通常のコールバックの期限。既定は 30000。 |

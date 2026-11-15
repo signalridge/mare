@@ -69,7 +69,7 @@ def call(method, params=None):
 
 
 call("initialize", {
-    "protocolVersion": "2.0",
+    "protocolVersion": "2.2",
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
@@ -87,7 +87,7 @@ proc.wait()
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocolVersion":"2.0",
+  "protocolVersion":"2.2",
   "client":{"name":"my-host","version":"1.0"},
   "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
   "callbackTimeoutMs":30000,
@@ -96,7 +96,7 @@ proc.wait()
 
 | 参数 | 含义 |
 |---|---|
-| `protocolVersion` | `major.minor`。格式错误的值或不同的主版本会以 `-32002` 失败。省略则选用服务器当前的版本（`2.0`）。 |
+| `protocolVersion` | `major.minor`。格式错误的值或不同的主版本会以 `-32002` 失败。省略则选用服务器当前的版本（见 [RPC 参考](../reference/rpc.md)）。 |
 | `client` | `{name, version?}`，仅供参考。 |
 | `capabilities` | 你会回答的回调：`tools`、`hooks`、`ui`、`approvals`、`services`。默认全部为 `false`。mare 绝不会发送你没有声明的回调。 |
 | `callbackTimeoutMs` | 普通回调的期限。默认 30000。 |

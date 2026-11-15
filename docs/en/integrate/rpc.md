@@ -69,7 +69,7 @@ def call(method, params=None):
 
 
 call("initialize", {
-    "protocolVersion": "2.0",
+    "protocolVersion": "2.2",
     "client": {"name": "demo", "version": "0.1"},
     "capabilities": {"approvals": True},
 })
@@ -87,7 +87,7 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-  "protocolVersion":"2.0",
+  "protocolVersion":"2.2",
   "client":{"name":"my-host","version":"1.0"},
   "capabilities":{"tools":true,"hooks":true,"ui":true,"approvals":true,"services":false},
   "callbackTimeoutMs":30000,
@@ -96,7 +96,7 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 
 | Param | Meaning |
 |---|---|
-| `protocolVersion` | `major.minor`. A malformed value or a different major fails with `-32002`. Omitting it selects the server's current version (`2.0`). |
+| `protocolVersion` | `major.minor`. A malformed value or a different major fails with `-32002`. Omitting it selects the server's current version (see the [RPC reference](../reference/rpc.md)). |
 | `client` | `{name, version?}`, informational. |
 | `capabilities` | The callbacks you answer: `tools`, `hooks`, `ui`, `approvals`, `services`. All default to `false`. mare never sends a callback you did not declare. |
 | `callbackTimeoutMs` | Deadline for ordinary callbacks. Default 30000. |

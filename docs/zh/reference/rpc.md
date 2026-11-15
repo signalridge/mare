@@ -1,0 +1,1908 @@
+# RPC 参考
+
+`mare --rpc` 的全部方法、通知和回调，取自 `mare rpc schema`。字段名使用 camelCase。会话如何经 RPC 运行以及示例见 [JSON-RPC](../integrate/rpc.md)。
+
+> 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
+
+协议版本: **2.2**
+
+## 方法（客户端 → mare）
+
+### `abort`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `requestId` | `string \| null` |  | Idempotency key: a repeated `abort` with the same `requestId` in the same session returns the original cancelled inputs without cancelling a newer turn or clearing newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`. |
+
+结果: `AbortResult`
+
+### agent
+
+#### `agent.cancel`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `AgentCancelResult`
+
+#### `agent.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `AgentInfo`
+
+#### `agent.list`
+
+无参数。
+
+结果: `AgentListResult`
+
+#### `agent.spawn`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `prompt` | `string` | 是 |  |
+| `name` | `string \| null` |  |  |
+| `label` | `string \| null` |  |  |
+| `runId` | `string \| null` |  |  |
+| `seq` | `integer \| null` |  |  |
+| `task` | `string \| null` |  |  |
+| `model` | `string \| null` |  |  |
+| `effort` | `string \| null` |  |  |
+| `system` | `string \| null` |  |  |
+| `persona` | `string \| null` |  |  |
+| `cwd` | `string \| null` |  |  |
+| `tools` | `string[] \| null` |  |  |
+| `messages` | `any[] \| null` |  |  |
+| `config` | `any` |  |  |
+| `params` | `any` |  |  |
+
+结果: `AgentInfo`
+
+#### `agent.steer`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `text` | `string` | 是 |  |
+
+结果: `AgentSteerResult`
+
+#### `agent.wait`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `timeoutMs` | `integer \| null` |  |  |
+
+结果: `AgentWaitResult`
+
+### command
+
+#### `command.run`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 | e.g. `/compact focus on the parser` |
+
+结果: `CommandRunResult`
+
+### commands
+
+#### `commands.list`
+
+无参数。
+
+结果: `Array_of_CommandInfo`
+
+#### `commands.register`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string` | 是 |  |
+| `description` | `string \| null` |  |  |
+| `availability` | `string[] \| null` |  |  |
+| `replace` | `boolean` |  | (default `false`) |
+
+结果: `CommandRegistration`
+
+#### `commands.unregister`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `CommandUnregisterResult`
+
+### `compact`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `instructions` | `string \| null` |  |  |
+
+结果: `OkResult`
+
+### config
+
+#### `config.describe`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
+
+结果: `ConfigDescribeResult`
+
+### entry
+
+#### `entry.renderer`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `string` | 是 |  |
+
+结果: `OkResult`
+
+### events
+
+#### `events.subscribe`
+
+`events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `include` | `string[] \| null` |  |  |
+| `exclude` | `string[] \| null` |  |  |
+
+结果: `OkResult`
+
+### flags
+
+#### `flags.get`
+
+`flags.get` params.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string` | 是 |  |
+
+结果: `FlagsGetResult`
+
+#### `flags.list`
+
+无参数。
+
+结果: `FlagsListResult`
+
+### `follow_up`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
+
+结果: `OkResult`
+
+### fs
+
+#### `fs.list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `path` | `string` | 是 |  |
+
+结果: `FsListResult`
+
+#### `fs.read`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `path` | `string` | 是 |  |
+| `maxBytes` | `integer \| null` |  | Optional cap rejecting oversized files before reading and bounding concurrent growth. |
+
+结果: `FsReadResult`
+
+#### `fs.stat`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `path` | `string` | 是 |  |
+
+结果: `FsStatResult`
+
+#### `fs.unwatch`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `watchId` | `string` | 是 |  |
+
+结果: `FsUnwatchResult`
+
+#### `fs.watch`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `path` | `string` | 是 |  |
+
+结果: `FsWatchResult`
+
+#### `fs.write`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `path` | `string` | 是 |  |
+| `dataBase64` | `string` | 是 |  |
+| `atomic` | `boolean` |  | (default `false`) |
+| `createNew` | `boolean` |  | (default `false`) |
+
+结果: `FsWriteResult`
+
+### hooks
+
+#### `hooks.subscribe`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `hooks` | `HookSpec[]` | 是 |  |
+
+结果: `HooksSubscribeResult`
+
+#### `hooks.unsubscribe`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `ids` | `string[]` | 是 |  |
+
+结果: `HooksUnsubscribeResult`
+
+### `initialize`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
+| `client` | `ClientInfo \| null` |  |  |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "messages": false, "renderers": false}`) |
+| `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host (default 30000). |
+| `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
+
+结果: `InitializeResult`
+
+### jobs
+
+#### `jobs.background`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `OkResult`
+
+#### `jobs.kill`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `reason` | `string \| null` |  |  |
+| `silent` | `boolean \| null` |  |  |
+
+结果: `JobsKillResult`
+
+#### `jobs.list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `owner` | `string \| null` |  |  |
+
+结果: `JobsListResult`
+
+#### `jobs.read`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `maxBytes` | `integer \| null` |  |  |
+
+结果: `JobsReadResult`
+
+### markdown
+
+#### `markdown.register_transform`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `messageTypes` | `MarkdownMessageType[] \| null` |  |  |
+
+结果: `MarkdownRegisterTransformResult`
+
+#### `markdown.transform`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
+| `messageType` | `MarkdownMessageType \| null` |  |  |
+| `isStreaming` | `boolean \| null` |  |  |
+| `availableWidth` | `integer \| null` |  |  |
+| `messageId` | `string \| null` |  |  |
+| `timestamp` | `integer \| null` |  |  |
+
+结果: `MarkdownTransformResult`
+
+### mcp
+
+#### `mcp.connect`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `server` | `string` | 是 |  |
+
+结果: `McpServerActionResult`
+
+#### `mcp.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `server` | `string` | 是 |  |
+| `name` | `string` | 是 |  |
+| `arguments` | `map&lt;string, string&gt; \| null` |  |  |
+
+结果: `McpGetPromptResult`
+
+#### `mcp.list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `server` | `string \| null` |  |  |
+| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+
+结果: `McpListResult`
+
+#### `mcp.prompts`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `server` | `string \| null` |  |  |
+| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+
+结果: `McpPromptsResult`
+
+#### `mcp.read`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `server` | `string` | 是 |  |
+| `uri` | `string` | 是 |  |
+
+结果: `McpReadResult`
+
+#### `mcp.reconnect`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `server` | `string` | 是 |  |
+
+结果: `McpServerActionResult`
+
+#### `mcp.resources`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `server` | `string \| null` |  |  |
+| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+
+结果: `McpResourcesResult`
+
+#### `mcp.servers`
+
+无参数。
+
+结果: `McpServersResult`
+
+### message
+
+#### `message.append`
+
+`message.append`: append a custom message that enters model context.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `type` | `string` | 是 |  |
+| `content` | `any` | 是 | string or array of `{ type = "text" \| "image", ... }` content blocks |
+| `display` | `boolean \| null` |  | true (default) shows in transcript; false hides from display while still entering context |
+| `details` | `any` |  |  |
+| `delivery` | `MessageDeliveryParams \| null` |  |  |
+
+结果: `MessageAppendResult`
+
+#### `message.register_type`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `type` | `string` | 是 |  |
+| `hasValidate` | `boolean` |  | (default `false`) |
+| `hasRender` | `boolean` |  | (default `false`) |
+
+结果: `OkResult`
+
+#### `message.types`
+
+无参数。
+
+结果: `MessageTypesResult`
+
+### models
+
+#### `models.list`
+
+无参数。
+
+结果: `ModelsListResult`
+
+### options
+
+#### `options.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
+| `describe` | `boolean` |  | return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values (default `false`) |
+
+结果: `object`
+
+#### `options.set`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `values` | `object` | 是 | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
+
+结果: `OkResult`
+
+### output
+
+#### `output.backends`
+
+无参数。
+
+结果: `Array_of_OutputBackendInfo`
+
+#### `output.read`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `offset` | `integer \| null` |  |  |
+| `limit` | `integer \| null` |  |  |
+| `cursor` | `integer \| null` |  |  |
+
+结果: `OutputReadResult`
+
+#### `output.readBytes`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `cursor` | `integer \| null` |  |  |
+| `limit` | `integer \| null` |  |  |
+
+结果: `OutputReadBytesResult`
+
+#### `output.release`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+
+结果: `OkResult`
+
+#### `output.spill`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `content` | `string` | 是 |  |
+| `backend` | `string \| null` |  |  |
+
+结果: `OutputSpillResult`
+
+#### `output.spillBytes`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `backend` | `string \| null` |  |  |
+| `data` | `string` | 是 | Strict padded standard base64, without whitespace. |
+
+结果: `OutputSpillResult`
+
+### packages
+
+#### `packages.dirs`
+
+`packages.dirs` params.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `string \| null` |  | Content kind (`skills \| extensions \| prompts \| themes \| types`), or omitted for installed package roots. |
+
+结果: `PackagesDirsResult`
+
+#### `packages.install`
+
+`packages.install`, `packages.update`, and `packages.remove` params.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
+
+结果: `PackagesActionResult`
+
+#### `packages.remove`
+
+`packages.install`, `packages.update`, and `packages.remove` params.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
+
+结果: `PackagesActionResult`
+
+#### `packages.status`
+
+`packages.status` params.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `string \| null` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
+
+结果: `PackagesStatusResult`
+
+#### `packages.update`
+
+`packages.install`, `packages.update`, and `packages.remove` params.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
+
+结果: `PackagesActionResult`
+
+### peer
+
+#### `peer.client_close`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+结果: `PeerClientOutcome`
+
+#### `peer.client_connect`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `target` | `PeerTarget` | 是 |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+结果: `PeerClientOutcome`
+
+#### `peer.client_info`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+结果: `PeerClientOutcome`
+
+#### `peer.client_list`
+
+无参数。
+
+结果: `PeerClientOutcome`
+
+#### `peer.client_send`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `text` | `string` | 是 |  |
+| `notifyWhenIdle` | `boolean` |  | (default `false`) |
+| `queueOnly` | `boolean` |  | (default `false`) |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+结果: `PeerClientOutcome`
+
+#### `peer.client_status`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+结果: `PeerClientOutcome`
+
+#### `peer.client_wait_idle`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `currentOrNext` | `boolean` |  | (default `false`) |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+结果: `PeerClientOutcome`
+
+#### `peer.client_wait_message`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `handle` | `string` | 是 |  |
+| `id` | `string` | 是 |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+结果: `PeerClientOutcome`
+
+#### `peer.idle_subscribe`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `subscriptionId` | `string` | 是 |  |
+| `currentOrNext` | `boolean` |  | (default `false`) |
+
+结果: `PeerIdleSubscribeResult`
+
+#### `peer.idle_unsubscribe`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `subscriptionId` | `string` | 是 |  |
+
+结果: `PeerIdleUnsubscribeResult`
+
+#### `peer.info`
+
+无参数。
+
+结果: `PeerInfo`
+
+#### `peer.message`
+
+`peer.message` params: a message from another session. Where the socket reports the
+connecting process (Unix credentials), a `from` that disagrees with it is refused: a `pid`
+other than the connecting process's, or the `name` of a registered session that isn't it.
+Everything else in `from`, and `policy`, is self-reported: shown only, never grounds for
+allowing anything. Always held until the receiving user confirms (SPEC §5.11); a plugin can
+take it over via the `peer/inbound` event. Never an approval.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
+| `text` | `string` | 是 |  |
+| `notifyWhenIdle` | `boolean` |  | also send one `peer.idle` notification on this connection the next time the receiver goes idle (default `false`) |
+| `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
+| `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
+
+结果: `PeerMessageResult`
+
+#### `peer.notify_when_idle`
+
+无参数。
+
+结果: `OkResult`
+
+### process
+
+#### `process.kill`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `processHandle` | `string` | 是 |  |
+
+结果: `ProcessKillResult`
+
+#### `process.resize`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `processHandle` | `string` | 是 |  |
+| `size` | `ProcessTerminalSize` | 是 |  |
+
+结果: `ProcessResizeResult`
+
+#### `process.spawn`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `processHandle` | `string` | 是 |  |
+| `command` | `string[]` | 是 |  |
+| `cwd` | `string \| null` |  |  |
+| `env` | `map&lt;string, string&gt; \| null` |  |  |
+| `tty` | `boolean` |  | (default `false`) |
+| `size` | `ProcessTerminalSize \| null` |  |  |
+
+结果: `ProcessSpawnResult`
+
+#### `process.write`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `processHandle` | `string` | 是 |  |
+| `dataBase64` | `string` |  | (default `""`) |
+| `closeStdin` | `boolean` |  | (default `false`) |
+
+结果: `ProcessWriteResult`
+
+### prompt
+
+#### `prompt`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
+| `wait` | `boolean` |  | respond only when the run finished (result in `PromptResult.result`); otherwise respond immediately and follow progress through `event` notifications (default `false`) |
+| `requestId` | `string \| null` |  | Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns the original `turnId` instead of starting another turn; the same id with different content is an error (`REQUEST_ID_CONFLICT`) |
+| `outputSchema` | `any` |  | Optional JSON Schema that the final assistant output must conform to |
+
+结果: `PromptResult`
+
+#### `prompt.try`
+
+Conditional whole-run idle admission. Never queues when the agent is busy.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
+| `sessionId` | `string` | 是 |  |
+| `generation` | `string` | 是 |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `options` | `TryPromptOptions` |  | (default `{}`) |
+
+结果: `TryPromptResult`
+
+### providers
+
+#### `providers.register`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string` | 是 |  |
+| `defaultModel` | `string \| null` |  |  |
+| `models` | `ProviderModelSpec[]` | 是 |  |
+| `replace` | `boolean` |  | (default `false`) |
+
+结果: `ProviderRegistration`
+
+#### `providers.unregister`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `ProviderUnregisterResult`
+
+### query
+
+#### `query.call`
+
+Generic query operation selected from a lifecycle-owned provider registry.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `operation` | `string` | 是 |  |
+| `arguments` | `any` | 是 |  |
+| `provider` | `string \| null` |  |  |
+
+结果: `object`
+
+#### `query.providers`
+
+无参数。
+
+结果: `object[]`
+
+### realtime
+
+#### `realtime.append`
+
+`realtime.append` params: append input audio (or text) to an active realtime session.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string \| null` |  |  |
+| `audio` | `AudioChunk \| null` |  |  |
+| `text` | `string \| null` |  |  |
+
+结果: `RealtimeAppendResult`
+
+#### `realtime.start`
+
+`realtime.start` params: start a realtime audio session.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `model` | `string \| null` |  | optional model override (`provider/id`) for the realtime session |
+| `outputModality` | `RealtimeOutputModality` |  | (default `"audio"`) |
+| `voice` | `string \| null` |  | optional voice identifier |
+| `transport` | `RealtimeTransport \| null` |  | optional transport configuration (WebSocket or WebRTC SDP offer) |
+| `instructions` | `string \| null` |  | optional session instructions |
+
+结果: `RealtimeStartResult`
+
+#### `realtime.stop`
+
+`realtime.stop` params: stop an active realtime audio session.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+
+结果: `RealtimeStopResult`
+
+### sandbox
+
+#### `sandbox.cancel`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `OkResult`
+
+#### `sandbox.catalog`
+
+无参数。
+
+结果: `object[]`
+
+#### `sandbox.list`
+
+无参数。
+
+结果: `object[]`
+
+#### `sandbox.reset`
+
+无参数。
+
+结果: `OkResult`
+
+#### `sandbox.run`
+
+Controlled script request; capabilities are existing tool names, never executable host code.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `code` | `string` | 是 |  |
+| `capabilities` | `string[]` |  | (default `[]`) |
+| `timeoutMs` | `SandboxTimeout \| null` |  |  |
+| `yieldTimeMs` | `integer \| null` |  |  |
+| `maxOutputTokens` | `integer \| null` |  |  |
+| `stateOwner` | `string \| null` |  |  |
+
+结果: `SandboxRunResult`
+
+#### `sandbox.start`
+
+Controlled script request; capabilities are existing tool names, never executable host code.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `code` | `string` | 是 |  |
+| `capabilities` | `string[]` |  | (default `[]`) |
+| `timeoutMs` | `SandboxTimeout \| null` |  |  |
+| `yieldTimeMs` | `integer \| null` |  |  |
+| `maxOutputTokens` | `integer \| null` |  |  |
+| `stateOwner` | `string \| null` |  |  |
+
+结果: `SandboxCellResult`
+
+#### `sandbox.status`
+
+无参数。
+
+结果: `object`
+
+#### `sandbox.wait`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `yieldTimeMs` | `integer \| null` |  |  |
+| `maxOutputTokens` | `integer \| null` |  |  |
+| `terminate` | `boolean` |  | (default `false`) |
+
+结果: `SandboxCellResult`
+
+### services
+
+#### `services.call`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `service` | `string` | 是 |  |
+| `method` | `string` | 是 |  |
+| `arguments` | `any` |  | (default `{}`) |
+
+结果: `any`
+
+#### `services.list`
+
+无参数。
+
+结果: `Array_of_ServiceInfo`
+
+#### `services.register`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string` | 是 |  |
+| `methods` | `map&lt;string, MethodSpec&gt;` | 是 |  |
+| `replace` | `boolean` |  | (default `false`) |
+
+结果: `Registration`
+
+#### `services.unregister`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `UnregisterResult`
+
+### session
+
+#### `session.archive`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session` | `string \| null` |  |  |
+
+结果: `SessionArchiveResult`
+
+#### `session.delete`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session` | `string \| null` |  |  |
+
+结果: `SessionDeleteResult`
+
+#### `session.entries`
+
+无参数。
+
+结果: `SessionEntriesResult`
+
+#### `session.fork`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
+
+结果: `SessionInfo`
+
+#### `session.label`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `label` | `string` | 是 |  |
+| `target` | `string \| null` |  |  |
+
+结果: `SessionLabelResult`
+
+#### `session.list`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `all` | `boolean` |  | every project instead of the current working directory (default `false`) |
+
+结果: `object[]`
+
+#### `session.messages`
+
+无参数。
+
+结果: `SessionMessagesResult`
+
+#### `session.new`
+
+无参数。
+
+结果: `SessionInfo`
+
+#### `session.read_event`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `eventId` | `string` | 是 |  |
+| `before` | `integer \| null` |  |  |
+| `after` | `integer \| null` |  |  |
+| `offset` | `integer \| null` |  |  |
+| `maxBytes` | `integer \| null` |  |  |
+
+结果: `HistoryEvent`
+
+#### `session.record`
+
+Session-owned custom record write. Sync acknowledges fsync, not merely file creation.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `string` | 是 |  |
+| `data` | `RecordData` | 是 |  |
+| `sessionId` | `string` | 是 |  |
+| `generation` | `string` | 是 |  |
+| `sync` | `boolean` |  | (default `false`) |
+| `persist` | `boolean` |  | (default `false`) |
+
+结果: `SessionRecordResult`
+
+#### `session.records`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `string` | 是 |  |
+| `sessionId` | `string` | 是 |  |
+| `generation` | `string` | 是 |  |
+
+结果: `Array_of_RecordData`
+
+#### `session.rename`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string` | 是 |  |
+| `session` | `string \| null` |  |  |
+
+结果: `SessionInfo`
+
+#### `session.resume`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session` | `string` | 是 | session file path, or a session id (prefix) |
+
+结果: `SessionInfo`
+
+#### `session.rewind`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `beforeEntry` | `string \| null` |  |  |
+| `text` | `string \| null` |  |  |
+| `summarize` | `boolean` |  | (default `false`) |
+
+结果: `SessionInfo`
+
+#### `session.search_events`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `query` | `string` |  | (default `""`) |
+| `titleQuery` | `string \| null` |  |  |
+| `sortKey` | `HistorySortKey \| null` |  |  |
+| `sortDirection` | `HistorySortDirection \| null` |  |  |
+| `filters` | `HistoryFilters \| null` |  |  |
+| `eventFilters` | `HistoryEventFilters \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `cursor` | `string \| null` |  |  |
+| `stepBound` | `boolean \| null` |  |  |
+
+结果: `HistoryPage`
+
+#### `session.search_sessions`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `query` | `string` |  | (default `""`) |
+| `titleQuery` | `string \| null` |  |  |
+| `sortKey` | `HistorySortKey \| null` |  |  |
+| `sortDirection` | `HistorySortDirection \| null` |  |  |
+| `filters` | `HistoryFilters \| null` |  |  |
+| `eventFilters` | `HistoryEventFilters \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `cursor` | `string \| null` |  |  |
+| `stepBound` | `boolean \| null` |  |  |
+
+结果: `HistoryPage`
+
+#### `session.trace_event`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string \| null` |  |  |
+| `eventId` | `string \| null` |  |  |
+| `seq` | `integer \| null` |  |  |
+
+结果: `HistoryEventTrace`
+
+#### `session.trace_session`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string` | 是 |  |
+
+结果: `HistorySessionTrace`
+
+#### `session.transition`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `spec` | `any` | 是 |  |
+| `expected` | `TransitionSource` | 是 |  |
+| `defer` | `boolean` |  | (default `false`) |
+
+结果: `TransitionReceipt`
+
+#### `session.unarchive`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session` | `string` | 是 |  |
+
+结果: `SessionUnarchiveResult`
+
+### `shutdown`
+
+无参数。
+
+结果: `OkResult`
+
+### state
+
+#### `state.compare_exchange`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `namespace` | `string` | 是 |  |
+| `expected_revision` | `integer ≥ 0` | 是 |  |
+| `value` | `any` | 是 |  |
+| `delete` | `boolean` |  | (default `false`) |
+
+结果: `StateCompareExchangeResult`
+
+#### `state.get`
+
+无参数。
+
+结果: `object`
+
+#### `state.snapshot`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `namespace` | `string` | 是 |  |
+
+结果: `StateSnapshotResult`
+
+### status
+
+#### `status.get`
+
+无参数。
+
+结果: `StatusParams`
+
+### `steer`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
+
+结果: `OkResult`
+
+### terminal
+
+#### `terminal.close`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string` | 是 |  |
+| `graceMs` | `integer \| null` |  |  |
+
+结果: `TerminalCloseResult`
+
+#### `terminal.list`
+
+无参数。
+
+结果: `TerminalListResult`
+
+#### `terminal.open`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string \| null` |  |  |
+| `cmd` | `string \| null` |  |  |
+| `args` | `string[] \| null` |  |  |
+| `cwd` | `string \| null` |  |  |
+| `env` | `map&lt;string, string&gt; \| null` |  |  |
+| `cols` | `integer \| null` |  |  |
+| `rows` | `integer \| null` |  |  |
+| `bufferBytes` | `integer \| null` |  |  |
+| `scrollbackLines` | `integer \| null` |  |  |
+| `emulate` | `boolean \| null` |  |  |
+
+结果: `TerminalSessionSnapshot`
+
+#### `terminal.read`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string` | 是 |  |
+| `offset` | `integer \| null` |  |  |
+| `count` | `integer \| null` |  |  |
+| `cursor` | `integer \| null` |  |  |
+| `maxBytes` | `integer \| null` |  |  |
+| `screen` | `boolean \| null` |  |  |
+| `waitMs` | `integer \| null` |  |  |
+
+结果: `TerminalReadResult`
+
+#### `terminal.resize`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string` | 是 |  |
+| `cols` | `integer ≥ 0` | 是 |  |
+| `rows` | `integer ≥ 0` | 是 |  |
+
+结果: `TerminalResizeResult`
+
+#### `terminal.send`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string` | 是 |  |
+| `text` | `string \| null` |  |  |
+| `submit` | `boolean \| null` |  |  |
+| `waitMs` | `integer \| null` |  |  |
+| `maxBytes` | `integer \| null` |  |  |
+| `screen` | `boolean \| null` |  |  |
+
+结果: `TerminalSendResult`
+
+#### `terminal.signal`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string` | 是 |  |
+| `signal` | `TerminalSignal` | 是 |  |
+
+结果: `TerminalSignalResult`
+
+### theme
+
+#### `theme.cancel_preview`
+
+无参数。
+
+结果: `ThemeSnapshot`
+
+#### `theme.get`
+
+无参数。
+
+结果: `ThemeSnapshot`
+
+#### `theme.inspect`
+
+无参数。
+
+结果: `object[]`
+
+#### `theme.list`
+
+无参数。
+
+结果: `Array_of_ThemeDescriptor`
+
+#### `theme.override`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `styles` | `map&lt;string, ThemeStyle&gt;` | 是 |  |
+
+结果: `ThemeSnapshot`
+
+#### `theme.preview`
+
+A registered declarative theme. Colors and style values are validated by the provider.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string` | 是 |  |
+
+结果: `ThemeSnapshot`
+
+#### `theme.register`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `definition` | `ThemeDefinition` | 是 |  |
+
+结果: `ThemeSnapshot`
+
+#### `theme.reset`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `boolean`
+
+#### `theme.select`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string` | 是 |  |
+| `save` | `boolean` |  | (default `false`) |
+
+结果: `ThemeSnapshot`
+
+#### `theme.unregister`
+
+A registered declarative theme. Colors and style values are validated by the provider.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string` | 是 |  |
+
+结果: `boolean`
+
+### tools
+
+#### `tools.register`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `tools` | `ToolSpec[]` | 是 |  |
+
+结果: `ToolsRegisterResult`
+
+#### `tools.unregister`
+
+`tools.unregister` (host → mare)
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `ids` | `string[]` | 是 |  |
+
+结果: `ToolsUnregisterResult`
+
+### ui
+
+#### `ui.markdown.cancel`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `OkResult`
+
+#### `ui.markdown.present`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `source` | `string` | 是 |  |
+| `viewport` | `MarkdownViewport \| null` |  |  |
+| `replay` | `boolean` |  | (default `false`) |
+
+结果: `MarkdownPresentation`
+
+#### `ui.markdown.presenters`
+
+无参数。
+
+结果: `Array_of_MarkdownPresenter`
+
+#### `ui.markdown.release`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `OkResult`
+
+#### `ui.markdown.snapshot`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+
+结果: `Nullable_MarkdownPresentation`
+
+#### `ui.select.highlight`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `selectId` | `string` | 是 |  |
+| `index` | `integer ≥ 0` | 是 | 0-based item index |
+| `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
+
+结果: `UiSelectHighlightResult`
+
+### web
+
+#### `web.fetch`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `url` | `string` | 是 |  |
+| `timeoutMs` | `integer \| null` |  |  |
+
+结果: `WebFetchResult`
+
+#### `web.providers`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `WebKind` | 是 |  |
+
+结果: `Array_of_WebProviderInfo`
+
+#### `web.register`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `WebKind` | 是 |  |
+| `id` | `string` | 是 |  |
+
+结果: `OkResult`
+
+#### `web.search`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `queries` | `string[]` | 是 |  |
+| `timeoutMs` | `integer \| null` |  |  |
+
+结果: `WebSearchResult`
+
+#### `web.selection`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `WebKind` | 是 |  |
+
+结果: `WebSelectionResult`
+
+#### `web.unregister`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `WebKind` | 是 |  |
+| `id` | `string` | 是 |  |
+
+结果: `OkResult`
+
+## 通知（mare → 客户端）
+
+### `$/cancelRequest`
+
+Cancels an outstanding mare-to-host request. Late replies to this ID are ignored.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `RequestId` | 是 |  |
+
+### `event`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `type` | `string` | 是 | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `data` | `any` |  |  |
+| `sessionId` | `string \| null` |  | session the event belongs to |
+| `turnId` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
+| `seq` | `integer ≥ 0` |  | per-connection sequence number, strictly increasing (default `0`) |
+
+### `fs/changed`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `watchId` | `string` | 是 |  |
+| `changedPaths` | `string[]` | 是 |  |
+| `truncated` | `boolean` |  |  |
+
+### `peer.idle`
+
+`peer.idle` notification (mare → peer).
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `subscriptionId` | `string \| null` |  |  |
+| `pid` | `integer ≥ 0` | 是 |  |
+| `name` | `string \| null` |  |  |
+| `state` | `string` | 是 | "idle" \| "exited" |
+
+### `peer.message_status`
+
+`peer.message_status` notification (mare → peer): the receiving user's decision on a held
+message.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `status` | `string` | 是 | "delivered" \| "rejected" |
+| `reason` | `string \| null` |  |  |
+
+### `process/exited`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `processHandle` | `string` | 是 |  |
+| `exitCode` | `integer \| null` |  |  |
+
+### `process/outputDelta`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `processHandle` | `string` | 是 |  |
+| `stream` | `ProcessOutputStream` | 是 |  |
+| `dataBase64` | `string` | 是 |  |
+
+### `realtime.audio_delta`
+
+`realtime/audio-delta` event and `realtime.audio_delta` notification payload.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `sessionId` | `string` | 是 |  |
+| `audio` | `AudioChunk` | 是 |  |
+
+### `status/changed`
+
+`status/changed` (mare → host): the unified agent state of SPEC §5.10.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `state` | `string` | 是 | idle \| working \| blocked |
+| `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
+| `session` | `StatusSession` |  | (default `{"id": null, "path": null, "resume": null}`) |
+| `cwd` | `string \| null` |  |  |
+| `model` | `string \| null` |  |  |
+| `pid` | `integer \| null` |  |  |
+| `seq` | `integer ≥ 0` | 是 | strictly increasing; drop updates with a lower seq than the last one seen |
+
+### `stream.failed`
+
+`event` notification params — exactly one `mare -p --json` line.
+An event stream is incomplete and this connection will close.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `error` | `string` | 是 |  |
+
+### `ui.editor_config`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `prompt` | `string \| null` |  |  |
+| `placeholder` | `string \| null` |  |  |
+| `busyPlaceholder` | `string \| null` |  |  |
+| `border` | `string \| null` |  |  |
+
+### `ui.editor_hint`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
+
+### `ui.markdown.changed`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `source` | `string` | 是 |  |
+| `revision` | `integer ≥ 0` | 是 |  |
+| `generation` | `integer ≥ 0` | 是 |  |
+| `sessionId` | `string \| null` |  |  |
+| `sessionGeneration` | `string \| null` |  |  |
+| `pending` | `integer ≥ 0` | 是 |  |
+| `enhanced` | `boolean` | 是 |  |
+| `diagnostic` | `string \| null` |  |  |
+| `node` | `any` | 是 | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
+
+### `ui.notify`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
+| `level` | `string \| null` |  | info \| success \| warning \| error |
+
+### `ui.select.close`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `selectId` | `string` | 是 |  |
+
+### `ui.select.update`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `selectId` | `string` | 是 |  |
+| `items` | `UiSelectItem[]` |  |  |
+| `tabs` | `UiSelectTab[]` |  |  |
+
+### `ui.set_editor`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `text` | `string` | 是 |  |
+| `keepDraft` | `boolean` |  | (default `false`) |
+| `prepend` | `boolean` |  | (default `false`) |
+
+### `ui.status`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `align` | `string` | 是 |  |
+| `order` | `integer` |  | (default `0`) |
+| `keep` | `boolean` |  | (default `false`) |
+| `text` | `string \| null` |  |  |
+
+### `ui.widget`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `slot` | `string` | 是 |  |
+| `order` | `integer` |  | (default `0`) |
+| `text` | `string \| null` |  |  |
+
+## 通知（客户端 → mare）
+
+### `provider.stream_delta`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `streamId` | `string` | 是 |  |
+| `event` | `any` | 是 |  |
+
+### `tool.update`
+
+`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `callId` | `string` | 是 | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
+| `partial` | `ToolUpdatePartial` | 是 | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
+
+## 回调（mare → 客户端的请求）
+
+### `approval.request`
+
+`approval.request` (mare → host): a tool call or a network host needs approval.
+No answer (timeout, disconnect, error, invalid result) counts as `deny`.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `string` | 是 | "tool" or "network" |
+| `callId` | `string \| null` |  | tool call id (kind = tool) |
+| `tool` | `string \| null` |  | tool name (kind = tool) |
+| `arguments` | `any` |  | the call's arguments (kind = tool) |
+| `command` | `string \| null` |  | shell command, when the tool runs one |
+| `diff` | `string \| null` |  | proposed change (patch / edit), when the tool writes files |
+| `host` | `string \| null` |  | host:port (kind = network) |
+| `cwd` | `string` | 是 |  |
+| `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
+| `sideEffect` | `string \| null` |  | "read" \| "write" \| "external" |
+| `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |
+| `proposedAmendment` | `any` |  | a rule the policy proposes for `allowAmend` (opaque to core) |
+| `requestedPermissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
+| `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
+
+结果: `ApprovalRequestResult`
+
+### `command.call`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registrationId` | `string` | 是 |  |
+| `name` | `string` | 是 |  |
+| `args` | `string` | 是 |  |
+
+结果: `any`
+
+### `entry.render`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `string` | 是 |  |
+| `entry` | `any` | 是 |  |
+| `expanded` | `boolean` | 是 |  |
+
+结果: `RenderCallbackResult`
+
+### `hook.call`
+
+`hook.call` (mare → host)
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `event` | `string` | 是 |  |
+| `mode` | `HookMode` | 是 |  |
+| `args` | `any[]` | 是 | the event arguments (for waterfall: the current value first) |
+
+结果: `HookCallResult`
+
+### `markdown.transform_call`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `id` | `string` | 是 |  |
+| `text` | `string` | 是 |  |
+| `messageType` | `MarkdownMessageType \| null` |  |  |
+| `isStreaming` | `boolean \| null` |  |  |
+| `availableWidth` | `integer \| null` |  |  |
+| `messageId` | `string \| null` |  |  |
+| `timestamp` | `integer \| null` |  |  |
+
+结果: `MarkdownTransformResult`
+
+### `mcp.elicitation`
+
+`mcp.elicitation` (mare → host): an MCP server requested user input or URL confirmation.
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `server` | `string` | 是 |  |
+| `requestId` | `any` |  |  |
+| `mode` | `string \| null` |  |  |
+| `message` | `string` |  | (default `""`) |
+| `requestedSchema` | `any` |  |  |
+| `url` | `string \| null` |  |  |
+| `elicitationId` | `string \| null` |  |  |
+| `_meta` | `any` |  |  |
+
+结果: `McpElicitationResult`
+
+### `message.render`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `type` | `string` | 是 |  |
+| `message` | `any` | 是 |  |
+| `expanded` | `boolean` | 是 |  |
+
+结果: `RenderCallbackResult`
+
+### `message.validate`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `type` | `string` | 是 |  |
+| `message` | `any` | 是 |  |
+
+结果: `MessageValidateResult`
+
+### `provider.stream`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registrationId` | `string` | 是 |  |
+| `provider` | `string` | 是 |  |
+| `streamId` | `string` | 是 |  |
+| `request` | `any` | 是 |  |
+
+结果: `object`
+
+### `service.call`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registrationId` | `string` | 是 |  |
+| `service` | `string` | 是 |  |
+| `method` | `string` | 是 |  |
+| `arguments` | `any` | 是 |  |
+| `callerId` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
+
+结果: `any`
+
+### `tool.call`
+
+`tool.call` (mare → host)
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `name` | `string` | 是 |  |
+| `callId` | `string` | 是 |  |
+| `arguments` | `any` |  |  |
+| `idempotencyKey` | `string \| null` |  |  |
+| `cwd` | `string \| null` |  |  |
+
+结果: `ToolCallResult`
+
+### `ui.confirm`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `prompt` | `string` | 是 |  |
+| `default` | `boolean \| null` |  |  |
+
+结果: `UiConfirmResult`
+
+### `ui.editor`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `title` | `string` |  | (default `""`) |
+| `prefill` | `string` |  | (default `""`) |
+
+结果: `UiEditorResult`
+
+### `ui.input`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `title` | `string` |  | (default `""`) |
+| `placeholder` | `string` |  | (default `""`) |
+| `secret` | `boolean` |  | (default `false`) |
+
+结果: `UiInputResult`
+
+### `ui.questions`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `title` | `string \| null` |  |  |
+| `questions` | `UiQuestionItem[]` | 是 |  |
+
+结果: `UiQuestionsResult`
+
+### `ui.select`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `selectId` | `string \| null` |  |  |
+| `title` | `string` |  | (default `""`) |
+| `titleRight` | `string \| null` |  |  |
+| `body` | `string[]` |  | Explanatory lines shown above the options. |
+| `items` | `UiSelectItem[]` | 是 |  |
+| `selected` | `integer ≥ 0` |  | 0-based preselected index (default `0`) |
+| `filter` | `string \| null` |  |  |
+| `tabs` | `UiSelectTab[]` |  |  |
+| `tab` | `integer ≥ 0` |  | 0-based initial tab index (default `0`) |
+| `kind` | `string \| null` |  | "list" \| "confirm" |
+| `keys` | `UiSelectKey[]` |  |  |
+| `vim` | `boolean \| null` |  |  |
+| `hasHighlight` | `boolean \| null` |  |  |
+
+结果: `UiSelectResult`
+
+### `web.call`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `kind` | `WebKind` | 是 |  |
+| `id` | `string` | 是 |  |
+| `request` | `any` | 是 |  |
+
+结果: `WebCallbackResult`
+
+## 错误码
+
+| code | name |
+|---|---|
+| `-32001` | `busy` |
+| `-32002` | `unsupportedVersion` |
+| `-32003` | `requestIdConflict` |
+| `-32004` | `unsupported` |
+| `-32010` | `serviceTimeout` |
+| `-32011` | `serviceDisconnected` |
+| `-32012` | `serviceDenied` |
+| `-32600` | `invalidRequest` |
+| `-32601` | `methodNotFound` |
+| `-32602` | `invalidParams` |
+| `-32603` | `internalError` |
+| `-32700` | `parseError` |
+| `-32800` | `serviceCancelled` |

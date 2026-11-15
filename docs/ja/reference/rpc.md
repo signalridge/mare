@@ -1,0 +1,1908 @@
+# RPC リファレンス
+
+`mare --rpc` のすべてのメソッド、通知、コールバック。`mare rpc schema` から抽出しています。フィールド名は camelCase です。RPC でのセッションの流れと例は [JSON-RPC](../integrate/rpc.md) を参照してください。
+
+> このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
+
+プロトコルバージョン: **2.2**
+
+## メソッド（クライアント → mare）
+
+### `abort`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `requestId` | `string \| null` |  | Idempotency key: a repeated `abort` with the same `requestId` in the same session returns the original cancelled inputs without cancelling a newer turn or clearing newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`. |
+
+結果: `AbortResult`
+
+### agent
+
+#### `agent.cancel`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `AgentCancelResult`
+
+#### `agent.get`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `AgentInfo`
+
+#### `agent.list`
+
+パラメーターなし。
+
+結果: `AgentListResult`
+
+#### `agent.spawn`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `prompt` | `string` | はい |  |
+| `name` | `string \| null` |  |  |
+| `label` | `string \| null` |  |  |
+| `runId` | `string \| null` |  |  |
+| `seq` | `integer \| null` |  |  |
+| `task` | `string \| null` |  |  |
+| `model` | `string \| null` |  |  |
+| `effort` | `string \| null` |  |  |
+| `system` | `string \| null` |  |  |
+| `persona` | `string \| null` |  |  |
+| `cwd` | `string \| null` |  |  |
+| `tools` | `string[] \| null` |  |  |
+| `messages` | `any[] \| null` |  |  |
+| `config` | `any` |  |  |
+| `params` | `any` |  |  |
+
+結果: `AgentInfo`
+
+#### `agent.steer`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `text` | `string` | はい |  |
+
+結果: `AgentSteerResult`
+
+#### `agent.wait`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `timeoutMs` | `integer \| null` |  |  |
+
+結果: `AgentWaitResult`
+
+### command
+
+#### `command.run`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい | e.g. `/compact focus on the parser` |
+
+結果: `CommandRunResult`
+
+### commands
+
+#### `commands.list`
+
+パラメーターなし。
+
+結果: `Array_of_CommandInfo`
+
+#### `commands.register`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+| `description` | `string \| null` |  |  |
+| `availability` | `string[] \| null` |  |  |
+| `replace` | `boolean` |  | (default `false`) |
+
+結果: `CommandRegistration`
+
+#### `commands.unregister`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `CommandUnregisterResult`
+
+### `compact`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `instructions` | `string \| null` |  |  |
+
+結果: `OkResult`
+
+### config
+
+#### `config.describe`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
+
+結果: `ConfigDescribeResult`
+
+### entry
+
+#### `entry.renderer`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `string` | はい |  |
+
+結果: `OkResult`
+
+### events
+
+#### `events.subscribe`
+
+`events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `include` | `string[] \| null` |  |  |
+| `exclude` | `string[] \| null` |  |  |
+
+結果: `OkResult`
+
+### flags
+
+#### `flags.get`
+
+`flags.get` params.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+
+結果: `FlagsGetResult`
+
+#### `flags.list`
+
+パラメーターなし。
+
+結果: `FlagsListResult`
+
+### `follow_up`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
+
+結果: `OkResult`
+
+### fs
+
+#### `fs.list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `path` | `string` | はい |  |
+
+結果: `FsListResult`
+
+#### `fs.read`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `path` | `string` | はい |  |
+| `maxBytes` | `integer \| null` |  | Optional cap rejecting oversized files before reading and bounding concurrent growth. |
+
+結果: `FsReadResult`
+
+#### `fs.stat`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `path` | `string` | はい |  |
+
+結果: `FsStatResult`
+
+#### `fs.unwatch`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `watchId` | `string` | はい |  |
+
+結果: `FsUnwatchResult`
+
+#### `fs.watch`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `path` | `string` | はい |  |
+
+結果: `FsWatchResult`
+
+#### `fs.write`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `path` | `string` | はい |  |
+| `dataBase64` | `string` | はい |  |
+| `atomic` | `boolean` |  | (default `false`) |
+| `createNew` | `boolean` |  | (default `false`) |
+
+結果: `FsWriteResult`
+
+### hooks
+
+#### `hooks.subscribe`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `hooks` | `HookSpec[]` | はい |  |
+
+結果: `HooksSubscribeResult`
+
+#### `hooks.unsubscribe`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `ids` | `string[]` | はい |  |
+
+結果: `HooksUnsubscribeResult`
+
+### `initialize`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
+| `client` | `ClientInfo \| null` |  |  |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "messages": false, "renderers": false}`) |
+| `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host (default 30000). |
+| `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
+
+結果: `InitializeResult`
+
+### jobs
+
+#### `jobs.background`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `OkResult`
+
+#### `jobs.kill`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `reason` | `string \| null` |  |  |
+| `silent` | `boolean \| null` |  |  |
+
+結果: `JobsKillResult`
+
+#### `jobs.list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `owner` | `string \| null` |  |  |
+
+結果: `JobsListResult`
+
+#### `jobs.read`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `maxBytes` | `integer \| null` |  |  |
+
+結果: `JobsReadResult`
+
+### markdown
+
+#### `markdown.register_transform`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `messageTypes` | `MarkdownMessageType[] \| null` |  |  |
+
+結果: `MarkdownRegisterTransformResult`
+
+#### `markdown.transform`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
+| `messageType` | `MarkdownMessageType \| null` |  |  |
+| `isStreaming` | `boolean \| null` |  |  |
+| `availableWidth` | `integer \| null` |  |  |
+| `messageId` | `string \| null` |  |  |
+| `timestamp` | `integer \| null` |  |  |
+
+結果: `MarkdownTransformResult`
+
+### mcp
+
+#### `mcp.connect`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `server` | `string` | はい |  |
+
+結果: `McpServerActionResult`
+
+#### `mcp.get`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `server` | `string` | はい |  |
+| `name` | `string` | はい |  |
+| `arguments` | `map&lt;string, string&gt; \| null` |  |  |
+
+結果: `McpGetPromptResult`
+
+#### `mcp.list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `server` | `string \| null` |  |  |
+| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+
+結果: `McpListResult`
+
+#### `mcp.prompts`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `server` | `string \| null` |  |  |
+| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+
+結果: `McpPromptsResult`
+
+#### `mcp.read`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `server` | `string` | はい |  |
+| `uri` | `string` | はい |  |
+
+結果: `McpReadResult`
+
+#### `mcp.reconnect`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `server` | `string` | はい |  |
+
+結果: `McpServerActionResult`
+
+#### `mcp.resources`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `server` | `string \| null` |  |  |
+| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+
+結果: `McpResourcesResult`
+
+#### `mcp.servers`
+
+パラメーターなし。
+
+結果: `McpServersResult`
+
+### message
+
+#### `message.append`
+
+`message.append`: append a custom message that enters model context.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `type` | `string` | はい |  |
+| `content` | `any` | はい | string or array of `{ type = "text" \| "image", ... }` content blocks |
+| `display` | `boolean \| null` |  | true (default) shows in transcript; false hides from display while still entering context |
+| `details` | `any` |  |  |
+| `delivery` | `MessageDeliveryParams \| null` |  |  |
+
+結果: `MessageAppendResult`
+
+#### `message.register_type`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `type` | `string` | はい |  |
+| `hasValidate` | `boolean` |  | (default `false`) |
+| `hasRender` | `boolean` |  | (default `false`) |
+
+結果: `OkResult`
+
+#### `message.types`
+
+パラメーターなし。
+
+結果: `MessageTypesResult`
+
+### models
+
+#### `models.list`
+
+パラメーターなし。
+
+結果: `ModelsListResult`
+
+### options
+
+#### `options.get`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
+| `describe` | `boolean` |  | return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values (default `false`) |
+
+結果: `object`
+
+#### `options.set`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `values` | `object` | はい | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
+
+結果: `OkResult`
+
+### output
+
+#### `output.backends`
+
+パラメーターなし。
+
+結果: `Array_of_OutputBackendInfo`
+
+#### `output.read`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `offset` | `integer \| null` |  |  |
+| `limit` | `integer \| null` |  |  |
+| `cursor` | `integer \| null` |  |  |
+
+結果: `OutputReadResult`
+
+#### `output.readBytes`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `cursor` | `integer \| null` |  |  |
+| `limit` | `integer \| null` |  |  |
+
+結果: `OutputReadBytesResult`
+
+#### `output.release`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+
+結果: `OkResult`
+
+#### `output.spill`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `content` | `string` | はい |  |
+| `backend` | `string \| null` |  |  |
+
+結果: `OutputSpillResult`
+
+#### `output.spillBytes`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `backend` | `string \| null` |  |  |
+| `data` | `string` | はい | Strict padded standard base64, without whitespace. |
+
+結果: `OutputSpillResult`
+
+### packages
+
+#### `packages.dirs`
+
+`packages.dirs` params.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `string \| null` |  | Content kind (`skills \| extensions \| prompts \| themes \| types`), or omitted for installed package roots. |
+
+結果: `PackagesDirsResult`
+
+#### `packages.install`
+
+`packages.install`, `packages.update`, and `packages.remove` params.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
+
+結果: `PackagesActionResult`
+
+#### `packages.remove`
+
+`packages.install`, `packages.update`, and `packages.remove` params.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
+
+結果: `PackagesActionResult`
+
+#### `packages.status`
+
+`packages.status` params.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `string \| null` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
+
+結果: `PackagesStatusResult`
+
+#### `packages.update`
+
+`packages.install`, `packages.update`, and `packages.remove` params.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
+
+結果: `PackagesActionResult`
+
+### peer
+
+#### `peer.client_close`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+結果: `PeerClientOutcome`
+
+#### `peer.client_connect`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `target` | `PeerTarget` | はい |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+結果: `PeerClientOutcome`
+
+#### `peer.client_info`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+結果: `PeerClientOutcome`
+
+#### `peer.client_list`
+
+パラメーターなし。
+
+結果: `PeerClientOutcome`
+
+#### `peer.client_send`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `text` | `string` | はい |  |
+| `notifyWhenIdle` | `boolean` |  | (default `false`) |
+| `queueOnly` | `boolean` |  | (default `false`) |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+結果: `PeerClientOutcome`
+
+#### `peer.client_status`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+結果: `PeerClientOutcome`
+
+#### `peer.client_wait_idle`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `currentOrNext` | `boolean` |  | (default `false`) |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+結果: `PeerClientOutcome`
+
+#### `peer.client_wait_message`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `handle` | `string` | はい |  |
+| `id` | `string` | はい |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+結果: `PeerClientOutcome`
+
+#### `peer.idle_subscribe`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subscriptionId` | `string` | はい |  |
+| `currentOrNext` | `boolean` |  | (default `false`) |
+
+結果: `PeerIdleSubscribeResult`
+
+#### `peer.idle_unsubscribe`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subscriptionId` | `string` | はい |  |
+
+結果: `PeerIdleUnsubscribeResult`
+
+#### `peer.info`
+
+パラメーターなし。
+
+結果: `PeerInfo`
+
+#### `peer.message`
+
+`peer.message` params: a message from another session. Where the socket reports the
+connecting process (Unix credentials), a `from` that disagrees with it is refused: a `pid`
+other than the connecting process's, or the `name` of a registered session that isn't it.
+Everything else in `from`, and `policy`, is self-reported: shown only, never grounds for
+allowing anything. Always held until the receiving user confirms (SPEC §5.11); a plugin can
+take it over via the `peer/inbound` event. Never an approval.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
+| `text` | `string` | はい |  |
+| `notifyWhenIdle` | `boolean` |  | also send one `peer.idle` notification on this connection the next time the receiver goes idle (default `false`) |
+| `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
+| `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
+
+結果: `PeerMessageResult`
+
+#### `peer.notify_when_idle`
+
+パラメーターなし。
+
+結果: `OkResult`
+
+### process
+
+#### `process.kill`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `processHandle` | `string` | はい |  |
+
+結果: `ProcessKillResult`
+
+#### `process.resize`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `processHandle` | `string` | はい |  |
+| `size` | `ProcessTerminalSize` | はい |  |
+
+結果: `ProcessResizeResult`
+
+#### `process.spawn`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `processHandle` | `string` | はい |  |
+| `command` | `string[]` | はい |  |
+| `cwd` | `string \| null` |  |  |
+| `env` | `map&lt;string, string&gt; \| null` |  |  |
+| `tty` | `boolean` |  | (default `false`) |
+| `size` | `ProcessTerminalSize \| null` |  |  |
+
+結果: `ProcessSpawnResult`
+
+#### `process.write`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `processHandle` | `string` | はい |  |
+| `dataBase64` | `string` |  | (default `""`) |
+| `closeStdin` | `boolean` |  | (default `false`) |
+
+結果: `ProcessWriteResult`
+
+### prompt
+
+#### `prompt`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
+| `wait` | `boolean` |  | respond only when the run finished (result in `PromptResult.result`); otherwise respond immediately and follow progress through `event` notifications (default `false`) |
+| `requestId` | `string \| null` |  | Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns the original `turnId` instead of starting another turn; the same id with different content is an error (`REQUEST_ID_CONFLICT`) |
+| `outputSchema` | `any` |  | Optional JSON Schema that the final assistant output must conform to |
+
+結果: `PromptResult`
+
+#### `prompt.try`
+
+Conditional whole-run idle admission. Never queues when the agent is busy.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
+| `sessionId` | `string` | はい |  |
+| `generation` | `string` | はい |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `options` | `TryPromptOptions` |  | (default `{}`) |
+
+結果: `TryPromptResult`
+
+### providers
+
+#### `providers.register`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+| `defaultModel` | `string \| null` |  |  |
+| `models` | `ProviderModelSpec[]` | はい |  |
+| `replace` | `boolean` |  | (default `false`) |
+
+結果: `ProviderRegistration`
+
+#### `providers.unregister`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `ProviderUnregisterResult`
+
+### query
+
+#### `query.call`
+
+Generic query operation selected from a lifecycle-owned provider registry.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `operation` | `string` | はい |  |
+| `arguments` | `any` | はい |  |
+| `provider` | `string \| null` |  |  |
+
+結果: `object`
+
+#### `query.providers`
+
+パラメーターなし。
+
+結果: `object[]`
+
+### realtime
+
+#### `realtime.append`
+
+`realtime.append` params: append input audio (or text) to an active realtime session.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string \| null` |  |  |
+| `audio` | `AudioChunk \| null` |  |  |
+| `text` | `string \| null` |  |  |
+
+結果: `RealtimeAppendResult`
+
+#### `realtime.start`
+
+`realtime.start` params: start a realtime audio session.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `model` | `string \| null` |  | optional model override (`provider/id`) for the realtime session |
+| `outputModality` | `RealtimeOutputModality` |  | (default `"audio"`) |
+| `voice` | `string \| null` |  | optional voice identifier |
+| `transport` | `RealtimeTransport \| null` |  | optional transport configuration (WebSocket or WebRTC SDP offer) |
+| `instructions` | `string \| null` |  | optional session instructions |
+
+結果: `RealtimeStartResult`
+
+#### `realtime.stop`
+
+`realtime.stop` params: stop an active realtime audio session.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+
+結果: `RealtimeStopResult`
+
+### sandbox
+
+#### `sandbox.cancel`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `OkResult`
+
+#### `sandbox.catalog`
+
+パラメーターなし。
+
+結果: `object[]`
+
+#### `sandbox.list`
+
+パラメーターなし。
+
+結果: `object[]`
+
+#### `sandbox.reset`
+
+パラメーターなし。
+
+結果: `OkResult`
+
+#### `sandbox.run`
+
+Controlled script request; capabilities are existing tool names, never executable host code.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `code` | `string` | はい |  |
+| `capabilities` | `string[]` |  | (default `[]`) |
+| `timeoutMs` | `SandboxTimeout \| null` |  |  |
+| `yieldTimeMs` | `integer \| null` |  |  |
+| `maxOutputTokens` | `integer \| null` |  |  |
+| `stateOwner` | `string \| null` |  |  |
+
+結果: `SandboxRunResult`
+
+#### `sandbox.start`
+
+Controlled script request; capabilities are existing tool names, never executable host code.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `code` | `string` | はい |  |
+| `capabilities` | `string[]` |  | (default `[]`) |
+| `timeoutMs` | `SandboxTimeout \| null` |  |  |
+| `yieldTimeMs` | `integer \| null` |  |  |
+| `maxOutputTokens` | `integer \| null` |  |  |
+| `stateOwner` | `string \| null` |  |  |
+
+結果: `SandboxCellResult`
+
+#### `sandbox.status`
+
+パラメーターなし。
+
+結果: `object`
+
+#### `sandbox.wait`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `yieldTimeMs` | `integer \| null` |  |  |
+| `maxOutputTokens` | `integer \| null` |  |  |
+| `terminate` | `boolean` |  | (default `false`) |
+
+結果: `SandboxCellResult`
+
+### services
+
+#### `services.call`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `service` | `string` | はい |  |
+| `method` | `string` | はい |  |
+| `arguments` | `any` |  | (default `{}`) |
+
+結果: `any`
+
+#### `services.list`
+
+パラメーターなし。
+
+結果: `Array_of_ServiceInfo`
+
+#### `services.register`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+| `methods` | `map&lt;string, MethodSpec&gt;` | はい |  |
+| `replace` | `boolean` |  | (default `false`) |
+
+結果: `Registration`
+
+#### `services.unregister`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `UnregisterResult`
+
+### session
+
+#### `session.archive`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session` | `string \| null` |  |  |
+
+結果: `SessionArchiveResult`
+
+#### `session.delete`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session` | `string \| null` |  |  |
+
+結果: `SessionDeleteResult`
+
+#### `session.entries`
+
+パラメーターなし。
+
+結果: `SessionEntriesResult`
+
+#### `session.fork`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
+
+結果: `SessionInfo`
+
+#### `session.label`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `label` | `string` | はい |  |
+| `target` | `string \| null` |  |  |
+
+結果: `SessionLabelResult`
+
+#### `session.list`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `all` | `boolean` |  | every project instead of the current working directory (default `false`) |
+
+結果: `object[]`
+
+#### `session.messages`
+
+パラメーターなし。
+
+結果: `SessionMessagesResult`
+
+#### `session.new`
+
+パラメーターなし。
+
+結果: `SessionInfo`
+
+#### `session.read_event`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `eventId` | `string` | はい |  |
+| `before` | `integer \| null` |  |  |
+| `after` | `integer \| null` |  |  |
+| `offset` | `integer \| null` |  |  |
+| `maxBytes` | `integer \| null` |  |  |
+
+結果: `HistoryEvent`
+
+#### `session.record`
+
+Session-owned custom record write. Sync acknowledges fsync, not merely file creation.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `string` | はい |  |
+| `data` | `RecordData` | はい |  |
+| `sessionId` | `string` | はい |  |
+| `generation` | `string` | はい |  |
+| `sync` | `boolean` |  | (default `false`) |
+| `persist` | `boolean` |  | (default `false`) |
+
+結果: `SessionRecordResult`
+
+#### `session.records`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `string` | はい |  |
+| `sessionId` | `string` | はい |  |
+| `generation` | `string` | はい |  |
+
+結果: `Array_of_RecordData`
+
+#### `session.rename`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+| `session` | `string \| null` |  |  |
+
+結果: `SessionInfo`
+
+#### `session.resume`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session` | `string` | はい | session file path, or a session id (prefix) |
+
+結果: `SessionInfo`
+
+#### `session.rewind`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `beforeEntry` | `string \| null` |  |  |
+| `text` | `string \| null` |  |  |
+| `summarize` | `boolean` |  | (default `false`) |
+
+結果: `SessionInfo`
+
+#### `session.search_events`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `query` | `string` |  | (default `""`) |
+| `titleQuery` | `string \| null` |  |  |
+| `sortKey` | `HistorySortKey \| null` |  |  |
+| `sortDirection` | `HistorySortDirection \| null` |  |  |
+| `filters` | `HistoryFilters \| null` |  |  |
+| `eventFilters` | `HistoryEventFilters \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `cursor` | `string \| null` |  |  |
+| `stepBound` | `boolean \| null` |  |  |
+
+結果: `HistoryPage`
+
+#### `session.search_sessions`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `query` | `string` |  | (default `""`) |
+| `titleQuery` | `string \| null` |  |  |
+| `sortKey` | `HistorySortKey \| null` |  |  |
+| `sortDirection` | `HistorySortDirection \| null` |  |  |
+| `filters` | `HistoryFilters \| null` |  |  |
+| `eventFilters` | `HistoryEventFilters \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `cursor` | `string \| null` |  |  |
+| `stepBound` | `boolean \| null` |  |  |
+
+結果: `HistoryPage`
+
+#### `session.trace_event`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string \| null` |  |  |
+| `eventId` | `string \| null` |  |  |
+| `seq` | `integer \| null` |  |  |
+
+結果: `HistoryEventTrace`
+
+#### `session.trace_session`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string` | はい |  |
+
+結果: `HistorySessionTrace`
+
+#### `session.transition`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `spec` | `any` | はい |  |
+| `expected` | `TransitionSource` | はい |  |
+| `defer` | `boolean` |  | (default `false`) |
+
+結果: `TransitionReceipt`
+
+#### `session.unarchive`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session` | `string` | はい |  |
+
+結果: `SessionUnarchiveResult`
+
+### `shutdown`
+
+パラメーターなし。
+
+結果: `OkResult`
+
+### state
+
+#### `state.compare_exchange`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `namespace` | `string` | はい |  |
+| `expected_revision` | `integer ≥ 0` | はい |  |
+| `value` | `any` | はい |  |
+| `delete` | `boolean` |  | (default `false`) |
+
+結果: `StateCompareExchangeResult`
+
+#### `state.get`
+
+パラメーターなし。
+
+結果: `object`
+
+#### `state.snapshot`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `namespace` | `string` | はい |  |
+
+結果: `StateSnapshotResult`
+
+### status
+
+#### `status.get`
+
+パラメーターなし。
+
+結果: `StatusParams`
+
+### `steer`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
+
+結果: `OkResult`
+
+### terminal
+
+#### `terminal.close`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string` | はい |  |
+| `graceMs` | `integer \| null` |  |  |
+
+結果: `TerminalCloseResult`
+
+#### `terminal.list`
+
+パラメーターなし。
+
+結果: `TerminalListResult`
+
+#### `terminal.open`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string \| null` |  |  |
+| `cmd` | `string \| null` |  |  |
+| `args` | `string[] \| null` |  |  |
+| `cwd` | `string \| null` |  |  |
+| `env` | `map&lt;string, string&gt; \| null` |  |  |
+| `cols` | `integer \| null` |  |  |
+| `rows` | `integer \| null` |  |  |
+| `bufferBytes` | `integer \| null` |  |  |
+| `scrollbackLines` | `integer \| null` |  |  |
+| `emulate` | `boolean \| null` |  |  |
+
+結果: `TerminalSessionSnapshot`
+
+#### `terminal.read`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string` | はい |  |
+| `offset` | `integer \| null` |  |  |
+| `count` | `integer \| null` |  |  |
+| `cursor` | `integer \| null` |  |  |
+| `maxBytes` | `integer \| null` |  |  |
+| `screen` | `boolean \| null` |  |  |
+| `waitMs` | `integer \| null` |  |  |
+
+結果: `TerminalReadResult`
+
+#### `terminal.resize`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string` | はい |  |
+| `cols` | `integer ≥ 0` | はい |  |
+| `rows` | `integer ≥ 0` | はい |  |
+
+結果: `TerminalResizeResult`
+
+#### `terminal.send`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string` | はい |  |
+| `text` | `string \| null` |  |  |
+| `submit` | `boolean \| null` |  |  |
+| `waitMs` | `integer \| null` |  |  |
+| `maxBytes` | `integer \| null` |  |  |
+| `screen` | `boolean \| null` |  |  |
+
+結果: `TerminalSendResult`
+
+#### `terminal.signal`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string` | はい |  |
+| `signal` | `TerminalSignal` | はい |  |
+
+結果: `TerminalSignalResult`
+
+### theme
+
+#### `theme.cancel_preview`
+
+パラメーターなし。
+
+結果: `ThemeSnapshot`
+
+#### `theme.get`
+
+パラメーターなし。
+
+結果: `ThemeSnapshot`
+
+#### `theme.inspect`
+
+パラメーターなし。
+
+結果: `object[]`
+
+#### `theme.list`
+
+パラメーターなし。
+
+結果: `Array_of_ThemeDescriptor`
+
+#### `theme.override`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `styles` | `map&lt;string, ThemeStyle&gt;` | はい |  |
+
+結果: `ThemeSnapshot`
+
+#### `theme.preview`
+
+A registered declarative theme. Colors and style values are validated by the provider.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+
+結果: `ThemeSnapshot`
+
+#### `theme.register`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `definition` | `ThemeDefinition` | はい |  |
+
+結果: `ThemeSnapshot`
+
+#### `theme.reset`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `boolean`
+
+#### `theme.select`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+| `save` | `boolean` |  | (default `false`) |
+
+結果: `ThemeSnapshot`
+
+#### `theme.unregister`
+
+A registered declarative theme. Colors and style values are validated by the provider.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+
+結果: `boolean`
+
+### tools
+
+#### `tools.register`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `tools` | `ToolSpec[]` | はい |  |
+
+結果: `ToolsRegisterResult`
+
+#### `tools.unregister`
+
+`tools.unregister` (host → mare)
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `ids` | `string[]` | はい |  |
+
+結果: `ToolsUnregisterResult`
+
+### ui
+
+#### `ui.markdown.cancel`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `OkResult`
+
+#### `ui.markdown.present`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `source` | `string` | はい |  |
+| `viewport` | `MarkdownViewport \| null` |  |  |
+| `replay` | `boolean` |  | (default `false`) |
+
+結果: `MarkdownPresentation`
+
+#### `ui.markdown.presenters`
+
+パラメーターなし。
+
+結果: `Array_of_MarkdownPresenter`
+
+#### `ui.markdown.release`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `OkResult`
+
+#### `ui.markdown.snapshot`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+
+結果: `Nullable_MarkdownPresentation`
+
+#### `ui.select.highlight`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `selectId` | `string` | はい |  |
+| `index` | `integer ≥ 0` | はい | 0-based item index |
+| `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
+
+結果: `UiSelectHighlightResult`
+
+### web
+
+#### `web.fetch`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `url` | `string` | はい |  |
+| `timeoutMs` | `integer \| null` |  |  |
+
+結果: `WebFetchResult`
+
+#### `web.providers`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `WebKind` | はい |  |
+
+結果: `Array_of_WebProviderInfo`
+
+#### `web.register`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `WebKind` | はい |  |
+| `id` | `string` | はい |  |
+
+結果: `OkResult`
+
+#### `web.search`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `queries` | `string[]` | はい |  |
+| `timeoutMs` | `integer \| null` |  |  |
+
+結果: `WebSearchResult`
+
+#### `web.selection`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `WebKind` | はい |  |
+
+結果: `WebSelectionResult`
+
+#### `web.unregister`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `WebKind` | はい |  |
+| `id` | `string` | はい |  |
+
+結果: `OkResult`
+
+## 通知（mare → クライアント）
+
+### `$/cancelRequest`
+
+Cancels an outstanding mare-to-host request. Late replies to this ID are ignored.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `RequestId` | はい |  |
+
+### `event`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `type` | `string` | はい | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `data` | `any` |  |  |
+| `sessionId` | `string \| null` |  | session the event belongs to |
+| `turnId` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
+| `seq` | `integer ≥ 0` |  | per-connection sequence number, strictly increasing (default `0`) |
+
+### `fs/changed`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `watchId` | `string` | はい |  |
+| `changedPaths` | `string[]` | はい |  |
+| `truncated` | `boolean` |  |  |
+
+### `peer.idle`
+
+`peer.idle` notification (mare → peer).
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `subscriptionId` | `string \| null` |  |  |
+| `pid` | `integer ≥ 0` | はい |  |
+| `name` | `string \| null` |  |  |
+| `state` | `string` | はい | "idle" \| "exited" |
+
+### `peer.message_status`
+
+`peer.message_status` notification (mare → peer): the receiving user's decision on a held
+message.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `status` | `string` | はい | "delivered" \| "rejected" |
+| `reason` | `string \| null` |  |  |
+
+### `process/exited`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `processHandle` | `string` | はい |  |
+| `exitCode` | `integer \| null` |  |  |
+
+### `process/outputDelta`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `processHandle` | `string` | はい |  |
+| `stream` | `ProcessOutputStream` | はい |  |
+| `dataBase64` | `string` | はい |  |
+
+### `realtime.audio_delta`
+
+`realtime/audio-delta` event and `realtime.audio_delta` notification payload.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `sessionId` | `string` | はい |  |
+| `audio` | `AudioChunk` | はい |  |
+
+### `status/changed`
+
+`status/changed` (mare → host): the unified agent state of SPEC §5.10.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `state` | `string` | はい | idle \| working \| blocked |
+| `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
+| `session` | `StatusSession` |  | (default `{"id": null, "path": null, "resume": null}`) |
+| `cwd` | `string \| null` |  |  |
+| `model` | `string \| null` |  |  |
+| `pid` | `integer \| null` |  |  |
+| `seq` | `integer ≥ 0` | はい | strictly increasing; drop updates with a lower seq than the last one seen |
+
+### `stream.failed`
+
+`event` notification params — exactly one `mare -p --json` line.
+An event stream is incomplete and this connection will close.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `error` | `string` | はい |  |
+
+### `ui.editor_config`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `prompt` | `string \| null` |  |  |
+| `placeholder` | `string \| null` |  |  |
+| `busyPlaceholder` | `string \| null` |  |  |
+| `border` | `string \| null` |  |  |
+
+### `ui.editor_hint`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
+
+### `ui.markdown.changed`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `source` | `string` | はい |  |
+| `revision` | `integer ≥ 0` | はい |  |
+| `generation` | `integer ≥ 0` | はい |  |
+| `sessionId` | `string \| null` |  |  |
+| `sessionGeneration` | `string \| null` |  |  |
+| `pending` | `integer ≥ 0` | はい |  |
+| `enhanced` | `boolean` | はい |  |
+| `diagnostic` | `string \| null` |  |  |
+| `node` | `any` | はい | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
+
+### `ui.notify`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
+| `level` | `string \| null` |  | info \| success \| warning \| error |
+
+### `ui.select.close`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `selectId` | `string` | はい |  |
+
+### `ui.select.update`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `selectId` | `string` | はい |  |
+| `items` | `UiSelectItem[]` |  |  |
+| `tabs` | `UiSelectTab[]` |  |  |
+
+### `ui.set_editor`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `text` | `string` | はい |  |
+| `keepDraft` | `boolean` |  | (default `false`) |
+| `prepend` | `boolean` |  | (default `false`) |
+
+### `ui.status`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `align` | `string` | はい |  |
+| `order` | `integer` |  | (default `0`) |
+| `keep` | `boolean` |  | (default `false`) |
+| `text` | `string \| null` |  |  |
+
+### `ui.widget`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `slot` | `string` | はい |  |
+| `order` | `integer` |  | (default `0`) |
+| `text` | `string \| null` |  |  |
+
+## 通知（クライアント → mare）
+
+### `provider.stream_delta`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `streamId` | `string` | はい |  |
+| `event` | `any` | はい |  |
+
+### `tool.update`
+
+`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `callId` | `string` | はい | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
+| `partial` | `ToolUpdatePartial` | はい | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
+
+## コールバック（mare → クライアントへのリクエスト）
+
+### `approval.request`
+
+`approval.request` (mare → host): a tool call or a network host needs approval.
+No answer (timeout, disconnect, error, invalid result) counts as `deny`.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `string` | はい | "tool" or "network" |
+| `callId` | `string \| null` |  | tool call id (kind = tool) |
+| `tool` | `string \| null` |  | tool name (kind = tool) |
+| `arguments` | `any` |  | the call's arguments (kind = tool) |
+| `command` | `string \| null` |  | shell command, when the tool runs one |
+| `diff` | `string \| null` |  | proposed change (patch / edit), when the tool writes files |
+| `host` | `string \| null` |  | host:port (kind = network) |
+| `cwd` | `string` | はい |  |
+| `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
+| `sideEffect` | `string \| null` |  | "read" \| "write" \| "external" |
+| `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |
+| `proposedAmendment` | `any` |  | a rule the policy proposes for `allowAmend` (opaque to core) |
+| `requestedPermissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
+| `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
+
+結果: `ApprovalRequestResult`
+
+### `command.call`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registrationId` | `string` | はい |  |
+| `name` | `string` | はい |  |
+| `args` | `string` | はい |  |
+
+結果: `any`
+
+### `entry.render`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `string` | はい |  |
+| `entry` | `any` | はい |  |
+| `expanded` | `boolean` | はい |  |
+
+結果: `RenderCallbackResult`
+
+### `hook.call`
+
+`hook.call` (mare → host)
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `event` | `string` | はい |  |
+| `mode` | `HookMode` | はい |  |
+| `args` | `any[]` | はい | the event arguments (for waterfall: the current value first) |
+
+結果: `HookCallResult`
+
+### `markdown.transform_call`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `id` | `string` | はい |  |
+| `text` | `string` | はい |  |
+| `messageType` | `MarkdownMessageType \| null` |  |  |
+| `isStreaming` | `boolean \| null` |  |  |
+| `availableWidth` | `integer \| null` |  |  |
+| `messageId` | `string \| null` |  |  |
+| `timestamp` | `integer \| null` |  |  |
+
+結果: `MarkdownTransformResult`
+
+### `mcp.elicitation`
+
+`mcp.elicitation` (mare → host): an MCP server requested user input or URL confirmation.
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `server` | `string` | はい |  |
+| `requestId` | `any` |  |  |
+| `mode` | `string \| null` |  |  |
+| `message` | `string` |  | (default `""`) |
+| `requestedSchema` | `any` |  |  |
+| `url` | `string \| null` |  |  |
+| `elicitationId` | `string \| null` |  |  |
+| `_meta` | `any` |  |  |
+
+結果: `McpElicitationResult`
+
+### `message.render`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `type` | `string` | はい |  |
+| `message` | `any` | はい |  |
+| `expanded` | `boolean` | はい |  |
+
+結果: `RenderCallbackResult`
+
+### `message.validate`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `type` | `string` | はい |  |
+| `message` | `any` | はい |  |
+
+結果: `MessageValidateResult`
+
+### `provider.stream`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registrationId` | `string` | はい |  |
+| `provider` | `string` | はい |  |
+| `streamId` | `string` | はい |  |
+| `request` | `any` | はい |  |
+
+結果: `object`
+
+### `service.call`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registrationId` | `string` | はい |  |
+| `service` | `string` | はい |  |
+| `method` | `string` | はい |  |
+| `arguments` | `any` | はい |  |
+| `callerId` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
+
+結果: `any`
+
+### `tool.call`
+
+`tool.call` (mare → host)
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `name` | `string` | はい |  |
+| `callId` | `string` | はい |  |
+| `arguments` | `any` |  |  |
+| `idempotencyKey` | `string \| null` |  |  |
+| `cwd` | `string \| null` |  |  |
+
+結果: `ToolCallResult`
+
+### `ui.confirm`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `prompt` | `string` | はい |  |
+| `default` | `boolean \| null` |  |  |
+
+結果: `UiConfirmResult`
+
+### `ui.editor`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `title` | `string` |  | (default `""`) |
+| `prefill` | `string` |  | (default `""`) |
+
+結果: `UiEditorResult`
+
+### `ui.input`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `title` | `string` |  | (default `""`) |
+| `placeholder` | `string` |  | (default `""`) |
+| `secret` | `boolean` |  | (default `false`) |
+
+結果: `UiInputResult`
+
+### `ui.questions`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `title` | `string \| null` |  |  |
+| `questions` | `UiQuestionItem[]` | はい |  |
+
+結果: `UiQuestionsResult`
+
+### `ui.select`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `selectId` | `string \| null` |  |  |
+| `title` | `string` |  | (default `""`) |
+| `titleRight` | `string \| null` |  |  |
+| `body` | `string[]` |  | Explanatory lines shown above the options. |
+| `items` | `UiSelectItem[]` | はい |  |
+| `selected` | `integer ≥ 0` |  | 0-based preselected index (default `0`) |
+| `filter` | `string \| null` |  |  |
+| `tabs` | `UiSelectTab[]` |  |  |
+| `tab` | `integer ≥ 0` |  | 0-based initial tab index (default `0`) |
+| `kind` | `string \| null` |  | "list" \| "confirm" |
+| `keys` | `UiSelectKey[]` |  |  |
+| `vim` | `boolean \| null` |  |  |
+| `hasHighlight` | `boolean \| null` |  |  |
+
+結果: `UiSelectResult`
+
+### `web.call`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `kind` | `WebKind` | はい |  |
+| `id` | `string` | はい |  |
+| `request` | `any` | はい |  |
+
+結果: `WebCallbackResult`
+
+## エラーコード
+
+| code | name |
+|---|---|
+| `-32001` | `busy` |
+| `-32002` | `unsupportedVersion` |
+| `-32003` | `requestIdConflict` |
+| `-32004` | `unsupported` |
+| `-32010` | `serviceTimeout` |
+| `-32011` | `serviceDisconnected` |
+| `-32012` | `serviceDenied` |
+| `-32600` | `invalidRequest` |
+| `-32601` | `methodNotFound` |
+| `-32602` | `invalidParams` |
+| `-32603` | `internalError` |
+| `-32700` | `parseError` |
+| `-32800` | `serviceCancelled` |

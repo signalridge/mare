@@ -1,0 +1,1908 @@
+# RPC reference
+
+Every method, notification and callback of `mare --rpc`, taken from `mare rpc schema`. Field names are camelCase. How a session runs over RPC, with examples, is in [JSON-RPC](../integrate/rpc.md).
+
+> This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
+
+Protocol version: **2.2**
+
+## Methods (client → mare)
+
+### `abort`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `requestId` | `string \| null` |  | Idempotency key: a repeated `abort` with the same `requestId` in the same session returns the original cancelled inputs without cancelling a newer turn or clearing newer queue entries; the same id with different content is `REQUEST_ID_CONFLICT`. |
+
+Result: `AbortResult`
+
+### agent
+
+#### `agent.cancel`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `AgentCancelResult`
+
+#### `agent.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `AgentInfo`
+
+#### `agent.list`
+
+No parameters.
+
+Result: `AgentListResult`
+
+#### `agent.spawn`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `prompt` | `string` | yes |  |
+| `name` | `string \| null` |  |  |
+| `label` | `string \| null` |  |  |
+| `runId` | `string \| null` |  |  |
+| `seq` | `integer \| null` |  |  |
+| `task` | `string \| null` |  |  |
+| `model` | `string \| null` |  |  |
+| `effort` | `string \| null` |  |  |
+| `system` | `string \| null` |  |  |
+| `persona` | `string \| null` |  |  |
+| `cwd` | `string \| null` |  |  |
+| `tools` | `string[] \| null` |  |  |
+| `messages` | `any[] \| null` |  |  |
+| `config` | `any` |  |  |
+| `params` | `any` |  |  |
+
+Result: `AgentInfo`
+
+#### `agent.steer`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `text` | `string` | yes |  |
+
+Result: `AgentSteerResult`
+
+#### `agent.wait`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `timeoutMs` | `integer \| null` |  |  |
+
+Result: `AgentWaitResult`
+
+### command
+
+#### `command.run`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes | e.g. `/compact focus on the parser` |
+
+Result: `CommandRunResult`
+
+### commands
+
+#### `commands.list`
+
+No parameters.
+
+Result: `Array_of_CommandInfo`
+
+#### `commands.register`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | yes |  |
+| `description` | `string \| null` |  |  |
+| `availability` | `string[] \| null` |  |  |
+| `replace` | `boolean` |  | (default `false`) |
+
+Result: `CommandRegistration`
+
+#### `commands.unregister`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `CommandUnregisterResult`
+
+### `compact`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `instructions` | `string \| null` |  |  |
+
+Result: `OkResult`
+
+### config
+
+#### `config.describe`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
+
+Result: `ConfigDescribeResult`
+
+### entry
+
+#### `entry.renderer`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `string` | yes |  |
+
+Result: `OkResult`
+
+### events
+
+#### `events.subscribe`
+
+`events.subscribe`: event-name patterns (`agent/*`, `agent/tool-end`). Default: everything.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `include` | `string[] \| null` |  |  |
+| `exclude` | `string[] \| null` |  |  |
+
+Result: `OkResult`
+
+### flags
+
+#### `flags.get`
+
+`flags.get` params.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | yes |  |
+
+Result: `FlagsGetResult`
+
+#### `flags.list`
+
+No parameters.
+
+Result: `FlagsListResult`
+
+### `follow_up`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
+
+Result: `OkResult`
+
+### fs
+
+#### `fs.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | `string` | yes |  |
+
+Result: `FsListResult`
+
+#### `fs.read`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | `string` | yes |  |
+| `maxBytes` | `integer \| null` |  | Optional cap rejecting oversized files before reading and bounding concurrent growth. |
+
+Result: `FsReadResult`
+
+#### `fs.stat`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | `string` | yes |  |
+
+Result: `FsStatResult`
+
+#### `fs.unwatch`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `watchId` | `string` | yes |  |
+
+Result: `FsUnwatchResult`
+
+#### `fs.watch`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | `string` | yes |  |
+
+Result: `FsWatchResult`
+
+#### `fs.write`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `path` | `string` | yes |  |
+| `dataBase64` | `string` | yes |  |
+| `atomic` | `boolean` |  | (default `false`) |
+| `createNew` | `boolean` |  | (default `false`) |
+
+Result: `FsWriteResult`
+
+### hooks
+
+#### `hooks.subscribe`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `hooks` | `HookSpec[]` | yes |  |
+
+Result: `HooksSubscribeResult`
+
+#### `hooks.unsubscribe`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ids` | `string[]` | yes |  |
+
+Result: `HooksUnsubscribeResult`
+
+### `initialize`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `protocolVersion` | `string \| null` |  | Protocol version the host speaks (`major.minor`); the major version must match. |
+| `client` | `ClientInfo \| null` |  |  |
+| `capabilities` | `ClientCapabilities` |  | Callbacks the host can answer. Undeclared callbacks are never sent (defaults apply). (default `{"services": false, "commands": false, "providers": false, "tools": false, "hooks": false, "ui": false, "approvals": false, "elicitation": false, "web": false, "messages": false, "renderers": false}`) |
+| `callbackTimeoutMs` | `integer \| null` |  | Timeout for callbacks into the host (default 30000). |
+| `approvalTimeoutMs` | `integer \| null` |  | Optional human approval timeout in milliseconds; absent means wait without a deadline. |
+
+Result: `InitializeResult`
+
+### jobs
+
+#### `jobs.background`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `OkResult`
+
+#### `jobs.kill`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `reason` | `string \| null` |  |  |
+| `silent` | `boolean \| null` |  |  |
+
+Result: `JobsKillResult`
+
+#### `jobs.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `owner` | `string \| null` |  |  |
+
+Result: `JobsListResult`
+
+#### `jobs.read`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `maxBytes` | `integer \| null` |  |  |
+
+Result: `JobsReadResult`
+
+### markdown
+
+#### `markdown.register_transform`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `messageTypes` | `MarkdownMessageType[] \| null` |  |  |
+
+Result: `MarkdownRegisterTransformResult`
+
+#### `markdown.transform`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
+| `messageType` | `MarkdownMessageType \| null` |  |  |
+| `isStreaming` | `boolean \| null` |  |  |
+| `availableWidth` | `integer \| null` |  |  |
+| `messageId` | `string \| null` |  |  |
+| `timestamp` | `integer \| null` |  |  |
+
+Result: `MarkdownTransformResult`
+
+### mcp
+
+#### `mcp.connect`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `server` | `string` | yes |  |
+
+Result: `McpServerActionResult`
+
+#### `mcp.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `server` | `string` | yes |  |
+| `name` | `string` | yes |  |
+| `arguments` | `map&lt;string, string&gt; \| null` |  |  |
+
+Result: `McpGetPromptResult`
+
+#### `mcp.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `server` | `string \| null` |  |  |
+| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+
+Result: `McpListResult`
+
+#### `mcp.prompts`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `server` | `string \| null` |  |  |
+| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+
+Result: `McpPromptsResult`
+
+#### `mcp.read`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `server` | `string` | yes |  |
+| `uri` | `string` | yes |  |
+
+Result: `McpReadResult`
+
+#### `mcp.reconnect`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `server` | `string` | yes |  |
+
+Result: `McpServerActionResult`
+
+#### `mcp.resources`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `server` | `string \| null` |  |  |
+| `connect` | `boolean \| null` |  | Connect matching servers first when not already connected (defaults to false). |
+
+Result: `McpResourcesResult`
+
+#### `mcp.servers`
+
+No parameters.
+
+Result: `McpServersResult`
+
+### message
+
+#### `message.append`
+
+`message.append`: append a custom message that enters model context.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `type` | `string` | yes |  |
+| `content` | `any` | yes | string or array of `{ type = "text" \| "image", ... }` content blocks |
+| `display` | `boolean \| null` |  | true (default) shows in transcript; false hides from display while still entering context |
+| `details` | `any` |  |  |
+| `delivery` | `MessageDeliveryParams \| null` |  |  |
+
+Result: `MessageAppendResult`
+
+#### `message.register_type`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `type` | `string` | yes |  |
+| `hasValidate` | `boolean` |  | (default `false`) |
+| `hasRender` | `boolean` |  | (default `false`) |
+
+Result: `OkResult`
+
+#### `message.types`
+
+No parameters.
+
+Result: `MessageTypesResult`
+
+### models
+
+#### `models.list`
+
+No parameters.
+
+Result: `ModelsListResult`
+
+### options
+
+#### `options.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `keys` | `string[] \| null` |  | option names or dotted paths (default: all) |
+| `describe` | `boolean` |  | return per-key metadata (`effective`, `default`, `source`, `description`, `redacted`, …) instead of bare values (default `false`) |
+
+Result: `object`
+
+#### `options.set`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `values` | `object` | yes | name → value (e.g. `{"model": "openai/gpt-6.1-terra", "effort": "high"}`) |
+
+Result: `OkResult`
+
+### output
+
+#### `output.backends`
+
+No parameters.
+
+Result: `Array_of_OutputBackendInfo`
+
+#### `output.read`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `offset` | `integer \| null` |  |  |
+| `limit` | `integer \| null` |  |  |
+| `cursor` | `integer \| null` |  |  |
+
+Result: `OutputReadResult`
+
+#### `output.readBytes`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `cursor` | `integer \| null` |  |  |
+| `limit` | `integer \| null` |  |  |
+
+Result: `OutputReadBytesResult`
+
+#### `output.release`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+
+Result: `OkResult`
+
+#### `output.spill`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `content` | `string` | yes |  |
+| `backend` | `string \| null` |  |  |
+
+Result: `OutputSpillResult`
+
+#### `output.spillBytes`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `backend` | `string \| null` |  |  |
+| `data` | `string` | yes | Strict padded standard base64, without whitespace. |
+
+Result: `OutputSpillResult`
+
+### packages
+
+#### `packages.dirs`
+
+`packages.dirs` params.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `string \| null` |  | Content kind (`skills \| extensions \| prompts \| themes \| types`), or omitted for installed package roots. |
+
+Result: `PackagesDirsResult`
+
+#### `packages.install`
+
+`packages.install`, `packages.update`, and `packages.remove` params.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
+
+Result: `PackagesActionResult`
+
+#### `packages.remove`
+
+`packages.install`, `packages.update`, and `packages.remove` params.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
+
+Result: `PackagesActionResult`
+
+#### `packages.status`
+
+`packages.status` params.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `string \| null` |  | Optional content kind (`skills \| extensions \| prompts \| themes \| types`) for `dirs`; omitted returns package roots. |
+
+Result: `PackagesStatusResult`
+
+#### `packages.update`
+
+`packages.install`, `packages.update`, and `packages.remove` params.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string \| null` |  | Optional package name; omitted operates on all eligible packages. |
+| `reload` | `boolean` |  | When true and the package operation succeeds, run a full host reload (`reload_all`). (default `false`) |
+
+Result: `PackagesActionResult`
+
+### peer
+
+#### `peer.client_close`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+Result: `PeerClientOutcome`
+
+#### `peer.client_connect`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `target` | `PeerTarget` | yes |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+Result: `PeerClientOutcome`
+
+#### `peer.client_info`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+Result: `PeerClientOutcome`
+
+#### `peer.client_list`
+
+No parameters.
+
+Result: `PeerClientOutcome`
+
+#### `peer.client_send`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `text` | `string` | yes |  |
+| `notifyWhenIdle` | `boolean` |  | (default `false`) |
+| `queueOnly` | `boolean` |  | (default `false`) |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+Result: `PeerClientOutcome`
+
+#### `peer.client_status`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+Result: `PeerClientOutcome`
+
+#### `peer.client_wait_idle`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `currentOrNext` | `boolean` |  | (default `false`) |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+Result: `PeerClientOutcome`
+
+#### `peer.client_wait_message`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `handle` | `string` | yes |  |
+| `id` | `string` | yes |  |
+| `timeoutMs` | `PeerTimeout \| null` |  |  |
+
+Result: `PeerClientOutcome`
+
+#### `peer.idle_subscribe`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `subscriptionId` | `string` | yes |  |
+| `currentOrNext` | `boolean` |  | (default `false`) |
+
+Result: `PeerIdleSubscribeResult`
+
+#### `peer.idle_unsubscribe`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `subscriptionId` | `string` | yes |  |
+
+Result: `PeerIdleUnsubscribeResult`
+
+#### `peer.info`
+
+No parameters.
+
+Result: `PeerInfo`
+
+#### `peer.message`
+
+`peer.message` params: a message from another session. Where the socket reports the
+connecting process (Unix credentials), a `from` that disagrees with it is refused: a `pid`
+other than the connecting process's, or the `name` of a registered session that isn't it.
+Everything else in `from`, and `policy`, is self-reported: shown only, never grounds for
+allowing anything. Always held until the receiving user confirms (SPEC §5.11); a plugin can
+take it over via the `peer/inbound` event. Never an approval.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `from` | `PeerRef` |  | (default `{"name": null, "pid": null, "cwd": null, "sessionId": null}`) |
+| `text` | `string` | yes |  |
+| `notifyWhenIdle` | `boolean` |  | also send one `peer.idle` notification on this connection the next time the receiver goes idle (default `false`) |
+| `queueOnly` | `boolean` |  | enqueue the message without waking an idle receiver (default `false`) |
+| `policy` | `any` |  | the sender's policy as it reports it (display only until identities can be verified) |
+
+Result: `PeerMessageResult`
+
+#### `peer.notify_when_idle`
+
+No parameters.
+
+Result: `OkResult`
+
+### process
+
+#### `process.kill`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `processHandle` | `string` | yes |  |
+
+Result: `ProcessKillResult`
+
+#### `process.resize`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `processHandle` | `string` | yes |  |
+| `size` | `ProcessTerminalSize` | yes |  |
+
+Result: `ProcessResizeResult`
+
+#### `process.spawn`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `processHandle` | `string` | yes |  |
+| `command` | `string[]` | yes |  |
+| `cwd` | `string \| null` |  |  |
+| `env` | `map&lt;string, string&gt; \| null` |  |  |
+| `tty` | `boolean` |  | (default `false`) |
+| `size` | `ProcessTerminalSize \| null` |  |  |
+
+Result: `ProcessSpawnResult`
+
+#### `process.write`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `processHandle` | `string` | yes |  |
+| `dataBase64` | `string` |  | (default `""`) |
+| `closeStdin` | `boolean` |  | (default `false`) |
+
+Result: `ProcessWriteResult`
+
+### prompt
+
+#### `prompt`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
+| `wait` | `boolean` |  | respond only when the run finished (result in `PromptResult.result`); otherwise respond immediately and follow progress through `event` notifications (default `false`) |
+| `requestId` | `string \| null` |  | Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns the original `turnId` instead of starting another turn; the same id with different content is an error (`REQUEST_ID_CONFLICT`) |
+| `outputSchema` | `any` |  | Optional JSON Schema that the final assistant output must conform to |
+
+Result: `PromptResult`
+
+#### `prompt.try`
+
+Conditional whole-run idle admission. Never queues when the agent is busy.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
+| `sessionId` | `string` | yes |  |
+| `generation` | `string` | yes |  |
+| `attachments` | `Attachment[]` |  | (default `[]`) |
+| `options` | `TryPromptOptions` |  | (default `{}`) |
+
+Result: `TryPromptResult`
+
+### providers
+
+#### `providers.register`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | yes |  |
+| `defaultModel` | `string \| null` |  |  |
+| `models` | `ProviderModelSpec[]` | yes |  |
+| `replace` | `boolean` |  | (default `false`) |
+
+Result: `ProviderRegistration`
+
+#### `providers.unregister`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `ProviderUnregisterResult`
+
+### query
+
+#### `query.call`
+
+Generic query operation selected from a lifecycle-owned provider registry.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `operation` | `string` | yes |  |
+| `arguments` | `any` | yes |  |
+| `provider` | `string \| null` |  |  |
+
+Result: `object`
+
+#### `query.providers`
+
+No parameters.
+
+Result: `object[]`
+
+### realtime
+
+#### `realtime.append`
+
+`realtime.append` params: append input audio (or text) to an active realtime session.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string \| null` |  |  |
+| `audio` | `AudioChunk \| null` |  |  |
+| `text` | `string \| null` |  |  |
+
+Result: `RealtimeAppendResult`
+
+#### `realtime.start`
+
+`realtime.start` params: start a realtime audio session.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `model` | `string \| null` |  | optional model override (`provider/id`) for the realtime session |
+| `outputModality` | `RealtimeOutputModality` |  | (default `"audio"`) |
+| `voice` | `string \| null` |  | optional voice identifier |
+| `transport` | `RealtimeTransport \| null` |  | optional transport configuration (WebSocket or WebRTC SDP offer) |
+| `instructions` | `string \| null` |  | optional session instructions |
+
+Result: `RealtimeStartResult`
+
+#### `realtime.stop`
+
+`realtime.stop` params: stop an active realtime audio session.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string \| null` |  |  |
+| `reason` | `string \| null` |  |  |
+
+Result: `RealtimeStopResult`
+
+### sandbox
+
+#### `sandbox.cancel`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `OkResult`
+
+#### `sandbox.catalog`
+
+No parameters.
+
+Result: `object[]`
+
+#### `sandbox.list`
+
+No parameters.
+
+Result: `object[]`
+
+#### `sandbox.reset`
+
+No parameters.
+
+Result: `OkResult`
+
+#### `sandbox.run`
+
+Controlled script request; capabilities are existing tool names, never executable host code.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `code` | `string` | yes |  |
+| `capabilities` | `string[]` |  | (default `[]`) |
+| `timeoutMs` | `SandboxTimeout \| null` |  |  |
+| `yieldTimeMs` | `integer \| null` |  |  |
+| `maxOutputTokens` | `integer \| null` |  |  |
+| `stateOwner` | `string \| null` |  |  |
+
+Result: `SandboxRunResult`
+
+#### `sandbox.start`
+
+Controlled script request; capabilities are existing tool names, never executable host code.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `code` | `string` | yes |  |
+| `capabilities` | `string[]` |  | (default `[]`) |
+| `timeoutMs` | `SandboxTimeout \| null` |  |  |
+| `yieldTimeMs` | `integer \| null` |  |  |
+| `maxOutputTokens` | `integer \| null` |  |  |
+| `stateOwner` | `string \| null` |  |  |
+
+Result: `SandboxCellResult`
+
+#### `sandbox.status`
+
+No parameters.
+
+Result: `object`
+
+#### `sandbox.wait`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `yieldTimeMs` | `integer \| null` |  |  |
+| `maxOutputTokens` | `integer \| null` |  |  |
+| `terminate` | `boolean` |  | (default `false`) |
+
+Result: `SandboxCellResult`
+
+### services
+
+#### `services.call`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `service` | `string` | yes |  |
+| `method` | `string` | yes |  |
+| `arguments` | `any` |  | (default `{}`) |
+
+Result: `any`
+
+#### `services.list`
+
+No parameters.
+
+Result: `Array_of_ServiceInfo`
+
+#### `services.register`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | yes |  |
+| `methods` | `map&lt;string, MethodSpec&gt;` | yes |  |
+| `replace` | `boolean` |  | (default `false`) |
+
+Result: `Registration`
+
+#### `services.unregister`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `UnregisterResult`
+
+### session
+
+#### `session.archive`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session` | `string \| null` |  |  |
+
+Result: `SessionArchiveResult`
+
+#### `session.delete`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session` | `string \| null` |  |  |
+
+Result: `SessionDeleteResult`
+
+#### `session.entries`
+
+No parameters.
+
+Result: `SessionEntriesResult`
+
+#### `session.fork`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `beforeEntry` | `string \| null` |  | fork the path before this entry id (default: copy the whole current path) |
+
+Result: `SessionInfo`
+
+#### `session.label`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `label` | `string` | yes |  |
+| `target` | `string \| null` |  |  |
+
+Result: `SessionLabelResult`
+
+#### `session.list`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `all` | `boolean` |  | every project instead of the current working directory (default `false`) |
+
+Result: `object[]`
+
+#### `session.messages`
+
+No parameters.
+
+Result: `SessionMessagesResult`
+
+#### `session.new`
+
+No parameters.
+
+Result: `SessionInfo`
+
+#### `session.read_event`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `eventId` | `string` | yes |  |
+| `before` | `integer \| null` |  |  |
+| `after` | `integer \| null` |  |  |
+| `offset` | `integer \| null` |  |  |
+| `maxBytes` | `integer \| null` |  |  |
+
+Result: `HistoryEvent`
+
+#### `session.record`
+
+Session-owned custom record write. Sync acknowledges fsync, not merely file creation.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `string` | yes |  |
+| `data` | `RecordData` | yes |  |
+| `sessionId` | `string` | yes |  |
+| `generation` | `string` | yes |  |
+| `sync` | `boolean` |  | (default `false`) |
+| `persist` | `boolean` |  | (default `false`) |
+
+Result: `SessionRecordResult`
+
+#### `session.records`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `string` | yes |  |
+| `sessionId` | `string` | yes |  |
+| `generation` | `string` | yes |  |
+
+Result: `Array_of_RecordData`
+
+#### `session.rename`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | yes |  |
+| `session` | `string \| null` |  |  |
+
+Result: `SessionInfo`
+
+#### `session.resume`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session` | `string` | yes | session file path, or a session id (prefix) |
+
+Result: `SessionInfo`
+
+#### `session.rewind`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `beforeEntry` | `string \| null` |  |  |
+| `text` | `string \| null` |  |  |
+| `summarize` | `boolean` |  | (default `false`) |
+
+Result: `SessionInfo`
+
+#### `session.search_events`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `query` | `string` |  | (default `""`) |
+| `titleQuery` | `string \| null` |  |  |
+| `sortKey` | `HistorySortKey \| null` |  |  |
+| `sortDirection` | `HistorySortDirection \| null` |  |  |
+| `filters` | `HistoryFilters \| null` |  |  |
+| `eventFilters` | `HistoryEventFilters \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `cursor` | `string \| null` |  |  |
+| `stepBound` | `boolean \| null` |  |  |
+
+Result: `HistoryPage`
+
+#### `session.search_sessions`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `query` | `string` |  | (default `""`) |
+| `titleQuery` | `string \| null` |  |  |
+| `sortKey` | `HistorySortKey \| null` |  |  |
+| `sortDirection` | `HistorySortDirection \| null` |  |  |
+| `filters` | `HistoryFilters \| null` |  |  |
+| `eventFilters` | `HistoryEventFilters \| null` |  |  |
+| `sessionId` | `string \| null` |  |  |
+| `cursor` | `string \| null` |  |  |
+| `stepBound` | `boolean \| null` |  |  |
+
+Result: `HistoryPage`
+
+#### `session.trace_event`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string \| null` |  |  |
+| `eventId` | `string \| null` |  |  |
+| `seq` | `integer \| null` |  |  |
+
+Result: `HistoryEventTrace`
+
+#### `session.trace_session`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string` | yes |  |
+
+Result: `HistorySessionTrace`
+
+#### `session.transition`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `spec` | `any` | yes |  |
+| `expected` | `TransitionSource` | yes |  |
+| `defer` | `boolean` |  | (default `false`) |
+
+Result: `TransitionReceipt`
+
+#### `session.unarchive`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session` | `string` | yes |  |
+
+Result: `SessionUnarchiveResult`
+
+### `shutdown`
+
+No parameters.
+
+Result: `OkResult`
+
+### state
+
+#### `state.compare_exchange`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `namespace` | `string` | yes |  |
+| `expected_revision` | `integer ≥ 0` | yes |  |
+| `value` | `any` | yes |  |
+| `delete` | `boolean` |  | (default `false`) |
+
+Result: `StateCompareExchangeResult`
+
+#### `state.get`
+
+No parameters.
+
+Result: `object`
+
+#### `state.snapshot`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `namespace` | `string` | yes |  |
+
+Result: `StateSnapshotResult`
+
+### status
+
+#### `status.get`
+
+No parameters.
+
+Result: `StatusParams`
+
+### `steer`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
+
+Result: `OkResult`
+
+### terminal
+
+#### `terminal.close`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string` | yes |  |
+| `graceMs` | `integer \| null` |  |  |
+
+Result: `TerminalCloseResult`
+
+#### `terminal.list`
+
+No parameters.
+
+Result: `TerminalListResult`
+
+#### `terminal.open`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string \| null` |  |  |
+| `cmd` | `string \| null` |  |  |
+| `args` | `string[] \| null` |  |  |
+| `cwd` | `string \| null` |  |  |
+| `env` | `map&lt;string, string&gt; \| null` |  |  |
+| `cols` | `integer \| null` |  |  |
+| `rows` | `integer \| null` |  |  |
+| `bufferBytes` | `integer \| null` |  |  |
+| `scrollbackLines` | `integer \| null` |  |  |
+| `emulate` | `boolean \| null` |  |  |
+
+Result: `TerminalSessionSnapshot`
+
+#### `terminal.read`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string` | yes |  |
+| `offset` | `integer \| null` |  |  |
+| `count` | `integer \| null` |  |  |
+| `cursor` | `integer \| null` |  |  |
+| `maxBytes` | `integer \| null` |  |  |
+| `screen` | `boolean \| null` |  |  |
+| `waitMs` | `integer \| null` |  |  |
+
+Result: `TerminalReadResult`
+
+#### `terminal.resize`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string` | yes |  |
+| `cols` | `integer ≥ 0` | yes |  |
+| `rows` | `integer ≥ 0` | yes |  |
+
+Result: `TerminalResizeResult`
+
+#### `terminal.send`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string` | yes |  |
+| `text` | `string \| null` |  |  |
+| `submit` | `boolean \| null` |  |  |
+| `waitMs` | `integer \| null` |  |  |
+| `maxBytes` | `integer \| null` |  |  |
+| `screen` | `boolean \| null` |  |  |
+
+Result: `TerminalSendResult`
+
+#### `terminal.signal`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string` | yes |  |
+| `signal` | `TerminalSignal` | yes |  |
+
+Result: `TerminalSignalResult`
+
+### theme
+
+#### `theme.cancel_preview`
+
+No parameters.
+
+Result: `ThemeSnapshot`
+
+#### `theme.get`
+
+No parameters.
+
+Result: `ThemeSnapshot`
+
+#### `theme.inspect`
+
+No parameters.
+
+Result: `object[]`
+
+#### `theme.list`
+
+No parameters.
+
+Result: `Array_of_ThemeDescriptor`
+
+#### `theme.override`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `styles` | `map&lt;string, ThemeStyle&gt;` | yes |  |
+
+Result: `ThemeSnapshot`
+
+#### `theme.preview`
+
+A registered declarative theme. Colors and style values are validated by the provider.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | yes |  |
+
+Result: `ThemeSnapshot`
+
+#### `theme.register`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `definition` | `ThemeDefinition` | yes |  |
+
+Result: `ThemeSnapshot`
+
+#### `theme.reset`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `boolean`
+
+#### `theme.select`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | yes |  |
+| `save` | `boolean` |  | (default `false`) |
+
+Result: `ThemeSnapshot`
+
+#### `theme.unregister`
+
+A registered declarative theme. Colors and style values are validated by the provider.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | yes |  |
+
+Result: `boolean`
+
+### tools
+
+#### `tools.register`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `tools` | `ToolSpec[]` | yes |  |
+
+Result: `ToolsRegisterResult`
+
+#### `tools.unregister`
+
+`tools.unregister` (host → mare)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ids` | `string[]` | yes |  |
+
+Result: `ToolsUnregisterResult`
+
+### ui
+
+#### `ui.markdown.cancel`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `OkResult`
+
+#### `ui.markdown.present`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `source` | `string` | yes |  |
+| `viewport` | `MarkdownViewport \| null` |  |  |
+| `replay` | `boolean` |  | (default `false`) |
+
+Result: `MarkdownPresentation`
+
+#### `ui.markdown.presenters`
+
+No parameters.
+
+Result: `Array_of_MarkdownPresenter`
+
+#### `ui.markdown.release`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `OkResult`
+
+#### `ui.markdown.snapshot`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+
+Result: `Nullable_MarkdownPresentation`
+
+#### `ui.select.highlight`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `selectId` | `string` | yes |  |
+| `index` | `integer ≥ 0` | yes | 0-based item index |
+| `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
+
+Result: `UiSelectHighlightResult`
+
+### web
+
+#### `web.fetch`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `url` | `string` | yes |  |
+| `timeoutMs` | `integer \| null` |  |  |
+
+Result: `WebFetchResult`
+
+#### `web.providers`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `WebKind` | yes |  |
+
+Result: `Array_of_WebProviderInfo`
+
+#### `web.register`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `WebKind` | yes |  |
+| `id` | `string` | yes |  |
+
+Result: `OkResult`
+
+#### `web.search`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `queries` | `string[]` | yes |  |
+| `timeoutMs` | `integer \| null` |  |  |
+
+Result: `WebSearchResult`
+
+#### `web.selection`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `WebKind` | yes |  |
+
+Result: `WebSelectionResult`
+
+#### `web.unregister`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `WebKind` | yes |  |
+| `id` | `string` | yes |  |
+
+Result: `OkResult`
+
+## Notifications (mare → client)
+
+### `$/cancelRequest`
+
+Cancels an outstanding mare-to-host request. Late replies to this ID are ignored.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `RequestId` | yes |  |
+
+### `event`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `type` | `string` | yes | kernel event name, e.g. `agent/start`, `agent/stream`, `agent/tool-end`, `agent/end` |
+| `data` | `any` |  |  |
+| `sessionId` | `string \| null` |  | session the event belongs to |
+| `turnId` | `string \| null` |  | run (prompt) the event belongs to — matches `PromptResult.turnId` |
+| `seq` | `integer ≥ 0` |  | per-connection sequence number, strictly increasing (default `0`) |
+
+### `fs/changed`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `watchId` | `string` | yes |  |
+| `changedPaths` | `string[]` | yes |  |
+| `truncated` | `boolean` |  |  |
+
+### `peer.idle`
+
+`peer.idle` notification (mare → peer).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `subscriptionId` | `string \| null` |  |  |
+| `pid` | `integer ≥ 0` | yes |  |
+| `name` | `string \| null` |  |  |
+| `state` | `string` | yes | "idle" \| "exited" |
+
+### `peer.message_status`
+
+`peer.message_status` notification (mare → peer): the receiving user's decision on a held
+message.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `status` | `string` | yes | "delivered" \| "rejected" |
+| `reason` | `string \| null` |  |  |
+
+### `process/exited`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `processHandle` | `string` | yes |  |
+| `exitCode` | `integer \| null` |  |  |
+
+### `process/outputDelta`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `processHandle` | `string` | yes |  |
+| `stream` | `ProcessOutputStream` | yes |  |
+| `dataBase64` | `string` | yes |  |
+
+### `realtime.audio_delta`
+
+`realtime/audio-delta` event and `realtime.audio_delta` notification payload.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `sessionId` | `string` | yes |  |
+| `audio` | `AudioChunk` | yes |  |
+
+### `status/changed`
+
+`status/changed` (mare → host): the unified agent state of SPEC §5.10.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `state` | `string` | yes | idle \| working \| blocked |
+| `message` | `string` |  | what it is doing or waiting for ("bash: cargo test", "waiting: Allow git push?") (default `""`) |
+| `session` | `StatusSession` |  | (default `{"id": null, "path": null, "resume": null}`) |
+| `cwd` | `string \| null` |  |  |
+| `model` | `string \| null` |  |  |
+| `pid` | `integer \| null` |  |  |
+| `seq` | `integer ≥ 0` | yes | strictly increasing; drop updates with a lower seq than the last one seen |
+
+### `stream.failed`
+
+`event` notification params — exactly one `mare -p --json` line.
+An event stream is incomplete and this connection will close.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `error` | `string` | yes |  |
+
+### `ui.editor_config`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `prompt` | `string \| null` |  |  |
+| `placeholder` | `string \| null` |  |  |
+| `busyPlaceholder` | `string \| null` |  |  |
+| `border` | `string \| null` |  |  |
+
+### `ui.editor_hint`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
+
+### `ui.markdown.changed`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `source` | `string` | yes |  |
+| `revision` | `integer ≥ 0` | yes |  |
+| `generation` | `integer ≥ 0` | yes |  |
+| `sessionId` | `string \| null` |  |  |
+| `sessionGeneration` | `string \| null` |  |  |
+| `pending` | `integer ≥ 0` | yes |  |
+| `enhanced` | `boolean` | yes |  |
+| `diagnostic` | `string \| null` |  |  |
+| `node` | `any` | yes | Existing Node description. Image bytes become bounded canonical base64 `data`; no paths, callbacks, tokens, or userdata. Deserialize via mare.ui.node_from_wire in a Lua frontend. |
+
+### `ui.notify`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
+| `level` | `string \| null` |  | info \| success \| warning \| error |
+
+### `ui.select.close`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `selectId` | `string` | yes |  |
+
+### `ui.select.update`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `selectId` | `string` | yes |  |
+| `items` | `UiSelectItem[]` |  |  |
+| `tabs` | `UiSelectTab[]` |  |  |
+
+### `ui.set_editor`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `text` | `string` | yes |  |
+| `keepDraft` | `boolean` |  | (default `false`) |
+| `prepend` | `boolean` |  | (default `false`) |
+
+### `ui.status`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `align` | `string` | yes |  |
+| `order` | `integer` |  | (default `0`) |
+| `keep` | `boolean` |  | (default `false`) |
+| `text` | `string \| null` |  |  |
+
+### `ui.widget`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `slot` | `string` | yes |  |
+| `order` | `integer` |  | (default `0`) |
+| `text` | `string \| null` |  |  |
+
+## Notifications (client → mare)
+
+### `provider.stream_delta`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `streamId` | `string` | yes |  |
+| `event` | `any` | yes |  |
+
+### `tool.update`
+
+`tool.update` notification (host → mare): incremental progress for an in-flight `tool.call`.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `callId` | `string` | yes | Active `tool.call` identifier from [`ToolCallParams::call_id`]. |
+| `partial` | `ToolUpdatePartial` | yes | Incremental update payload matching `tctx.update(partial)` / `agent/tool-update` (for example `{"output": "..."}`). |
+
+## Callbacks (mare → client requests)
+
+### `approval.request`
+
+`approval.request` (mare → host): a tool call or a network host needs approval.
+No answer (timeout, disconnect, error, invalid result) counts as `deny`.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `string` | yes | "tool" or "network" |
+| `callId` | `string \| null` |  | tool call id (kind = tool) |
+| `tool` | `string \| null` |  | tool name (kind = tool) |
+| `arguments` | `any` |  | the call's arguments (kind = tool) |
+| `command` | `string \| null` |  | shell command, when the tool runs one |
+| `diff` | `string \| null` |  | proposed change (patch / edit), when the tool writes files |
+| `host` | `string \| null` |  | host:port (kind = network) |
+| `cwd` | `string` | yes |  |
+| `reason` | `string \| null` |  | why approval is needed (from the policy vote) |
+| `sideEffect` | `string \| null` |  | "read" \| "write" \| "external" |
+| `unconfined` | `boolean` |  | runs outside the local sandbox (MCP / RPC-host tools) (default `false`) |
+| `proposedAmendment` | `any` |  | a rule the policy proposes for `allowAmend` (opaque to core) |
+| `requestedPermissions` | `PermissionProfile \| null` |  | Explicit permission increment requested by this tool call (read/write paths, network hosts). |
+| `scope` | `PermissionGrantScope \| null` |  | Requested maximum lifetime, when this is a structured permission request. |
+
+Result: `ApprovalRequestResult`
+
+### `command.call`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registrationId` | `string` | yes |  |
+| `name` | `string` | yes |  |
+| `args` | `string` | yes |  |
+
+Result: `any`
+
+### `entry.render`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `string` | yes |  |
+| `entry` | `any` | yes |  |
+| `expanded` | `boolean` | yes |  |
+
+Result: `RenderCallbackResult`
+
+### `hook.call`
+
+`hook.call` (mare → host)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `event` | `string` | yes |  |
+| `mode` | `HookMode` | yes |  |
+| `args` | `any[]` | yes | the event arguments (for waterfall: the current value first) |
+
+Result: `HookCallResult`
+
+### `markdown.transform_call`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string` | yes |  |
+| `text` | `string` | yes |  |
+| `messageType` | `MarkdownMessageType \| null` |  |  |
+| `isStreaming` | `boolean \| null` |  |  |
+| `availableWidth` | `integer \| null` |  |  |
+| `messageId` | `string \| null` |  |  |
+| `timestamp` | `integer \| null` |  |  |
+
+Result: `MarkdownTransformResult`
+
+### `mcp.elicitation`
+
+`mcp.elicitation` (mare → host): an MCP server requested user input or URL confirmation.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `server` | `string` | yes |  |
+| `requestId` | `any` |  |  |
+| `mode` | `string \| null` |  |  |
+| `message` | `string` |  | (default `""`) |
+| `requestedSchema` | `any` |  |  |
+| `url` | `string \| null` |  |  |
+| `elicitationId` | `string \| null` |  |  |
+| `_meta` | `any` |  |  |
+
+Result: `McpElicitationResult`
+
+### `message.render`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `type` | `string` | yes |  |
+| `message` | `any` | yes |  |
+| `expanded` | `boolean` | yes |  |
+
+Result: `RenderCallbackResult`
+
+### `message.validate`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `type` | `string` | yes |  |
+| `message` | `any` | yes |  |
+
+Result: `MessageValidateResult`
+
+### `provider.stream`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registrationId` | `string` | yes |  |
+| `provider` | `string` | yes |  |
+| `streamId` | `string` | yes |  |
+| `request` | `any` | yes |  |
+
+Result: `object`
+
+### `service.call`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registrationId` | `string` | yes |  |
+| `service` | `string` | yes |  |
+| `method` | `string` | yes |  |
+| `arguments` | `any` | yes |  |
+| `callerId` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
+
+Result: `any`
+
+### `tool.call`
+
+`tool.call` (mare → host)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `name` | `string` | yes |  |
+| `callId` | `string` | yes |  |
+| `arguments` | `any` |  |  |
+| `idempotencyKey` | `string \| null` |  |  |
+| `cwd` | `string \| null` |  |  |
+
+Result: `ToolCallResult`
+
+### `ui.confirm`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `prompt` | `string` | yes |  |
+| `default` | `boolean \| null` |  |  |
+
+Result: `UiConfirmResult`
+
+### `ui.editor`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `title` | `string` |  | (default `""`) |
+| `prefill` | `string` |  | (default `""`) |
+
+Result: `UiEditorResult`
+
+### `ui.input`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `title` | `string` |  | (default `""`) |
+| `placeholder` | `string` |  | (default `""`) |
+| `secret` | `boolean` |  | (default `false`) |
+
+Result: `UiInputResult`
+
+### `ui.questions`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `title` | `string \| null` |  |  |
+| `questions` | `UiQuestionItem[]` | yes |  |
+
+Result: `UiQuestionsResult`
+
+### `ui.select`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `selectId` | `string \| null` |  |  |
+| `title` | `string` |  | (default `""`) |
+| `titleRight` | `string \| null` |  |  |
+| `body` | `string[]` |  | Explanatory lines shown above the options. |
+| `items` | `UiSelectItem[]` | yes |  |
+| `selected` | `integer ≥ 0` |  | 0-based preselected index (default `0`) |
+| `filter` | `string \| null` |  |  |
+| `tabs` | `UiSelectTab[]` |  |  |
+| `tab` | `integer ≥ 0` |  | 0-based initial tab index (default `0`) |
+| `kind` | `string \| null` |  | "list" \| "confirm" |
+| `keys` | `UiSelectKey[]` |  |  |
+| `vim` | `boolean \| null` |  |  |
+| `hasHighlight` | `boolean \| null` |  |  |
+
+Result: `UiSelectResult`
+
+### `web.call`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `WebKind` | yes |  |
+| `id` | `string` | yes |  |
+| `request` | `any` | yes |  |
+
+Result: `WebCallbackResult`
+
+## Error codes
+
+| code | name |
+|---|---|
+| `-32001` | `busy` |
+| `-32002` | `unsupportedVersion` |
+| `-32003` | `requestIdConflict` |
+| `-32004` | `unsupported` |
+| `-32010` | `serviceTimeout` |
+| `-32011` | `serviceDisconnected` |
+| `-32012` | `serviceDenied` |
+| `-32600` | `invalidRequest` |
+| `-32601` | `methodNotFound` |
+| `-32602` | `invalidParams` |
+| `-32603` | `internalError` |
+| `-32700` | `parseError` |
+| `-32800` | `serviceCancelled` |
