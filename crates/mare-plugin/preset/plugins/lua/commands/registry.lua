@@ -1,0 +1,141 @@
+-- commands.registry: slash-command stack registry and `commands` service;
+-- part of the `commands` plugin (plugins/commands.lua).
+local avail = require("commands.availability")
+
+local M = {}
+
+local function validate_availability(name, def)
+	local list = def.availability
+	if list ~= nil and type(list) ~= "table" then
+		list = { list }
+	end
+	for _, c in ipairs(list or {}) do
+		if not avail.AVAILABILITY[c] then
+			error(
+				('command /%s: availability must be "always", "idle", "session" or "main" (or a list), not %s'):format(
+					name,
+					tostring(c)
+				),
+				3
+			)
+		end
+	end
+	if type(list) == "table" and #list == 0 and next(list) ~= nil then
+		error(("command /%s: availability must be a list of conditions"):format(name), 3)
+	end
+end
+
+function M.create(ctx)
+	-- name -> stack of definitions; disposing an override restores the previous command
+	local stacks = {}
+	local registry = setmetatable({}, {
+		__index = function(_, name)
+			local st = stacks[name]
+			return st and st[#st] or nil
+		end,
+	})
+
+	local commands = {}
+
+	--- register(name, {description, run=function(args_string), complete=function(prefix) -> items,
+	---   availability = "always"|"idle"|"session"|"main" or a list of them})
+	function commands.register(_, caller, name, def)
+		validate_availability(name, def)
+		def.name = name
+		stacks[name] = stacks[name] or {}
+		local st = stacks[name]
+		table.insert(st, def)
+		local function remove()
+			local i = table.find(st, def)
+			if not i then
+				return false
+			end
+			table.remove(st, i)
+			if #st == 0 and stacks[name] == st then
+				stacks[name] = nil
+			end
+			return true
+		end
+		caller:on_dispose(remove)
+		return remove
+	end
+
+	--- alias(name, target): `/name` runs `/target` (hidden from listings)
+	function commands.alias(self, caller, name, target)
+		self.register(self, caller, name, {
+			alias_of = target,
+			description = "alias of /" .. target,
+			-- the target's availability applies (checked when the target runs)
+			run = function(args)
+				local d = registry[target]
+				if not d then
+					error("unknown command /" .. target)
+				end
+				local why = avail.refuse(ctx, name, d)
+				if why then
+					return { ok = false, message = why }
+				end
+				return d.run(args)
+			end,
+		})
+	end
+
+	function commands.get(_, _, name)
+		return registry[name]
+	end
+
+	function commands.list(_, _)
+		local out = {}
+		for _, st in pairs(stacks) do
+			local d = st[#st]
+			if not d.alias_of then
+				out[#out + 1] = d
+			end
+		end
+		table.sort(out, function(a, b)
+			return a.name < b.name
+		end)
+		return out
+	end
+
+	--- run("/name args") -> true if handled, plus settled result table when handled
+	function commands.run(_, _, line)
+		local name, args = string.match(line, "^/([%w%-_:]+)(.*)$")
+		if not name or not (args == "" or string.find(args, "^%s")) then
+			return false
+		end
+		-- arguments never carry the surrounding blanks (a trailing space after a completion,
+		-- a pasted newline): `/thinking high ` is `/thinking high`
+		args = string.match(args, "^%s*(.-)%s*$")
+		local def = registry[name]
+		if not def then
+			local msg = "Unknown command: /" .. name
+			ui.notify(msg, "warning")
+			return true, { ok = false, message = msg }
+		end
+		local why = avail.refuse(ctx, name, def)
+		if why then
+			return true, { ok = false, message = why }
+		end
+		local ok, res, extra = pcall(def.run, args)
+		if not ok then
+			local msg = "/" .. name .. ": " .. tostring(res)
+			ui.notify(msg, "error")
+			return true, { ok = false, message = msg }
+		end
+		return true, avail.normalize_result(res, extra)
+	end
+
+	--- local_only(line) -> true when the command must only run from the TUI's own input
+	--- (`def.local_only`, e.g. /lua): RPC `command.run` and peer connections refuse it
+	function commands.local_only(_, _, line)
+		local name = string.match(line or "", "^/([%w%-_:]+)")
+		local def = name and registry[name]
+		return def ~= nil and def.local_only == true
+	end
+
+	ctx:provide("commands", commands)
+	return { commands = commands, stacks = stacks, registry = registry }
+end
+
+return M

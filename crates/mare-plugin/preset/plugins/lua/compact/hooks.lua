@@ -1,0 +1,239 @@
+-- compact.hooks: model admission, auto-compaction transform, UI progress and /compact;
+-- part of the `compact` plugin (plugins/compact.lua).
+local M = {}
+
+local function setup_model_admission(ctx, S, metrics, compact)
+	-- Admission precedes changes to the model, pinned parameters and saved defaults.
+	ctx:on_local("llm/model-changing", function(ev)
+		-- The loaded context already belongs to the restored model. An explicit override
+		-- is admitted separately, after restoring that model as the summarization source.
+		if ev.restoring then
+			return
+		end
+		if S.busy or S.target_model then
+			error("cannot switch models while compacting")
+		end
+		if not ev.source_unknown and (not ev.previous or ev.previous.ref == ev.model.ref) then
+			return
+		end
+		local b, err = metrics.budgets(ev.model)
+		if not b then
+			metrics.check_model(ev.model)
+			error(err)
+		end
+		-- An explicit auto threshold cannot waive the target request pressure budget.
+		b.limit = math.min(b.limit, b.pressure)
+		if metrics.estimate(ctx.agent:messages()) + metrics.overhead(ev.model, true) < b.limit then
+			return
+		end
+		if ev.source_unknown then
+			error(
+				"Cannot switch to "
+					.. ev.model.ref
+					.. ": context exceeds the target budget and no source model is recorded; select a larger context window or restore an explicit source model first"
+			)
+		end
+		local original = ctx.agent:messages()
+		local hash = mare.crypto.sha256(mare.json.encode(original))
+		local cleanup <close> = setmetatable({}, {
+			__close = function()
+				if S.token then
+					S.token:cancel()
+				end
+				S.target_model, S.target_limit, S.transaction, S.token, S.busy = nil, nil, nil, nil, false
+			end,
+		})
+		S.target_model, S.target_limit = ev.model, b.limit
+		S.transaction = {
+			messages = table.copy(original),
+			original = table.copy(original),
+			hash = hash,
+			origins = {},
+			projections = {},
+			model = { ref = ev.model.ref, effort = ev.effort },
+			target_model = ev.model,
+		}
+		local called, ok, why = pcall(compact.run, compact, ctx, nil, { reason = "model_switch" })
+		if called and ok and metrics.estimate(S.transaction.messages) + metrics.overhead(ev.model, true) >= b.limit then
+			ok, why = nil, "the context is still above the target model threshold"
+		end
+		if not called or not ok then
+			error(
+				"Cannot switch to "
+					.. ev.model.ref
+					.. ": context compaction failed: "
+					.. tostring(called and why or ok)
+					.. ". The previous model is preserved; retry or select a larger context window."
+			)
+		end
+		local tx = S.transaction
+		assert(ev.stage, "model admission requires a staged commit")
+		ev.stage(function(publish)
+			S.transaction = tx
+			local tx_cleanup <close> = setmetatable({}, {
+				__close = function()
+					S.transaction = nil
+				end,
+			})
+			assert(tx.commit, "model admission did not prepare a context commit")
+			tx.commit(publish)
+		end)
+	end, { timeout_ms = false })
+end
+
+local function setup_auto_compaction(ctx, cfg, S, metrics, compact)
+	-- after a failed auto-compaction, wait before trying again (doubling backoff)
+	local fail_backoff, retry_at = nil, 0
+
+	local function reset_compaction_guard()
+		S.last_compacted = nil
+		S.stalled = false
+		fail_backoff, retry_at = nil, 0
+	end
+
+	-- before each request (and so after each batch of tool results): compact when over the
+	-- threshold; a status hint when within 10% of it (Kimi contextBudgetReminder)
+	ctx:on("context/transform", function(msgs, model)
+		if cfg.auto and model and model.context_window then
+			local limit = metrics.threshold(model)
+			local used = metrics.measure(msgs)
+			if S.stalled and limit and used <= limit * 0.9 then
+				reset_compaction_guard()
+			end
+			if
+				limit
+				and used > limit
+				and not S.stalled
+				and (not S.last_compacted or metrics.estimate(msgs) + metrics.overhead(model) > S.last_compacted)
+				and mare.task.clock() >= retry_at
+			then
+				local ok = compact.run(compact, ctx, nil, { reason = "auto" })
+				if ok then
+					fail_backoff, retry_at = nil, 0
+					msgs = table.copy(ctx.agent:messages())
+					S.last_compacted = metrics.estimate(msgs) + metrics.overhead(model)
+				else
+					fail_backoff =
+						math.min((fail_backoff or cfg.failure_backoff_ms / 2) * 2, cfg.failure_backoff_max_ms)
+					retry_at = mare.task.clock() + fail_backoff
+				end
+			elseif limit and used > limit * 0.9 and not S.warned_near then
+				S.warned_near = true
+				ctx:emit("compact/approaching", { tokens = used, threshold = limit })
+				if mare.ui.connected() then
+					ui.notify("Context is nearly full — it will be compacted soon", "info")
+				end
+			end
+		end
+		-- Old tool outputs are NOT rewritten per request: that would change the request prefix
+		-- and defeat prompt caching (SPEC §5.5); they shrink only in a compaction stage.
+		return msgs
+	end, { priority = 10 })
+
+	ctx:on("session/new", function()
+		S.warned_near = false
+		S.version = S.version + 1
+		reset_compaction_guard()
+	end)
+	ctx:on("session/loaded", reset_compaction_guard)
+	ctx:on_local("llm/model-changed", reset_compaction_guard)
+	ctx:on("compact/after", function(ev)
+		if ev.reason ~= "auto" and ev.ok then
+			reset_compaction_guard()
+			S.last_compacted = metrics.estimate(ctx.agent:messages()) + metrics.overhead()
+		end
+	end)
+end
+
+local function setup_ui_and_command(ctx, S, metrics, compact)
+	ctx:on("compact/start", function()
+		if mare.ui.connected() then
+			mare.ui.working("Compacting conversation")
+		end
+	end)
+	ctx:on("compact/end", function(ev)
+		if not mare.ui.connected() then
+			return
+		end
+		if ev.cancelled then
+			-- the user's own cancel: a quiet line, never an error popup (SPEC §6.8.1 row 9)
+			ui.notify("Compaction cancelled", "info")
+			return
+		end
+		if ev.error then
+			if ev.changed then
+				ui.notify("Compaction incomplete: " .. ev.error, "warning")
+			else
+				ui.notify("Compaction failed: " .. ev.error, "error")
+			end
+			return
+		end
+		local id = mare.ui.push("info", {
+			node = ui.Line({
+				ui.Span("◆ "):hl("MareMark"),
+				ui.Span(
+					("Compacted conversation (%dk → %dk tokens)"):format(
+						ev.tokens_before // 1000,
+						ev.tokens_after // 1000
+					)
+				):hl("MareMuted"),
+			}),
+			expanded = ev.summary and ui.Markdown(ev.summary) or nil,
+		})
+		mare.ui.finish(id)
+	end)
+
+	-- Esc / Ctrl+C stop a running compaction (SPEC §6.8.1 row 9; Kimi cancelCompaction). The
+	-- press is taken (`handled`): it doesn't also interrupt the agent or count toward the
+	-- double-Esc /undo picker. Before the ui plugin's handler (priority -100).
+	ctx:on("key/interrupt", function(ev)
+		if S.token and not S.token:is_cancelled() then
+			compact.abort(compact, ctx)
+			if type(ev) == "table" then
+				ev.handled = true
+			end
+		end
+	end, { priority = 10 })
+
+	if ctx.commands then
+		-- /context is the context plugin's (its own report view); compaction only provides
+		-- measure({ by_source = true }) for it
+		ctx.commands:register("compact", {
+			description = "Compact the conversation (/compact [focus])",
+			run = function(args)
+				if ctx.agent:busy() then
+					ui.notify("Wait for the current run to finish", "warning")
+					return false, "Wait for the current run to finish"
+				end
+				local session = ctx:inject("session")
+				local owner = session and session.info and session:info().id or nil
+				ctx:spawn(function()
+					if owner and (not session or session:info().id ~= owner) then
+						return
+					end
+					local ok, err, kind = compact.run(compact, ctx, args)
+					if not ok and kind ~= "cancelled" then
+						ui.notify("Compaction skipped: " .. tostring(err), "warning")
+					end
+					mare.ui.working(nil)
+				end)
+			end,
+		})
+	end
+
+	-- the configured model at startup: a budget that doesn't work is reported right away
+	ctx:spawn(function()
+		local okm, m = pcall(ctx.llm.current, ctx.llm)
+		if okm and m then
+			metrics.check_model(m)
+		end
+	end)
+end
+
+function M.setup(ctx, cfg, S, metrics, compact)
+	setup_model_admission(ctx, S, metrics, compact)
+	setup_auto_compaction(ctx, cfg, S, metrics, compact)
+	setup_ui_and_command(ctx, S, metrics, compact)
+end
+
+return M

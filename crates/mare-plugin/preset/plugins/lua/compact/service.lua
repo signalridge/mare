@@ -1,0 +1,138 @@
+-- compact.service: stage registry, lazy stage/breakdown loaders, and `compact` service;
+-- part of the `compact` plugin (plugins/compact.lua).
+local M = {}
+
+function M.create(ctx, cfg, S, metrics)
+	-- registry: name → fn(state) -> changed, reason (plugins add or replace stages); the
+	-- built-in stages load lua/compact/stages.lua when they first run
+	local stages, SUMMARY_STAGES = {}, { remote = true, ["local"] = true }
+	local impl
+	local function I()
+		if not impl then
+			impl = require("compact.stages")({
+				ctx = ctx,
+				cfg = cfg,
+				S = S,
+				tokens = metrics.tokens,
+				msg_tokens = metrics.msg_tokens,
+				estimate = metrics.estimate,
+				measure = metrics.measure,
+				overhead = metrics.overhead,
+				changed = metrics.changed,
+				notify = metrics.notify,
+				budgets = metrics.budgets,
+				threshold = metrics.threshold,
+				stages = stages,
+				SUMMARY_STAGES = SUMMARY_STAGES,
+			})
+		end
+		return impl
+	end
+	stages.prune = function(st)
+		return I().prune(st)
+	end
+	stages.offload = function(st)
+		return I().offload(st)
+	end
+	stages.remote = function(st)
+		return I().remote(st)
+	end
+	stages["local"] = function(st)
+		return I().local_(st)
+	end
+
+	-- measure({ by_source = true }) loads lua/compact/context.lua
+	local by_source
+	local function breakdown_mod()
+		if not by_source then
+			by_source = require("compact.context")({
+				ctx = ctx,
+				tokens = metrics.tokens,
+				msg_tokens = metrics.msg_tokens,
+				overhead = metrics.overhead,
+			})
+		end
+		return by_source
+	end
+
+	local compact = {}
+
+	--- register_stage(name, fn, opts?) → plugins add a stage or replace a built-in one;
+	--- opts.summary = true makes it count as a summary stage. Order comes from cfg.stages.
+	function compact.register_stage(_, caller, name, fn, opts)
+		local prevfn = stages[name]
+		stages[name] = fn
+		if opts and opts.summary then
+			SUMMARY_STAGES[name] = true
+		end
+		if caller and caller.on_dispose then
+			caller:on_dispose(function()
+				stages[name] = prevfn
+			end)
+		end
+	end
+
+	--- measure(opts?) -> tokens the current context uses (provider-reported or estimated);
+	--- measure({ by_source = true }) -> the per-source breakdown {system, instructions, skills,
+	--- tools, messages, tool_results, images, total} (lua/compact/context.lua)
+	function compact.measure(_, _, opts)
+		if type(opts) == "table" and opts.by_source then
+			return breakdown_mod().breakdown()
+		end
+		return metrics.measure()
+	end
+
+	--- threshold(model?) -> tokens at which auto compaction triggers for `model` (default: the
+	--- current one), or nil when auto compaction is off or the model's budgets are invalid
+	--- (the status bar warns when usage nears it, SPEC §5.5.1)
+	function compact.threshold(_, _, model)
+		if not cfg.auto then
+			return nil
+		end
+		return (metrics.threshold(model))
+	end
+
+	--- offload_images(opts?) -> count | nil, err: the offload stage on its own, for a
+	--- provider's image-limit error (SPEC §5.5.1: too many / too large images go through
+	--- image offload, then the request is sent again). opts.keep: images left inline
+	--- (default offload_keep_images; 0 = all). Persisted like the stage; nothing to offload → 0.
+	function compact.offload_images(_, _, opts)
+		opts = opts or {}
+		if S.busy then
+			return nil, "already compacting"
+		end
+		if not stages.offload then
+			return nil, "no offload stage"
+		end
+		local st = { reason = "image_limit", keep_images = opts.keep }
+		local ok, err = stages.offload(st)
+		if st.stop then
+			return nil, st.stop
+		end
+		return ok and (st.offloaded or 1) or 0, (not ok) and err or nil
+	end
+
+	--- abort(): cancel a running compaction
+	function compact.abort(_, _)
+		if S.token then
+			S.token:cancel()
+		end
+	end
+
+	--- Optional lifecycle capability for session switching.
+	function compact.busy(_, _)
+		return S.busy
+	end
+
+	--- run(instructions?, opts?) → true | nil, reason
+	--- opts: {cancel, reason = "auto"|"overflow"|"manual" (default manual), summarize_only,
+	--- messages}; see lua/compact/stages.lua
+	function compact.run(_, _, instructions, opts)
+		return I().run(instructions, opts)
+	end
+
+	ctx:provide("compact", compact)
+	return compact
+end
+
+return M
