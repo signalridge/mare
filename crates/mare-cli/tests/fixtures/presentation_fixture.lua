@@ -7,7 +7,11 @@ return {
 	name = "presentation-fixture",
 	inject = { "ui", "session" },
 	apply = function(ctx)
+		local turn_ended = false
+		local turn_tx, turn_rx = mare.task.channel()
 		ctx:on("agent/end", function()
+			turn_ended = true
+			turn_tx:send(true)
 			local p = mare.env("PRESENTATION_SESSION_REPORT")
 			if p then
 				mare.fs.write(p, mare.json.encode(ctx.session:info()))
@@ -20,11 +24,27 @@ return {
 					r.cancel:wait()
 					slow_done_tx:send(true)
 				elseif r.source:find("slow-cancel", 1, true) then
+					local s = mare.env("PRESENTATION_CANCEL_STARTED")
+					if s then
+						mare.fs.write(s, "1")
+					end
 					r.cancel:wait()
+					mare.task.spawn(function()
+						mare.task.yield()
+						local d = mare.env("PRESENTATION_CANCEL_DONE")
+						if d then
+							mare.fs.write(d, "1")
+						end
+					end)
 				elseif r.source:find("fence", 1, true) then
 					slow_done_rx:recv()
-				elseif r.source:find("slow", 1, true) then
-					mare.task.sleep(200)
+				elseif r.source:find("slow", 1, true) and mare.env("PRESENTATION_WAIT_AGENT_END") and not turn_ended then
+					mare.task.select(function()
+						turn_rx:recv()
+						turn_tx:send(true)
+					end, function()
+						r.cancel:wait()
+					end)
 				end
 				local b64 = r.source:find("cancel", 1, true) and variant_png or normal_png
 				return mare.ui.Lines({

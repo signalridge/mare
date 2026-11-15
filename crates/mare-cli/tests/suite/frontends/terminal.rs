@@ -26,7 +26,7 @@ fn wait_theme_snapshot(p: &PtySession, result: &Path, what: &str, pred: impl Fn(
             "timed out waiting for {what}; snapshot={val}, output tail: {:?}",
             tail(&txt, 1000)
         );
-        std::thread::sleep(Duration::from_millis(20)); // sleep-ok
+        std::thread::sleep(Duration::from_millis(20)); // sleep-ok: poll until theme probe predicate matches
     }
 }
 

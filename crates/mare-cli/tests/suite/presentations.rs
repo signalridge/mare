@@ -215,7 +215,6 @@ mod pty_graphics {
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::Duration;
 
     use base64::Engine as _;
     use serde_json::{Value, json};
@@ -320,11 +319,20 @@ mod pty_graphics {
         payloads
     }
 
+    struct PresentationPty {
+        pty: PtySession,
+        session_report: PathBuf,
+        new_report: PathBuf,
+        cancel_started: PathBuf,
+        cancel_done: PathBuf,
+    }
+
     fn start_presentation_pty(
         script: Value,
         extra_args: &[&str],
         images: bool,
-    ) -> (PtySession, PathBuf, PathBuf, PathBuf, PathBuf, Arc<AtomicBool>) {
+        wait_agent_end: bool,
+    ) -> PresentationPty {
         let answered = Arc::new(AtomicBool::new(false));
         let answered_cb = answered.clone();
         let version: &'static [u8] = if images { b"kitty(0.40.0)" } else { b"plain-test-terminal(1.0)" };
@@ -335,7 +343,15 @@ mod pty_graphics {
             .plugin("presentation-fixture", PRESENTER_LUA)
             .env("TERM_PROGRAM", "mare-test-pty");
         let session_report = cmd.home_path().join("session.json");
-        cmd = cmd.env("PRESENTATION_SESSION_REPORT", &session_report);
+        let cancel_started = cmd.home_path().join("cancel-started");
+        let cancel_done = cmd.home_path().join("cancel-done");
+        cmd = cmd
+            .env("PRESENTATION_SESSION_REPORT", &session_report)
+            .env("PRESENTATION_CANCEL_STARTED", &cancel_started)
+            .env("PRESENTATION_CANCEL_DONE", &cancel_done);
+        if wait_agent_end {
+            cmd = cmd.env("PRESENTATION_WAIT_AGENT_END", "1");
+        }
         let (cmd, caps_report) = cmd.report("ui/caps");
         let (cmd, ready_report) = cmd.report("ui/ready");
         let (cmd, new_report) = cmd.report("session/new");
@@ -360,7 +376,7 @@ mod pty_graphics {
         let expected = if images { "kitty" } else { "none" };
         assert_eq!(caps["images"], expected, "caps: {caps}");
         p.wait_file(&ready_report);
-        (p, caps_report, ready_report, session_report, new_report, answered)
+        PresentationPty { pty: p, session_report, new_report, cancel_started, cancel_done }
     }
 
     #[test]
@@ -368,7 +384,7 @@ mod pty_graphics {
         let script = json!([{
             "text": "before\n\n> ```drawing\n> slow\n> ```\n\n- list\n\n  > ```drawing\n  > slow\n  > ```\n\nafter"
         }]);
-        let (mut p, _caps, _ready, session_report, _, _) = start_presentation_pty(script, &[], true);
+        let PresentationPty { pty: mut p, session_report, .. } = start_presentation_pty(script, &[], true, true);
         p.send(b"render a diagram\r");
         p.wait_raw("2 kitty images", |raw| {
             image_records(raw).iter().map(|r| r.identity).collect::<BTreeSet<_>>().len() >= 2
@@ -434,12 +450,14 @@ mod pty_graphics {
             { "text": body, "delay_ms": 30 },
             { "text": "```drawing\nnew generation\n```" }
         ]);
-        let (mut p, ..) = start_presentation_pty(script, &["--no-session"], true);
+        let PresentationPty { pty: mut p, cancel_started, cancel_done, .. } =
+            start_presentation_pty(script, &["--no-session"], true, false);
         p.send(b"cancel diagram\r");
         p.wait_raw("CANCEL-TAIL", |raw| find_subslice(raw, b"CANCEL-TAIL").is_some());
+        p.wait_file(&cancel_started);
         p.send(b"\x03");
         p.wait_text("interrupted", |s| s.to_ascii_lowercase().contains("interrupted"));
-        std::thread::sleep(Duration::from_millis(400)); // sleep-ok: negative check after cancel
+        p.wait_file(&cancel_done);
         assert!(image_records(&p.bytes()).is_empty(), "cancelled occurrence produced late image bytes");
         p.send(b"next\r");
         p.wait_raw("next turn image", |raw| !image_records(raw).is_empty());
@@ -450,10 +468,11 @@ mod pty_graphics {
         p.wait_exit(15);
 
         let script = json!([{ "text": "```drawing\nslow\ncomplete source\n```" }]);
-        let (mut plain, ..) = start_presentation_pty(script, &["--no-session"], false);
+        let PresentationPty { pty: mut plain, session_report, .. } =
+            start_presentation_pty(script, &["--no-session"], false, false);
         plain.send(b"source\r");
         plain.wait_raw("complete source", |raw| find_subslice(raw, b"complete source").is_some());
-        std::thread::sleep(Duration::from_millis(400)); // sleep-ok: negative check for plain terminal
+        plain.wait_file(&session_report);
         assert!(image_records(&plain.bytes()).is_empty());
         let sc = plain.screen();
         assert!(sc.contains("slow") && sc.contains("complete source"), "screen:\n{sc}");
@@ -464,12 +483,13 @@ mod pty_graphics {
     #[test]
     fn partial_stream_and_old_generation_rejected() {
         let body = format!("lead\n\n```drawing\nslow\n```\n\n{}PARTIAL-DONE", "tail ".repeat(150));
-        let (mut p, ..) = start_presentation_pty(json!([{ "text": body, "delay_ms": 8 }]), &["--no-session"], true);
+        let PresentationPty { pty: mut p, session_report, .. } =
+            start_presentation_pty(json!([{ "text": body, "delay_ms": 8 }]), &["--no-session"], true, false);
         p.send(b"stream\r");
         p.wait_raw("early stream image", |raw| !image_records(raw).is_empty());
         assert!(!p.screen().contains("PARTIAL-DONE"), "image must replace a partially committed stream");
         p.wait_raw("PARTIAL-DONE", |raw| find_subslice(raw, b"PARTIAL-DONE").is_some());
-        std::thread::sleep(Duration::from_millis(200)); // sleep-ok: settle after stream end
+        p.wait_file(&session_report);
         assert!(p.screen().contains("PARTIAL-DONE"));
         let ids: BTreeSet<_> = image_records(&p.bytes()).into_iter().map(|r| r.identity).collect();
         assert_eq!(ids.len(), 1, "identity must survive stream updates");
@@ -480,16 +500,17 @@ mod pty_graphics {
             { "text": "```drawing\nslow-cancel\n```\n\nAFTER-GEN" },
             { "text": "```drawing\nnew scope\n```" }
         ]);
-        let (mut p, _, _, _, new_report, _) = start_presentation_pty(script, &["--no-session"], true);
+        let PresentationPty { pty: mut p, new_report, cancel_started, cancel_done, .. } =
+            start_presentation_pty(script, &["--no-session"], true, false);
         p.send(b"old scope\r");
         p.wait_raw("AFTER-GEN", |raw| find_subslice(raw, b"AFTER-GEN").is_some());
-        std::thread::sleep(Duration::from_millis(50)); // sleep-ok: let slow-cancel presenter start
+        p.wait_file(&cancel_started);
         let _ = std::fs::remove_file(&new_report);
         p.send(b"/new");
         p.wait_screen("/new", |s| s.contains("/new"));
         p.send(b"\r");
         p.wait_file(&new_report);
-        std::thread::sleep(Duration::from_millis(350)); // sleep-ok: negative check after /new
+        p.wait_file(&cancel_done);
         assert!(image_records(&p.bytes()).is_empty(), "old generation emitted a late graph");
         p.send(b"new scope\r");
         p.wait_raw("new scope image", |raw| !image_records(raw).is_empty());

@@ -519,7 +519,7 @@ fn plain_turn_interrupt_does_not_leave_a_process_exit_deadline() {
     let deadline = std::time::Instant::now() + Duration::from_secs(WAIT_SECS);
     while !entered.exists() {
         assert!(std::time::Instant::now() < deadline, "timed out waiting for first provider stream");
-        std::thread::sleep(Duration::from_millis(20)); // sleep-ok
+        std::thread::sleep(Duration::from_millis(20)); // sleep-ok: poll until first provider stream marker exists
     }
 
     assert_eq!(unsafe { libc::kill(p.pid() as i32, libc::SIGINT) }, 0);

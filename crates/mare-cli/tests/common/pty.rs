@@ -38,16 +38,24 @@ pub struct MareCmd {
 
 impl MareCmd {
     pub fn new() -> Self {
+        Self::new_with_env(std::env::vars_os())
+    }
+
+    fn new_with_env<I>(vars: I) -> Self
+    where
+        I: IntoIterator<Item = (OsString, OsString)>,
+    {
         let home = tempfile::tempdir().unwrap();
         let home_path = home.path().to_path_buf();
         let work = tempfile::tempdir().unwrap();
         let tmp = home_path.join("tmp");
         std::fs::create_dir(&tmp).unwrap();
 
-        let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+        let mut env: Vec<(OsString, OsString)> = vars
+            .into_iter()
             .filter(|(k, _)| {
                 let Some(s) = k.to_str() else { return true };
-                !s.starts_with("MARE_")
+                (matches!(s, "MARE_TEST_OFFLINE" | "MARE_TEST_ALLOW_LIVE") || !s.starts_with("MARE_"))
                     && !matches!(
                         s,
                         "TERM"
@@ -62,6 +70,10 @@ impl MareCmd {
             })
             .collect();
         env.push(("MARE_HOME".into(), home_path.as_os_str().into()));
+        let allow_live = env.iter().any(|(k, v)| k == "MARE_TEST_ALLOW_LIVE" && v == "1");
+        if !allow_live && !env.iter().any(|(k, _)| k == "MARE_TEST_OFFLINE") {
+            env.push(("MARE_TEST_OFFLINE".into(), "1".into()));
+        }
         for name in ["TMPDIR", "TMP", "TEMP"] {
             env.retain(|(key, _)| key != name);
             env.push((name.into(), tmp.as_os_str().into()));
@@ -174,6 +186,11 @@ impl MareCmd {
     pub fn env_remove(mut self, k: &str) -> Self {
         self.env.retain(|(name, _)| name.to_str() != Some(k));
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn env_value(&self, k: &str) -> Option<&OsStr> {
+        self.env.iter().find(|(name, _)| name.to_str() == Some(k)).map(|(_, v)| v.as_os_str())
     }
 
     /// Disable the startup terminal probe (for tests that do not answer it).
@@ -387,7 +404,7 @@ impl PtySession {
                 self.screen(),
                 tail(&self.text(), 600)
             );
-            std::thread::sleep(POLL_INTERVAL);
+            std::thread::sleep(POLL_INTERVAL); // sleep-ok: poll interval waiting for JSON report file
         }
     }
 
@@ -395,7 +412,7 @@ impl PtySession {
         let end = Instant::now() + Duration::from_secs(WAIT_SECS);
         while !f(&self.text()) {
             assert!(Instant::now() < end, "timed out waiting for {what}; output tail: {:?}", tail(&self.text(), 600));
-            std::thread::sleep(POLL_INTERVAL);
+            std::thread::sleep(POLL_INTERVAL); // sleep-ok: poll interval waiting for PTY text predicate
         }
     }
 
@@ -403,7 +420,7 @@ impl PtySession {
         let end = Instant::now() + Duration::from_secs(WAIT_SECS);
         while !f(&self.screen()) {
             assert!(Instant::now() < end, "timed out waiting for {what}; screen:\n{}", self.screen());
-            std::thread::sleep(POLL_INTERVAL);
+            std::thread::sleep(POLL_INTERVAL); // sleep-ok: poll interval waiting for PTY screen predicate
         }
     }
 
@@ -411,7 +428,7 @@ impl PtySession {
         let end = Instant::now() + Duration::from_secs(WAIT_SECS);
         while !f(&self.bytes()) {
             assert!(Instant::now() < end, "timed out waiting for {what}; output tail: {:?}", tail(&self.text(), 600));
-            std::thread::sleep(POLL_INTERVAL);
+            std::thread::sleep(POLL_INTERVAL); // sleep-ok: poll interval waiting for raw PTY bytes predicate
         }
     }
 
@@ -428,7 +445,7 @@ impl PtySession {
                 if sent(&self.text()) {
                     return;
                 }
-                std::thread::sleep(POLL_INTERVAL);
+                std::thread::sleep(POLL_INTERVAL); // sleep-ok: poll interval waiting for prompt submission
             }
             assert!(Instant::now() < end, "timed out waiting for {what}; output tail: {:?}", tail(&self.text(), 600));
         }
@@ -503,7 +520,7 @@ impl PtySession {
                 }
                 panic!("mare did not exit; output tail: {:?}", tail(&self.text(), 600));
             }
-            std::thread::sleep(POLL_INTERVAL);
+            std::thread::sleep(POLL_INTERVAL); // sleep-ok: poll interval waiting for child exit
         }
     }
 }
@@ -553,4 +570,32 @@ pub fn tail(s: &str, n: usize) -> String {
     let start = s.len().saturating_sub(n);
     let start = (start..s.len()).find(|&i| s.is_char_boundary(i)).unwrap_or(s.len());
     s[start..].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mare_cmd_preserves_and_injects_test_offline() {
+        let cmd = MareCmd::new();
+        assert_eq!(cmd.env_value("MARE_TEST_OFFLINE"), Some(OsStr::new("1")));
+
+        let explicit = MareCmd::new().env("MARE_TEST_OFFLINE", "custom");
+        assert_eq!(explicit.env_value("MARE_TEST_OFFLINE"), Some(OsStr::new("custom")));
+
+        let removed = MareCmd::new().env_remove("MARE_TEST_OFFLINE");
+        assert_eq!(removed.env_value("MARE_TEST_OFFLINE"), None);
+
+        let preserved = MareCmd::new_with_env([
+            (OsString::from("MARE_TEST_OFFLINE"), OsString::from("0")),
+            (OsString::from("MARE_UNRELATED"), OsString::from("drop-me")),
+        ]);
+        assert_eq!(preserved.env_value("MARE_TEST_OFFLINE"), Some(OsStr::new("0")));
+        assert_eq!(preserved.env_value("MARE_UNRELATED"), None);
+
+        let live = MareCmd::new_with_env([(OsString::from("MARE_TEST_ALLOW_LIVE"), OsString::from("1"))]);
+        assert_eq!(live.env_value("MARE_TEST_ALLOW_LIVE"), Some(OsStr::new("1")));
+        assert_eq!(live.env_value("MARE_TEST_OFFLINE"), None);
+    }
 }

@@ -293,7 +293,7 @@ fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(WAIT_SECS);
             while !marker.exists() {
                 assert!(std::time::Instant::now() < deadline, "timed out waiting for project plugin marker");
-                std::thread::sleep(std::time::Duration::from_millis(20)); // sleep-ok
+                std::thread::sleep(std::time::Duration::from_millis(20)); // sleep-ok: poll until project plugin marker exists
             }
             let _ = saved;
         } else {
