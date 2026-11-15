@@ -23,7 +23,7 @@ async fn max_concurrency_and_connections_clamp_and_validate() {
         .run_until(async {
             let lua = setup_lua();
             let (bad_concur, err1): (Option<mlua::AnyUserData>, Option<String>) = lua
-                .load("return mare.http.serve { max_concurrency = 0, handler = function() return nil end }")
+                .load("return mare.http.serve { token = false, max_concurrency = 0, handler = function() return nil end }")
                 .eval_async()
                 .await
                 .unwrap();
@@ -31,7 +31,7 @@ async fn max_concurrency_and_connections_clamp_and_validate() {
             assert!(err1.unwrap().contains("max_concurrency"));
 
             let (neg_concur, err2): (Option<mlua::AnyUserData>, Option<String>) = lua
-                .load("return mare.http.serve { max_concurrency = -5, handler = function() return nil end }")
+                .load("return mare.http.serve { token = false, max_concurrency = -5, handler = function() return nil end }")
                 .eval_async()
                 .await
                 .unwrap();
@@ -39,7 +39,7 @@ async fn max_concurrency_and_connections_clamp_and_validate() {
             assert!(err2.unwrap().contains("max_concurrency"));
 
             let (bad_conn, err3): (Option<mlua::AnyUserData>, Option<String>) = lua
-                .load("return mare.http.serve { max_connections = 0, handler = function() return nil end }")
+                .load("return mare.http.serve { token = false, max_connections = 0, handler = function() return nil end }")
                 .eval_async()
                 .await
                 .unwrap();
@@ -49,7 +49,7 @@ async fn max_concurrency_and_connections_clamp_and_validate() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_concurrency = math.maxinteger,
                         max_connections = math.maxinteger,
                         handler = function(_req)
@@ -117,7 +117,7 @@ async fn bounded_concurrency_enforced() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_concurrency = 2,
                         handler = function(_req)
                             enter_and_wait()
@@ -170,7 +170,7 @@ async fn ws_connection_cap_enforced() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_connections = 1,
                         handler = function(req)
                             if req.path == "/ws" then
@@ -254,7 +254,7 @@ async fn post_expect_100_continue_unread_body_disconnect_cancels_and_releases_pe
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_connections = 1,
                         max_concurrency = 1,
                         close_grace_ms = 80,
@@ -555,7 +555,7 @@ async fn handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_connections = 1,
                         max_concurrency = 1,
                         close_grace_ms = 80,

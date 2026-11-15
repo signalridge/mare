@@ -60,7 +60,7 @@ async fn loopback_http_request_and_server_close() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             local body = req:body()
                             return {
@@ -109,7 +109,7 @@ async fn non_loopback_rejected_unconditionally() {
                 let err: String = lua
                     .load(format!(
                         r#"
-                        local srv, err = mare.http.serve {{
+                        local srv, err = mare.http.serve {{ token = false,
                             host = "{host}",
                             handler = function() return {{ status = 200 }} end
                         }}
@@ -137,7 +137,7 @@ async fn host_header_dns_rebinding_rejected() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(_req)
                             return { status = 200, body = "ok" }
                         end
@@ -223,7 +223,7 @@ async fn localhost_bind_verifies_loopback_addr() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         host = "localhost",
                         handler = function() return { status = 200, body = "ok" } end
                     }
@@ -306,7 +306,7 @@ async fn close_cancels_active_connections_and_handlers() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             notify_started()
                             -- Block indefinitely until cancelled or aborted by server:close()
@@ -381,7 +381,7 @@ async fn client_disconnect_cancels_request_token() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             notify_started()
                             req.cancel:wait()
@@ -445,7 +445,7 @@ async fn plain_http_response_cancel_reflects_subsequent_connection_close() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             watch_req_cancel(req.cancel)
                             return { status = 200, body = "ok" }
@@ -494,7 +494,7 @@ async fn keepalive_requests_do_not_accumulate_tasks() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             return { status = 200, body = "ok" }
                         end
@@ -708,7 +708,7 @@ async fn http_request_json_preserves_null_in_objects_and_arrays() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             local data, err = req:json()
                             assert(data ~= nil, tostring(err))

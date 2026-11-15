@@ -18,6 +18,9 @@ fn setup_lua() -> Lua {
 async fn start_serve_with_hooks(lua: &Lua, opts_expr: &str) -> (mlua::AnyUserData, Arc<super::ws::ServeTestHooks>) {
     let hooks = Arc::new(super::ws::ServeTestHooks::default());
     let opts: mlua::Table = lua.load(opts_expr).eval().unwrap();
+    if opts.get::<mlua::Value>("token").unwrap().is_nil() {
+        opts.set("token", false).unwrap();
+    }
     let mv = super::serve_with_hooks(lua.clone(), opts, hooks.clone()).await.unwrap();
     let ud = match mv.into_iter().next().unwrap() {
         mlua::Value::UserData(ud) => ud,

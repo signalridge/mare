@@ -220,6 +220,17 @@ pub(crate) enum Cmd {
         #[arg(short, long)]
         update_snapshots: bool,
     },
+    /// Host runtime authentication token management (SPEC §5.13)
+    Token {
+        #[command(subcommand)]
+        action: TokenCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum TokenCmd {
+    /// Generate a new 32-byte host token (0600) and immediately invalidate the previous token
+    Rotate,
 }
 
 #[derive(Subcommand, Debug)]

@@ -1,0 +1,488 @@
+//! Authentication, origin/CSRF validation, rate limiting, and audit logging for `mare.http.serve`.
+
+use std::collections::{HashMap, VecDeque};
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use http::{HeaderMap, HeaderValue, Method, StatusCode};
+use subtle::ConstantTimeEq;
+
+use super::{ServeBody, plain_status_response};
+
+const TOKEN_BYTES: usize = 32;
+const SESSION_COOKIE_NAME: &str = "mare_session";
+const MAX_COOKIE_SESSIONS: usize = 1024;
+const MAX_CONSECUTIVE_AUTH_FAILURES: u32 = 5;
+const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(30);
+
+pub(super) enum TokenSource {
+    Disabled,
+    Static(String),
+    RuntimeFile { path: PathBuf },
+}
+
+struct FailureState {
+    count: u32,
+    locked_until: Option<Instant>,
+}
+
+#[derive(Default)]
+struct AuthInner {
+    last_token: Option<String>,
+    sessions: VecDeque<String>,
+    failures: HashMap<IpAddr, FailureState>,
+}
+
+pub(super) struct AuthState {
+    source: TokenSource,
+    inner: Mutex<AuthInner>,
+}
+
+pub(super) enum AuthOutcome {
+    Allowed,
+    Redirect(hyper::Response<ServeBody>),
+    Denied(hyper::Response<ServeBody>),
+}
+
+pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && bool::from(a.ct_eq(b))
+}
+
+/// Generate a 32-byte OS-CSPRNG token encoded as unpadded base64url.
+pub fn generate_token() -> String {
+    let mut buf = [0u8; TOKEN_BYTES];
+    rand::fill(&mut buf[..]);
+    URL_SAFE_NO_PAD.encode(buf)
+}
+
+fn ensure_private_permissions(path: &Path, unix_mode: u32) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(path).map_err(|e| format!("cannot stat {}: {e}", path.display()))?;
+        if meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(unix_mode))
+                .map_err(|e| format!("cannot restrict {}: {e}", path.display()))?;
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = unix_mode;
+        if mare_shared::private::check(path).is_err() {
+            mare_shared::private::restrict(path).map_err(|e| format!("cannot restrict {}: {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn ensure_private_parent(path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        mare_shared::private::create_dir_all(parent)
+            .map_err(|e| format!("cannot create token dir {}: {e}", parent.display()))?;
+        ensure_private_permissions(parent, 0o700)?;
+    }
+    Ok(())
+}
+
+/// Load the persisted host token at `path`, or create a new `0600` 32-byte random token if absent.
+pub fn ensure_host_token_at(path: &Path) -> Result<String, String> {
+    ensure_private_parent(path)?;
+    match std::fs::read_to_string(path) {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                ensure_private_permissions(path, 0o600)?;
+                return Ok(trimmed.to_string());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot read token file {}: {e}", path.display())),
+    }
+    rotate_host_token_at(path)
+}
+
+/// Generate and atomically persist a new `0600` 32-byte random host token at `path`.
+pub fn rotate_host_token_at(path: &Path) -> Result<String, String> {
+    ensure_private_parent(path)?;
+    let token = generate_token();
+    mare_shared::paths::write_atomic(path, token.as_bytes(), Some(0o600))
+        .map_err(|e| format!("cannot write token file {}: {e}", path.display()))?;
+    Ok(token)
+}
+
+/// Rotate the default host runtime token file (`<state>/host/token`).
+pub fn rotate_host_token() -> Result<(), String> {
+    rotate_host_token_at(&mare_shared::paths::host_token_file()).map(|_| ())
+}
+
+fn read_runtime_token(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+impl AuthState {
+    pub(super) fn new(source: TokenSource) -> Result<Self, String> {
+        let initial = match &source {
+            TokenSource::Disabled => None,
+            TokenSource::Static(t) => Some(t.clone()),
+            TokenSource::RuntimeFile { path } => Some(ensure_host_token_at(path)?),
+        };
+        Ok(Self { source, inner: Mutex::new(AuthInner { last_token: initial, ..Default::default() }) })
+    }
+
+    pub(super) fn is_enabled(&self) -> bool {
+        !matches!(self.source, TokenSource::Disabled)
+    }
+
+    /// Resolve the active expected token and clear in-memory cookie sessions if rotated.
+    fn current_expected_token(&self, inner: &mut AuthInner) -> Option<String> {
+        match &self.source {
+            TokenSource::Disabled => None,
+            TokenSource::Static(t) => Some(t.clone()),
+            TokenSource::RuntimeFile { path } => {
+                let current = read_runtime_token(path);
+                if current != inner.last_token {
+                    inner.sessions.clear();
+                    inner.last_token = current.clone();
+                }
+                current
+            }
+        }
+    }
+
+    pub(super) fn authenticate(
+        &self,
+        method: &Method,
+        path: &str,
+        headers: &HeaderMap,
+        query: &[(String, String)],
+        is_ws_upgrade: bool,
+        peer_addr: SocketAddr,
+    ) -> AuthOutcome {
+        if !self.is_enabled() {
+            return AuthOutcome::Allowed;
+        }
+
+        let now = Instant::now();
+        let ip = peer_addr.ip();
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+
+        if let Some(st) = inner.failures.get(&ip)
+            && let Some(until) = st.locked_until
+            && now < until
+        {
+            let retry_after = until.saturating_duration_since(now).as_secs().max(1);
+            tracing::warn!(
+                target: "mare::http_auth",
+                remote = %peer_addr,
+                method = %method,
+                path = %path,
+                retry_after,
+                "http auth rate limited"
+            );
+            let mut resp = plain_status_response(StatusCode::TOO_MANY_REQUESTS, "too many failed auth attempts");
+            if let Ok(val) = HeaderValue::from_str(&retry_after.to_string()) {
+                resp.headers_mut().insert(http::header::RETRY_AFTER, val);
+            }
+            return AuthOutcome::Denied(resp);
+        }
+
+        let Some(expected) = self.current_expected_token(&mut inner) else {
+            tracing::warn!(
+                target: "mare::http_auth",
+                remote = %peer_addr,
+                method = %method,
+                path = %path,
+                reason = "missing_runtime_token",
+                "http auth failed"
+            );
+            return AuthOutcome::Denied(unauthorized_response());
+        };
+
+        // 1. Authorization: Bearer <token>
+        if let Some(auth) = headers.get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
+            let trimmed = auth.trim();
+            if trimmed.len() > 7
+                && trimmed[..7].eq_ignore_ascii_case("bearer ")
+                && ct_eq(trimmed[7..].trim().as_bytes(), expected.as_bytes())
+            {
+                inner.failures.remove(&ip);
+                tracing::info!(
+                    target: "mare::http_auth",
+                    remote = %peer_addr,
+                    method = %method,
+                    path = %path,
+                    auth_method = "bearer",
+                    "http auth succeeded"
+                );
+                return AuthOutcome::Allowed;
+            }
+        }
+
+        // 2. x-mare-token: <token>
+        if let Some(tok) = headers.get("x-mare-token").and_then(|v| v.to_str().ok())
+            && ct_eq(tok.trim().as_bytes(), expected.as_bytes())
+        {
+            inner.failures.remove(&ip);
+            tracing::info!(
+                target: "mare::http_auth",
+                remote = %peer_addr,
+                method = %method,
+                path = %path,
+                auth_method = "header",
+                "http auth succeeded"
+            );
+            return AuthOutcome::Allowed;
+        }
+
+        // 3. In-memory HttpOnly session cookie
+        if let Some(session_id) = extract_session_cookie(headers)
+            && inner.sessions.iter().any(|s| ct_eq(s.as_bytes(), session_id.as_bytes()))
+        {
+            inner.failures.remove(&ip);
+            tracing::info!(
+                target: "mare::http_auth",
+                remote = %peer_addr,
+                method = %method,
+                path = %path,
+                auth_method = "cookie",
+                "http auth succeeded"
+            );
+            return AuthOutcome::Allowed;
+        }
+
+        // 4. ?token= query parameter
+        let token_params: Vec<&str> = query.iter().filter(|(k, _)| k == "token").map(|(_, v)| v.as_str()).collect();
+        if !token_params.is_empty() {
+            if token_params.len() == 1 && ct_eq(token_params[0].as_bytes(), expected.as_bytes()) {
+                if is_ws_upgrade {
+                    inner.failures.remove(&ip);
+                    tracing::info!(
+                        target: "mare::http_auth",
+                        remote = %peer_addr,
+                        method = %method,
+                        path = %path,
+                        auth_method = "ws_query",
+                        "http auth succeeded"
+                    );
+                    return AuthOutcome::Allowed;
+                }
+                if *method == Method::GET {
+                    inner.failures.remove(&ip);
+                    let session_id = generate_token();
+                    if inner.sessions.len() >= MAX_COOKIE_SESSIONS {
+                        inner.sessions.pop_front();
+                    }
+                    inner.sessions.push_back(session_id.clone());
+                    let location = strip_token_from_location(path, query);
+                    tracing::info!(
+                        target: "mare::http_auth",
+                        remote = %peer_addr,
+                        method = %method,
+                        path = %path,
+                        auth_method = "query_cookie_exchange",
+                        "http auth succeeded"
+                    );
+                    return AuthOutcome::Redirect(build_cookie_redirect(&location, &session_id));
+                }
+            }
+            record_failure(&mut inner.failures, ip, now);
+            tracing::warn!(
+                target: "mare::http_auth",
+                remote = %peer_addr,
+                method = %method,
+                path = %path,
+                reason = "invalid_query_token",
+                "http auth failed"
+            );
+            return AuthOutcome::Denied(unauthorized_response());
+        }
+
+        record_failure(&mut inner.failures, ip, now);
+        tracing::warn!(
+            target: "mare::http_auth",
+            remote = %peer_addr,
+            method = %method,
+            path = %path,
+            reason = "missing_or_invalid_token",
+            "http auth failed"
+        );
+        AuthOutcome::Denied(unauthorized_response())
+    }
+}
+
+fn record_failure(failures: &mut HashMap<IpAddr, FailureState>, ip: IpAddr, now: Instant) {
+    let entry = failures.entry(ip).or_insert(FailureState { count: 0, locked_until: None });
+    if entry.locked_until.is_some_and(|until| now >= until) {
+        entry.count = 0;
+        entry.locked_until = None;
+    }
+    entry.count = entry.count.saturating_add(1);
+    if entry.count >= MAX_CONSECUTIVE_AUTH_FAILURES {
+        entry.locked_until = Some(now + AUTH_LOCKOUT_DURATION);
+    }
+}
+
+fn unauthorized_response() -> hyper::Response<ServeBody> {
+    let mut resp = plain_status_response(StatusCode::UNAUTHORIZED, "unauthorized");
+    resp.headers_mut().insert(http::header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    resp
+}
+
+fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
+    for val in headers.get_all(http::header::COOKIE) {
+        let Ok(s) = val.to_str() else { continue };
+        for segment in s.split(';') {
+            let Some((name, value)) = segment.split_once('=') else { continue };
+            if name.trim() == SESSION_COOKIE_NAME {
+                let trimmed = value.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn strip_token_from_location(path: &str, query: &[(String, String)]) -> String {
+    let remaining: Vec<(&str, &str)> =
+        query.iter().filter(|(k, _)| k != "token").map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    if remaining.is_empty() {
+        return path.to_string();
+    }
+    let qs = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(remaining).finish();
+    format!("{path}?{qs}")
+}
+
+fn build_cookie_redirect(location: &str, session_id: &str) -> hyper::Response<ServeBody> {
+    let cookie = format!("{SESSION_COOKIE_NAME}={session_id}; Path=/; HttpOnly; SameSite=Strict");
+    let mut builder = hyper::Response::builder()
+        .status(StatusCode::SEE_OTHER)
+        .header(http::header::CACHE_CONTROL, "no-store")
+        .header("referrer-policy", "no-referrer");
+    if let Ok(loc) = HeaderValue::from_str(location) {
+        builder = builder.header(http::header::LOCATION, loc);
+    }
+    if let Ok(sc) = HeaderValue::from_str(&cookie) {
+        builder = builder.header(http::header::SET_COOKIE, sc);
+    }
+    builder.body(super::empty_body()).unwrap_or_else(|_| plain_status_response(StatusCode::SEE_OTHER, ""))
+}
+
+fn normalize_origin(raw: &str) -> Option<(String, String, u16)> {
+    let parsed = url::Url::parse(raw.trim()).ok()?;
+    let scheme = parsed.scheme();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    if !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || (parsed.path() != "/" && !parsed.path().is_empty())
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    Some((scheme.to_string(), host, port))
+}
+
+fn is_same_authority_origin(origin: &str, host_header: &str) -> bool {
+    let Some((scheme, origin_host, origin_port)) = normalize_origin(origin) else {
+        return false;
+    };
+    let Ok(host_url) = url::Url::parse(&format!("{scheme}://{}", host_header.trim())) else {
+        return false;
+    };
+    let Some(host_str) = host_url.host_str() else {
+        return false;
+    };
+    let Some(host_port) = host_url.port_or_known_default() else {
+        return false;
+    };
+    origin_host == host_str.to_ascii_lowercase() && origin_port == host_port
+}
+
+fn origin_matches_allowed(origin: &str, allowed: &[String]) -> bool {
+    let Some(norm_origin) = normalize_origin(origin) else {
+        return false;
+    };
+    allowed.iter().any(|entry| normalize_origin(entry).is_some_and(|norm_allowed| norm_allowed == norm_origin))
+}
+
+/// Validate `Sec-Fetch-Site` and `Origin` headers against the validated `Host` authority
+/// (SPEC §5.13; dsh `api-request-trust.ts:141-176`).
+pub(super) fn validate_request_origin(
+    headers: &HeaderMap,
+    host_header: &str,
+    allowed_origins: &[String],
+    peer_addr: SocketAddr,
+    path: &str,
+) -> Option<hyper::Response<ServeBody>> {
+    for val in headers.get_all("sec-fetch-site") {
+        if let Ok(s) = val.to_str()
+            && s.trim().eq_ignore_ascii_case("cross-site")
+        {
+            tracing::warn!(
+                target: "mare::http_auth",
+                remote = %peer_addr,
+                path = %path,
+                reason = "sec_fetch_site_cross_site",
+                "http request rejected by origin fence"
+            );
+            return Some(plain_status_response(StatusCode::FORBIDDEN, "cross-site request forbidden"));
+        }
+    }
+
+    let mut origin_iter = headers.get_all(http::header::ORIGIN).iter();
+    let origin_val = origin_iter.next()?;
+    if origin_iter.next().is_some() {
+        tracing::warn!(
+            target: "mare::http_auth",
+            remote = %peer_addr,
+            path = %path,
+            reason = "duplicate_origin",
+            "http request rejected by origin fence"
+        );
+        return Some(plain_status_response(StatusCode::BAD_REQUEST, "duplicate Origin header"));
+    }
+    let Ok(origin_str) = origin_val.to_str() else {
+        tracing::warn!(
+            target: "mare::http_auth",
+            remote = %peer_addr,
+            path = %path,
+            reason = "invalid_origin",
+            "http request rejected by origin fence"
+        );
+        return Some(plain_status_response(StatusCode::FORBIDDEN, "invalid Origin header"));
+    };
+    let trimmed = origin_str.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("null") {
+        tracing::warn!(
+            target: "mare::http_auth",
+            remote = %peer_addr,
+            path = %path,
+            reason = "opaque_origin",
+            "http request rejected by origin fence"
+        );
+        return Some(plain_status_response(StatusCode::FORBIDDEN, "forbidden Origin header"));
+    }
+    if origin_matches_allowed(trimmed, allowed_origins) || is_same_authority_origin(trimmed, host_header) {
+        return None;
+    }
+    tracing::warn!(
+        target: "mare::http_auth",
+        remote = %peer_addr,
+        path = %path,
+        reason = "origin_mismatch",
+        "http request rejected by origin fence"
+    );
+    Some(plain_status_response(StatusCode::FORBIDDEN, "forbidden Origin header"))
+}

@@ -13,7 +13,7 @@ use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Va
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -47,6 +47,7 @@ impl Drop for UpgradeGuard {
 pub(super) struct UpgradeState {
     pub(super) on_upgrade: Option<OnUpgrade>,
     pub(super) ws_key: Option<String>,
+    pub(super) ws_config: WebSocketConfig,
     pub(super) resp_tx: Option<oneshot::Sender<hyper::Response<ServeBody>>>,
     pub(super) conn_permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
     pub(super) upgrade_phase: Arc<AtomicU8>,
@@ -185,7 +186,7 @@ impl UserData for HttpRequest {
         });
 
         m.add_async_method("upgrade", |lua, this, ()| async move {
-            let (on_upgrade, ws_key, resp_tx, conn_permit, upgrade_phase, conn_cancel, ws_drained, peer_eof) = {
+            let (on_upgrade, ws_key, ws_config, resp_tx, conn_permit, upgrade_phase, conn_cancel, ws_drained, peer_eof) = {
                 let mut g = this.upgrade.lock().await;
                 let Some(on_upgrade) = g.on_upgrade.take() else {
                     return nil_err(&lua, "not a websocket upgrade request (or already upgraded)");
@@ -203,6 +204,7 @@ impl UserData for HttpRequest {
                 (
                     on_upgrade,
                     ws_key,
+                    g.ws_config,
                     resp_tx,
                     conn_permit,
                     g.upgrade_phase.clone(),
@@ -238,7 +240,7 @@ impl UserData for HttpRequest {
 
             upgrade_phase.store(UPGRADE_SUCCEEDED, Ordering::Release);
             upgrade_guard.disarm();
-            let ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
+            let ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(ws_config)).await;
             let ud = lua.create_userdata(ServerWs::from_stream(
                 ws,
                 this.cancel.clone(),

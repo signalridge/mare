@@ -72,6 +72,11 @@ pub fn log_dir() -> PathBuf {
     state_dir().join("log")
 }
 
+/// Host runtime authentication token file (`0600` in `0700` `<state>/host/`).
+pub fn host_token_file() -> PathBuf {
+    state_dir().join("host").join("token")
+}
+
 pub fn user_plugins_dir() -> PathBuf {
     config_dir().join("plugins")
 }

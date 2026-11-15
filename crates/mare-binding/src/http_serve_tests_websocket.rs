@@ -11,7 +11,7 @@ async fn websocket_upgrade_echo() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             local ws, err = req:upgrade()
                             if not ws then
@@ -60,7 +60,7 @@ async fn websocket_binary_frames_preserve_arbitrary_bytes() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             local ws, err = req:upgrade()
                             if not ws then
@@ -278,7 +278,7 @@ async fn ws_slow_but_continuously_consuming_drains_all_frames() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             local ws, err = req:upgrade()
                             assert(ws, err)
@@ -553,7 +553,7 @@ async fn ws_client_close_flushes_close_reply() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             local ws, err = req:upgrade()
                             assert(ws, err)

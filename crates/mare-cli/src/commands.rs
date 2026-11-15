@@ -7,7 +7,7 @@ use mare_config::Config;
 use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
-use crate::cli::{Cli, Cmd, McpCmd, ModelsCmd, PeerCmd, PkgCmd, RpcCmd, SandboxCmd, SessionCmd};
+use crate::cli::{Cli, Cmd, McpCmd, ModelsCmd, PeerCmd, PkgCmd, RpcCmd, SandboxCmd, SessionCmd, TokenCmd};
 
 /// Dispatch a CLI subcommand. Returns `Ok(Some(exit_code))` when the subcommand handled the
 /// invocation, or `Ok(None)` when execution should continue into normal host startup (e.g. `acp`).
@@ -74,6 +74,11 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
             let no_plugins = cli.no_plugins || cli.clean;
             let trusted = !cli.no_approve && (cli.approve || mare_config::trust::decision(cwd).unwrap_or(false));
             Ok(Some(crate::test_cmd::run(cwd, trusted, no_plugins, paths, filter.as_deref(), *update_snapshots).await?))
+        }
+        Cmd::Token { action: TokenCmd::Rotate } => {
+            mare_binding::http_serve::rotate_host_token().map_err(anyhow::Error::msg)?;
+            println!("rotated host token");
+            Ok(Some(0))
         }
         Cmd::Mcp { action } => {
             let (name, server) = match action {

@@ -56,6 +56,8 @@ pub(super) struct ServeTestHooks {
     pub(super) on_half_closed_reset: Notify,
     pub(super) on_backpressure_stall_timeout: Notify,
     pub(super) on_req_permit_wait: Notify,
+    pub(super) inject_accept_error: AtomicBool,
+    pub(super) on_accept_error: Notify,
 }
 
 #[cfg(test)]

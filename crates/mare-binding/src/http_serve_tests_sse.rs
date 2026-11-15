@@ -11,7 +11,7 @@ async fn streaming_sse_response() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(_req)
                             local i = 0
                             return {
@@ -81,7 +81,7 @@ async fn sse_client_disconnect_cancels_request_token() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             watch_cancel(req.cancel)
                             local sent = false
@@ -131,7 +131,7 @@ async fn sse_error_after_full_queue_is_not_swallowed() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             local i = 0
                             return {
@@ -196,7 +196,7 @@ async fn stream_normal_completion_does_not_cancel_request_token() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         handler = function(req)
                             if req.path ~= "/events" then
                                 return { status = 200, body = "pong" }

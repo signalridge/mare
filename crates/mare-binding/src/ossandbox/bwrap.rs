@@ -99,6 +99,11 @@ impl Policy {
                 a.extend(["--ro-bind".into(), "/dev/null".into(), s]);
             }
         }
+        // Always mask the host runtime token file so confined commands cannot read it.
+        let token_file = mare_shared::paths::host_token_file();
+        if token_file.exists() && !covered.iter().any(|parent| token_file.starts_with(parent)) {
+            a.extend(["--ro-bind".into(), "/dev/null".into(), token_file.to_string_lossy().into_owned()]);
+        }
         if masked {
             a.extend(crate::read_mask::BWRAP_SEAL.iter().map(|s| (*s).to_string()));
         }

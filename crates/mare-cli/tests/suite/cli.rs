@@ -709,3 +709,40 @@ return {
         .unwrap();
     assert!(approved.status.success(), "{}", String::from_utf8_lossy(&approved.stderr));
 }
+
+#[test]
+fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
+    let home = tempfile::tempdir().unwrap();
+    let token_path = home.path().join("state").join("host").join("token");
+
+    let out1 = mare_cmd()
+        .args(["token", "rotate"])
+        .env("MARE_HOME", home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out1.status.success(), "{}", String::from_utf8_lossy(&out1.stderr));
+    let tok1 = std::fs::read_to_string(&token_path).unwrap();
+    assert_eq!(tok1.len(), 43);
+    assert!(!String::from_utf8_lossy(&out1.stdout).contains(&tok1));
+    assert!(!String::from_utf8_lossy(&out1.stderr).contains(&tok1));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&token_path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(token_path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+
+    let out2 = mare_cmd()
+        .args(["token", "rotate"])
+        .env("MARE_HOME", home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(out2.status.success(), "{}", String::from_utf8_lossy(&out2.stderr));
+    let tok2 = std::fs::read_to_string(&token_path).unwrap();
+    assert_eq!(tok2.len(), 43);
+    assert_ne!(tok1, tok2);
+    assert!(!String::from_utf8_lossy(&out2.stdout).contains(&tok2));
+}

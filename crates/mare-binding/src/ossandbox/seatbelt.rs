@@ -73,6 +73,9 @@ impl Policy {
             }
             s.push_str(")\n");
         }
+        let token_file = mare_shared::paths::host_token_file();
+        let token_dir = token_file.parent().unwrap_or(&token_file);
+        let _ = writeln!(s, "(deny file-read* (subpath \"{}\"))", q(token_dir));
         s
     }
 }

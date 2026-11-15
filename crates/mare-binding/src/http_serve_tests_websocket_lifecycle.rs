@@ -31,7 +31,7 @@ async fn ws_direct_tcp_drop_releases_cancel_and_permit() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_connections = 1,
                         handler = function(req)
                             if req.path == "/ping" then
@@ -301,7 +301,7 @@ async fn ws_handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_connections = 1,
                         max_concurrency = 1,
                         close_grace_ms = 80,
@@ -352,7 +352,7 @@ async fn ws_close_with_idle_peer_read_half_releases_pump_and_socket() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_connections = 1,
                         handler = function(req)
                             if req.path == "/ping" then
@@ -451,7 +451,7 @@ async fn failed_upgrade_cancels_tokens_and_releases_permits() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_connections = 1,
                         max_concurrency = 1,
                         close_grace_ms = 80,
@@ -518,7 +518,7 @@ async fn close_grace_ms_validation_and_timeout_aborts_stuck_ws_handler() {
         .run_until(async {
             let lua = setup_lua();
             let (srv_bad, err): (Option<mlua::AnyUserData>, Option<String>) = lua
-                .load(r#"return mare.http.serve { close_grace_ms = -1, handler = function() return nil end }"#)
+                .load(r#"return mare.http.serve { token = false, close_grace_ms = -1, handler = function() return nil end }"#)
                 .eval_async()
                 .await
                 .unwrap();
@@ -553,7 +553,7 @@ async fn close_grace_ms_validation_and_timeout_aborts_stuck_ws_handler() {
             let srv: mlua::AnyUserData = lua
                 .load(
                     r#"
-                    return mare.http.serve {
+                    return mare.http.serve { token = false,
                         max_connections = 1,
                         max_concurrency = 1,
                         close_grace_ms = 60,

@@ -5,25 +5,26 @@
 //! and validates incoming `Host` headers against loopback names/IPs to prevent DNS rebinding.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
-use http::{HeaderMap, HeaderValue, StatusCode};
+use http::{HeaderMap, StatusCode};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full};
 use hyper::body::{Body, Frame, Incoming};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use mlua::{Lua, MultiValue, Table, UserData, UserDataMethods, Value};
-use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_util::sync::CancellationToken;
 
 use crate::task::opt_token;
@@ -38,6 +39,12 @@ const DEFAULT_BODY_STALL_MS: u64 = 60_000;
 const MAX_BODY_STALL_MS: u64 = 3_600_000;
 /// How often a stalled request-body pump re-checks the socket for a peer disconnect.
 const PEER_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+const DEFAULT_HEADER_READ_TIMEOUT_MS: u64 = 30_000;
+const MAX_HEADER_READ_TIMEOUT_MS: u64 = 3_600_000;
+const DEFAULT_WS_MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
+const DEFAULT_WS_MAX_FRAME_BYTES: usize = 1024 * 1024;
+const ACCEPT_BACKOFF_INITIAL_MS: u64 = 10;
+const ACCEPT_BACKOFF_MAX_MS: u64 = 200;
 const STREAM_QUEUE_CAPACITY: usize = 16;
 const WS_QUEUE_CAPACITY: usize = 64;
 
@@ -179,10 +186,6 @@ impl ActiveTasks {
     }
 }
 
-fn ct_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && bool::from(a.ct_eq(b))
-}
-
 fn header_contains_token(headers: &HeaderMap, name: &str, token: &str) -> bool {
     headers
         .get_all(name)
@@ -191,35 +194,14 @@ fn header_contains_token(headers: &HeaderMap, name: &str, token: &str) -> bool {
         .any(|s| s.split(',').any(|part| part.trim().eq_ignore_ascii_case(token)))
 }
 
-fn check_auth_token(headers: &HeaderMap, query: &[(String, String)], expected: &str, is_ws_upgrade: bool) -> bool {
-    if let Some(auth) = headers.get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
-        let trimmed = auth.trim();
-        if trimmed.len() > 7
-            && trimmed[..7].eq_ignore_ascii_case("bearer ")
-            && ct_eq(trimmed[7..].trim().as_bytes(), expected.as_bytes())
-        {
-            return true;
-        }
-    }
-    if let Some(tok) = headers.get("x-mare-token").and_then(|v| v.to_str().ok())
-        && ct_eq(tok.trim().as_bytes(), expected.as_bytes())
-    {
-        return true;
-    }
-    if is_ws_upgrade {
-        for (k, v) in query {
-            if k == "token" && ct_eq(v.as_bytes(), expected.as_bytes()) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
+#[path = "http_serve_auth.rs"]
+mod auth;
 #[path = "http_serve_req.rs"]
 mod req;
 #[path = "http_serve_ws.rs"]
 mod ws;
+use auth::{AuthOutcome, AuthState, TokenSource, validate_request_origin};
+pub use auth::{ensure_host_token_at, generate_token, rotate_host_token, rotate_host_token_at};
 use req::{HttpRequest, ReqBodyState, UpgradeState, build_lua_response};
 pub use ws::ServerWs;
 
@@ -236,10 +218,13 @@ struct ServeCtx {
     lua: Lua,
     ectx: Option<Table>,
     handler: mlua::Function,
-    token: Option<Arc<String>>,
+    auth: Arc<AuthState>,
+    allowed_origins: Arc<Vec<String>>,
     max_body_bytes: usize,
     close_grace: std::time::Duration,
     body_stall: std::time::Duration,
+    header_read_timeout: std::time::Duration,
+    ws_config: WebSocketConfig,
     shutdown: CancellationToken,
     tasks: ActiveTasks,
     req_sem: Arc<Semaphore>,
@@ -260,6 +245,7 @@ async fn acquire_permit(
 
 #[derive(Clone)]
 struct ConnCtx {
+    peer_addr: SocketAddr,
     permit: Arc<tokio::sync::OwnedSemaphorePermit>,
     conn_cancel: CancellationToken,
     upgrade_phase: Arc<AtomicU8>,
@@ -328,21 +314,29 @@ async fn wait_handler_abort(
     }
 }
 
-fn validate_request_host(headers: &HeaderMap) -> Option<hyper::Response<ServeBody>> {
+fn validate_request_host<'a>(
+    headers: &'a HeaderMap,
+    peer_addr: SocketAddr,
+    path: &str,
+) -> Result<&'a str, Box<hyper::Response<ServeBody>>> {
     let mut host_iter = headers.get_all(http::header::HOST).iter();
     let Some(host_val) = host_iter.next() else {
-        return Some(plain_status_response(StatusCode::FORBIDDEN, "missing Host header"));
+        tracing::warn!(target: "mare::http_auth", remote = %peer_addr, path = %path, reason = "missing_host", "http request rejected by host fence");
+        return Err(Box::new(plain_status_response(StatusCode::FORBIDDEN, "missing Host header")));
     };
     if host_iter.next().is_some() {
-        return Some(plain_status_response(StatusCode::BAD_REQUEST, "duplicate Host header"));
+        tracing::warn!(target: "mare::http_auth", remote = %peer_addr, path = %path, reason = "duplicate_host", "http request rejected by host fence");
+        return Err(Box::new(plain_status_response(StatusCode::BAD_REQUEST, "duplicate Host header")));
     }
     let Ok(host_str) = host_val.to_str() else {
-        return Some(plain_status_response(StatusCode::FORBIDDEN, "invalid Host header"));
+        tracing::warn!(target: "mare::http_auth", remote = %peer_addr, path = %path, reason = "invalid_host", "http request rejected by host fence");
+        return Err(Box::new(plain_status_response(StatusCode::FORBIDDEN, "invalid Host header")));
     };
     if !is_valid_loopback_host_header(host_str) {
-        return Some(plain_status_response(StatusCode::FORBIDDEN, "forbidden Host header"));
+        tracing::warn!(target: "mare::http_auth", remote = %peer_addr, path = %path, reason = "forbidden_host", "http request rejected by host fence");
+        return Err(Box::new(plain_status_response(StatusCode::FORBIDDEN, "forbidden Host header")));
     }
-    None
+    Ok(host_str)
 }
 
 fn collect_headers_vec(headers: &HeaderMap) -> Vec<(String, String)> {
@@ -366,12 +360,18 @@ async fn handle_http_request(
     ctx: ServeCtx,
     conn_ctx: ConnCtx,
 ) -> Result<hyper::Response<ServeBody>, std::convert::Infallible> {
-    if let Some(resp) = validate_request_host(req.headers()) {
+    let path = req.uri().path().to_string();
+    let host_str = match validate_request_host(req.headers(), conn_ctx.peer_addr, &path) {
+        Ok(h) => h,
+        Err(resp) => return Ok(*resp),
+    };
+    if let Some(resp) =
+        validate_request_origin(req.headers(), host_str, &ctx.allowed_origins, conn_ctx.peer_addr, &path)
+    {
         return Ok(resp);
     }
 
     let method = req.method().as_str().to_string();
-    let path = req.uri().path().to_string();
     let raw_query = req.uri().query().map(|q| q.to_string());
     let query: Vec<(String, String)> = raw_query
         .as_deref()
@@ -384,12 +384,9 @@ async fn handle_http_request(
         && req.headers().get("sec-websocket-version").and_then(|v| v.to_str().ok()) == Some("13")
         && req.headers().contains_key("sec-websocket-key");
 
-    if let Some(expected) = ctx.token.as_deref()
-        && !check_auth_token(req.headers(), &query, expected, is_ws_upgrade)
-    {
-        let mut resp = plain_status_response(StatusCode::UNAUTHORIZED, "unauthorized");
-        resp.headers_mut().insert(http::header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        return Ok(resp);
+    match ctx.auth.authenticate(req.method(), &path, req.headers(), &query, is_ws_upgrade, conn_ctx.peer_addr) {
+        AuthOutcome::Allowed => {}
+        AuthOutcome::Redirect(resp) | AuthOutcome::Denied(resp) => return Ok(resp),
     }
 
     let headers_vec = collect_headers_vec(req.headers());
@@ -419,6 +416,7 @@ async fn handle_http_request(
     let upgrade_state = Arc::new(AsyncMutex::new(UpgradeState {
         on_upgrade,
         ws_key,
+        ws_config: ctx.ws_config,
         resp_tx: Some(resp_tx),
         conn_permit: Some(conn_ctx.permit),
         upgrade_phase: upgrade_phase.clone(),
@@ -545,7 +543,12 @@ async fn peer_gone(
     }
 }
 
-async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>) {
+async fn serve_stream(
+    stream: TcpStream,
+    peer_addr: SocketAddr,
+    ctx: ServeCtx,
+    conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+) {
     let shutdown = ctx.shutdown.clone();
     let conn_cancel = shutdown.child_token();
     let mut conn_guard = CancelOnDrop::new(conn_cancel.clone());
@@ -682,6 +685,7 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
 
     let tasks_c = ctx.tasks.clone();
     let conn_ctx = ConnCtx {
+        peer_addr,
         permit: conn_permit,
         conn_cancel: conn_cancel.clone(),
         upgrade_phase: upgrade_phase.clone(),
@@ -694,9 +698,12 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
         upgrade_phase: upgrade_phase.clone(),
         upgraded_phase_val: UPGRADE_SUCCEEDED,
     };
+    let header_read_timeout = ctx.header_read_timeout;
     let svc = service_fn(move |req| handle_http_request(req, ctx.clone(), conn_ctx.clone()));
     let io = PumpIo { reader: duplex_rx, writer: write_half };
-    let mut conn = http1::Builder::new().half_close(true).serve_connection(TokioIo::new(io), svc).with_upgrades();
+    let mut builder = http1::Builder::new();
+    builder.half_close(true).timer(TokioTimer::new()).header_read_timeout(header_read_timeout);
+    let mut conn = builder.serve_connection(TokioIo::new(io), svc).with_upgrades();
     tokio::select! {
         biased;
         _ = shutdown.cancelled() => {}
@@ -782,6 +789,7 @@ where
         lua,
         opts,
         binder,
+        mare_shared::paths::host_token_file(),
         #[cfg(test)]
         None,
     )
@@ -800,15 +808,66 @@ async fn serve_with_hooks(lua: Lua, opts: Table, hooks: Arc<ws::ServeTestHooks>)
             let local_addr = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?;
             Ok((listener, local_addr))
         },
+        mare_shared::paths::host_token_file(),
         Some(hooks),
     )
     .await
+}
+
+#[cfg(test)]
+async fn serve_with_token_path(lua: Lua, opts: Table, token_path: PathBuf) -> mlua::Result<MultiValue> {
+    serve_with_binder_and_hooks(
+        lua,
+        opts,
+        |host, port| async move {
+            let listener = TcpListener::bind((host.as_str(), port))
+                .await
+                .map_err(|e| format!("cannot listen on {host}:{port}: {e}"))?;
+            let local_addr = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?;
+            Ok((listener, local_addr))
+        },
+        token_path,
+        None,
+    )
+    .await
+}
+
+fn parse_token_source(opts: &Table, default_token_path: PathBuf) -> mlua::Result<Result<TokenSource, String>> {
+    match opts.get::<Value>("token")? {
+        Value::Nil => Ok(Ok(TokenSource::RuntimeFile { path: default_token_path })),
+        Value::Boolean(false) => Ok(Ok(TokenSource::Disabled)),
+        Value::Boolean(true) => Ok(Err("token must be a non-empty string or false to disable".into())),
+        Value::String(s) => {
+            let s = s.to_str()?;
+            if s.is_empty() {
+                Ok(Err("token must be a non-empty string or false to disable".into()))
+            } else {
+                Ok(Ok(TokenSource::Static(s.to_string())))
+            }
+        }
+        _ => Ok(Err("token must be a string or false".into())),
+    }
+}
+
+async fn accept_next(
+    listener: &TcpListener,
+    #[cfg(test)] test_hooks: Option<&ws::ServeTestHooks>,
+) -> std::io::Result<(TcpStream, SocketAddr)> {
+    #[cfg(test)]
+    if let Some(hooks) = test_hooks
+        && hooks.inject_accept_error.swap(false, Ordering::AcqRel)
+    {
+        hooks.on_accept_error.notify_waiters();
+        return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "injected accept error"));
+    }
+    listener.accept().await
 }
 
 async fn serve_with_binder_and_hooks<F, Fut>(
     lua: Lua,
     opts: Table,
     binder: F,
+    default_token_path: PathBuf,
     #[cfg(test)] test_hooks: Option<Arc<ws::ServeTestHooks>>,
 ) -> mlua::Result<MultiValue>
 where
@@ -837,7 +896,28 @@ where
         Some(n) => u64::try_from(n).unwrap_or(u64::MAX).min(MAX_BODY_STALL_MS),
         None => DEFAULT_BODY_STALL_MS,
     };
-    let token: Option<String> = opts.get::<Option<String>>("token")?.filter(|s| !s.is_empty());
+    let header_read_timeout_ms = match opts.get::<Option<i64>>("header_read_timeout_ms")? {
+        Some(n) if n <= 0 => return nil_err(&lua, "header_read_timeout_ms must be at least 1"),
+        Some(n) => u64::try_from(n).unwrap_or(u64::MAX).min(MAX_HEADER_READ_TIMEOUT_MS),
+        None => DEFAULT_HEADER_READ_TIMEOUT_MS,
+    };
+    let ws_max_message_bytes = match parse_limit(&opts, "ws_max_message_bytes", DEFAULT_WS_MAX_MESSAGE_BYTES)? {
+        Ok(n) => n,
+        Err(msg) => return nil_err(&lua, msg),
+    };
+    let ws_max_frame_bytes = match parse_limit(&opts, "ws_max_frame_bytes", DEFAULT_WS_MAX_FRAME_BYTES)? {
+        Ok(n) => n.min(ws_max_message_bytes),
+        Err(msg) => return nil_err(&lua, msg),
+    };
+    let allowed_origins = opts.get::<Option<Vec<String>>>("allowed_origins")?.unwrap_or_default();
+    let token_source = match parse_token_source(&opts, default_token_path)? {
+        Ok(src) => src,
+        Err(msg) => return nil_err(&lua, msg),
+    };
+    let auth = match AuthState::new(token_source) {
+        Ok(a) => Arc::new(a),
+        Err(msg) => return nil_err(&lua, msg),
+    };
 
     if !is_loopback_host(&host) {
         return nil_err(&lua, format!("mare.http.serve only binds loopback addresses, got '{host}'"));
@@ -851,6 +931,10 @@ where
         return nil_err(&lua, format!("mare.http.serve bound non-loopback address {}", local_addr.ip()));
     }
 
+    let mut ws_config = WebSocketConfig::default();
+    ws_config.max_message_size = Some(ws_max_message_bytes);
+    ws_config.max_frame_size = Some(ws_max_frame_bytes);
+
     let shutdown = CancellationToken::new();
     let shutdown_loop = shutdown.clone();
     let tasks = ActiveTasks::default();
@@ -860,36 +944,57 @@ where
         lua: lua.clone(),
         ectx: mare_shared::exec_ctx::current(&lua),
         handler,
-        token: token.map(Arc::new),
+        auth,
+        allowed_origins: Arc::new(allowed_origins),
         max_body_bytes,
         close_grace: std::time::Duration::from_millis(close_grace_ms),
         body_stall: std::time::Duration::from_millis(body_stall_ms),
+        header_read_timeout: std::time::Duration::from_millis(header_read_timeout_ms),
+        ws_config,
         shutdown: shutdown.clone(),
         tasks: tasks.clone(),
         req_sem: Arc::new(Semaphore::new(max_concurrency)),
         #[cfg(test)]
-        test_hooks,
+        test_hooks: test_hooks.clone(),
     };
 
     let task = mare_shared::authority::spawn_local(async move {
+        let mut accept_backoff = std::time::Duration::ZERO;
         loop {
             let Some(conn_permit) = acquire_permit(&conn_sem, &shutdown_loop).await else {
                 break;
             };
-            let stream = tokio::select! {
+            let (stream, peer_addr) = tokio::select! {
                 _ = shutdown_loop.cancelled() => break,
-                res = listener.accept() => match res {
-                    Ok((s, _)) => s,
+                res = accept_next(
+                    &listener,
+                    #[cfg(test)]
+                    test_hooks.as_deref(),
+                ) => match res {
+                    Ok(pair) => {
+                        accept_backoff = std::time::Duration::ZERO;
+                        pair
+                    }
                     Err(e) => {
-                        tracing::debug!("mare.http.serve accept error: {e}");
-                        break;
+                        drop(conn_permit);
+                        tracing::warn!("mare.http.serve accept error: {e}");
+                        accept_backoff = if accept_backoff.is_zero() {
+                            std::time::Duration::from_millis(ACCEPT_BACKOFF_INITIAL_MS)
+                        } else {
+                            (accept_backoff * 2).min(std::time::Duration::from_millis(ACCEPT_BACKOFF_MAX_MS))
+                        };
+                        tokio::select! {
+                            biased;
+                            _ = shutdown_loop.cancelled() => break,
+                            _ = tokio::time::sleep(accept_backoff) => continue,
+                        }
                     }
                 }
             };
             let ctx_conn = ctx.clone();
             let conn_permit = Arc::new(conn_permit);
             let conn_handle = mare_shared::authority::spawn_local(async move {
-                serve_stream(stream, ctx_conn, conn_permit).await;
+                serve_stream(stream, peer_addr, ctx_conn, conn_permit).await;
             });
             tasks_loop.push(conn_handle);
         }
@@ -926,6 +1031,9 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
     )
 }
 
+#[cfg(test)]
+#[path = "http_serve_sec_tests.rs"]
+mod sec_tests;
 #[cfg(test)]
 #[path = "http_serve_tests.rs"]
 mod tests;
