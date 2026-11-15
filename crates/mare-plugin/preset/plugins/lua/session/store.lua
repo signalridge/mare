@@ -881,11 +881,14 @@ return function(D)
 			req.reply:send(table.pack(false, "session writer was disposed"))
 		end
 	end)
+	local function host_valid(owner)
+		return not writer_closed
+			and not poison_reason()
+			and not (switch_lease and switch_lease.transferred)
+			and (not owner or (owner.id == S.id and owner.generation == S.generation))
+	end
 	local function valid(req)
-		return not req.cancelled
-			and not writer_closed
-			and not switching()
-			and (not req.owner or (req.owner.id == S.id and req.owner.generation == S.generation))
+		return not req.cancelled and host_valid(req.owner)
 	end
 	local function abandon(req)
 		if req.abandon and req.result and req.result[1] and req.result[2] then
@@ -926,13 +929,11 @@ return function(D)
 	end)
 	local function run_host(fn, owner, on_abandon)
 		if not mare.exec.current() then
-			if switching() or (owner and (owner.id ~= S.id or owner.generation ~= S.generation)) then
+			if not host_valid(owner) then
 				return nil, "the originating session changed before the record was saved"
 			end
 			return fn(function()
-				return not writer_closed
-					and not switching()
-					and (not owner or (owner.id == S.id and owner.generation == S.generation))
+				return host_valid(owner)
 			end)
 		end
 		if writer_closed or not coroutine.isyieldable() then
