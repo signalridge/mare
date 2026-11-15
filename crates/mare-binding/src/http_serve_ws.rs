@@ -50,6 +50,7 @@ pub(super) struct ServeTestHooks {
     pub(super) on_duplex_stalled: Notify,
     pub(super) on_peer_half_close: Notify,
     pub(super) on_peer_eof_read: Notify,
+    pub(super) on_backpressure_stall_timeout: Notify,
     pub(super) on_req_permit_wait: Notify,
 }
 
@@ -168,7 +169,13 @@ async fn push_inbound_data(
             _ = cancel.cancelled() => return false,
             _ = space => {}
             _ = eof => {}
-            _ = &mut stall => return false,
+            _ = &mut stall => {
+                #[cfg(test)]
+                if let Some(hooks) = test_hooks {
+                    hooks.on_backpressure_stall_timeout.notify_waiters();
+                }
+                return false;
+            }
         }
     }
 }

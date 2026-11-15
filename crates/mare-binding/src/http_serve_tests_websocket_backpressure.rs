@@ -45,6 +45,25 @@ const NON_CONSUMING_STALL_HANDLER: &str = r#"
     }
 "#;
 
+/// Same handler with a stall limit long enough that the window-fill phase cannot hit it.
+const NON_CONSUMING_SLOW_STALL_HANDLER: &str = r#"
+    {
+        max_connections = 1,
+        max_concurrency = 1,
+        body_stall_ms = 3000,
+        handler = function(req)
+            if req.path == "/ping" then
+                return { status = 200, body = "ok" }
+            end
+            watch_ws_cancel(req.cancel)
+            local ws, err = req:upgrade()
+            assert(ws, err)
+            req.cancel:wait()
+            return nil
+        end
+    }
+"#;
+
 async fn assert_cancelled_and_permits_released(addr: &str, cancelled_rx: oneshot::Receiver<()>) {
     tokio::time::timeout(Duration::from_secs(5), cancelled_rx)
         .await
@@ -245,8 +264,8 @@ async fn ws_tcp_close_behind_full_receive_window_reclaimed_by_stall_limit() {
     local
         .run_until(async {
             let lua = setup_lua();
-            let cancelled_rx = watch_cancel_global(&lua);
-            let (srv, hooks) = start_serve_with_hooks(&lua, NON_CONSUMING_STALL_HANDLER).await;
+            let mut cancelled_rx = watch_cancel_global(&lua);
+            let (srv, hooks) = start_serve_with_hooks(&lua, NON_CONSUMING_SLOW_STALL_HANDLER).await;
             let addr: String = srv.call_method("addr", ()).unwrap();
             let tcp = TcpStream::connect(&addr).await.unwrap();
             let (ws, resp) = tokio_tungstenite::client_async(format!("ws://{addr}/ws"), tcp).await.unwrap();
@@ -283,8 +302,28 @@ async fn ws_tcp_close_behind_full_receive_window_reclaimed_by_stall_limit() {
             .await
             .expect("client must fill the server receive window");
 
-            // FIN is queued behind the full window: not observable by the server.
+            assert!(cancelled_rx.try_recv().is_err(), "must not be cancelled before the client closes");
+
+            // FIN is queued behind the full window: the server must neither read it nor see it via
+            // the stall probe; only the backpressure stall timeout may reclaim the connection.
+            let mut fin_read = std::pin::pin!(hooks.on_peer_eof_read.notified());
+            fin_read.as_mut().enable();
+            let mut fin_probed = std::pin::pin!(hooks.on_peer_half_close.notified());
+            fin_probed.as_mut().enable();
+            let mut stall_timeout = std::pin::pin!(hooks.on_backpressure_stall_timeout.notified());
+            stall_timeout.as_mut().enable();
             drop(ws);
+            tokio::time::timeout(Duration::from_secs(10), stall_timeout)
+                .await
+                .expect("the WS backpressure stall-timeout branch must be taken");
+            assert!(
+                futures_util::FutureExt::now_or_never(fin_read.as_mut()).is_none(),
+                "server must not have read the FIN"
+            );
+            assert!(
+                futures_util::FutureExt::now_or_never(fin_probed.as_mut()).is_none(),
+                "server must not have observed the FIN via the stall probe"
+            );
             assert_cancelled_and_permits_released(&addr, cancelled_rx).await;
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
