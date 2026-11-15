@@ -358,12 +358,26 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Re
             if !conn.caps.borrow().hooks {
                 return if policy { deny(&lua, "capabilities.hooks is required") } else { Ok(Value::Nil) };
             }
-            let mut jargs = vec![];
-            for a in args {
-                jargs.push(lua_to_json(&lua, a).unwrap_or(J::Null));
-            }
-            let params = serde_json::to_value(proto::HookCallParams { event: event.clone(), mode, args: jargs })
-                .unwrap_or(J::Null);
+            let jargs = match project_hook_args(&lua, &event, args) {
+                Ok(jargs) => jargs,
+                Err(why) => {
+                    return if policy {
+                        deny(&lua, &format!("argument conversion failed: {why}"))
+                    } else {
+                        Ok(Value::Nil)
+                    };
+                }
+            };
+            let params = match serde_json::to_value(proto::HookCallParams { event: event.clone(), mode, args: jargs }) {
+                Ok(params) => params,
+                Err(why) => {
+                    return if policy {
+                        deny(&lua, &format!("hook params serialization failed: {why}"))
+                    } else {
+                        Ok(Value::Nil)
+                    };
+                }
+            };
             let Some(v) = conn.call(methods::HOOK_CALL, params).await else {
                 // timeout / disconnect / error reply
                 return if policy { deny(&lua, "no answer (timeout or disconnect)") } else { Ok(Value::Nil) };
@@ -374,13 +388,63 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Re
                 Err(_) => proto::HookCallResult::default(),
             };
             match (mode, r.value) {
-                (proto::HookMode::Policy, None | Some(J::Null)) if event == "net/approval" => {
-                    deny(&lua, "network approval requires an explicit decision")
-                }
-                (proto::HookMode::Policy, None | Some(J::Null)) => Ok(Value::Nil),
-                (proto::HookMode::Emit, _) | (_, None) | (_, Some(J::Null)) => Ok(Value::Nil),
+                (proto::HookMode::Policy, None | Some(J::Null))
+                | (proto::HookMode::Emit, _)
+                | (_, None)
+                | (_, Some(J::Null)) => Ok(Value::Nil),
                 (_, Some(v)) => json_to_lua(&lua, &v),
             }
         }
     })
+}
+
+fn strict_arg_to_json(lua: &mlua::Lua, value: Value) -> Result<J, String> {
+    match value {
+        Value::Nil => Ok(J::Null),
+        other => mare_shared::lua::strict_lua_to_json(lua, other).map_err(|e| e.to_string()),
+    }
+}
+
+fn is_task_token(value: &Value) -> bool {
+    matches!(value, Value::UserData(ud) if ud.borrow::<mare_binding::task::Token>().is_ok())
+}
+
+fn project_hook_args(lua: &mlua::Lua, event: &str, args: MultiValue) -> Result<Vec<J>, String> {
+    let mut values: Vec<Value> = args.into_iter().collect();
+    match event {
+        "tool/approval" => {
+            if values.len() > 3 {
+                let cancel = &values[3];
+                if !matches!(cancel, Value::Nil) && !is_task_token(cancel) {
+                    return Err("tool/approval 4th argument must be nil or task token".into());
+                }
+            }
+            values.truncate(3);
+            values.into_iter().map(|v| strict_arg_to_json(lua, v)).collect()
+        }
+        "request/prepare" => {
+            if values.len() == 1
+                && let Value::Table(table) = &values[0]
+            {
+                let mut map = serde_json::Map::new();
+                for pair in table.pairs::<Value, Value>() {
+                    let (k, v) = pair.map_err(|e| e.to_string())?;
+                    let key = match k {
+                        Value::String(s) => {
+                            s.to_str().map_err(|_| "JSON object keys must be UTF-8".to_string())?.to_string()
+                        }
+                        _ => return Err("JSON object keys must be strings".into()),
+                    };
+                    if key == "cancel" && (matches!(v, Value::Nil) || is_task_token(&v)) {
+                        continue;
+                    }
+                    map.insert(key, strict_arg_to_json(lua, v)?);
+                }
+                map.sort_keys();
+                return Ok(vec![J::Object(map)]);
+            }
+            values.into_iter().map(|v| strict_arg_to_json(lua, v)).collect()
+        }
+        _ => values.into_iter().map(|v| strict_arg_to_json(lua, v)).collect(),
+    }
 }

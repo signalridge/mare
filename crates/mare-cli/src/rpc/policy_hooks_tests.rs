@@ -352,3 +352,215 @@ async fn rpc_tools_and_hooks_support_atomic_batches_and_revocation() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_closed() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":true},"callbackTimeoutMs":100}}),
+            )
+            .await;
+            loop {
+                if rpc_read(&mut cr).await["id"] == 1 {
+                    break;
+                }
+            }
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":2,
+                    "method":"hooks.subscribe",
+                    "params":{"hooks":[
+                        {"event":"tool/before","mode":"policy","priority":10000},
+                        {"event":"tool/approval","mode":"policy","priority":10000},
+                        {"event":"custom/observer","mode":"emit","priority":10000}
+                    ]}
+                }),
+            )
+            .await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 2 {
+                    assert!(msg.get("error").is_none(), "{msg}");
+                    break;
+                }
+            }
+
+            let lua = host.lua();
+            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            lua.globals().set("proj_test_ctx", ctx).unwrap();
+            let token = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
+            lua.globals().set("proj_test_token", token).unwrap();
+
+            // 1. Policy hook with a nested function must fail-closed (`deny`) without calling hook.call.
+            let vote_fn: Table = lua
+                .load(r#"return proj_test_ctx:policy("tool/before", { name = "bash", cb = function() end }, {})"#)
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(vote_fn.get::<String>("decision").unwrap(), "deny");
+            assert!(
+                vote_fn.get::<String>("reason").unwrap().contains("argument conversion failed"),
+                "{vote_fn:?}"
+            );
+
+            // 2. Policy hook with a nested userdata must fail-closed (`deny`) without calling hook.call.
+            let vote_ud: Table = lua
+                .load(r#"return proj_test_ctx:policy("tool/before", { name = "bash", tok = proj_test_token }, {})"#)
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(vote_ud.get::<String>("decision").unwrap(), "deny");
+            assert!(
+                vote_ud.get::<String>("reason").unwrap().contains("argument conversion failed"),
+                "{vote_ud:?}"
+            );
+
+            // 3. `tool/approval` projects its 3 JSON args and omits the 4th `cancel` Token userdata.
+            let approval_fut = tokio::task::spawn_local({
+                let lua = lua.clone();
+                async move {
+                    lua.load(
+                        r#"return proj_test_ctx:policy("tool/approval", { id = "c1", name = "bash" }, {}, { decision = "ask" }, proj_test_token)"#,
+                    )
+                    .eval_async::<Table>()
+                    .await
+                    .unwrap()
+                }
+            });
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "hook.call" {
+                    assert_eq!(msg["params"]["event"], "tool/approval");
+                    assert_eq!(msg["params"]["args"].as_array().unwrap().len(), 3, "{msg}");
+                    rpc_send(
+                        &mut cw,
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":{"decision":"allow"}}}),
+                    )
+                    .await;
+                    break;
+                }
+            }
+            assert_eq!(approval_fut.await.unwrap().get::<String>("decision").unwrap(), "allow");
+
+            // 4. `tool/approval` still fails closed if one of the 3 JSON args has a function/userdata.
+            let bad_approval: Table = lua
+                .load(
+                    r#"return proj_test_ctx:policy("tool/approval", { id = "c1", bad = function() end }, {}, { decision = "ask" }, proj_test_token)"#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(bad_approval.get::<String>("decision").unwrap(), "deny");
+
+            // 5. Non-policy observer with non-JSON arg does not emit partial hook.call, then a clean emit succeeds.
+            lua.load(r#"proj_test_ctx:emit("custom/observer", { bad = function() end })"#)
+                .exec_async()
+                .await
+                .unwrap();
+            lua.load(r#"proj_test_ctx:emit("custom/observer", { ok = true })"#)
+                .exec_async()
+                .await
+                .unwrap();
+            let msg = loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "hook.call" {
+                    break msg;
+                }
+            };
+            assert_eq!(msg["params"]["event"], "custom/observer");
+            assert_eq!(msg["params"]["args"], json!([{"ok": true}]), "{msg}");
+
+            // 6. `net/approval` abstaining with `null` does not hardcode-deny in RPC; kernel.policy
+            // still denies if nobody approves, and allows if a later listener explicitly approves.
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":3,
+                    "method":"hooks.subscribe",
+                    "params":{"hooks":[{"event":"net/approval","mode":"policy","priority":10000}]}
+                }),
+            )
+            .await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 3 {
+                    assert!(msg.get("error").is_none(), "{msg}");
+                    break;
+                }
+            }
+            let net_abstain = tokio::task::spawn_local({
+                let lua = lua.clone();
+                async move {
+                    lua.load(r#"return proj_test_ctx:policy("net/approval", { host = "example.com", port = 443 })"#)
+                        .eval_async::<Table>()
+                        .await
+                        .unwrap()
+                }
+            });
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "hook.call" {
+                    assert_eq!(msg["params"]["event"], "net/approval");
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":null}})).await;
+                    break;
+                }
+            }
+            let net_vote = net_abstain.await.unwrap();
+            assert_eq!(net_vote.get::<String>("decision").unwrap(), "deny");
+            assert_eq!(net_vote.get::<Option<bool>>("unavailable").unwrap(), Some(true));
+
+            lua.load(r#"proj_test_ctx:on("net/approval", function() return "allow" end, { priority = 0 })"#)
+                .exec_async()
+                .await
+                .unwrap();
+            let net_allow = tokio::task::spawn_local({
+                let lua = lua.clone();
+                async move {
+                    lua.load(r#"return proj_test_ctx:policy("net/approval", { host = "example.com", port = 443 })"#)
+                        .eval_async::<Table>()
+                        .await
+                        .unwrap()
+                }
+            });
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "hook.call" {
+                    assert_eq!(msg["params"]["event"], "net/approval");
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":null}})).await;
+                    break;
+                }
+            }
+            assert_eq!(net_allow.await.unwrap().get::<String>("decision").unwrap(), "allow");
+
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}

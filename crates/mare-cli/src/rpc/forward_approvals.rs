@@ -48,7 +48,19 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                     Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
                     _ => None,
                 });
-                let mut a: Vec<J> = args.into_iter().take(3).map(|v| lua_to_json(&lua, v).unwrap_or(J::Null)).collect();
+                let mut a = Vec::with_capacity(3);
+                for v in args.into_iter().take(3) {
+                    let json = match v {
+                        Value::Nil => J::Null,
+                        other => match mare_shared::lua::strict_lua_to_json(&lua, other) {
+                            Ok(j) => j,
+                            Err(e) => {
+                                return vote("deny", Some(format!("approval argument conversion failed: {e}")), None);
+                            }
+                        },
+                    };
+                    a.push(json);
+                }
                 a.resize(3, J::Null);
                 let s = |v: &J, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
                 let params = if kind == "tool" {
@@ -112,11 +124,14 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                         ..Default::default()
                     }
                 };
-                let request = conn.call_with_timeout(
-                    methods::APPROVAL_REQUEST,
-                    serde_json::to_value(params).unwrap_or(J::Null),
-                    conn.approval_timeout.get(),
-                );
+                let params_json = match serde_json::to_value(params) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return vote("deny", Some(format!("approval params serialization failed: {e}")), None);
+                    }
+                };
+                let request =
+                    conn.call_with_timeout(methods::APPROVAL_REQUEST, params_json, conn.approval_timeout.get());
                 let result = if let Some(cancel) = cancel {
                     tokio::select! {
                         biased;

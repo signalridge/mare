@@ -48,8 +48,22 @@ pub(super) fn bridge_approvals(
                 Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
                 _ => None,
             });
-            let mut a: Vec<serde_json::Value> =
-                args.into_iter().take(3).map(|v| lua_to_json(&lua, v).unwrap_or(serde_json::Value::Null)).collect();
+            let mut a = Vec::with_capacity(3);
+            for v in args.into_iter().take(3) {
+                let json = match v {
+                    Value::Nil => serde_json::Value::Null,
+                    other => match mare_shared::lua::strict_lua_to_json(&lua, other) {
+                        Ok(j) => j,
+                        Err(e) => {
+                            let t = lua.create_table()?;
+                            t.set("decision", "deny")?;
+                            t.set("reason", format!("approval argument conversion failed: {e}"))?;
+                            return Ok(Value::Table(t));
+                        }
+                    },
+                };
+                a.push(json);
+            }
             a.resize(3, serde_json::Value::Null);
             let (rtx, rrx) = oneshot::channel();
             let req = ChildApproval {
