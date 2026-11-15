@@ -127,6 +127,8 @@ strip = false
 - 每一批改动的报告里列出新增和修改文件的行数；拆分只按逻辑职责：一个文件里混了不同职责才拆，职责单一的大文件不为行数而拆；约 1000 行（Rust）或 800 行（Lua）只是提醒去看一眼职责是否单一，放宽也可以（用户 2026-11-15：不做硬门槛）；测试文件、生成文件和数据表不计；超线文件由 `just accept` 列出提醒，不判失败（第 3.7.1 节第 8 条）；测试支撑代码同样按职责拆分：`crates/mare-cli/tests/common/` 下进程、HTTP mock、RPC、PTY、屏障各一个文件，测试不各自实现这些驱动。
 - 拆分本身不改行为：只搬代码、改可见性和模块路径，测试不改；拆分方案（目录结构和每个文件的职责）先给出，并说明参考了哪个项目的同类结构。
 
+**仓库分割（2026-11-16 定，决策批 2 第 6 节）**：两个仓库，对应三层（第 3.0 节）。`signalridge/mare` = Rust 核心（`crates/`）+ 内置发行版（`crates/mare-plugin/preset/`，release 编进二进制，debug 从源码目录读；没有自己的版本号）+ LuaLS 类型（`preset/types/`，服务与事件部分由契约生成，唯一来源）+ 文档站 + `evals/` + `examples/rpc` + `mare.test` 测试运行器；`signalridge/mare-plugins` = 全部官方 extras、主题（`theme-default` 除外）、键位包，一个仓库。不为单个 provider、主题或键位包另开仓库，发行版不单独成仓库（契约、内置提供者、类型、文档要在同一次提交里改，MVP 不做兼容层）。内置还是 extras 的判据，满足任一条即内置：① 第一次请求或必需服务要用到；② 默认体验的一部分（含默认的开发与诊断功能）；③ 与核心协议测试绑定（provider 线格式夹具）。其余进 extras；extras 只能用公开契约，也是公开接口是否够用的常设验证。
+
 ### 2.2 平台支持：macOS、Linux、Windows
 
 三个平台都正式支持，也支持在 WSL 里按 Linux 运行。参考：pi（`PI/coding-agent/docs/windows.md`、`src/core/tools/powershell.ts`、`src/utils/shell.ts`、`docs/terminal-setup.md`）、dsh（`DSH/sandbox/sandbox-windows-acl`、`DSH/shell/tool-pwsh`、`DSH/subprocess/win32-process`）、Codex（`CODEX/windows-sandbox-rs`）。
@@ -436,6 +438,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 
 - 第一次在某个目录运行时询问是否信任，决定记在 `$XDG_STATE_HOME/mare/trust.json`（格式 `{ version, decisions }`，原子写入：临时文件 → fsync → rename → fsync 目录）；按目录记录，判断时从当前目录往上找，**用最近的一条已保存的决定**（照 pi `coding-agent/docs/security.md`：命令行的 `--approve` / `--no-approve` 优先，其次是插件，再其次是当前目录或父目录里最近的已保存决定，都没有就按全局默认，默认是询问）；
 - **哪些算项目资源**（照 pi `coding-agent/src/core/package-manager.ts:507-520`、`:2665-2668`）：`.mare/` 下的受保护资源只看当前目录；`.agents/skills` 从当前目录往上找，**找到 git 根就停**（不在 git 仓库里时找到文件系统根），并且**排除用户级的 `~/.agents/skills`**（它是全局资源，不需要项目信任）；没有任何受保护资源时不询问；
+- **项目资源根（2026-11-16 定，决策批 2 的 CFG-ROOT；取代上一条里“`.mare/` 下的受保护资源只看当前目录”）**：进程 cwd、项目资源根、工作区身份 `{env_id, cwd}` 是三件事，只新增资源根，cwd 与工作区身份不变（会话列表、MCP 启停状态仍按 cwd 记）。适用于 `.mare/init.lua`、`.mare/plugins/`、`.mare/skills/`、`.mare/agents/`、`.mare/` 里声明的包、`.mare/mcp.json` 与同级 `.mcp.json`，查找与信任一条规则。**查找**：从解析符号链接后的 cwd 逐级向上，上界是第一个含 `.git`（目录或文件都算，worktree 与子模块就以它为界）的目录；不在 git 仓库里只看 cwd；资源根 = 这段路径上离 cwd 最近的含 `.mare/` 或 `.mcp.json` 的目录，只取这一层，更上层的标记在 `mare doctor` 与 `/config` 里列为已忽略；`.mare` 或 `.mcp.json` 是指向资源根之外的符号链接时按不存在处理并提示；用户配置目录永远不当作资源根。**信任**（读取任何祖先资源之前判定）：cwd 到资源根这段路径上任何一个目录有明确拒绝就不加载；只有资源根本身有明确允许才加载，记在子目录上的旧允许不向上传；资源根没有记录时交互模式询问（写明资源根和启动目录，回答记在资源根上），headless 与 RPC 按未信任处理。MCP 项目 server 审批另算，审批合并后最终生效配置的指纹。资源根不等于 cwd 时，资源根下的 `.mare/` 与 `.mcp.json` 同样是受保护路径。验收：子目录启动加载仓库根配置；起点拒绝压过根允许；子目录旧允许不升级；无 git 不上溯；嵌套仓库、子模块与 worktree 止于内层；指向根外的符号链接被忽略；两种 MCP 项目文件走同一个资源根；会话列表与工作区身份不随资源根变。
 - **询问的界面**（照 Codex `tui/src/onboarding/trust_directory.rs`，不用启动前的纯文本 `[y/N]`）：在 TUI 里显示一个和其他选择器同样风格的浮层：标题“Trust this folder?”；正文写出目录（家目录缩写成 `~`）、发现的受保护资源按类别列出数量、一句话说明信任的含义（“不信任也能正常使用，只是这些资源不加载”）；选项 `Trust and load`（记住）、`Don't trust`（记住）、`Not now`（这次不加载，下次再问），Esc 等于 `Not now`；按键提示行照常显示；headless 和 RPC 模式不弹窗，照现有规则用 `--approve` / `--no-approve` 和已保存的决定，都没有就按不信任处理并在 stderr 说明；
 - **实现**：`trust::resolve_with` 不读 stdin；TUI 下需要询问时返回 `Pending`（按不信任算，`mare.args.trust = "undecided"`），第一帧画完后由 TUI 弹出浮层（普通的 select，加 `body` 说明行），命令行带的 prompt 等回答之后才发；回答交给 `Host::answer_trust`：`Trust and load` 记住，并在当前会话加载受保护资源（重新执行含 `.mare/init.lua` 的配置；加载 `.mare/plugins`，同名的替换并重载、新的启动；再重载负责 `context` 服务的插件（按服务找，不认插件名），加载 skills、提示词模板和项目系统提示词），本会话的权限预设仍保持不信任时的起始值；`Don't trust` 记住、不加载；`Not now` 不记住、不加载；三者都发 `trust/changed {trusted, saved}`；headless 和 RPC 没有决定时在 stderr 说明项目资源没有加载，提示用 `--approve`，或在这个目录打开 mare 回答一次；
 - **不信任时不加载的项目资源**（照 pi `coding-agent/docs/security.md` 列出的受信任保护资源）：`.mare/plugins`、`.mare/init.lua`、项目级 hook、项目里的 skills（`.mare/skills`、`.agents/skills`）、提示词模板、项目级系统提示词；
@@ -998,7 +1001,7 @@ MCP 输入回调由当前 agent 请求拥有：`agent/end` 在成功、失败或
 | `team`：子代理之间共享的任务板 | dsh | agent 运行器原语 |
 | `codemode`：模型写 Lua 脚本批量调用工具 | pi、dsh | 白名单 VM |
 | `todo`、`plan-mode`、`ask-user`、`goal` | dsh | 组件区、弹窗和选择列表组件 |
-| `web`：搜索和抓取 | dsh | http |
+| `web`：搜索和抓取（含抓取后端 `http-text`，2026-11-16 从 mare-plugins 移入，第一次运行即可抓取） | dsh | http |
 | `lsp` | dsh | proc（JSON-RPC over stdio） |
 | `spill`：超长输出存成文件、按需读取 | dsh | fs |
 | `session-title`：自动标题 | dsh | llm |
