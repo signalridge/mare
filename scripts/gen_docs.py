@@ -381,9 +381,9 @@ def gen_lua_api(lang: str) -> str:
                         else "mare"
                     )
                     namespace = re.split(r"[:]", namespace)[0]
+                    # the whole description: a cut summary drops what comes last (option lists
+                    # such as mare.http.serve's close_grace_ms are usually last)
                     summary = " ".join(doc).strip()
-                    if len(summary) > 220:
-                        summary = summary[:217].rsplit(" ", 1)[0] + "…"
                     entries = groups.setdefault(namespace, [])
                     sig = f"{full}({params})"
                     # the same function declared in two type files: keep one row, prefer a description
