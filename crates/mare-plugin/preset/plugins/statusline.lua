@@ -10,6 +10,8 @@
 -- It reruns after each turn / model change, with a timeout; failures keep the last output.
 return {
 	name = "statusline",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	inject = { "ui", "llm" },
 	optional = { "usage", "session", "status", "permissions", "commands", "mcp", "compact" },
 	config_types = {

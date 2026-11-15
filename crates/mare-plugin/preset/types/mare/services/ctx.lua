@@ -355,8 +355,9 @@ function Ctx:is_builtin() end
 ---@field provide? string[]
 --- Independent contracts for newly defined services; built-in contracts cannot be redeclared.
 ---@field contracts? table<string, {required?: string[], optional?: string[]}>
---- What kind of plugin it is, read without running it. `"provider"`: a model provider —
---- `mare.builtins.profile = "minimal"` keeps every built-in tagged so. `mare.plugins.declaring
+--- What kind of plugin it is, read without running it. `"provider"`: a model provider;
+--- `"minimal"`: in the minimal plugin set — `plugins.preset = "minimal"` keeps the built-ins
+--- tagged either way and turns the rest off. `mare.plugins.declaring
 --- ("tags", tag)` lists the plugins with a tag.
 ---@field tags? string[]
 --- The llm wire formats it registers (`llm:register_wire`), read without running it: a route over
@@ -372,7 +373,7 @@ function Ctx:is_builtin() end
 ---@field required? boolean
 --- true: this definition may replace a same-name built-in (or other lower-precedence) plugin.
 --- Without it the definition is not loaded and the earlier one stays; the error names the two
---- fixes (`override = true`, or `mare.builtins.disable { name }`). `/plugins` and `mare doctor`
+--- fixes (`override = true`, or rename the plugin). `/plugins` and `mare doctor`
 --- show "overrides built-in <name>".
 ---@field override? boolean
 ---@field config_types? table<string, string|string[]> optional/union value types for config warnings; default value types are inferred

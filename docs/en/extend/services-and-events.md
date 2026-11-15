@@ -78,7 +78,7 @@ return {
 }
 ```
 
-To stop the original from running at all, add `mare.builtins.disable { "status" }`. Or give your plugin the same name as the built-in plugin and set `override = true`; it then also inherits responsibility for the services of the plugin it replaces. If a replacement of an essential service fails to start, requests are blocked rather than run without it.
+To stop the original from running at all, add `mare.plugin("status", { enabled = false })` (this closes the name for every source, yours included). Or give your plugin the same name as the built-in plugin and set `override = true`; it then also inherits responsibility for the services of the plugin it replaces. If a replacement of an essential service fails to start, requests are blocked rather than run without it.
 
 To change behaviour without replacing a service, prefer an event listener, or change one piece through its own API: `ctx.tools:shadow(name, def)` re-registers a modified copy of a tool, and the UI components can be wrapped (see [Appearance](../configure/ui.md)).
 

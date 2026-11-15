@@ -151,7 +151,7 @@ struct State {
     next_id: u64,
     defs: Vec<PluginDef>,
     /// what every definition read for the current config declares, the ones left out
-    /// (`enabled = false`, `mare.builtins`) included ([`Kernel::set_declared`])
+    /// (`enabled = false`, `plugins.preset`) included ([`Kernel::set_declared`])
     declared: Vec<Declared>,
     /// plugin name -> ctx id (active only)
     active: HashMap<String, u64>,

@@ -35,7 +35,7 @@ mare は、次の順序でプラグインのソースを集めます。後のソ
 
 ディレクトリ内では、`name.lua` と `name/init.lua` がプラグインです。名前が `_` または `.` で始まるエントリは無視されます。
 
-2 つのプラグインが黙って同じ名前を持つことはできません。後のソースが、前のソースにすでにある名前を定義した場合、そのテーブルが `override = true` を指定していない限り、後のものは拒否されます。エラーには 2 つの対処法が示されます。`override = true` を追加するか、`mare.builtins.disable { "name" }` で前のものをオフにします。`/plugins` は置き換えられたプラグインを `overrides built-in <name>` と表示します。組み込みプラグインを変更するには、ランタイムディレクトリからそのソースを `~/.config/mare/plugins/` にコピーし、`override = true` を追加して編集します。
+2 つのプラグインが黙って同じ名前を持つことはできません。後のソースが、前のソースにすでにある名前を定義した場合、そのテーブルが `override = true` を指定していない限り、後のものは拒否されます。エラーには 2 つの対処法が示されます。`override = true` を追加するか、自分のプラグインの名前を変えます。前のものをオフにしても回避できません。`enabled = false` は名前全体をオフにし、すべてのソースが読み込まれなくなります。`/plugins` は置き換えられたプラグインを `overrides built-in <name>` と表示します。組み込みプラグインを変更するには、ランタイムディレクトリからそのソースを `~/.config/mare/plugins/` にコピーし、`override = true` を追加して編集します。
 
 `--no-plugins` と `--clean` は、組み込みプラグインだけを読み込みます。
 
@@ -106,15 +106,16 @@ config_api = {
 mare.plugin("update-check", { enabled = false })
 ```
 
-名前またはプロファイルで指定する組み込みプラグイン:
+名前はすべてのソースにまたがる 1 つのスロットです。`enabled = false` は、その名前の組み込みプラグインと、パッケージ・ユーザー・プロジェクトの同名プラグインをすべてオフにします。各レイヤーの値はリーフごとに比較されるため、信頼済みプロジェクトの `false` はあなたの `true` より優先され、`--set plugins.<名前>.enabled=…` はその両方より優先されます。
+
+最小プラグインセットはプリセットです:
 
 ```lua
-mare.builtins.disable { "update-check", "notify" }
-mare.builtins.enable { "lua-console" }
-mare.builtins.profile = "minimal"
+mare.setup { plugins = { preset = "minimal" } }
+mare.plugin("jobs", { enabled = true }) -- 必要なものを戻す
 ```
 
-`minimal` は、`agent`、`llm`、`tools`、`session`、`context`、`ui`、`statusline`、`commands`、`theme-default`、`permissions`、`approvals`、`approval-review-model`、`agent-approvals`、およびすべての組み込みプロバイダー (`provider` タグが付いたもの) を保持します。`enable` と `disable` はプロファイルの後に適用され、`disable` が `enable` より優先されます。除外された組み込みプラグインと同じ名前のユーザープラグインは、その代わりとなり、そのサービスを引き継ぎます。
+`minimal` は、`minimal` タグも `provider` タグも持たない組み込みプラグインをすべてオフにします。タグ付きのものは `agent`、`llm`、`tools`、`session`、`context`、`ui`、`statusline`、`commands`、`theme-default`、`permissions`、`approvals`、`approval-review-model`、`agent-approvals`、およびすべての組み込みプロバイダーです。`override = true` で組み込みを置き換えたプラグインや、パッケージ・ユーザー・プロジェクトのプラグインは影響を受けません。どのレイヤーでも明示した `enabled` はプリセットより優先されます。未知のプリセット名は設定エラーで、報告されたうえでプリセットなしとして扱われます (`--strict-config` では起動を拒否)。`preset` は予約語のため、この名前のプラグインは作れません。
 
 組み込みプラグインを分野別に示します。
 

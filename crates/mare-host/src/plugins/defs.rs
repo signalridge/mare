@@ -3,17 +3,13 @@
 use mare_kernel::Kernel;
 use mare_plugin::loader;
 
-/// The plugin definitions this config asks for: every discovered source, minus plugins turned
-/// off (`mare.plugin(name, { enabled = false })`) and builtins left out by `mare.builtins`
-/// (SPEC §3.5.1). Load errors go to `on_error` with the services of the same-name definition the
-/// unreadable one would have replaced (read this time, a left-out built-in included).
-///
-/// A plugin holding the slot (the name) of a built-in that is left out takes over that
-/// built-in's services ([`mare_kernel::PluginDef::replaced_provide`]), as an `override = true`
-/// replacement does (SPEC §3.3 rule ②): if it fails, the essential services the slot provided
-/// fail with it, so a broken replacement of `permissions` blocks instead of silently running
-/// without a policy. A left-out built-in with no slot-holder is a deliberate disable and only
-/// that (dsh: a disabled entry is ignored).
+/// The plugin definitions this config asks for: every discovered source whose name slot is on
+/// (SPEC §3.5.1 名字槽位, §5.8.2 第 3 条 `plugins.preset`). A slot is one plugin name across every
+/// source; `plugins.<name>.enabled = false` closes all of them (a deliberate disable, never a
+/// failure), and replacing a definition always takes `override = true` (resolved by the kernel).
+/// Load errors go to `on_error` with the services of the same-name definition the unreadable one
+/// would have replaced (read this time, a closed slot included). `preset` is a reserved field of
+/// the `plugins` table, so a definition by that name is a naming error.
 pub(crate) fn wanted_defs(
     kernel: &Kernel,
     config: &serde_json::Value,
@@ -36,25 +32,35 @@ pub(crate) fn wanted_defs(
     }
     // what each one declares (`tags`, `wires`) stays known while it is turned off
     kernel.set_declared(defs.iter().map(mare_kernel::PluginDef::declared).collect());
-    let disabled: Vec<String> = config
-        .get("plugins")
-        .and_then(|p| p.as_object())
-        .map(|t| {
-            t.iter()
-                .filter(|(_, v)| v.get("enabled").and_then(|e| e.as_bool()) == Some(false))
-                .map(|(k, _)| k.clone())
-                .collect()
+    // The effective definition of a slot is a built-in unless a higher source replaces it with
+    // `override = true`; a preset only ever decides built-in slots.
+    let replaced: std::collections::HashSet<String> = defs
+        .iter()
+        .filter(|d| d.source.origin != mare_kernel::Origin::Builtin && d.overrides)
+        .map(|d| d.name.clone())
+        .collect();
+    let builtin_tags = |name: &str| -> Vec<String> {
+        defs.iter()
+            .find(|d| d.name == name && d.source.origin == mare_kernel::Origin::Builtin)
+            .map(|d| d.tags.clone())
+            .unwrap_or_default()
+    };
+    let open: std::collections::HashSet<String> = defs
+        .iter()
+        .map(|d| d.name.clone())
+        .filter(|name| {
+            let builtin = !replaced.contains(name)
+                && defs.iter().any(|d| &d.name == name && d.source.origin == mare_kernel::Origin::Builtin);
+            loader::slot_enabled(name, builtin, &builtin_tags(name), config)
         })
-        .unwrap_or_default();
-    defs.retain(|d| !disabled.contains(&d.name));
-    let (kept, left_out): (Vec<_>, Vec<_>) = defs.into_iter().partition(|d| {
-        d.source.origin != mare_kernel::Origin::Builtin || loader::builtin_enabled(&d.name, &d.tags, config)
-    });
-    let mut defs = kept;
-    for b in left_out {
-        if let Some(holder) = defs.iter_mut().find(|d| d.name == b.name) {
-            holder.replaced_provide.extend(b.services().into_iter().filter(|s| !holder.provide.contains(s)));
-        }
+        .collect();
+    let (reserved, defs): (Vec<_>, Vec<_>) = defs.into_iter().partition(|d| d.name == "preset");
+    for d in reserved {
+        on_error(
+            &d.source,
+            "plugin name `preset` is reserved: `plugins.preset` selects a plugin-set preset; rename the plugin".into(),
+            &[],
+        );
     }
-    defs
+    defs.into_iter().filter(|d| open.contains(&d.name)).collect()
 }

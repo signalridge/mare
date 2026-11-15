@@ -101,15 +101,6 @@ mare.options = {}
 ---@type mare.SetupOpts
 mare.o = {}
 
----@class mare.builtins
----@field profile? "minimal" only agent, llm, tools, session, context, ui, statusline, commands, theme-default, permissions, approvals, approval-review-model, agent-approvals, and built-ins tagged "provider"
-mare.builtins = {}
---- Don't load these built-in plugins (a user plugin of the same name may replace them).
----@param names string[]
-function mare.builtins.disable(names) end
----@param names string[]
-function mare.builtins.enable(names) end
-
 --- Subscribe to a kernel event from init.lua, e.g. `mare.on("model/changed", function(e) ... end)`.
 --- Handlers are dropped and re-registered on `/reload config`.
 ---@param event string

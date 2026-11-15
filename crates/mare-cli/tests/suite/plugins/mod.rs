@@ -5,3 +5,4 @@ mod lifecycle;
 mod mcp;
 mod overrides;
 mod runtime_apis;
+mod slots;

@@ -35,7 +35,7 @@ mare collects plugin sources in this order. A later source has higher precedence
 
 In a directory, `name.lua` and `name/init.lua` are plugins. Entries whose names start with `_` or `.` are ignored.
 
-Two plugins cannot share a name silently. If a later source defines a name that an earlier one already has, the later one is refused unless its table says `override = true`. The error names both fixes: add `override = true`, or turn the earlier one off with `mare.builtins.disable { "name" }`. `/plugins` shows replaced plugins as `overrides built-in <name>`. To change a built-in, copy its source from the runtime directory into `~/.config/mare/plugins/`, add `override = true`, and edit.
+Two plugins cannot share a name silently. If a later source defines a name that an earlier one already has, the later one is refused unless its table says `override = true`. The error names both fixes: add `override = true`, or rename your plugin. Turning the earlier one off is no way around it: `enabled = false` closes the whole name, every source included. `/plugins` shows replaced plugins as `overrides built-in <name>`. To change a built-in, copy its source from the runtime directory into `~/.config/mare/plugins/`, add `override = true`, and edit.
 
 `--no-plugins` and `--clean` load built-in plugins only.
 
@@ -106,15 +106,16 @@ A single plugin, of any origin:
 mare.plugin("update-check", { enabled = false })
 ```
 
-Built-ins by name, or by profile:
+A name is one slot across every source: `enabled = false` turns off the built-in and any package, user or project plugin of that name. Values from every layer are compared leaf by leaf, so a trusted project's `false` beats your `true`, and `--set plugins.<name>.enabled=…` beats both.
+
+The minimal plugin set is a preset:
 
 ```lua
-mare.builtins.disable { "update-check", "notify" }
-mare.builtins.enable { "lua-console" }
-mare.builtins.profile = "minimal"
+mare.setup { plugins = { preset = "minimal" } }
+mare.plugin("jobs", { enabled = true }) -- add back what you need
 ```
 
-`minimal` keeps `agent`, `llm`, `tools`, `session`, `context`, `ui`, `statusline`, `commands`, `theme-default`, `permissions`, `approvals`, `approval-review-model`, `agent-approvals` and every built-in provider (those tagged `provider`). `enable` and `disable` are applied after the profile, and `disable` wins over `enable`. A user plugin with the same name as a left-out built-in takes its place and inherits its services.
+`minimal` turns off every built-in tagged neither `minimal` nor `provider`. The tagged ones are `agent`, `llm`, `tools`, `session`, `context`, `ui`, `statusline`, `commands`, `theme-default`, `permissions`, `approvals`, `approval-review-model`, `agent-approvals`, and every built-in provider. A plugin that replaced a built-in with `override = true`, and every package, user or project plugin, is not affected. An explicit `enabled` in any layer beats the preset. An unknown preset name is a configuration error: it is reported and no preset applies (`--strict-config` refuses to start). `preset` is reserved, so no plugin can be named so.
 
 The built-in plugins, by area:
 

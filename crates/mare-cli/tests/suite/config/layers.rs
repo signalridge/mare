@@ -1,4 +1,4 @@
-//! Config layers: precedence, option merging, warnings, builtins, redaction.
+//! Config layers: precedence, option merging, warnings, name slots, redaction.
 
 use super::*;
 
@@ -122,13 +122,16 @@ async fn invalid_root_agent_limits_fail_host_startup() {
 }
 
 #[tokio::test]
-async fn builtins_can_be_disabled_and_replaced_without_breaking_the_rest() {
+async fn builtin_slots_can_be_closed_and_replaced_without_breaking_the_rest() {
     local(async {
         let mut env = TestEnv::new().await;
         let h = setup(&mut env).await;
         let names = h.kernel.def_names();
         assert!(!names.iter().any(|n| n == "usage" || n == "file-ref"), "{names:?}");
-        assert!(eval::<bool>(&h, "return mare._my_notify == true").await, "user plugin replaces the disabled builtin");
+        assert!(
+            eval::<bool>(&h, "return mare._my_notify == true").await,
+            "the user plugin replaces the built-in with override = true"
+        );
         let res = h.prompt("hello", json!({})).await.unwrap();
         assert!(res["error"].is_null(), "{res}");
         h.shutdown().await;

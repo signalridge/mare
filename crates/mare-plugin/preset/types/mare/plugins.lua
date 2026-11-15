@@ -8,7 +8,7 @@
 ---@field name string
 ---@field defined boolean a definition with this name is registered (false: unknown, turned off, or its file could not be read)
 ---@field active boolean it is running (applied)
----@field disabled boolean turned off by the current config (`enabled = false`, `mare.builtins.disable`) and not running
+---@field disabled boolean turned off by the current config explicitly (`enabled = false`) and not running; one left out by `plugins.preset` is `defined = false`
 ---@field origin? "builtin"|"package"|"user"|"project" where the registered definition comes from
 ---@field overrides? "builtin"|"package"|"user"|"project" the origin of the same-name definition it replaced (`override = true`)
 ---@field provide string[] the services its definition declares
@@ -45,7 +45,7 @@ function mare.plugins.failures() end
 
 --- The plugins whose definition declares `value` in `field` ("tags" or "wires"): the defined
 --- ones in definition order, then the ones turned off by the config (`enabled = false`,
---- `mare.builtins`). Read from the definitions, so a plugin that is off or failed still counts.
+--- `plugins.preset`). Read from the definitions, so a plugin that is off or failed still counts.
 ---@param field "tags"|"wires"
 ---@param value string
 ---@return string[]

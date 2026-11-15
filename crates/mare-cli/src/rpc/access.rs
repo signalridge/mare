@@ -194,7 +194,6 @@ const OWNER_ONLY_OPTIONS: &[&str] = &[
     "agents",
     "approval_constraints",
     "approval_policy",
-    "builtins",
     "editor",
     "lua_memory_mb",
     "packages",

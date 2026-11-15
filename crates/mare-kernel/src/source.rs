@@ -98,8 +98,8 @@ pub struct PluginDef {
     pub provide: Vec<String>,
     /// Declarative CLI flags registered by this definition (`flags = { name = { type, ... } }`).
     pub flags: Vec<mare_shared::flags::FlagSpec>,
-    /// `tags = { "provider", … }`: what kind of plugin it is (SPEC §3.5.1); `mare.builtins.profile
-    /// = "minimal"` keeps the built-ins tagged `provider`
+    /// `tags = { "provider", … }`: what kind of plugin it is (SPEC §3.5.1); `plugins.preset
+    /// = "minimal"` keeps the built-ins tagged `minimal` or `provider`
     pub tags: Vec<String>,
     /// `wires = { "<wire>", … }`: the llm wire formats it registers (`llm:register_wire`), so a
     /// route can name the wire's plugin while that plugin is turned off or failed

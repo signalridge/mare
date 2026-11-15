@@ -12,7 +12,7 @@ mare.setup {{ model = "faux/echo" }}
 -- Windows' default sandbox tier has no network control, so the read-only preset of this
 -- untrusted folder asks before every shell command (permissions/vote.lua `net_note`) and nobody
 -- answers here: the `bash` call below runs there only without the permissions plugin
-if mare.os == "windows" then mare.builtins.disable {{ "permissions" }} end
+if mare.os == "windows" then mare.plugin("permissions", {{ enabled = false }}) end
 mare.plugin("provider-faux", {{ script_json = mare.json.encode_strict({{
   {{ tool_calls = {{ {{ name = "bash", arguments = {{ command = "sleep 0.4" }} }} }} }},
   {{ text = "done" }},

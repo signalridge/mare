@@ -8,6 +8,8 @@
 
 return {
 	name = "ui",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	provide = { "ui" },
 	optional = { "agent", "tools", "llm", "session", "output", "message" },
 	config_types = { diff_fold_lines = "number" },

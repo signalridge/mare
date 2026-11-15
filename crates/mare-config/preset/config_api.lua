@@ -239,7 +239,6 @@ local STRUCT = {
 	tool_commands = true,
 	tools_disabled = true,
 	tools_enabled = true,
-	builtins = true,
 	tool_descriptions = true,
 	prompt_sections = true,
 	prompt_removed = true,
@@ -555,7 +554,24 @@ function mare.setup(t)
 	merge(C, t)
 end
 
+-- `plugins.preset`: a reserved field of the plugins table (SPEC §5.8.2 第 3 条), not a plugin
+local PLUGIN_PRESETS = { minimal = true }
+local function check_plugin_preset(v)
+	if type(v) ~= "string" or not PLUGIN_PRESETS[v] then
+		local names = {}
+		for n in pairs(PLUGIN_PRESETS) do
+			names[#names + 1] = n
+		end
+		table.sort(names)
+		-- a configuration error (on_invalid = error): reported, then no preset applies
+		warn(("unknown plugins.preset `%s` (presets: %s); no preset applies"):format(tostring(v), table.concat(names, ", ")))
+	end
+end
+
 local function check_plugin(name, t)
+	if name == "preset" then
+		return check_plugin_preset(t)
+	end
 	if t ~= nil and type(t) ~= "table" then
 		warn(("plugin `%s` expects a table, got %s"):format(name, luatype(t)))
 		return
@@ -762,43 +778,6 @@ mare.o = setmetatable({}, {
 		if mare._option_changed then
 			mare._option_changed(name, value)
 		end
-	end,
-})
-
---- mare.builtins.disable { ... } / enable { ... } / mare.builtins.profile = "minimal"
-local builtins_api = {
-	disable = function(names)
-		guard_option_write()
-		C.builtins = C.builtins or {}
-		C.builtins.disabled = C.builtins.disabled or {}
-		for _, n in ipairs(names) do
-			table.insert(C.builtins.disabled, n)
-		end
-	end,
-	enable = function(names)
-		guard_option_write()
-		C.builtins = C.builtins or {}
-		C.builtins.enabled = C.builtins.enabled or {}
-		for _, n in ipairs(names) do
-			table.insert(C.builtins.enabled, n)
-		end
-	end,
-}
-mare.builtins = setmetatable({}, {
-	__index = function(_, k)
-		if builtins_api[k] then
-			return builtins_api[k]
-		end
-		return C.builtins and C.builtins[k] or nil
-	end,
-	__newindex = function(_, k, v)
-		guard_option_write()
-		if k ~= "profile" then
-			warn(("mare.builtins has no field `%s` (did you mean `profile`?)"):format(k))
-		end
-		C.builtins = C.builtins or {}
-		C.builtins[k] = v
-		record("builtins." .. k, nil, where())
 	end,
 })
 

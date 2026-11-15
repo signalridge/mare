@@ -19,12 +19,16 @@ async fn parent(env: &TestEnv, preset: &str, script: Value) -> std::sync::Arc<ma
     parent_with(env, preset, script, json!([])).await
 }
 
-/// `parent` with these built-ins turned off.
+/// `parent` with these built-ins turned off (their name slots closed).
 async fn parent_with(env: &TestEnv, preset: &str, script: Value, disabled: Value) -> std::sync::Arc<mare_host::Host> {
+    let mut plugins = json!({ "permissions": { "enabled": true } });
+    for name in disabled.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        plugins[name] = json!({ "enabled": false });
+    }
     let mut b = env
         .host()
         .faux(script)
-        .config(json!({ "plugins": { "permissions": { "enabled": true } }, "builtins": { "disabled": disabled } }))
+        .config(json!({ "plugins": plugins }))
         .args(json!({ "no_session": true, "permission": preset }));
     b.opts.project_trusted = true;
     let h = b.build().await;

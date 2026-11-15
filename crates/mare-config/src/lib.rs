@@ -36,7 +36,7 @@ pub const PLUGIN_CONFIG_API: &str = include_str!("../preset/plugin_config_api.lu
 /// Config API installed into every VM (config VM and host VM). `C` is the table that collects
 /// settings (in the host VM it is the live `mare.config`). SPEC §9.1: option registry (`mare.o`,
 /// Neovim `vim.o` style) with sources (`/config`, Neovim `:verbose set`), did-you-mean warnings,
-/// lazy.nvim-style deep merge for plugin opts, `mare.builtins` (§3.5.1) and `mare.on`.
+/// lazy.nvim-style deep merge for plugin opts (§3.5.1) and `mare.on`.
 pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 
 /// Package declaration and fragment-finalization API (`mare.packages`, `mare._finalize_packages`),

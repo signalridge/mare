@@ -144,47 +144,31 @@ pub fn builtin_module_texts() -> Vec<(String, std::borrow::Cow<'static, str>)> {
     }
 }
 
-/// Core builtins kept by `mare.builtins.profile = "minimal"`, plus every built-in tagged
-/// `provider` (`tags = { "provider" }` in its definition): a session or `/model` may pick any of
-/// them, so the profile never decides which provider is there (Codex profiles only choose the
-/// model; every built-in provider is always merged in, `core/src/config/mod.rs:3655-3656`).
-pub const MINIMAL: &[&str] = &[
-    "agent",
-    "llm",
-    "tools",
-    "session",
-    "context",
-    "ui",
-    "statusline",
-    "commands",
-    "theme-default",
-    "permissions",
-    "approvals",
-    "approval-review-model",
-    "agent-approvals",
-];
+/// The plugin-set presets the host provides (`plugins.preset`, SPEC §5.8.2 第 3 条).
+pub const PLUGIN_PRESETS: &[&str] = &["minimal"];
 
-/// Which builtin plugins to load for this config: `mare.builtins.profile`, `.disable{}`,
-/// `.enable{}` and `mare.plugin(name, { enabled = false })` (SPEC §3.5.1); `tags` are the ones
-/// its definition declares.
-pub fn builtin_enabled(name: &str, tags: &[String], cfg: &serde_json::Value) -> bool {
-    let b = cfg.get("builtins");
-    let list = |k: &str| -> Vec<String> {
-        b.and_then(|b| b.get(k))
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-            .unwrap_or_default()
-    };
-    if list("disabled").iter().any(|n| n == name) {
-        return false;
+/// The known `plugins.preset` of `cfg`, or None (unset, or an unknown name: a configuration error
+/// reported by the config layer, then treated as no preset).
+pub fn plugin_preset(cfg: &serde_json::Value) -> Option<&'static str> {
+    let name = cfg.get("plugins")?.get("preset")?.as_str()?;
+    PLUGIN_PRESETS.iter().find(|p| **p == name).copied()
+}
+
+/// The effective `plugins.<name>.enabled` of a name slot (SPEC §3.5.1 名字槽位, §5.8.2 第 3 条):
+/// a value set in any layer wins; otherwise `plugins.preset = "minimal"` gives `false` to a slot
+/// whose effective definition is a built-in (`builtin`) tagged neither `minimal` nor `provider`.
+/// A provider is never decided by the preset: a session or `/model` may pick any of them (Codex
+/// merges every built-in provider whatever the profile, `core/src/config/mod.rs:3655-3656`).
+pub fn slot_enabled(name: &str, builtin: bool, tags: &[String], cfg: &serde_json::Value) -> bool {
+    let explicit =
+        cfg.get("plugins").and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|e| e.as_bool());
+    if let Some(enabled) = explicit {
+        return enabled;
     }
-    if list("enabled").iter().any(|n| n == name) {
-        return true;
+    match plugin_preset(cfg) {
+        Some("minimal") if builtin => tags.iter().any(|t| t == "minimal" || t == "provider"),
+        _ => true,
     }
-    if b.and_then(|b| b.get("profile")).and_then(|v| v.as_str()) == Some("minimal") {
-        return MINIMAL.contains(&name) || tags.iter().any(|t| t == "provider");
-    }
-    true
 }
 
 pub fn builtin_sources() -> Vec<PluginSource> {

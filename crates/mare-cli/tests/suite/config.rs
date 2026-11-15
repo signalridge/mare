@@ -1,5 +1,5 @@
 //! SPEC §9.1 configuration: layer precedence and sources, lazy.nvim opts merge, did-you-mean
-//! warnings, disabling / replacing builtins, `/reload config` and init.lua side effects.
+//! warnings, disabling / replacing built-ins (name slots), `/reload config` and init.lua side effects.
 
 use std::sync::Arc;
 
@@ -25,7 +25,8 @@ mare.setup { model = "faux/echo", notify = "always", scroll_lines = 5, modle = "
 mare.o.editor = 42 -- wrong type: warns, still set
 mare.plugin("probe", { a = { x = 1, y = 2 }, list = { 1, 2, 3 } })
 mare.plugin("probe2", { n = 1, cb = function() return 42 end })
-mare.builtins.disable { "usage", "file-ref", "notify" }
+mare.plugin("usage", { enabled = false })
+mare.plugin("file-ref", { enabled = false })
 mare.keymap.set("editor", "<C-y>", "transcript")
 mare.prompt.remove("probe-sec")
 "#;
@@ -56,11 +57,11 @@ async fn setup(env: &mut TestEnv) -> Arc<Host> {
         std::fs::create_dir_all(cfg.join("plugins").join(name)).unwrap();
         std::fs::write(cfg.join("plugins").join(name).join("init.lua"), PROBE.replace("NAME", name)).unwrap();
     }
-    // replaces the (disabled) builtin `notify`
+    // replaces the builtin `notify` (`override = true`: the only way to replace a definition)
     std::fs::create_dir_all(cfg.join("plugins/notify")).unwrap();
     std::fs::write(
         cfg.join("plugins/notify/init.lua"),
-        r#"return { name = "notify", apply = function() mare._my_notify = true end }"#,
+        r#"return { name = "notify", override = true, apply = function() mare._my_notify = true end }"#,
     )
     .unwrap();
     std::fs::write(cfg.join("init.lua"), USER_INIT).unwrap();

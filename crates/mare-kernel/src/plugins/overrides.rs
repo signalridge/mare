@@ -14,6 +14,8 @@ pub struct OverrideRefusal {
     pub source: PluginSource,
     /// where the definition that stays came from
     pub kept: Origin,
+    /// a same-name definition from the same source: both stay out (SPEC §3.2)
+    pub twin: Option<PluginSource>,
 }
 
 impl OverrideRefusal {
@@ -21,11 +23,16 @@ impl OverrideRefusal {
     pub fn message(&self) -> String {
         let n = &self.name;
         let place = self.source.path.as_ref().map(|p| format!(" ({})", p.display())).unwrap_or_default();
+        if let Some(twin) = &self.twin {
+            let other = twin.path.as_ref().map(|p| format!(" and {}", p.display())).unwrap_or_default();
+            return format!(
+                "plugin `{n}` is defined twice in one {} source{place}{other}: neither was loaded; remove or \
+                 rename one of them",
+                self.source.origin.as_str()
+            );
+        }
         let (kept, fix2) = match self.kept {
-            Origin::Builtin => (
-                format!("the built-in `{n}`"),
-                format!("disable the built-in with `mare.builtins.disable {{ \"{n}\" }}`"),
-            ),
+            Origin::Builtin => (format!("the built-in `{n}`"), format!("rename your plugin `{n}`")),
             o => (
                 format!("the {} plugin `{n}`", o.as_str()),
                 format!("remove or rename the {} plugin `{n}`", o.as_str()),
@@ -41,18 +48,48 @@ impl OverrideRefusal {
 
 /// Add `incoming` (in precedence order) to `out`. A same-name definition from a higher origin
 /// replaces the earlier one only when it declares `override = true`; otherwise it is refused.
-/// Same-origin duplicates (two package directories, say) keep the old "last one wins". Returns
-/// the names that replaced a definition and the refusals.
+/// Same-name definitions from one origin (two package directories, `x.lua` and `x/init.lua`)
+/// are an error: none of them is loaded and one refusal names both files (SPEC §3.2); a
+/// lower-origin definition of the name stays. Returns the names that replaced a definition and
+/// the refusals.
 pub(crate) fn merge(out: &mut Vec<PluginDef>, incoming: Vec<PluginDef>) -> (Vec<String>, Vec<OverrideRefusal>) {
     let mut replaced = vec![];
     let mut refused = vec![];
+    let twin = |d: &PluginDef, all: &[PluginDef]| {
+        all.iter().any(|x| !std::ptr::eq(x, d) && x.name == d.name && x.source.origin == d.source.origin)
+    };
+    let (twins, incoming): (Vec<_>, Vec<_>) = {
+        let flags: Vec<bool> = incoming.iter().map(|d| twin(d, &incoming)).collect();
+        let mut flags = flags.into_iter();
+        incoming.into_iter().partition(|_| flags.next().unwrap_or(false))
+    };
+    let mut reported: Vec<(String, Origin)> = vec![];
+    for d in &twins {
+        if reported.contains(&(d.name.clone(), d.source.origin)) {
+            continue;
+        }
+        reported.push((d.name.clone(), d.source.origin));
+        let other =
+            twins.iter().find(|x| x.name == d.name && x.source.origin == d.source.origin && !std::ptr::eq(*x, d));
+        refused.push(OverrideRefusal {
+            name: d.name.clone(),
+            source: d.source.clone(),
+            kept: d.source.origin,
+            twin: other.map(|o| o.source.clone()),
+        });
+    }
     for mut d in incoming {
         match out.iter().position(|x| x.name == d.name) {
             Some(pos) => {
                 let kept = out[pos].source.origin;
                 if d.source.origin > kept {
                     if !d.overrides {
-                        refused.push(OverrideRefusal { name: d.name.clone(), source: d.source.clone(), kept });
+                        refused.push(OverrideRefusal {
+                            name: d.name.clone(),
+                            source: d.source.clone(),
+                            kept,
+                            twin: None,
+                        });
                         continue;
                     }
                     d.replaced = Some(kept);

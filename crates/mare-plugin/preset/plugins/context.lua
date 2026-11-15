@@ -68,6 +68,8 @@ end
 
 return {
 	name = "context",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	provide = { "context" },
 	optional = { "tools", "commands" },
 	config_types = { prompt_dirs = "table" },

@@ -1,6 +1,8 @@
 -- Independent approval policy. Sandbox policy still determines what requires approval.
 return {
 	name = "approvals",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	provide = { "approvals" },
 	optional = { "session", "commands", "context" },
 	config_types = { policy = { "string", "table" } },

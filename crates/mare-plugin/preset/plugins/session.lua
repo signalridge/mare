@@ -18,6 +18,8 @@
 
 return {
 	name = "session",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	inject = { "agent" },
 	optional = { "commands", "llm" },
 	provide = { "session" },

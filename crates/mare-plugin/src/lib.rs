@@ -539,34 +539,25 @@ mod tool_constraints_tests;
 
 #[cfg(test)]
 mod tests {
-    /// `mare.builtins.profile = "minimal"` keeps a built-in by its definition's `tags`, not by a
-    /// `provider-` name: a tagged provider with any name stays, an untagged `provider-*` goes.
+    /// A slot's `enabled` (SPEC §5.8.2 第 3 条): an explicit value wins either way; otherwise
+    /// `plugins.preset = "minimal"` turns off a built-in tagged neither `minimal` nor `provider`
+    /// (by tag, never by name) and never a slot whose effective definition is not a built-in.
     #[test]
-    fn the_minimal_profile_keeps_builtins_tagged_provider() {
-        use crate::loader::builtin_enabled;
-        let minimal = serde_json::json!({ "builtins": { "profile": "minimal" } });
-        let provider = ["provider".to_string()];
-        assert!(builtin_enabled("bedrock", &provider, &minimal), "tagged, any name");
-        assert!(!builtin_enabled("provider-x", &[], &minimal), "the name alone doesn't count");
-        assert!(builtin_enabled("llm", &[], &minimal), "a core built-in");
-        assert!(builtin_enabled("bedrock", &[], &serde_json::json!({})), "every built-in without a profile");
-        let off = serde_json::json!({ "builtins": { "profile": "minimal", "disabled": ["bedrock"] } });
-        assert!(!builtin_enabled("bedrock", &provider, &off), "an explicit disable still wins");
-    }
-
-    /// `preset/types/mare/config.lua`'s `profile? "minimal"` doc must list every built-in in
-    /// `loader::MINIMAL` (plus `"provider"`-tagged built-ins).
-    #[test]
-    fn minimal_profile_type_doc_lists_every_minimal_builtin() {
-        let doc = include_str!("../preset/types/mare/config.lua");
-        let line = doc
-            .lines()
-            .find(|l| l.contains("---@field profile? \"minimal\""))
-            .expect("profile? \"minimal\" doc line in config.lua");
-        for name in crate::loader::MINIMAL {
-            assert!(line.contains(name), "config.lua minimal profile doc is missing {name:?}: {line}");
-        }
-        assert!(line.contains("provider"), "config.lua minimal profile doc should mention provider tag: {line}");
+    fn a_slot_is_on_unless_set_off_or_left_out_by_the_minimal_preset() {
+        use crate::loader::slot_enabled;
+        let minimal = serde_json::json!({ "plugins": { "preset": "minimal" } });
+        let (provider, core) = (["provider".to_string()], ["minimal".to_string()]);
+        assert!(slot_enabled("bedrock", true, &provider, &minimal), "tagged provider, any name");
+        assert!(slot_enabled("llm", true, &core, &minimal), "tagged minimal");
+        assert!(!slot_enabled("provider-x", true, &[], &minimal), "the name alone doesn't count");
+        assert!(slot_enabled("review", false, &[], &minimal), "a replacement is not a built-in");
+        assert!(slot_enabled("review", true, &[], &serde_json::json!({})), "no preset: every slot");
+        let unknown = serde_json::json!({ "plugins": { "preset": "tiny" } });
+        assert!(slot_enabled("review", true, &[], &unknown), "an unknown preset applies nothing");
+        let on = serde_json::json!({ "plugins": { "preset": "minimal", "review": { "enabled": true } } });
+        assert!(slot_enabled("review", true, &[], &on), "explicit true beats the preset");
+        let off = serde_json::json!({ "plugins": { "preset": "minimal", "bedrock": { "enabled": false } } });
+        assert!(!slot_enabled("bedrock", true, &provider, &off), "explicit false beats the tag");
     }
 
     /// `types_texts()` ships exactly the files in `preset/types/` (a new namespace file must be

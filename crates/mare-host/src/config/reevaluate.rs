@@ -156,7 +156,6 @@ impl Host {
             "packages",
             "_finalize_packages",
             "o",
-            "builtins",
             "on",
             "on_local",
             "config_sensitive",

@@ -26,6 +26,8 @@ end
 
 return {
 	name = "llm",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	config_api = {
 		--- mare.model { provider = "openai", id = "my-model", context_window = ..., cost = {...} }
 		--- `alias = "fast"` also names it: `/model fast`, `--model fast`, `fallback_models`

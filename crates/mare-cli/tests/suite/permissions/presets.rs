@@ -151,12 +151,12 @@ async fn disabled_plugin_means_full_access() {
 }
 
 #[tokio::test]
-async fn minimal_profile_keeps_permissions_unless_explicitly_disabled() {
+async fn minimal_preset_keeps_permissions_unless_explicitly_disabled() {
     local(async {
         let env = TestEnv::new().await;
         let mut builder = env.host();
         // Unlike the shared test builder, do not explicitly enable or disable permissions.
-        builder.opts.config = json!({ "builtins": { "profile": "minimal" }, "model": "faux/echo" });
+        builder.opts.config = json!({ "plugins": { "preset": "minimal" }, "model": "faux/echo" });
         let h = builder.no_session().build().await;
         assert!(h.service_table("permissions").is_some(), "minimal must retain default permissions");
         let level: String = eval(&h, "return mare.proc.sandbox.current().level").await;
@@ -165,7 +165,7 @@ async fn minimal_profile_keeps_permissions_unless_explicitly_disabled() {
 
         let h = env
             .host()
-            .config(json!({ "builtins": { "profile": "minimal", "disabled": ["permissions"] } }))
+            .config(json!({ "plugins": { "preset": "minimal", "permissions": { "enabled": false } } }))
             .no_session()
             .build()
             .await;

@@ -35,7 +35,7 @@ mare 按以下顺序收集插件来源。靠后的来源优先级更高。
 
 在目录中，`name.lua` 和 `name/init.lua` 是插件。名称以 `_` 或 `.` 开头的条目会被忽略。
 
-两个插件不能悄悄地同名。如果靠后的来源定义了靠前的来源已有的名称，除非它的表中有 `override = true`，否则靠后的会被拒绝。错误信息会指出两种修复方式：添加 `override = true`，或用 `mare.builtins.disable { "name" }` 关闭靠前的那个。`/plugins` 把被替换的插件显示为 `overrides built-in <name>`。要修改内置插件，把它的源码从运行时目录复制到 `~/.config/mare/plugins/`，添加 `override = true`，再进行编辑。
+两个插件不能悄悄地同名。如果靠后的来源定义了靠前的来源已有的名称，除非它的表中有 `override = true`，否则靠后的会被拒绝。错误信息会指出两种修复方式：添加 `override = true`，或给自己的插件改名。关掉靠前的那个不能绕开这条规则：`enabled = false` 关掉的是整个名字，所有来源都不加载。`/plugins` 把被替换的插件显示为 `overrides built-in <name>`。要修改内置插件，把它的源码从运行时目录复制到 `~/.config/mare/plugins/`，添加 `override = true`，再进行编辑。
 
 `--no-plugins` 和 `--clean` 只加载内置插件。
 
@@ -106,15 +106,16 @@ config_api = {
 mare.plugin("update-check", { enabled = false })
 ```
 
-按名称或按配置档案操作内置插件：
+一个名字就是一个槽位，跨所有来源：`enabled = false` 会关掉这个名字下的内置插件以及包、用户、项目中的同名插件。各层的值逐叶子比较，所以受信任项目的 `false` 压过你的 `true`，`--set plugins.<名字>.enabled=…` 又压过两者。
+
+精简插件集合是一个预设：
 
 ```lua
-mare.builtins.disable { "update-check", "notify" }
-mare.builtins.enable { "lua-console" }
-mare.builtins.profile = "minimal"
+mare.setup { plugins = { preset = "minimal" } }
+mare.plugin("jobs", { enabled = true }) -- 需要什么再加回来
 ```
 
-`minimal` 保留 `agent`、`llm`、`tools`、`session`、`context`、`ui`、`statusline`、`commands`、`theme-default`、`permissions`、`approvals`、`approval-review-model`、`agent-approvals` 以及每个内置 provider（带有 `provider` 标签的）。`enable` 和 `disable` 在配置档案之后应用，且 `disable` 优先于 `enable`。与被省略的内置插件同名的用户插件会取代它的位置，并继承它的服务。
+`minimal` 关掉所有既没有 `minimal` 也没有 `provider` 标签的内置插件。带标签的有 `agent`、`llm`、`tools`、`session`、`context`、`ui`、`statusline`、`commands`、`theme-default`、`permissions`、`approvals`、`approval-review-model`、`agent-approvals` 以及所有内置 provider。用 `override = true` 替换了内置插件的插件，以及所有包、用户、项目插件，都不受影响。任何一层显式写的 `enabled` 都压过预设。未知的预设名是配置错误：会报告，并按没有预设处理（`--strict-config` 下拒绝启动）。`preset` 是保留字，插件不能叫这个名字。
 
 按领域划分的内置插件：
 

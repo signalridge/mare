@@ -313,7 +313,7 @@ mod tests {
         HostOptions {
             cwd,
             mode,
-            config: serde_json::json!({ "builtins": { "enabled": [] } }),
+            config: serde_json::json!({}),
             load_init: false,
             project_trusted: false,
             args: serde_json::json!({ "no_session": true }),

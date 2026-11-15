@@ -53,7 +53,7 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> mlua::Result<()> {
     Ok(())
 }
 
-/// Turned off by the current config (`enabled = false`, `mare.builtins.disable`) and not running.
+/// Turned off explicitly by the current config (`enabled = false`) and not running.
 fn is_disabled_now(host: &Host, name: &str) -> bool {
     !host.kernel.is_active(name) && disabled(&host.kernel.config(), name)
 }

@@ -4,6 +4,8 @@
 
 return {
 	name = "commands",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	provide = { "commands" },
 	optional = { "llm", "theme" },
 	config = {

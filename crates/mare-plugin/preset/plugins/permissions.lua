@@ -28,6 +28,8 @@
 
 return {
 	name = "permissions",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	provide = { "permissions" },
 	optional = { "session", "commands", "tools" },
 	config_types = { accept_partial = "table", rules_file = "string", network = { "boolean", "table" } },

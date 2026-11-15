@@ -2,6 +2,8 @@
 -- It never runs tools and receives a detached action/history snapshot for every ask.
 return {
 	name = "approval-review-model",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	optional = { "approvals", "llm" },
 	config_types = { model = "string" },
 	config = { name = "model", model = nil },

@@ -16,9 +16,10 @@ fn status_of(h: &mare_host::Host, name: &str) -> (String, bool) {
     (origin, active)
 }
 
-/// SPEC §3.2 / §3.5.1 (user decision C9): a user plugin with a built-in's name isn't loaded
-/// without `override = true`; the built-in stays, the error names it and both fixes, and it is
-/// a warning (not an essential-plugin failure). Disabling the built-in is the other fix.
+/// SPEC §3.2 / §3.5.1 (user decision C9, name slots): a user plugin with a built-in's name isn't
+/// loaded without `override = true`; the built-in stays, the error names it and both fixes
+/// (`override = true` or a rename), and it is a warning (not an essential-plugin failure).
+/// Closing the slot is no way around it: `enabled = false` turns off every source of the name.
 #[tokio::test]
 async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
     local(async {
@@ -32,7 +33,8 @@ async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         let w = &warnings[0];
         assert!(w.contains("built-in `review`") && w.contains("not loaded"), "{w}");
-        assert!(w.contains("override = true") && w.contains("mare.builtins.disable { \"review\" }"), "{w}");
+        assert!(w.contains("override = true") && w.contains("rename your plugin `review`"), "{w}");
+        assert!(!w.contains("mare.builtins"), "no removed API in the advice: {w}");
         assert!(w.contains("requests continue"), "not a blocking failure: {w}");
         assert!(h.kernel.problems().iter().any(|p| p.contains("built-in `review`")), "{:?}", h.kernel.problems());
         assert_eq!(h.startup_notices(), vec![(w.clone(), "warning")], "shown once");
@@ -41,17 +43,17 @@ async fn a_user_plugin_colliding_with_a_builtin_is_refused_without_override() {
         assert!(h.prompt("hello", serde_json::json!({})).await.unwrap()["error"].is_null());
         h.shutdown().await;
 
-        // the other fix: switch the built-in off, the user plugin then loads without a word
+        // closing the slot turns off both definitions: no "disable the built-in, then take its name"
         let h = env
             .host()
             .user_plugins()
             .no_session()
-            .config(serde_json::json!({ "builtins": { "disabled": ["review"] } }))
+            .config(serde_json::json!({ "plugins": { "review": { "enabled": false } } }))
             .build()
             .await;
-        assert_eq!(status_of(&h, "review"), ("user".to_string(), true));
-        assert!(eval::<bool>(&h, "return mare.g.user_review == true").await);
-        assert!(h.kernel.plugin_overrides().is_empty());
+        assert!(h.kernel.plugin_status().iter().all(|p| p.0 != "review"), "no source of a closed slot loads");
+        assert!(!eval::<bool>(&h, "return mare.g.user_review == true").await);
+        assert!(h.plugin_warnings().is_empty(), "{:?}", h.plugin_warnings());
         h.shutdown().await;
     })
     .await

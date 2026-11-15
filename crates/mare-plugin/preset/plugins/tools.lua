@@ -13,6 +13,8 @@ local MAX_BYTES = 50 * 1024
 
 return {
 	name = "tools",
+	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
+	tags = { "minimal" },
 	-- config functions this plugin offers to init.lua (installed by the core before init.lua runs)
 	config_api = {
 		--- mare.tool.command { name, description, command = {..., "{param}"}, params }

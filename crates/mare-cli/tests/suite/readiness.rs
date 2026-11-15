@@ -130,7 +130,7 @@ async fn a_resumed_session_with_a_disabled_provider_keeps_its_model_and_refuses(
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::write(
             env.config_dir().join("init.lua"),
-            "mare.setup { model = 'faux/echo' }\nmare.builtins.disable { 'provider-anthropic' }\n",
+            "mare.setup { model = 'faux/echo' }\nmare.plugin('provider-anthropic', { enabled = false })\n",
         )
         .unwrap();
         env.write_session(
@@ -224,7 +224,7 @@ async fn the_minimal_profile_keeps_every_builtin_provider() {
         std::fs::create_dir_all(env.config_dir()).unwrap();
         std::fs::create_dir_all(env.home.path().join("state")).unwrap();
         let init = env.config_dir().join("init.lua");
-        let minimal = "mare.builtins.profile = 'minimal'\n";
+        let minimal = "mare.setup { plugins = { preset = 'minimal' } }\n";
 
         // state.json's /model choice (init.lua names no model)
         std::fs::write(&init, minimal).unwrap();
@@ -256,7 +256,8 @@ async fn the_minimal_profile_keeps_every_builtin_provider() {
         h.shutdown().await;
 
         // the same session with its provider disabled explicitly: kept, and refused
-        std::fs::write(&init, format!("{minimal}{openai}mare.builtins.disable {{ 'provider-faux' }}\n")).unwrap();
+        std::fs::write(&init, format!("{minimal}{openai}mare.plugin('provider-faux', {{ enabled = false }})\n"))
+            .unwrap();
         let h = env.host().user_config(false).resume().build().await;
         global(&h, "L", h.service_table("llm").unwrap());
         assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
