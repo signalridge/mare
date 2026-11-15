@@ -462,3 +462,58 @@ async fn non_utf8_lua_string_in_session_record_persists_lossily() {
     })
     .await
 }
+
+#[tokio::test]
+async fn non_utf8_lua_string_in_session_record_emits_visible_warning() {
+    local(async {
+        let env = TestEnv::new().await;
+        let mut opts = env.host().opts;
+        opts.mode = mare_plugin::Mode::Tui;
+        let ui = mare_shared::ui::UiShared::new();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *ui.tx.write().unwrap() = Some(tx);
+        let h = mare_host::Host::with_ui(opts, ui).await.unwrap();
+        expose(&h);
+        // Drain any startup notices first, then write a valid UTF-8 record (no warning)
+        // followed by a non-UTF-8 record (must emit a visible warning notice).
+        while rx.try_recv().is_ok() {}
+        let ok_clean: bool = eval(
+            &h,
+            r#"local sess = C:inject("session")
+               local ok = sess:record("test/clean", { raw = "valid-utf8" }, { sync = true })
+               return ok == true"#,
+        )
+        .await;
+        assert!(ok_clean);
+        let mut clean_notices = vec![];
+        while let Ok(cmd) = rx.try_recv() {
+            if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
+                && text.contains("non-UTF-8")
+            {
+                clean_notices.push((text, level));
+            }
+        }
+        assert!(clean_notices.is_empty(), "unexpected non-UTF-8 warning on valid UTF-8 write: {clean_notices:?}");
+
+        let ok_lossy: bool = eval(
+            &h,
+            r#"local sess = C:inject("session")
+               local ok = sess:record("test/bytes", { raw = "ab\228\184" }, { sync = true })
+               return ok == true"#,
+        )
+        .await;
+        assert!(ok_lossy);
+        let mut lossy_notices = vec![];
+        while let Ok(cmd) = rx.try_recv() {
+            if let mare_shared::ui::UiCmd::Notify { text, level } = cmd
+                && text.contains("non-UTF-8")
+            {
+                lossy_notices.push((text, level));
+            }
+        }
+        assert_eq!(lossy_notices.len(), 1, "expected visible warning notice on lossy session write: {lossy_notices:?}");
+        assert_eq!(lossy_notices[0].1, "warning");
+        h.shutdown().await;
+    })
+    .await
+}

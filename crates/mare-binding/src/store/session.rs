@@ -6,7 +6,7 @@ use std::sync::{
 
 use mlua::{Lua, Table, UserData, UserDataMethods, Value};
 
-use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
+use mare_shared::lua::{json_to_lua, lua_to_json_lossy, rt_err};
 use mare_store::{SessionFile, list_sessions_with_unsupported};
 
 use super::attachments::{AttachmentStage, StagingDir, attachment_dir, install_staged_attachments};
@@ -140,8 +140,9 @@ impl UserData for LuaSessionFile {
             if crate::exec_gate::take_append_failure(lua) {
                 return Err(rt_err("injected journal append failure"));
             }
-            let j = lua_to_json(lua, v)?;
-            this.write(vec![j], opts)
+            let (j, lossy) = lua_to_json_lossy(lua, v)?;
+            this.write(vec![j], opts)?;
+            Ok((true, lossy))
         });
         // append_batch({entry, ...}, {sync, ack}) — several entries as one write (one fsync with
         // sync); a failed write or fsync truncates the file back to before the batch
@@ -151,11 +152,17 @@ impl UserData for LuaSessionFile {
             if crate::exec_gate::take_append_failure(lua) {
                 return Err(rt_err("injected journal append failure"));
             }
+            let mut lossy = false;
             let entries = list
                 .sequence_values::<Value>()
-                .map(|v| v.and_then(|v| lua_to_json(lua, v)))
+                .map(|v| {
+                    let (j, entry_lossy) = lua_to_json_lossy(lua, v?)?;
+                    lossy |= entry_lossy;
+                    Ok(j)
+                })
                 .collect::<mlua::Result<Vec<_>>>()?;
-            this.write(entries, opts)
+            this.write(entries, opts)?;
+            Ok((true, lossy))
         });
         m.add_method("flush", |lua, this, ()| {
             host_only(lua, "flush")?;

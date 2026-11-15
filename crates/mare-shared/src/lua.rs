@@ -17,10 +17,34 @@ struct LossyJson(serde_json::Value);
 
 struct StrictJsonKey(String);
 
+thread_local! {
+    static LOSSY_REPLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct LossyScope(usize);
+
+impl LossyScope {
+    fn enter() -> Self {
+        let prev = LOSSY_REPLACEMENTS.with(|c| c.replace(0));
+        Self(prev)
+    }
+
+    fn count(&self) -> usize {
+        LOSSY_REPLACEMENTS.with(|c| c.get())
+    }
+}
+
+impl Drop for LossyScope {
+    fn drop(&mut self) {
+        LOSSY_REPLACEMENTS.with(|c| c.set(self.0));
+    }
+}
+
 fn lossy_utf8_value(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_owned(),
         Err(_) => {
+            LOSSY_REPLACEMENTS.with(|c| c.set(c.get().saturating_add(1)));
             tracing::warn!(byte_len = bytes.len(), "lua_to_json: lossily replacing non-UTF-8 bytes in string value");
             String::from_utf8_lossy(bytes).into_owned()
         }
@@ -133,6 +157,13 @@ pub fn lua_to_json(lua: &Lua, v: Value) -> mlua::Result<serde_json::Value> {
         apply_marked_schemas(lua, source, &mut j, 0, &mut Vec::new())?;
     }
     Ok(j)
+}
+
+/// Like [`lua_to_json`], also returning `true` when any non-UTF-8 string value was lossily replaced.
+pub fn lua_to_json_lossy(lua: &Lua, v: Value) -> mlua::Result<(serde_json::Value, bool)> {
+    let scope = LossyScope::enter();
+    let j = lua_to_json(lua, v)?;
+    Ok((j, scope.count() > 0))
 }
 
 /// Default node budget for strict Lua ↔ JSON conversions.
@@ -1206,5 +1237,30 @@ mod tests {
             super::lua_to_json(&lua, mlua::Value::Table(outer)).is_err(),
             "nested non-UTF-8 object keys must also be rejected"
         );
+    }
+
+    #[test]
+    fn lua_to_json_lossy_reports_non_utf8_replacements() {
+        let lua = mlua::Lua::new();
+        let clean = lua.create_string("hello").unwrap();
+        let (j, lossy) = super::lua_to_json_lossy(&lua, mlua::Value::String(clean.clone())).unwrap();
+        assert_eq!(j, serde_json::json!("hello"));
+        assert!(!lossy);
+
+        let bad = lua.create_string(b"ab\xe4\xb8").unwrap();
+        let tbl = lua.create_table().unwrap();
+        tbl.set("raw", bad.clone()).unwrap();
+        let (j, lossy) = super::lua_to_json_lossy(&lua, mlua::Value::Table(tbl)).unwrap();
+        assert_eq!(j["raw"], serde_json::json!("ab\u{FFFD}"));
+        assert!(lossy);
+
+        // Counter must not leak across calls, including after an error.
+        let bad_key_tbl = lua.create_table().unwrap();
+        bad_key_tbl.set(bad, "val").unwrap();
+        assert!(super::lua_to_json_lossy(&lua, mlua::Value::Table(bad_key_tbl)).is_err());
+
+        let (j, lossy) = super::lua_to_json_lossy(&lua, mlua::Value::String(clean)).unwrap();
+        assert_eq!(j, serde_json::json!("hello"));
+        assert!(!lossy);
     }
 }
