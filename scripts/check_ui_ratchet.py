@@ -169,6 +169,106 @@ def parse_modal_variants(modal_source: str) -> list[str]:
     return variants
 
 
+def _skip_quoted(source: str, i: int) -> int:
+    """If `source[i:]` starts a string or char literal, return index after it; else `i`."""
+    n = len(source)
+    ch = source[i]
+    if ch == "'" and i + 1 < n:
+        if source[i + 1] == "\\":
+            end = source.find("'", i + 2)
+            if end != -1 and end - i <= 8:
+                return end + 1
+        elif i + 2 < n and source[i + 2] == "'":
+            return i + 3
+        return i
+    if ch == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
+        j = i + 1
+        while j < n and source[j] == "#":
+            j += 1
+        if j < n and source[j] == '"':
+            closing = '"' + "#" * (j - (i + 1))
+            end = source.find(closing, j + 1)
+            return end + len(closing) if end != -1 else n
+        return i
+    if ch == '"':
+        j = i + 1
+        while j < n:
+            if source[j] == "\\":
+                j += 2
+            elif source[j] == '"':
+                return j + 1
+            else:
+                j += 1
+        return n
+    return i
+
+
+def modal_variant_has_lua_component(modal_source: str, variant: str) -> bool:
+    """Return True if a match arm or `if let` block for `Modal::{variant}` calls `lua_component(`."""
+    pattern = re.compile(rf"\bModal::{re.escape(variant)}\b")
+    n = len(modal_source)
+    for m in pattern.finditer(modal_source):
+        i = m.end()
+        depth = 0
+        saw_assign = False
+        while i < n:
+            next_i = _skip_quoted(modal_source, i)
+            if next_i != i:
+                i = next_i
+                continue
+            ch = modal_source[i]
+            if ch in "([{":
+                if ch == "{" and saw_assign and depth <= 0:
+                    body = extract_brace_body(modal_source, i)
+                    if "lua_component(" in body:
+                        return True
+                    break
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+                if ch == "}" and depth < 0:
+                    break
+            elif ch == ";" and depth <= 0:
+                break
+            elif modal_source.startswith("=>", i) and depth <= 0:
+                j = i + 2
+                while j < n and modal_source[j].isspace():
+                    j += 1
+                if j < n and modal_source[j] == "{":
+                    body = extract_brace_body(modal_source, j)
+                else:
+                    k = j
+                    arm_depth = 0
+                    while k < n:
+                        nk = _skip_quoted(modal_source, k)
+                        if nk != k:
+                            k = nk
+                            continue
+                        c = modal_source[k]
+                        if c in "([{":
+                            arm_depth += 1
+                        elif c in ")]}":
+                            if arm_depth == 0 and c == "}":
+                                break
+                            arm_depth = max(0, arm_depth - 1)
+                        elif arm_depth == 0 and c in (",", ";"):
+                            break
+                        k += 1
+                    body = modal_source[j:k]
+                if "lua_component(" in body:
+                    return True
+                break
+            elif (
+                ch == "="
+                and depth <= 0
+                and modal_source[i : i + 2] != "=="
+                and (i == 0 or modal_source[i - 1] not in ("!", "<", ">", "="))
+            ):
+                saw_assign = True
+            i += 1
+    return False
+
+
 def is_widget_render_fn(name: str, sig_and_body: str) -> bool:
     """Heuristic: true when a function in `app/view/` renders or builds UI."""
     brace = sig_and_body.find("{")
@@ -268,7 +368,9 @@ def check_repo(root: Path, baseline: dict) -> list[str]:
 
             if rel == "crates/mare-cli/src/app/view/modal.rs":
                 for variant in parse_modal_variants(stripped):
-                    if variant not in known_modal_variants and not has_lua_component:
+                    if variant not in known_modal_variants and not modal_variant_has_lua_component(
+                        stripped, variant
+                    ):
                         violations.append(
                             f"[rust-only-widget] new `Modal::{variant}` in `{rel}` has no `lua_component(...)` backing"
                         )
@@ -396,6 +498,52 @@ class UiRatchetSelfTests(unittest.TestCase):
             )
             errs = check_repo(repo, self._mini_baseline())
             self.assertTrue(any("Modal::Toast" in e for e in errs), errs)
+
+    def test_new_modal_variant_without_lua_fails_even_if_file_has_lua_component(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            modal_rs = repo / "crates/mare-cli/src/app/view/modal.rs"
+            modal_rs.write_text(
+                "pub enum Modal {\n"
+                "    Select { title: String },\n"
+                "    Help { filter: String },\n"
+                "    AuditDialog { title: String },\n"
+                "}\n"
+                "impl App {\n"
+                "    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> {\n"
+                "        match &self.modal {\n"
+                '            Some(Modal::Select { .. }) => { let _ = self.lua_component("Select", "render", &[]); vec![] }\n'
+                "            Some(Modal::AuditDialog { .. }) => { vec![] }\n"
+                "            _ => vec![],\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = check_repo(repo, self._mini_baseline())
+            self.assertTrue(any("Modal::AuditDialog" in e for e in errs), errs)
+
+    def test_new_modal_variant_with_own_lua_component_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            modal_rs = repo / "crates/mare-cli/src/app/view/modal.rs"
+            modal_rs.write_text(
+                "pub enum Modal {\n"
+                "    Select { title: String },\n"
+                "    Help { filter: String },\n"
+                "    AuditDialog { title: String },\n"
+                "}\n"
+                "impl App {\n"
+                "    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> {\n"
+                "        match &self.modal {\n"
+                '            Some(Modal::AuditDialog { .. }) => { let _ = self.lua_component("AuditDialog", "render", &[]); vec![] }\n'
+                "            _ => vec![],\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_repo(repo, self._mini_baseline()), [])
 
     def test_new_view_file_without_lua_component_fails(self):
         with tempfile.TemporaryDirectory() as d:
