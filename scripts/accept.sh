@@ -13,6 +13,9 @@ REQUIRED_TOOLS_COMMON="cargo-nextest cargo-deny stylua python3"
 REQUIRED_TOOLS_UNIX="lua-language-server ast-grep lua"
 
 steps_filter=""
+no_git=0
+allow_no_git=0
+sleep_base_arg=${MARE_SLEEP_BASE:-}
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--steps)
@@ -24,8 +27,26 @@ while [ "$#" -gt 0 ]; do
 			steps_filter=${1#--steps=}
 			shift
 			;;
+		--no-git)
+			no_git=1
+			shift
+			;;
+		--allow-no-git)
+			allow_no_git=1
+			shift
+			;;
+		--sleep-base)
+			[ "$#" -ge 2 ] || { echo "accept: --sleep-base requires an argument" >&2; exit 2; }
+			sleep_base_arg=$2
+			shift 2
+			;;
+		--sleep-base=*)
+			sleep_base_arg=${1#--sleep-base=}
+			[ -n "$sleep_base_arg" ] || { echo "accept: --sleep-base requires a non-empty argument" >&2; exit 2; }
+			shift
+			;;
 		-h|--help)
-			echo "usage: $0 [--steps STEP1,STEP2,...]"
+			echo "usage: $0 [--steps STEP1,STEP2,...] [--sleep-base REV] [--no-git] [--allow-no-git]"
 			exit 0
 			;;
 		*)
@@ -137,9 +158,14 @@ PYMETA
 }
 
 # a tree shipped as an archive (remote acceptance) has no .git: it carries .shipped-sha instead
-sha=$(git rev-parse --short HEAD 2>/dev/null || head -c 12 .shipped-sha 2>/dev/null || echo unknown)
-dirty=""
-[ -n "$(git status --porcelain 2>/dev/null)" ] && dirty=" (dirty tree)"
+if [ "$no_git" -eq 0 ] && [ -e .git ]; then
+	sha=$(git rev-parse --short HEAD 2>/dev/null || head -c 12 .shipped-sha 2>/dev/null || echo unknown)
+	dirty=""
+	[ -n "$(git status --porcelain 2>/dev/null)" ] && dirty=" (dirty tree)"
+else
+	sha=$(head -c 12 .shipped-sha 2>/dev/null || echo unknown)
+	dirty=""
+fi
 host=$(uname -n 2>/dev/null || echo unknown)
 platform="$(uname -s) $(uname -m)"
 started=$(date '+%Y-%m-%d %H:%M:%S %z')
@@ -349,7 +375,6 @@ resolve_sleep_base() {
 				printf '%s\n' "$mb"
 				return 0
 			fi
-			break
 		fi
 	done
 	if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
@@ -359,20 +384,36 @@ resolve_sleep_base() {
 	git hash-object -t tree /dev/null
 }
 
+partial=0
 step "new sleeps selftest" python3 scripts/check_new_sleeps.py --self-test
-if [ -e .git ]; then
+if [ "$no_git" -eq 0 ] && [ -e .git ]; then
 	case "$(uname -s)" in
 		MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "new sleeps" "Unix git diff gate only" ;;
 		*)
-			if sleep_base=$(resolve_sleep_base); then
+			if [ -n "$sleep_base_arg" ]; then
+				step "new sleeps" python3 scripts/check_new_sleeps.py --base "$sleep_base_arg"
+			elif sleep_base=$(resolve_sleep_base); then
 				step "new sleeps" python3 scripts/check_new_sleeps.py --base "$sleep_base"
 			else
 				step "new sleeps" python3 scripts/check_new_sleeps.py
 			fi
 			;;
 	esac
+elif [ "$allow_no_git" -eq 1 ]; then
+	partial=1
+	if [ "$no_git" -eq 1 ]; then
+		skip "new sleeps" "no-git mode (--allow-no-git)"
+	else
+		skip "new sleeps" "no .git (--allow-no-git)"
+	fi
 else
-	skip "new sleeps" "no .git"
+	echo "accept: new sleeps gate requires .git (pass --allow-no-git to mark PARTIAL)" >&2
+	failed=1
+	if [ "$no_git" -eq 1 ]; then
+		printf '| %s | FAIL (no-git) | 0s |\n' "new sleeps" >>"$table"
+	else
+		printf '| %s | FAIL (no .git) | 0s |\n' "new sleeps" >>"$table"
+	fi
 fi
 step "temporary-file cleanup" check_tmp_leaks
 
@@ -384,7 +425,7 @@ fi
 total=$(($(date +%s) - t_all))
 if [ "$failed" -ne 0 ]; then
 	verdict=FAIL
-elif [ -n "$steps_filter" ]; then
+elif [ -n "$steps_filter" ] || [ "$partial" -ne 0 ]; then
 	verdict=PARTIAL
 else
 	verdict=PASS

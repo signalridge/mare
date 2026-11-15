@@ -115,7 +115,7 @@ class AcceptanceTempTests(unittest.TestCase):
                     (sibling / ".tmp-old").touch()
                     try:
                         result = subprocess.run(
-                            ["sh", "scripts/accept.sh"],
+                            ["sh", "scripts/accept.sh", "--allow-no-git"],
                             cwd=root,
                             check=False,
                             env=env,
@@ -128,6 +128,9 @@ class AcceptanceTempTests(unittest.TestCase):
                             int(leak not in ("none", "triple")),
                             result.stdout + result.stderr,
                         )
+                        if leak == "none":
+                            self.assertIn(": PARTIAL", result.stdout)
+                            self.assertNotIn(": PASS", result.stdout)
                         self.assertTrue(Path(old).exists())
                         self.assertTrue((sibling / ".tmp-old").exists())
                         self.assertEqual(
@@ -644,6 +647,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 scripts / "check_new_sleeps.py",
             )
             (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            (scripts / "check_lua_public_api.py").write_text("import sys; sys.exit(0)\n")
             (scripts / "test_accept.py").write_text("import sys; sys.exit(0)\n")
             pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
             pty_test.parent.mkdir(parents=True)
@@ -732,6 +736,164 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                     self.assertIn("scripts/check_new_sleeps.py --base ", output)
                     self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", output)
                     self.assertIn("| new sleeps | FAIL |", output)
+
+            # Multi-commit FF on main: commit 1 has bare sleep, commit 2 is clean.
+            base_sha = subprocess.check_output(
+                ["git", "-C", str(root), "rev-parse", "HEAD~1"], text=True
+            ).strip()
+            other_file = root / "crates" / "mare-cli" / "tests" / "suite" / "other.rs"
+            other_file.write_text("fn clean() {}\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "-m", "second clean commit"],
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "update-ref",
+                    "refs/remotes/origin/main",
+                    base_sha,
+                ],
+                check=True,
+            )
+
+            # With origin/main at base_sha, main==HEAD must not break early.
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            output = result.stdout + result.stderr
+            self.assertNotEqual(result.returncode, 0, output)
+            self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", output)
+            self.assertIn("| new sleeps | FAIL |", output)
+
+            # Even without origin/main, explicit --sleep-base and MARE_SLEEP_BASE catch commit 1.
+            subprocess.run(
+                [
+                    "git",
+                    "-C",
+                    str(root),
+                    "update-ref",
+                    "-d",
+                    "refs/remotes/origin/main",
+                ],
+                check=True,
+            )
+            for label, cmd, extra_env in (
+                ("flag", ["sh", "scripts/accept.sh", "--sleep-base", base_sha], {}),
+                ("env", ["sh", "scripts/accept.sh"], {"MARE_SLEEP_BASE": base_sha}),
+            ):
+                with self.subTest(override=label):
+                    res = subprocess.run(
+                        cmd,
+                        cwd=root,
+                        check=False,
+                        env=dict(env, **extra_env),
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    out = res.stdout + res.stderr
+                    self.assertNotEqual(res.returncode, 0, out)
+                    self.assertIn(
+                        f"scripts/check_new_sleeps.py --base {base_sha}", out
+                    )
+                    self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", out)
+                    self.assertIn("| new sleeps | FAIL |", out)
+
+    def test_no_git_never_reports_pass(self):
+        for with_git_dir in (True, False):
+            with self.subTest(with_git_dir=with_git_dir), tempfile.TemporaryDirectory() as root:
+                root = Path(root)
+                scripts = root / "scripts"
+                scripts.mkdir()
+                shutil.copyfile(
+                    Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
+                )
+                shutil.copyfile(
+                    Path(__file__).with_name("check_new_sleeps.py"),
+                    scripts / "check_new_sleeps.py",
+                )
+                (scripts / "check_test_flags.sh").write_text("exit 0\n")
+                (scripts / "check_lua_public_api.py").write_text("import sys; sys.exit(0)\n")
+                (scripts / "test_accept.py").write_text("import sys; sys.exit(0)\n")
+                pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
+                pty_test.parent.mkdir(parents=True)
+                pty_test.write_text("import sys; sys.exit(0)\n")
+
+                commands = root / "bin"
+                commands.mkdir()
+                for name in ("cargo", "cargo-nextest", "cargo-deny", "stylua"):
+                    command = commands / name
+                    command.write_text("#!/bin/sh\nexit 0\n")
+                    command.chmod(0o755)
+
+                if with_git_dir:
+                    subprocess.run(
+                        ["git", "init", "-b", "main", str(root)],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                    )
+                    subprocess.run(
+                        ["git", "-C", str(root), "config", "user.email", "test@example.com"],
+                        check=True,
+                    )
+                    subprocess.run(
+                        ["git", "-C", str(root), "config", "user.name", "Test"],
+                        check=True,
+                    )
+                    subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+                    subprocess.run(
+                        ["git", "-C", str(root), "commit", "-m", "base"],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                    )
+
+                env = dict(
+                    os.environ,
+                    HOME=shell_path(root / "home"),
+                    PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                    CARGO_TARGET_DIR=shell_path(root / "target"),
+                    MARE_ACCEPT_MIN_FREE_GB="0",
+                )
+
+                base_args = ["sh", "scripts/accept.sh"] + (["--no-git"] if with_git_dir else [])
+                disallowed = subprocess.run(
+                    base_args,
+                    cwd=root,
+                    check=False,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                out_disallowed = disallowed.stdout + disallowed.stderr
+                self.assertNotEqual(disallowed.returncode, 0, out_disallowed)
+                self.assertIn(": FAIL", out_disallowed)
+                self.assertNotIn(": PASS", out_disallowed)
+
+                allowed = subprocess.run(
+                    base_args + ["--allow-no-git"],
+                    cwd=root,
+                    check=False,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                out_allowed = allowed.stdout + allowed.stderr
+                self.assertEqual(allowed.returncode, 0, out_allowed)
+                self.assertIn(": PARTIAL", out_allowed)
+                self.assertNotIn(": PASS", out_allowed)
 
 
 if __name__ == "__main__":
