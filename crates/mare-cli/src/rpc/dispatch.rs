@@ -193,32 +193,64 @@ fn build_ordered_input(
     Ok((blocks, images))
 }
 
-/// `prompt` requests seen per session id -> request id: the content (to detect a conflicting
-/// reuse) and the answer a repeat gets. Bounded per session and globally across sessions:
+/// `prompt` requests seen per session id -> request id: a SHA-256 fingerprint of the prompt
+/// content (to detect a conflicting reuse) and the answer a repeat gets. Bounded per session and
+/// globally across sessions by session count, total entry count, and estimated byte budget:
 /// filling one session evicts only that session's oldest entries without touching other active
-/// sessions; exceeding the global session or total-entry budget evicts the least-recently-used
-/// session.
+/// sessions; exceeding the global session, total-entry, or byte budget evicts the
+/// least-recently-used session.
+struct PromptRequestEntry {
+    fingerprint: [u8; 32],
+    answer: J,
+    bytes: usize,
+}
+
 struct SessionPromptRequests {
-    entries: HashMap<String, (String, J)>,
+    entries: HashMap<String, PromptRequestEntry>,
     order: std::collections::VecDeque<String>,
+    bytes: usize,
 }
 
 struct PromptRequestCache {
     per_session_max: usize,
     max_sessions: usize,
     max_total_entries: usize,
+    max_total_bytes: usize,
     total_entries: usize,
+    total_bytes: usize,
     sessions: HashMap<String, SessionPromptRequests>,
     session_order: std::collections::VecDeque<String>,
 }
 
+fn prompt_content_fingerprint(content: &str) -> [u8; 32] {
+    use sha2::Digest;
+    sha2::Sha256::digest(content.as_bytes()).into()
+}
+
+fn json_estimated_bytes(v: &J) -> usize {
+    match v {
+        J::Null => 4,
+        J::Bool(_) => 5,
+        J::Number(_) => 16,
+        J::String(s) => s.len() + 2,
+        J::Array(items) => 2 + items.iter().map(json_estimated_bytes).sum::<usize>(),
+        J::Object(map) => 2 + map.iter().map(|(k, val)| k.len() + 4 + json_estimated_bytes(val)).sum::<usize>(),
+    }
+}
+
+fn prompt_entry_bytes(rid: &str, answer: &J) -> usize {
+    std::mem::size_of::<PromptRequestEntry>() + rid.len() + json_estimated_bytes(answer)
+}
+
 impl PromptRequestCache {
-    fn new(per_session_max: usize, max_sessions: usize, max_total_entries: usize) -> Self {
+    fn new(per_session_max: usize, max_sessions: usize, max_total_entries: usize, max_total_bytes: usize) -> Self {
         Self {
             per_session_max,
             max_sessions,
             max_total_entries,
+            max_total_bytes,
             total_entries: 0,
+            total_bytes: 0,
             sessions: HashMap::new(),
             session_order: std::collections::VecDeque::new(),
         }
@@ -237,6 +269,7 @@ impl PromptRequestCache {
         }
         if let Some(removed) = self.sessions.remove(sid) {
             self.total_entries = self.total_entries.saturating_sub(removed.entries.len());
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
             true
         } else {
             false
@@ -252,25 +285,63 @@ impl PromptRequestCache {
         };
         if let Some(removed) = self.sessions.remove(&evict_sid) {
             self.total_entries = self.total_entries.saturating_sub(removed.entries.len());
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
         }
         true
     }
 
-    fn get(&mut self, sid: &str, rid: &str) -> Option<(String, J)> {
-        let found = self.sessions.get(sid)?.entries.get(rid).cloned()?;
+    fn pop_oldest_in_session(&mut self, sid: &str) -> bool {
+        let Some(session) = self.sessions.get_mut(sid) else {
+            return false;
+        };
+        while let Some(oldest) = session.order.pop_front() {
+            if let Some(removed) = session.entries.remove(&oldest) {
+                session.bytes = session.bytes.saturating_sub(removed.bytes);
+                self.total_entries = self.total_entries.saturating_sub(1);
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn get(&mut self, sid: &str, rid: &str) -> Option<([u8; 32], J)> {
+        let entry = self.sessions.get(sid)?.entries.get(rid)?;
+        let found = (entry.fingerprint, entry.answer.clone());
         self.touch_session(sid);
         Some(found)
     }
 
-    fn insert(&mut self, sid: String, rid: String, content: String, answer: J) {
-        if self.per_session_max == 0 || self.max_sessions == 0 || self.max_total_entries == 0 {
+    fn insert(&mut self, sid: String, rid: String, fingerprint: [u8; 32], answer: J) {
+        if self.per_session_max == 0
+            || self.max_sessions == 0
+            || self.max_total_entries == 0
+            || self.max_total_bytes == 0
+        {
+            return;
+        }
+        let entry_bytes = prompt_entry_bytes(&rid, &answer);
+        if entry_bytes > self.max_total_bytes {
             return;
         }
         if let Some(session) = self.sessions.get_mut(&sid)
             && let Some(entry) = session.entries.get_mut(&rid)
         {
-            *entry = (content, answer);
-            self.touch_session(&sid);
+            let old_bytes = entry.bytes;
+            *entry = PromptRequestEntry { fingerprint, answer, bytes: entry_bytes };
+            session.bytes = session.bytes.saturating_sub(old_bytes).saturating_add(entry_bytes);
+            self.total_bytes = self.total_bytes.saturating_sub(old_bytes).saturating_add(entry_bytes);
+            while self.total_bytes > self.max_total_bytes {
+                if self.evict_lru_session_except(Some(&sid)) {
+                    continue;
+                }
+                if !self.pop_oldest_in_session(&sid) {
+                    break;
+                }
+            }
+            if self.sessions.contains_key(&sid) {
+                self.touch_session(&sid);
+            }
             return;
         }
         let mut is_new_session = true;
@@ -278,8 +349,10 @@ impl PromptRequestCache {
             is_new_session = false;
             while session.entries.len() >= self.per_session_max {
                 if let Some(oldest) = session.order.pop_front() {
-                    if session.entries.remove(&oldest).is_some() {
+                    if let Some(removed) = session.entries.remove(&oldest) {
+                        session.bytes = session.bytes.saturating_sub(removed.bytes);
                         self.total_entries = self.total_entries.saturating_sub(1);
+                        self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
                     }
                 } else {
                     break;
@@ -293,27 +366,26 @@ impl PromptRequestCache {
                 }
             }
         }
-        while self.total_entries >= self.max_total_entries {
+        while self.total_entries >= self.max_total_entries
+            || self.total_bytes.saturating_add(entry_bytes) > self.max_total_bytes
+        {
             if self.evict_lru_session_except(Some(&sid)) {
                 continue;
             }
-            if let Some(session) = self.sessions.get_mut(&sid)
-                && let Some(oldest) = session.order.pop_front()
-            {
-                if session.entries.remove(&oldest).is_some() {
-                    self.total_entries = self.total_entries.saturating_sub(1);
-                }
-            } else {
+            if !self.pop_oldest_in_session(&sid) {
                 break;
             }
         }
         let session = self.sessions.entry(sid.clone()).or_insert_with(|| SessionPromptRequests {
             entries: HashMap::new(),
             order: std::collections::VecDeque::new(),
+            bytes: 0,
         });
         session.order.push_back(rid.clone());
-        session.entries.insert(rid, (content, answer));
+        session.bytes = session.bytes.saturating_add(entry_bytes);
+        session.entries.insert(rid, PromptRequestEntry { fingerprint, answer, bytes: entry_bytes });
         self.total_entries += 1;
+        self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
         self.touch_session(&sid);
     }
 }
@@ -323,11 +395,13 @@ thread_local! {
         PROMPT_REQUESTS_MAX,
         PROMPT_REQUEST_SESSIONS_MAX,
         PROMPT_REQUESTS_TOTAL_MAX,
+        PROMPT_REQUESTS_TOTAL_BYTES_MAX,
     ));
 }
 const PROMPT_REQUESTS_MAX: usize = 4096;
 const PROMPT_REQUEST_SESSIONS_MAX: usize = 64;
 const PROMPT_REQUESTS_TOTAL_MAX: usize = 16_384;
+const PROMPT_REQUESTS_TOTAL_BYTES_MAX: usize = 16 * 1024 * 1024;
 
 pub(super) fn remove_prompt_requests_session(sid: &str) {
     let _ = PROMPT_REQUESTS.try_with(|m| {
@@ -338,47 +412,42 @@ pub(super) fn remove_prompt_requests_session(sid: &str) {
 #[cfg(test)]
 pub(super) fn insert_prompt_request_for_test(sid: &str, rid: &str, content: &str, answer: J) {
     PROMPT_REQUESTS.with(|m| {
-        m.borrow_mut().insert(sid.to_string(), rid.to_string(), content.to_string(), answer);
+        m.borrow_mut().insert(sid.to_string(), rid.to_string(), prompt_content_fingerprint(content), answer);
     });
 }
 
 #[cfg(test)]
-pub(super) fn get_prompt_request_for_test(sid: &str, rid: &str) -> Option<(String, J)> {
+pub(super) fn get_prompt_request_for_test(sid: &str, rid: &str) -> Option<([u8; 32], J)> {
     PROMPT_REQUESTS.with(|m| m.borrow_mut().get(sid, rid))
-}
-
-pub(super) fn clear_prompt_requests_for_conn(conn: &Conn) {
-    let mut sids = Vec::new();
-    if let Ok(mut seen) = conn.seen_sessions.try_borrow_mut() {
-        sids.extend(seen.drain());
-    }
-    if let Ok(current) = conn.session_id.try_borrow()
-        && let Some(sid) = current.as_ref()
-    {
-        sids.push(sid.clone());
-    }
-    if sids.is_empty() {
-        return;
-    }
-    let _ = PROMPT_REQUESTS.try_with(|m| {
-        let mut cache = m.borrow_mut();
-        for sid in &sids {
-            cache.remove_session(sid);
-        }
-    });
 }
 
 fn track_active_session(conn: &Conn, info: &J) {
     if let Some(id) = info.get("id").and_then(J::as_str) {
-        let prev = conn.session_id.borrow_mut().replace(id.to_string());
-        if conn.primary
-            && let Some(prev_id) = prev.as_deref()
-            && prev_id != id
-        {
-            remove_prompt_requests_session(prev_id);
-            conn.seen_sessions.borrow_mut().remove(prev_id);
+        *conn.session_id.borrow_mut() = Some(id.to_string());
+    }
+}
+
+fn clear_deleted_session_prompt_requests(
+    active_session: &RefCell<Option<String>>,
+    delete_current: bool,
+    target: Option<&str>,
+    res: &J,
+) {
+    if let Some(deleted_id) = res.get("deleted_id").and_then(J::as_str) {
+        remove_prompt_requests_session(deleted_id);
+        if active_session.borrow().as_deref() == Some(deleted_id) {
+            *active_session.borrow_mut() = None;
         }
-        conn.seen_sessions.borrow_mut().insert(id.to_string());
+    } else if delete_current && let Some(sid) = active_session.borrow_mut().take() {
+        remove_prompt_requests_session(&sid);
+    } else if let Some(sid) = target {
+        remove_prompt_requests_session(sid);
+        if active_session.borrow().as_deref() == Some(sid) {
+            *active_session.borrow_mut() = None;
+        }
+    }
+    if let Some(new_id) = res.get("id").and_then(J::as_str) {
+        *active_session.borrow_mut() = Some(new_id.to_string());
     }
 }
 
@@ -581,18 +650,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let target = dp.session.clone();
             let arg = dp.session.map(J::String).unwrap_or(J::Null);
             let res = call_service(host, "session", "delete", vec![arg]).await.map_err(internal)?;
-            if conn.primary {
-                if delete_current && let Some(sid) = conn.session_id.borrow_mut().take() {
-                    remove_prompt_requests_session(&sid);
-                    conn.seen_sessions.borrow_mut().remove(&sid);
-                } else if let Some(sid) = target.as_deref() {
-                    remove_prompt_requests_session(sid);
-                    conn.seen_sessions.borrow_mut().remove(sid);
-                    if conn.session_id.borrow().as_deref() == Some(sid) {
-                        *conn.session_id.borrow_mut() = None;
-                    }
-                }
-            }
+            clear_deleted_session_prompt_requests(&conn.session_id, delete_current, target.as_deref(), &res);
             Ok(res)
         }
         methods::SESSION_REWIND => {
@@ -667,9 +725,10 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         "outputSchema": validated_schema,
                     }))
                     .unwrap_or_default();
-                    conn.seen_sessions.borrow_mut().insert(sid.clone());
-                    if let Some((prev_content, prev)) = PROMPT_REQUESTS.with(|m| m.borrow_mut().get(&sid, rid)) {
-                        if prev_content != content {
+                    let fingerprint = prompt_content_fingerprint(&content);
+                    drop(content);
+                    if let Some((prev_fp, prev)) = PROMPT_REQUESTS.with(|m| m.borrow_mut().get(&sid, rid)) {
+                        if prev_fp != fingerprint {
                             return Err(rpc_err(
                                 codes::REQUEST_ID_CONFLICT,
                                 format!("requestId {rid:?} was already used for a different prompt"),
@@ -677,12 +736,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         }
                         return Ok(prev);
                     }
-                    Some(((sid, rid.to_string()), content))
+                    Some(((sid, rid.to_string()), fingerprint))
                 }
                 None => None,
             };
             let remember = |v: &J| {
-                if let Some(((sid, rid), content)) = &dedupe_key {
+                if let Some(((sid, rid), fingerprint)) = &dedupe_key {
                     let mut first = v.clone();
                     // a repeat reports the original turn, not its (already delivered) result
                     if let Some(o) = first.as_object_mut() {
@@ -690,7 +749,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         o.insert("duplicate".into(), J::Bool(true));
                     }
                     PROMPT_REQUESTS.with(|m| {
-                        m.borrow_mut().insert(sid.clone(), rid.clone(), content.clone(), first);
+                        m.borrow_mut().insert(sid.clone(), rid.clone(), *fingerprint, first);
                     });
                 }
             };
@@ -1244,19 +1303,23 @@ async fn resolve_session(host: &Host, s: &str) -> Result<String> {
 mod tests {
     use super::*;
 
+    fn fp(s: &str) -> [u8; 32] {
+        prompt_content_fingerprint(s)
+    }
+
     #[test]
     fn prompt_request_cache_evicts_per_session_without_touching_other_sessions() {
         // Total budget 5 is tight enough that filling s1 would exceed it unless s1's own
         // oldest entry is evicted first.
-        let mut cache = PromptRequestCache::new(3, 8, 5);
-        cache.insert("s1".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
-        cache.insert("s2".into(), "r1".into(), "other-1".into(), json!({"turn": 10}));
-        cache.insert("s2".into(), "r2".into(), "other-2".into(), json!({"turn": 11}));
+        let mut cache = PromptRequestCache::new(3, 8, 5, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
+        cache.insert("s2".into(), "r1".into(), fp("other-1"), json!({"turn": 10}));
+        cache.insert("s2".into(), "r2".into(), fp("other-2"), json!({"turn": 11}));
 
         // Fill s1 past its cap of 3: only s1's oldest entry ("r1") is evicted.
-        cache.insert("s1".into(), "r2".into(), "c2".into(), json!({"turn": 2}));
-        cache.insert("s1".into(), "r3".into(), "c3".into(), json!({"turn": 3}));
-        cache.insert("s1".into(), "r4".into(), "c4".into(), json!({"turn": 4}));
+        cache.insert("s1".into(), "r2".into(), fp("c2"), json!({"turn": 2}));
+        cache.insert("s1".into(), "r3".into(), fp("c3"), json!({"turn": 3}));
+        cache.insert("s1".into(), "r4".into(), fp("c4"), json!({"turn": 4}));
 
         assert!(cache.get("s1", "r1").is_none(), "oldest s1 entry should be evicted");
         assert_eq!(cache.get("s1", "r2").unwrap().1, json!({"turn": 2}));
@@ -1271,15 +1334,15 @@ mod tests {
 
     #[test]
     fn prompt_request_cache_evicts_lru_session_on_global_session_limit() {
-        let mut cache = PromptRequestCache::new(4, 2, 16);
-        cache.insert("s1".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
-        cache.insert("s2".into(), "r1".into(), "c2".into(), json!({"turn": 2}));
+        let mut cache = PromptRequestCache::new(4, 2, 16, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
+        cache.insert("s2".into(), "r1".into(), fp("c2"), json!({"turn": 2}));
 
         // Touching s1 via get makes s2 the least-recently-used session.
         assert_eq!(cache.get("s1", "r1").unwrap().1, json!({"turn": 1}));
 
         // Adding s3 exceeds max_sessions=2 and must evict s2, keeping s1 intact.
-        cache.insert("s3".into(), "r1".into(), "c3".into(), json!({"turn": 3}));
+        cache.insert("s3".into(), "r1".into(), fp("c3"), json!({"turn": 3}));
         assert!(cache.get("s2", "r1").is_none(), "LRU session s2 should be evicted");
         assert_eq!(cache.get("s1", "r1").unwrap().1, json!({"turn": 1}));
         assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 3}));
@@ -1289,16 +1352,16 @@ mod tests {
 
     #[test]
     fn prompt_request_cache_evicts_lru_session_on_global_total_entry_budget() {
-        let mut cache = PromptRequestCache::new(4, 10, 4);
-        cache.insert("s1".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
-        cache.insert("s1".into(), "r2".into(), "c2".into(), json!({"turn": 2}));
-        cache.insert("s1".into(), "r3".into(), "c3".into(), json!({"turn": 3}));
-        cache.insert("s2".into(), "r1".into(), "d1".into(), json!({"turn": 10}));
+        let mut cache = PromptRequestCache::new(4, 10, 4, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
+        cache.insert("s1".into(), "r2".into(), fp("c2"), json!({"turn": 2}));
+        cache.insert("s1".into(), "r3".into(), fp("c3"), json!({"turn": 3}));
+        cache.insert("s2".into(), "r1".into(), fp("d1"), json!({"turn": 10}));
         assert_eq!(cache.total_entries, 4);
 
         // Inserting into s3 exceeds max_total_entries=4 and must evict LRU session s1 (3 entries),
         // keeping active session s2 intact.
-        cache.insert("s3".into(), "r1".into(), "e1".into(), json!({"turn": 20}));
+        cache.insert("s3".into(), "r1".into(), fp("e1"), json!({"turn": 20}));
         assert!(cache.get("s1", "r1").is_none(), "LRU session s1 should be evicted");
         assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
         assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 20}));
@@ -1306,42 +1369,125 @@ mod tests {
     }
 
     #[test]
+    fn prompt_request_cache_evicts_lru_session_on_global_byte_budget() {
+        let small = json!({"turn": 1});
+        let single_bytes = prompt_entry_bytes("r1", &small);
+        // Allow two small entries, but not a third.
+        let max_bytes = single_bytes * 2 + 16;
+        let mut cache = PromptRequestCache::new(16, 16, 1024, max_bytes);
+
+        cache.insert("s1".into(), "r1".into(), fp("c1"), small.clone());
+        cache.insert("s2".into(), "r1".into(), fp("c2"), small.clone());
+        assert_eq!(cache.total_entries, 2);
+        assert!(cache.total_bytes <= max_bytes);
+
+        // Touch s1 so s2 becomes the LRU session.
+        assert!(cache.get("s1", "r1").is_some());
+
+        // Inserting into s3 exceeds max_bytes and must evict LRU session s2, keeping s1 intact.
+        cache.insert("s3".into(), "r1".into(), fp("c3"), small);
+        assert!(cache.get("s2", "r1").is_none(), "LRU session s2 should be evicted on byte budget");
+        assert!(cache.get("s1", "r1").is_some(), "active session s1 must remain");
+        assert!(cache.get("s3", "r1").is_some(), "new session s3 must be cached");
+        assert!(cache.total_bytes <= max_bytes);
+    }
+
+    #[test]
+    fn prompt_request_cache_skips_oversized_entry_without_evicting_existing() {
+        let small = json!({"turn": 1});
+        let max_bytes = prompt_entry_bytes("r1", &small) + 32;
+        let mut cache = PromptRequestCache::new(16, 16, 1024, max_bytes);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), small.clone());
+
+        let huge_answer = json!({"turn": 2, "note": "x".repeat(max_bytes)});
+        cache.insert("s2".into(), "r2".into(), fp("c2"), huge_answer);
+
+        assert_eq!(cache.get("s1", "r1").unwrap().1, small);
+        assert!(cache.get("s2", "r2").is_none(), "entry larger than max_total_bytes must not be cached");
+        assert!(cache.total_bytes <= max_bytes);
+    }
+
+    #[test]
+    fn prompt_request_cache_stores_fixed_fingerprint_for_large_content() {
+        let answer = json!({"turnId": "t1", "duplicate": true});
+        let max_bytes = prompt_entry_bytes("r1", &answer) + 64;
+        let mut cache = PromptRequestCache::new(16, 16, 1024, max_bytes);
+        let large_prompt = "a".repeat(1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp(&large_prompt), answer.clone());
+
+        let (stored_fp, stored_answer) =
+            cache.get("s1", "r1").expect("large prompt fingerprint must fit in small byte budget");
+        assert_eq!(stored_fp, fp(&large_prompt));
+        assert_ne!(stored_fp, fp("different"));
+        assert_eq!(stored_answer, answer);
+        assert_eq!(cache.total_bytes, prompt_entry_bytes("r1", &answer));
+    }
+
+    #[test]
     fn prompt_request_cache_remove_session_clears_entries_and_frees_budget() {
-        let mut cache = PromptRequestCache::new(4, 2, 4);
-        cache.insert("s1".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
-        cache.insert("s1".into(), "r2".into(), "c2".into(), json!({"turn": 2}));
-        cache.insert("s2".into(), "r1".into(), "d1".into(), json!({"turn": 10}));
+        let mut cache = PromptRequestCache::new(4, 2, 4, 1024 * 1024);
+        cache.insert("s1".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
+        cache.insert("s1".into(), "r2".into(), fp("c2"), json!({"turn": 2}));
+        cache.insert("s2".into(), "r1".into(), fp("d1"), json!({"turn": 10}));
         assert_eq!(cache.total_entries, 3);
+        let before_bytes = cache.total_bytes;
 
         assert!(cache.remove_session("s1"));
         assert!(!cache.remove_session("s1"));
         assert!(cache.get("s1", "r1").is_none());
         assert_eq!(cache.total_entries, 1);
+        assert!(cache.total_bytes < before_bytes);
         assert_eq!(cache.sessions.len(), 1);
         assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
 
         // Budget is freed so s3 can be inserted without evicting s2.
-        cache.insert("s3".into(), "r1".into(), "e1".into(), json!({"turn": 20}));
+        cache.insert("s3".into(), "r1".into(), fp("e1"), json!({"turn": 20}));
         assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
         assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 20}));
         assert_eq!(cache.total_entries, 2);
     }
 
     #[test]
-    fn prompt_request_cache_thread_local_session_removal_cleans_closed_session_only() {
+    fn prompt_request_cache_thread_local_session_removal_cleans_deleted_session_only() {
         PROMPT_REQUESTS.with(|m| {
             let mut cache = m.borrow_mut();
-            cache.insert("lz202-closed".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
-            cache.insert("lz202-active".into(), "r1".into(), "c2".into(), json!({"turn": 2}));
+            cache.insert("lz225-deleted".into(), "r1".into(), fp("c1"), json!({"turn": 1}));
+            cache.insert("lz225-active".into(), "r1".into(), fp("c2"), json!({"turn": 2}));
         });
 
-        remove_prompt_requests_session("lz202-closed");
+        remove_prompt_requests_session("lz225-deleted");
 
         PROMPT_REQUESTS.with(|m| {
             let mut cache = m.borrow_mut();
-            assert!(cache.get("lz202-closed", "r1").is_none(), "closed session entry must be cleared");
-            assert_eq!(cache.get("lz202-active", "r1").unwrap().1, json!({"turn": 2}));
-            cache.remove_session("lz202-active");
+            assert!(cache.get("lz225-deleted", "r1").is_none(), "deleted session entry must be cleared");
+            assert_eq!(cache.get("lz225-active", "r1").unwrap().1, json!({"turn": 2}));
+            cache.remove_session("lz225-active");
         });
+    }
+
+    #[test]
+    fn prompt_request_cache_session_delete_clears_only_deleted_session() {
+        let s_del = "lz225-del-current";
+        let s_other = "lz225-del-other";
+        let s_next = "lz225-del-next";
+        insert_prompt_request_for_test(s_del, "r1", "c1", json!({"turn": 1}));
+        insert_prompt_request_for_test(s_other, "r1", "c2", json!({"turn": 2}));
+
+        let active = RefCell::new(Some(s_del.to_string()));
+        clear_deleted_session_prompt_requests(&active, true, None, &json!({"deleted_id": s_del, "id": s_next}));
+
+        assert_eq!(active.borrow().as_deref(), Some(s_next));
+        assert!(get_prompt_request_for_test(s_del, "r1").is_none(), "deleted session cache must be cleared");
+        assert!(get_prompt_request_for_test(s_other, "r1").is_some(), "other session cache must remain intact");
+
+        // Deleting a non-current session by path/target also resolves via `deleted_id` without disturbing active.
+        clear_deleted_session_prompt_requests(
+            &active,
+            false,
+            Some("/tmp/nonexistent.jsonl"),
+            &json!({"deleted_id": s_other, "id": s_next}),
+        );
+        assert_eq!(active.borrow().as_deref(), Some(s_next));
+        assert!(get_prompt_request_for_test(s_other, "r1").is_none());
     }
 }

@@ -186,7 +186,6 @@ async fn serve_inner<R, W>(
         peer_clients: RefCell::new(HashMap::new()),
         seq: Cell::new(0),
         session_id: RefCell::new(None),
-        seen_sessions: RefCell::new(std::collections::HashSet::new()),
         turn_id: RefCell::new(None),
         active_tool_calls: RefCell::new(HashMap::new()),
         fs_watches: RefCell::new(HashMap::new()),
@@ -265,15 +264,7 @@ async fn serve_inner<R, W>(
             match ev.name.as_str() {
                 "session/changed" | "session/start" => {
                     if let Some(id) = ev.payload.get("id").and_then(|v| v.as_str()) {
-                        let prev = ev_conn.session_id.borrow_mut().replace(id.to_string());
-                        if ev_conn.primary
-                            && let Some(prev_id) = prev.as_deref()
-                            && prev_id != id
-                        {
-                            dispatch::remove_prompt_requests_session(prev_id);
-                            ev_conn.seen_sessions.borrow_mut().remove(prev_id);
-                        }
-                        ev_conn.seen_sessions.borrow_mut().insert(id.to_string());
+                        *ev_conn.session_id.borrow_mut() = Some(id.to_string());
                     }
                 }
                 "agent/start" => {
@@ -539,7 +530,6 @@ async fn serve_inner<R, W>(
     events.abort();
     if primary {
         host.shutdown().await;
-        dispatch::clear_prompt_requests_for_conn(&conn);
     }
     drop(conn);
     drop(out_tx);
@@ -1136,8 +1126,17 @@ pub(super) mod tests {
             .await;
     }
 
+    async fn rpc_read_reply(cr: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>, id: i64) -> J {
+        loop {
+            let msg = rpc_read(cr).await;
+            if msg.get("id").and_then(J::as_i64) == Some(id) {
+                return msg;
+            }
+        }
+    }
+
     #[tokio::test]
-    async fn rpc_primary_close_clears_prompt_request_cache_for_session() {
+    async fn rpc_reconnect_retains_prompt_request_cache_for_session() {
         let local = tokio::task::LocalSet::new();
         local
             .run_until(async {
@@ -1148,6 +1147,7 @@ pub(super) mod tests {
                     mode: mare_plugin::Mode::Print,
                     config: json!({
                         "model": "faux/echo",
+                        "peer": { "allow": ["prompt", "session.new"] },
                         "plugins": { "permissions": { "enabled": false } }
                     }),
                     load_init: false,
@@ -1158,52 +1158,92 @@ pub(super) mod tests {
                 .await
                 .unwrap();
 
-                let (client, server) = tokio::io::duplex(65536);
-                let (sr, sw) = tokio::io::split(server);
-                let h = host.clone();
-                let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
-                let (cr, mut cw) = tokio::io::split(client);
-                let mut cr = BufReader::new(cr);
+                // First connection submits a prompt with requestId, then disconnects.
+                let (client1, server1) = tokio::io::duplex(65536);
+                let (sr1, sw1) = tokio::io::split(server1);
+                let task1 = tokio::task::spawn_local(serve(host.clone(), sr1, sw1, false, std::future::pending()));
+                let (cr1, mut cw1) = tokio::io::split(client1);
+                let mut cr1 = BufReader::new(cr1);
 
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
-                loop {
-                    if rpc_read(&mut cr).await["id"] == 1 {
-                        break;
-                    }
-                }
+                rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let init1 = rpc_read_reply(&mut cr1, 1).await;
+                assert!(init1.get("result").is_some(), "{init1}");
 
-                let sid = "sess-lz202-primary";
-                let other_sid = "sess-lz202-other";
-                let payload =
-                    mare_shared::lua::json_to_lua(host.lua(), &json!({ "id": sid, "path": null, "reason": "start" }))
-                        .unwrap();
-                let _ = host.kernel.emit("session/changed", mlua::MultiValue::from_vec(vec![payload])).await;
-                loop {
-                    let msg = rpc_read(&mut cr).await;
-                    if msg.get("method").and_then(J::as_str) == Some("event")
-                        && msg["params"]["type"] == "session/changed"
-                    {
-                        break;
-                    }
-                }
+                rpc_send(&mut cw1, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+                let info1 = rpc_read_reply(&mut cr1, 2).await;
+                let sid = info1["result"]["id"].as_str().unwrap().to_string();
 
-                dispatch::insert_prompt_request_for_test(sid, "r1", "c1", json!({"turn": 1}));
-                dispatch::insert_prompt_request_for_test(other_sid, "r1", "c2", json!({"turn": 2}));
+                rpc_send(
+                    &mut cw1,
+                    json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"hello-reconnect","wait":true,"requestId":"r-reconn"}}),
+                )
+                .await;
+                let first = rpc_read_reply(&mut cr1, 3).await;
+                let turn_id = first["result"]["turnId"].clone();
+                assert!(turn_id.is_string(), "{first}");
+                assert_ne!(first["result"]["duplicate"], true, "{first}");
 
-                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}})).await;
-                cw.flush().await.unwrap();
-                drop(cw);
-                tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
+                drop(cw1);
+                drop(cr1);
+                tokio::time::timeout(Duration::from_secs(5), task1).await.unwrap().unwrap();
 
                 assert!(
-                    dispatch::get_prompt_request_for_test(sid, "r1").is_none(),
-                    "primary host release must clear prompt request cache for its session"
+                    dispatch::get_prompt_request_for_test(&sid, "r-reconn").is_some(),
+                    "disconnect must not clear prompt request cache"
                 );
+
+                // Second connection retries the same requestId: must be idempotent without re-running.
+                let (client2, server2) = tokio::io::duplex(65536);
+                let (sr2, sw2) = tokio::io::split(server2);
+                let task2 = tokio::task::spawn_local(serve(host.clone(), sr2, sw2, false, std::future::pending()));
+                let (cr2, mut cw2) = tokio::io::split(client2);
+                let mut cr2 = BufReader::new(cr2);
+
+                rpc_send(&mut cw2, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let init2 = rpc_read_reply(&mut cr2, 1).await;
+                assert!(init2.get("result").is_some(), "{init2}");
+
+                rpc_send(
+                    &mut cw2,
+                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello-reconnect","wait":true,"requestId":"r-reconn"}}),
+                )
+                .await;
+                let replay = rpc_read_reply(&mut cr2, 2).await;
+                assert_eq!(replay["result"]["turnId"], turn_id, "{replay}");
+                assert_eq!(replay["result"]["duplicate"], true, "{replay}");
+
+                rpc_send(
+                    &mut cw2,
+                    json!({"jsonrpc":"2.0","id":3,"method":"prompt","params":{"text":"different-payload","wait":true,"requestId":"r-reconn"}}),
+                )
+                .await;
+                let conflict = rpc_read_reply(&mut cr2, 3).await;
+                assert_eq!(conflict["error"]["code"], -32003, "{conflict}");
+
+                drop(cw2);
+                drop(cr2);
+                tokio::time::timeout(Duration::from_secs(5), task2).await.unwrap().unwrap();
+
+                // Primary connection shutdown/drop must also not clear the cache.
+                let (client3, server3) = tokio::io::duplex(65536);
+                let (sr3, sw3) = tokio::io::split(server3);
+                let task3 = tokio::task::spawn_local(serve(host.clone(), sr3, sw3, true, std::future::pending()));
+                let (cr3, mut cw3) = tokio::io::split(client3);
+                let mut cr3 = BufReader::new(cr3);
+
+                rpc_send(&mut cw3, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let _ = rpc_read_reply(&mut cr3, 1).await;
+                rpc_send(&mut cw3, json!({"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}})).await;
+                cw3.flush().await.unwrap();
+                drop(cw3);
+                drop(cr3);
+                tokio::time::timeout(Duration::from_secs(5), task3).await.unwrap().unwrap();
+
                 assert!(
-                    dispatch::get_prompt_request_for_test(other_sid, "r1").is_some(),
-                    "unrelated session cache must remain intact"
+                    dispatch::get_prompt_request_for_test(&sid, "r-reconn").is_some(),
+                    "primary connection close must not clear prompt request cache"
                 );
-                dispatch::remove_prompt_requests_session(other_sid);
+                dispatch::remove_prompt_requests_session(&sid);
             })
             .await;
     }

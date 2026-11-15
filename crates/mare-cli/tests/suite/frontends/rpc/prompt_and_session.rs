@@ -40,6 +40,61 @@ fn prompt_request_ids_are_idempotent() {
     let _ = child.wait();
 }
 
+/// Switching sessions (`A -> B -> A`) must retain session A's `requestId` receipt so retrying the
+/// same `requestId` after switching back is still idempotent and does not re-run the turn (LZ225).
+#[test]
+fn prompt_request_id_survives_session_switch_a_b_a() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "turn-a" }, { "text": "turn-b" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+
+    let info_a = c.call("session.new", json!({}), |_| json!(null));
+    let sid_a = info_a["result"]["id"].as_str().unwrap().to_string();
+
+    let first_a = c.call("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
+    let turn_a = first_a["result"]["turnId"].clone();
+    assert!(turn_a.is_string(), "{first_a}");
+    assert_ne!(first_a["result"]["duplicate"], true, "{first_a}");
+
+    // Switch to session B and use the same requestId (scoped per session, so B runs a new turn).
+    let info_b = c.call("session.new", json!({}), |_| json!(null));
+    let sid_b = info_b["result"]["id"].as_str().unwrap().to_string();
+    assert_ne!(sid_b, sid_a);
+
+    let first_b = c.call("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
+    let turn_b = first_b["result"]["turnId"].clone();
+    assert!(turn_b.is_string(), "{first_b}");
+    assert_ne!(turn_b, turn_a, "{first_b}");
+    assert_ne!(first_b["result"]["duplicate"], true, "{first_b}");
+
+    // Switch back to session A: retrying r-aba must return turn_a as a duplicate without running a 3rd turn.
+    let resumed_a = c.call("session.resume", json!({ "session": sid_a }), |_| json!(null));
+    assert_eq!(resumed_a["result"]["id"], sid_a, "{resumed_a}");
+
+    let replay_a = c.call("prompt", json!({ "text": "hello A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
+    assert_eq!(replay_a["result"]["turnId"], turn_a, "{replay_a}");
+    assert_eq!(replay_a["result"]["duplicate"], true, "{replay_a}");
+
+    let conflict_a =
+        c.call("prompt", json!({ "text": "changed A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
+    assert_eq!(conflict_a["error"]["code"], -32003, "{conflict_a}");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
+
 /// A blocked startup (`-c` with nothing to continue) refuses an RPC `prompt` with an error instead
 /// of holding it or running it in a silent new session (SPEC §3.3, after pi); `session.new` lifts
 /// the block.
