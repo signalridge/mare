@@ -400,21 +400,44 @@ async fn cancellation_leaves_the_approval_queue_without_waiting_for_others() {
 #[tokio::test]
 async fn net_approval_needs_an_affirmative_vote_instead_of_an_observer() {
     local(async {
-        let (empty, observer, approved, denied, ordinary): (String, String, String, String, String) = policy_eval(
-            r#"local empty = C:policy("net/approval", {}).decision
+        let (empty, observer, approved, denied, ordinary, custom_empty, custom_observer, custom_allow): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+        ) = policy_eval(
+            r#"local empty = C:policy_with("net/approval", { require_explicit_approval = true }, {}).decision
                local off = C:on("net/approval", function() return nil end)
-               local observer = C:policy("net/approval", {}).decision
+               local observer = C:policy_with("net/approval", { require_explicit_approval = true }, {}).decision
                local allow = C:on("net/approval", function() return "allow" end)
-               local approved = C:policy("net/approval", {}).decision
+               local approved = C:policy_with("net/approval", { require_explicit_approval = true }, {}).decision
                C:on("net/approval", function() return "deny" end)
-               local denied = C:policy("net/approval", {}).decision
+               local denied = C:policy_with("net/approval", { require_explicit_approval = true }, {}).decision
                C:on("tool/before", function() return nil end)
-               return empty, observer, approved, denied, C:policy("tool/before", {}).decision"#,
+               local custom_empty = C:policy_with("custom/approval", { require_explicit_approval = true }, {}).decision
+               C:on("custom/approval", function() return nil end)
+               local custom_observer = C:policy_with("custom/approval", { require_explicit_approval = true }, {}).decision
+               C:on("custom/approval", function() return "allow" end)
+               local custom_allow = C:policy_with("custom/approval", { require_explicit_approval = true }, {}).decision
+               return empty, observer, approved, denied, C:policy("tool/before", {}).decision, custom_empty, custom_observer, custom_allow"#,
         )
         .await;
         assert_eq!(
-            (empty.as_str(), observer.as_str(), approved.as_str(), denied.as_str(), ordinary.as_str()),
-            ("deny", "deny", "allow", "deny", "allow")
+            (
+                empty.as_str(),
+                observer.as_str(),
+                approved.as_str(),
+                denied.as_str(),
+                ordinary.as_str(),
+                custom_empty.as_str(),
+                custom_observer.as_str(),
+                custom_allow.as_str(),
+            ),
+            ("deny", "deny", "allow", "deny", "allow", "deny", "deny", "allow")
         );
     })
     .await

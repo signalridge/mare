@@ -265,12 +265,14 @@ impl Host {
             .map(|value| mare_shared::lua::lua_to_json(lua, value))
             .transpose()?
             .unwrap_or_default();
-        let action = mare_shared::lua::json_to_lua(
-            lua,
-            &serde_json::json!({
-                "call": call, "info": info, "verdict": verdict, "schema": call.get("schema"), "history": history,
-            }),
-        )?;
+        let action = lua.create_table()?;
+        action.set("call", mare_shared::lua::json_to_lua_lossless(lua, call)?)?;
+        action.set("info", mare_shared::lua::json_to_lua_lossless(lua, info)?)?;
+        action.set("verdict", mare_shared::lua::json_to_lua_lossless(lua, verdict)?)?;
+        if let Some(schema) = call.get("schema") {
+            action.set("schema", mare_shared::lua::json_to_lua(lua, schema)?)?;
+        }
+        action.set("history", mare_shared::lua::json_to_lua(lua, &history)?)?;
         let service =
             self.service_table("approvals").ok_or_else(|| mlua::Error::runtime("approval service disappeared"))?;
         let request: mlua::Function = service.get("request")?;
@@ -305,11 +307,15 @@ impl Host {
         verdict: &serde_json::Value,
     ) -> mlua::Result<(serde_json::Value, &'static str)> {
         let lua = self.lua();
-        let j = |v: &serde_json::Value| mare_shared::lua::json_to_lua(lua, v);
+        let j = |v: &serde_json::Value| mare_shared::lua::json_to_lua_lossless(lua, v);
         if self.kernel.listener_count("tool/approval") > 0 {
             let v = self
                 .kernel
-                .policy("tool/approval", MultiValue::from_vec(vec![j(call)?, j(info)?, j(verdict)?]))
+                .policy_with(
+                    "tool/approval",
+                    MultiValue::from_vec(vec![j(call)?, j(info)?, j(verdict)?]),
+                    mare_kernel::PolicyOptions { require_explicit_approval: true },
+                )
                 .await?;
             let mut out = serde_json::json!({ "decision": v.get::<String>("decision")? });
             if out["decision"] == "ask" {
@@ -427,4 +433,81 @@ fn dialog_choice(answer: &serde_json::Value, has_rule: bool) -> Result<Option<&'
         .find(|c| *c == choice && (*c != "allow_amend" || has_rule))
         .map(Some)
         .ok_or(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn parent_child_approval_and_shared_rule_preserve_json_null_fields() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = std::env::temp_dir().join(format!("mare-child-null-test-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let host = Host::new(crate::HostOptions {
+                    cwd: dir.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({"no_session":true}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua();
+                let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                lua.globals().set("child_null_ctx", ctx).unwrap();
+                lua.load(
+                    r#"
+                    child_null_ctx:on("tool/approval", function(call)
+                        if call and call.arguments and call.arguments.mode == mare.json.null then
+                            return { decision = "allow" }
+                        end
+                        return { decision = "deny", reason = "mode=null was dropped" }
+                    end)
+                    child_null_ctx:provide("permissions", {
+                        preset = function() return "ask" end,
+                        presets = function() return {} end,
+                        set = function() end,
+                        rules = function() return {} end,
+                        check = function() return {} end,
+                        describe = function() return {} end,
+                        add_rules = function() end,
+                        request = function() return {} end,
+                        grants = function() return {} end,
+                        describe_request = function() return {} end,
+                        resolve_request = function() return {} end,
+                        commit_request = function() end,
+                        policy_revision = function() return 0 end,
+                        is_partial = function() return false end,
+                        rule_verdict = function(_, _, call)
+                            if call and call.arguments and call.arguments.mode == mare.json.null then
+                                return { decision = "allow" }
+                            end
+                            return { decision = "deny", reason = "mode=null was dropped in rule_verdict" }
+                        end,
+                    })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+                let call = serde_json::json!({"id":"c1","name":"bash","arguments":{"mode":null}});
+                let info = serde_json::json!({});
+                let verdict = serde_json::json!({"decision":"ask"});
+
+                let (vote, _) = host.decide_child_approval(&call, &info, &verdict).await.unwrap();
+                assert_eq!(vote["decision"], "allow", "decide_child_approval dropped null: {vote}");
+
+                let rule = shared_rule::evaluate(&host, &call, &info).await.unwrap();
+                assert_eq!(rule["decision"], "allow", "shared_rule::evaluate dropped null: {rule}");
+
+                host.shutdown().await;
+                let _ = std::fs::remove_dir_all(&dir);
+            })
+            .await;
+    }
 }

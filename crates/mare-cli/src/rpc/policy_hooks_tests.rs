@@ -516,7 +516,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             let net_abstain = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return proj_test_ctx:policy("net/approval", { host = "example.com", port = 443 })"#)
+                    lua.load(r#"return proj_test_ctx:policy_with("net/approval", { require_explicit_approval = true }, { host = "example.com", port = 443 })"#)
                         .eval_async::<Table>()
                         .await
                         .unwrap()
@@ -541,7 +541,7 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
             let net_allow = tokio::task::spawn_local({
                 let lua = lua.clone();
                 async move {
-                    lua.load(r#"return proj_test_ctx:policy("net/approval", { host = "example.com", port = 443 })"#)
+                    lua.load(r#"return proj_test_ctx:policy_with("net/approval", { require_explicit_approval = true }, { host = "example.com", port = 443 })"#)
                         .eval_async::<Table>()
                         .await
                         .unwrap()
@@ -556,6 +556,200 @@ async fn rpc_hook_argument_projection_rejects_non_json_and_denies_policy_fail_cl
                 }
             }
             assert_eq!(net_allow.await.unwrap().get::<String>("decision").unwrap(), "allow");
+
+            drop(cw);
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn rpc_hook_fixes_cover_checked_dispatch_null_votes_extra_args_and_request_prepare() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":true},"callbackTimeoutMs":100}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 1 {}
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":2,
+                    "method":"hooks.subscribe",
+                    "params":{"hooks":[
+                        {"event":"tool/before","mode":"policy","priority":10000},
+                        {"event":"tool/approval","mode":"policy","priority":10000},
+                        {"event":"tool/rewrite","mode":"waterfall","priority":10000},
+                        {"event":"request/prepare","mode":"emit","priority":10000},
+                        {"event":"custom/observer","mode":"emit","priority":10000}
+                    ]}
+                }),
+            )
+            .await;
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["id"] == 2 {
+                    assert!(msg.get("error").is_none(), "{msg}");
+                    break;
+                }
+            }
+
+            let lua = host.lua();
+            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            lua.globals().set("fix_test_ctx", ctx).unwrap();
+            let token = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
+            lua.globals().set("fix_test_token", token).unwrap();
+
+            // 1a. Non-policy conversion failure aborts emit_checked (`request/prepare`) without calling hook.call.
+            let err = lua
+                .load(r#"return fix_test_ctx:emit_checked("request/prepare", { bad = function() end })"#)
+                .exec_async()
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("argument conversion failed"), "{err}");
+
+            // 1b. Non-policy conversion failure aborts rewrite (`tool/rewrite`) instead of returning original args.
+            let (rw_val, rw_err): (Value, Option<String>) = lua
+                .load(
+                    r#"return fix_test_ctx:rewrite("tool/rewrite", { name = "bash", arguments = { bad = function() end } })"#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(matches!(rw_val, Value::Nil), "{rw_val:?}");
+            assert!(rw_err.as_deref().unwrap_or("").contains("argument conversion failed"), "{rw_err:?}");
+
+            // 1c. Ordinary `emit` records delivery error in kernel.problems() on conversion failure.
+            let problems_before = host.kernel.problems().len();
+            lua.load(r#"fix_test_ctx:emit("custom/observer", { bad = function() end })"#)
+                .exec_async()
+                .await
+                .unwrap();
+            let problems = host.kernel.problems();
+            assert!(problems.len() > problems_before, "expected delivery error in problems: {problems:?}");
+            assert!(
+                problems.iter().any(|p| p.contains("custom/observer") && p.contains("argument conversion failed")),
+                "{problems:?}"
+            );
+
+            // 4. `tool/approval` rejects extra arguments beyond 4th cancel token.
+            let extra_approval: Table = lua
+                .load(
+                    r#"return fix_test_ctx:policy_with("tool/approval", { require_explicit_approval = true }, { id = "c1" }, {}, { decision = "ask" }, fix_test_token, { extra = "hidden" })"#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert_eq!(extra_approval.get::<String>("decision").unwrap(), "deny");
+            assert!(
+                extra_approval.get::<String>("reason").unwrap().contains("at most 4 arguments"),
+                "{extra_approval:?}"
+            );
+
+            // 5a. `request/prepare` with marked empty array `mare.json.array()` sends `[]`, not `{}`.
+            let prep_arr_fut = tokio::task::spawn_local({
+                let lua = lua.clone();
+                async move {
+                    lua.load(r#"return fix_test_ctx:emit_checked("request/prepare", mare.json.array())"#)
+                        .exec_async()
+                        .await
+                }
+            });
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "hook.call" {
+                    assert_eq!(msg["params"]["event"], "request/prepare");
+                    assert_eq!(msg["params"]["args"], json!([[]]), "{msg}");
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":null}})).await;
+                    break;
+                }
+            }
+            prep_arr_fut.await.unwrap().unwrap();
+
+            // 5b. `request/prepare` with unsupported root metatable is rejected.
+            let prep_mt_err = lua
+                .load(r#"return fix_test_ctx:emit_checked("request/prepare", setmetatable({}, { __index = {} }))"#)
+                .exec_async()
+                .await
+                .unwrap_err();
+            assert!(prep_mt_err.to_string().contains("unsupported metatable"), "{prep_mt_err}");
+
+            // 5c. `request/prepare` strips only `cancel` Task Token and forwards remaining fields strictly.
+            let prep_tok_fut = tokio::task::spawn_local({
+                let lua = lua.clone();
+                async move {
+                    lua.load(
+                        r#"return fix_test_ctx:emit_checked("request/prepare", { model = "x", cancel = fix_test_token })"#,
+                    )
+                    .exec_async()
+                    .await
+                }
+            });
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "hook.call" {
+                    assert_eq!(msg["params"]["event"], "request/prepare");
+                    assert_eq!(msg["params"]["args"], json!([{"model": "x"}]), "{msg}");
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":null}})).await;
+                    break;
+                }
+            }
+            prep_tok_fut.await.unwrap().unwrap();
+
+            // 6. Invalid RPC policy answer with `arguments: null` is NOT stripped and must be denied.
+            let null_field_fut = tokio::task::spawn_local({
+                let lua = lua.clone();
+                async move {
+                    lua.load(r#"return fix_test_ctx:policy("tool/before", { name = "bash" }, {})"#)
+                        .eval_async::<Table>()
+                        .await
+                        .unwrap()
+                }
+            });
+            loop {
+                let msg = rpc_read(&mut cr).await;
+                if msg["method"] == "hook.call" {
+                    assert_eq!(msg["params"]["event"], "tool/before");
+                    rpc_send(
+                        &mut cw,
+                        json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":{"decision":"allow","arguments":null}}}),
+                    )
+                    .await;
+                    break;
+                }
+            }
+            let null_field_vote = null_field_fut.await.unwrap();
+            assert_eq!(null_field_vote.get::<String>("decision").unwrap(), "deny");
+            assert!(
+                null_field_vote.get::<String>("reason").unwrap().contains("arguments"),
+                "{null_field_vote:?}"
+            );
 
             drop(cw);
             server_task.abort();

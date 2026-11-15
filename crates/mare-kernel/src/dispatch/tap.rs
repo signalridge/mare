@@ -402,7 +402,14 @@ impl Kernel {
             return None;
         }
         let payload = match args.iter().next() {
-            Some(v) => lua_to_json(self.lua(), v.clone()).unwrap_or(serde_json::Value::Null),
+            Some(v) => match lua_to_json(self.lua(), v.clone()) {
+                Ok(j) => j,
+                Err(e) => {
+                    tracing::warn!(event, error = %e, "tap event conversion failed");
+                    self.handler_failed("tap", &format!("event tap for `{event}`"), Some(event), &e.to_string());
+                    return None;
+                }
+            },
             None => serde_json::Value::Null,
         };
         Some((taps, payload))

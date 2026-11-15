@@ -29,7 +29,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::Host;
 use crate::approvals::child_events::ChildEvent;
-use mare_shared::lua::{json_to_lua, lua_to_json};
+use mare_shared::lua::{json_to_lua_lossless, lua_to_json};
 
 /// A child's question to its parent: what do your rules alone decide about this call?
 pub struct RuleCheck {
@@ -50,8 +50,10 @@ pub(crate) async fn evaluate(host: &Host, call: &J, info: &J) -> Option<J> {
     let lua = host.lua();
     let svc = host.service_table("permissions")?;
     let f: Function = svc.get("rule_verdict").ok()?;
-    let v: Value =
-        f.call_async((svc, Value::Nil, json_to_lua(lua, call).ok()?, json_to_lua(lua, info).ok()?)).await.ok()?;
+    let v: Value = f
+        .call_async((svc, Value::Nil, json_to_lua_lossless(lua, call).ok()?, json_to_lua_lossless(lua, info).ok()?))
+        .await
+        .ok()?;
     let v = lua_to_json(lua, v).ok()?;
     matches!(v.get("decision").and_then(|d| d.as_str()), Some("allow" | "deny")).then_some(v)
 }
@@ -91,7 +93,7 @@ pub(crate) fn lift(lua: &Lua, call: &J, spec: &J) -> mlua::Result<bool> {
         .and_then(|m| m.get::<String>("cwd"))
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default());
-    let policy = mare_binding::ossandbox::Policy::from_lua(lua, &json_to_lua(lua, spec)?, &cwd)?;
+    let policy = mare_binding::ossandbox::Policy::from_lua(lua, &json_to_lua_lossless(lua, spec)?, &cwd)?;
     mare_binding::ossandbox::lift_ceiling(lua, Some(id), key, policy);
     Ok(true)
 }

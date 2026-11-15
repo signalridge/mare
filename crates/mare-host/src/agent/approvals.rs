@@ -44,10 +44,23 @@ pub(super) fn bridge_approvals(
         let origin = origin.clone();
         let permission_grants = permission_grants.clone();
         async move {
-            let cancel = args.get(3).and_then(|v| match v {
-                Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
-                _ => None,
-            });
+            let deny_reason = |reason: String| async {
+                let t = lua.create_table()?;
+                t.set("decision", "deny")?;
+                t.set("reason", reason)?;
+                Ok::<Value, mlua::Error>(Value::Table(t))
+            };
+            if args.len() > 4 {
+                return deny_reason("tool/approval accepts at most 4 arguments".into()).await;
+            }
+            let cancel = match args.get(3) {
+                None | Some(Value::Nil) => None,
+                Some(Value::UserData(ud)) => match ud.borrow::<mare_binding::task::Token>() {
+                    Ok(t) => Some(t.0.clone()),
+                    Err(_) => return deny_reason("tool/approval 4th argument must be nil or task token".into()).await,
+                },
+                Some(_) => return deny_reason("tool/approval 4th argument must be nil or task token".into()).await,
+            };
             let mut a = Vec::with_capacity(3);
             for v in args.into_iter().take(3) {
                 let json = match v {
@@ -55,10 +68,7 @@ pub(super) fn bridge_approvals(
                     other => match mare_shared::lua::strict_lua_to_json(&lua, other) {
                         Ok(j) => j,
                         Err(e) => {
-                            let t = lua.create_table()?;
-                            t.set("decision", "deny")?;
-                            t.set("reason", format!("approval argument conversion failed: {e}"))?;
-                            return Ok(Value::Table(t));
+                            return deny_reason(format!("approval argument conversion failed: {e}")).await;
                         }
                     },
                 };

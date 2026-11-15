@@ -29,6 +29,7 @@ mod source;
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
 pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
+pub use dispatch::policy::PolicyOptions;
 pub use dispatch::service_rpc::{SERVICE_SCHEMA_MAX_BYTES, ServiceCallError};
 pub use dispatch::tap::{
     HeadlessEvent, HeadlessFilter, HeadlessRecord, HeadlessSelection, HeadlessTapHandle, ReliableEvent, TAP_CAPACITY,

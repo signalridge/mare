@@ -364,7 +364,7 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Re
                     return if policy {
                         deny(&lua, &format!("argument conversion failed: {why}"))
                     } else {
-                        Ok(Value::Nil)
+                        Err(mlua::Error::runtime(format!("RPC host hook {event} argument conversion failed: {why}")))
                     };
                 }
             };
@@ -374,7 +374,7 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Re
                     return if policy {
                         deny(&lua, &format!("hook params serialization failed: {why}"))
                     } else {
-                        Ok(Value::Nil)
+                        Err(mlua::Error::runtime(format!("RPC host hook {event} params serialization failed: {why}")))
                     };
                 }
             };
@@ -392,7 +392,11 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Re
                 | (proto::HookMode::Emit, _)
                 | (_, None)
                 | (_, Some(J::Null)) => Ok(Value::Nil),
-                (_, Some(v)) => json_to_lua(&lua, &v),
+                (_, Some(v)) => match mare_shared::lua::json_to_lua_lossless(&lua, &v) {
+                    Ok(value) => Ok(value),
+                    Err(e) if policy => deny(&lua, &format!("invalid answer: {e}")),
+                    Err(e) => Err(e),
+                },
             }
         }
     })
@@ -413,35 +417,32 @@ fn project_hook_args(lua: &mlua::Lua, event: &str, args: MultiValue) -> Result<V
     let mut values: Vec<Value> = args.into_iter().collect();
     match event {
         "tool/approval" => {
-            if values.len() > 3 {
-                let cancel = &values[3];
-                if !matches!(cancel, Value::Nil) && !is_task_token(cancel) {
+            if values.len() > 4 {
+                return Err("tool/approval accepts at most 4 arguments".into());
+            }
+            if values.len() == 4 {
+                let cancel = values.pop().unwrap();
+                if !matches!(cancel, Value::Nil) && !is_task_token(&cancel) {
                     return Err("tool/approval 4th argument must be nil or task token".into());
                 }
             }
-            values.truncate(3);
             values.into_iter().map(|v| strict_arg_to_json(lua, v)).collect()
         }
         "request/prepare" => {
             if values.len() == 1
                 && let Value::Table(table) = &values[0]
+                && table.metatable().is_none()
+                && matches!(table.raw_get::<Value>("cancel"), Ok(ref v) if is_task_token(v))
             {
-                let mut map = serde_json::Map::new();
+                let copy = lua.create_table().map_err(|e| e.to_string())?;
                 for pair in table.pairs::<Value, Value>() {
                     let (k, v) = pair.map_err(|e| e.to_string())?;
-                    let key = match k {
-                        Value::String(s) => {
-                            s.to_str().map_err(|_| "JSON object keys must be UTF-8".to_string())?.to_string()
-                        }
-                        _ => return Err("JSON object keys must be strings".into()),
-                    };
-                    if key == "cancel" && (matches!(v, Value::Nil) || is_task_token(&v)) {
+                    if matches!(k, Value::String(ref s) if s.as_bytes() == b"cancel") {
                         continue;
                     }
-                    map.insert(key, strict_arg_to_json(lua, v)?);
+                    copy.raw_set(k, v).map_err(|e| e.to_string())?;
                 }
-                map.sort_keys();
-                return Ok(vec![J::Object(map)]);
+                return Ok(vec![strict_arg_to_json(lua, Value::Table(copy))?]);
             }
             values.into_iter().map(|v| strict_arg_to_json(lua, v)).collect()
         }

@@ -120,7 +120,7 @@ impl Kernel {
                 break;
             }
         }
-        fold.finalize()
+        fold.finalize(options.require_explicit_approval)
     }
 
     /// Strict rewrite chain (`tool/rewrite`, SPEC §3.2; Codex hook_runtime → exec_policy order):
@@ -360,13 +360,11 @@ impl<'a> PolicyFold<'a> {
         }
     }
 
-    fn finalize(mut self) -> mlua::Result<Table> {
+    fn finalize(mut self, require_explicit_approval: bool) -> mlua::Result<Table> {
         // Approval is an affirmative grant, unlike ordinary policy's lack of objection.
-        // Empty dispatches and abstaining observers must never authorize network access.
-        if (self.event == "net/approval" || self.event == "tool/approval")
-            && self.decision == "allow"
-            && !self.explicitly_approved
-        {
+        // Empty dispatches and abstaining observers must never authorize when the producer
+        // requires explicit approval.
+        if require_explicit_approval && self.decision == "allow" && !self.explicitly_approved {
             self.decision = "deny";
             self.reason = Some("access requires explicit approval".into());
             self.unavailable = true;

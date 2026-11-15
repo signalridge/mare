@@ -44,10 +44,34 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 let Some(conn) = weak.upgrade() else {
                     return unavailable("RPC host disconnected");
                 };
-                let cancel = args.get(3).and_then(|v| match v {
-                    Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
-                    _ => None,
-                });
+                let max_args = if kind == "tool" { 4 } else { 1 };
+                if args.len() > max_args {
+                    return vote("deny", Some(format!("{kind} approval accepts at most {max_args} arguments")), None);
+                }
+                let cancel = if kind == "tool" {
+                    match args.get(3) {
+                        None | Some(Value::Nil) => None,
+                        Some(Value::UserData(ud)) => match ud.borrow::<mare_binding::task::Token>() {
+                            Ok(t) => Some(t.0.clone()),
+                            Err(_) => {
+                                return vote(
+                                    "deny",
+                                    Some("tool/approval 4th argument must be nil or task token".into()),
+                                    None,
+                                );
+                            }
+                        },
+                        Some(_) => {
+                            return vote(
+                                "deny",
+                                Some("tool/approval 4th argument must be nil or task token".into()),
+                                None,
+                            );
+                        }
+                    }
+                } else {
+                    None
+                };
                 let mut a = Vec::with_capacity(3);
                 for v in args.into_iter().take(3) {
                     let json = match v {

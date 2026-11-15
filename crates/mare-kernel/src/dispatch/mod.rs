@@ -3,7 +3,7 @@
 
 pub mod contracts;
 pub(crate) mod events;
-mod policy;
+pub(crate) mod policy;
 pub(crate) mod service_rpc;
 pub(crate) mod services;
 pub(crate) mod tap;

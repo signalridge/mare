@@ -378,3 +378,24 @@ async fn hook_end_error_does_not_publish_raw_listener_failure() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn ordinary_tap_reports_conversion_error_instead_of_emitting_null() {
+    crate::common::local(async {
+        let lua = mlua::Lua::new();
+        let k = Kernel::new(lua, serde_json::json!({})).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        k.add_tap(tx);
+        let bad = k.lua().create_string(b"\xff").unwrap();
+        let mut args = mlua::MultiValue::new();
+        args.push_back(mlua::Value::String(bad));
+        k.emit("test/bad-tap", args).await;
+        assert!(rx.try_recv().is_err(), "tap must not emit silently degraded null payload");
+        let problems = k.problems();
+        assert!(
+            problems.iter().any(|p| p.contains("event tap for `test/bad-tap`")),
+            "expected tap conversion error in problems: {problems:?}"
+        );
+    })
+    .await;
+}

@@ -127,6 +127,13 @@ function Ctx:bail(event, ...) end
 ---@param event string
 ---@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandboxes?: (table|string)[], sandbox_grant?: table|string, sandbox?: any, block?: string}
 function Ctx:policy(event, ...) end
+--- Like `Ctx:policy`, with producer-declared options (`require_explicit_approval`: empty
+--- dispatches and abstaining `nil` votes produce an `unavailable` `"deny"`).
+---@async
+---@param event string
+---@param opts? {require_explicit_approval?: boolean}
+---@return {decision: "allow"|"ask"|"deny", reason?: string, reasons: {plugin: string, decision: string, reason?: string}[], grant?: "allow"|"allow_session"|"allow_amend", abort?: true, unavailable?: true, amendment?: table, sandboxes?: (table|string)[], sandbox_grant?: table|string, sandbox?: any, block?: string}
+function Ctx:policy_with(event, opts, ...) end
 --- Strict rewrite chain (`tool/rewrite`): each listener gets a copy of the call with the
 --- arguments so far and returns nil (keep) or new arguments. An error, timeout or non-table
 --- result fails the rewrite (the call is refused).

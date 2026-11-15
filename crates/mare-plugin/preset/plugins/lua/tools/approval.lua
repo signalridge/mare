@@ -91,7 +91,8 @@ return function(D)
 	--- without any, an interactive UI asks the user; otherwise (headless) it's `unavailable`.
 	local function approve_now(call, info, verdict, cancel)
 		if ctx:has_listeners("tool/approval") then
-			local v = ctx:policy("tool/approval", call, info, verdict, cancel)
+			local v =
+				ctx:policy_with("tool/approval", { require_explicit_approval = true }, call, info, verdict, cancel)
 			if v.unavailable then
 				return { decision = "unavailable", reason = v.reason, source = "policy" }
 			end

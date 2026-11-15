@@ -97,7 +97,15 @@ impl Host {
         let answer = lua.create_async_function(move |_, ()| {
             let kernel = kernel.clone();
             let action = action.clone();
-            async move { kernel.policy("net/approval", MultiValue::from_vec(vec![Value::Table(action)])).await }
+            async move {
+                kernel
+                    .policy_with(
+                        "net/approval",
+                        MultiValue::from_vec(vec![Value::Table(action)]),
+                        mare_kernel::PolicyOptions { require_explicit_approval: true },
+                    )
+                    .await
+            }
         })?;
         let review_action = lua.create_table()?;
         review_action.set("host", host)?;
