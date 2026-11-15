@@ -495,6 +495,8 @@ async fn serve_inner<R, W>(
     }
     conn.conn_cancel.cancel();
     conn.cancel_pending(None, "disconnected");
+    #[cfg(test)]
+    tests::notify_disconnect_observed();
     conn.closed.set(true);
     if !primary || conn.output_lost.get() || signaled || input_closed || conn.shutdown.get() {
         // Let cancelled pre-start request tasks observe closure before checking host state.
@@ -1632,9 +1634,32 @@ pub(super) mod tests {
             .await;
     }
 
+    std::thread_local! {
+        static DISCONNECT_NOTIFY: std::cell::RefCell<Option<Arc<tokio::sync::Notify>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn notify_disconnect_observed() {
+        DISCONNECT_NOTIFY.with(|cell| {
+            if let Some(n) = cell.borrow().as_ref() {
+                n.notify_one();
+            }
+        });
+    }
+
+    fn arm_disconnect_notify() -> Arc<tokio::sync::Notify> {
+        let n = Arc::new(tokio::sync::Notify::new());
+        DISCONNECT_NOTIFY.with(|cell| {
+            *cell.borrow_mut() = Some(n.clone());
+        });
+        n
+    }
+
     struct GatedHost {
         _dir: tempfile::TempDir,
         host: Arc<Host>,
+        turn_entered: Arc<tokio::sync::Notify>,
+        turn_release: Arc<tokio::sync::Notify>,
         pre_commit_entered: Arc<tokio::sync::Notify>,
         pre_commit_release: Arc<tokio::sync::Notify>,
         pub_entered: Arc<tokio::sync::Notify>,
@@ -1652,7 +1677,8 @@ pub(super) mod tests {
             mode: mare_plugin::Mode::Print,
             config: json!({
                 "model": "faux/echo",
-                "plugins": { "permissions": { "enabled": false } }
+                "plugins": { "permissions": { "enabled": false } },
+                "peer": { "allow": ["steer", "follow_up", "prompt"] }
             }),
             load_init: false,
             project_trusted: false,
@@ -1662,6 +1688,8 @@ pub(super) mod tests {
         .await
         .unwrap();
 
+        let turn_entered = Arc::new(tokio::sync::Notify::new());
+        let turn_release = Arc::new(tokio::sync::Notify::new());
         let pre_commit_entered = Arc::new(tokio::sync::Notify::new());
         let pre_commit_release = Arc::new(tokio::sync::Notify::new());
         let pub_entered = Arc::new(tokio::sync::Notify::new());
@@ -1675,9 +1703,25 @@ pub(super) mod tests {
             let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
             let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
 
-            // Force `prompt` into the busy follow-up queue path without running an LLM turn.
-            let busy_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-            host.kernel.on(ctx_id, "frontend/busy", busy_fn, 1000).unwrap();
+            // Hold a real running turn (`A.busy == true`) at `agent/start` once.
+            let te = turn_entered.clone();
+            let tr = turn_release.clone();
+            let gated = Arc::new(AtomicBool::new(false));
+            let turn_gate = lua
+                .create_async_function(move |_, _: mlua::MultiValue| {
+                    let te = te.clone();
+                    let tr = tr.clone();
+                    let gated = gated.clone();
+                    async move {
+                        if !gated.swap(true, Ordering::SeqCst) {
+                            te.notify_one();
+                            tr.notified().await;
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            host.kernel.on(ctx_id, "agent/start", turn_gate, 1000).unwrap();
 
             let entered_c = pre_commit_entered.clone();
             let release_c = pre_commit_release.clone();
@@ -1701,6 +1745,7 @@ pub(super) mod tests {
             let pc = pub_called.clone();
             let pd = pub_done.clone();
             let ps = pub_snapshot.clone();
+            let pub_gated = Arc::new(AtomicBool::new(false));
             let on_queue = lua
                 .create_async_function(move |lua, mut args: mlua::MultiValue| {
                     let pe = pe.clone();
@@ -1708,12 +1753,13 @@ pub(super) mod tests {
                     let pc = pc.clone();
                     let pd = pd.clone();
                     let ps = ps.clone();
+                    let pub_gated = pub_gated.clone();
                     let val = args.pop_front().unwrap_or(mlua::Value::Nil);
                     let snap = mare_shared::lua::lua_to_json(&lua, val).ok();
                     async move {
                         pc.store(true, Ordering::SeqCst);
                         *ps.lock().unwrap() = snap;
-                        if block_publication {
+                        if block_publication && !pub_gated.swap(true, Ordering::SeqCst) {
                             pe.notify_one();
                             pr.notified().await;
                             pd.store(true, Ordering::SeqCst);
@@ -1728,6 +1774,8 @@ pub(super) mod tests {
         GatedHost {
             _dir: dir,
             host,
+            turn_entered,
+            turn_release,
             pre_commit_entered,
             pre_commit_release,
             pub_entered,
@@ -1738,6 +1786,16 @@ pub(super) mod tests {
         }
     }
 
+    async fn start_busy_turn(g: &GatedHost) -> tokio::task::JoinHandle<anyhow::Result<J>> {
+        let h = g.host.clone();
+        let task = tokio::task::spawn_local(async move { h.prompt("initial-turn", json!({})).await });
+        tokio::time::timeout(Duration::from_secs(5), g.turn_entered.notified())
+            .await
+            .expect("initial turn did not reach agent/start");
+        assert!(g.host.is_busy().await, "real turn must set A.busy = true");
+        task
+    }
+
     #[tokio::test]
     async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_completes_post_commit() {
         use std::sync::atomic::Ordering;
@@ -1745,12 +1803,13 @@ pub(super) mod tests {
             .run_until(async {
                 let _host_guard = HOST_LOCK.lock().await;
                 let g = setup_gated_host(true, false).await;
+                let turn_task = start_busy_turn(&g).await;
 
                 // 1a. Pre-commit cancellation via $/cancelRequest on `steer`, `follow_up`, and busy `prompt`.
                 let (client, server) = tokio::io::duplex(65536);
                 let (sr, sw) = tokio::io::split(server);
                 let mut server_task =
-                    tokio::task::spawn_local(serve(g.host.clone(), sr, sw, true, std::future::pending()));
+                    tokio::task::spawn_local(serve(g.host.clone(), sr, sw, false, std::future::pending()));
                 let (cr, mut cw) = tokio::io::split(client);
                 let mut cr = BufReader::new(cr);
 
@@ -1781,8 +1840,7 @@ pub(super) mod tests {
                         "expected cancel error for {method}: {reply}"
                     );
 
-                    let state_val = g.host.kernel.bail("frontend/state", mlua::MultiValue::new()).await;
-                    let state = mare_shared::lua::lua_to_json(g.host.lua(), state_val).unwrap();
+                    let state = g.host.state().await;
                     assert_eq!(
                         state["queued"].as_u64(),
                         Some(0),
@@ -1794,18 +1852,22 @@ pub(super) mod tests {
                 drop(cw);
                 drop(cr);
                 tokio::time::timeout(Duration::from_secs(5), &mut server_task).await.unwrap().unwrap();
+                g.turn_release.notify_one();
+                let _ = tokio::time::timeout(Duration::from_secs(5), turn_task).await.unwrap().unwrap().unwrap();
+                g.host.shutdown().await;
 
-                // 1b. Pre-commit disconnect on `steer`, `follow_up`, and busy `prompt` must not enqueue.
-                for (method, params) in [
-                    (methods::STEER, json!({ "text": "disconnected-steer" })),
-                    (methods::FOLLOW_UP, json!({ "text": "disconnected-follow" })),
-                    (methods::PROMPT, json!({ "text": "disconnected-busy-prompt" })),
+                // 1b. Pre-commit disconnect on `steer`, `follow_up`, and busy `prompt` must not enqueue or persist.
+                for (method, expected_text, params) in [
+                    (methods::STEER, "disconnected-steer", json!({ "text": "disconnected-steer" })),
+                    (methods::FOLLOW_UP, "disconnected-follow", json!({ "text": "disconnected-follow" })),
+                    (methods::PROMPT, "disconnected-busy-prompt", json!({ "text": "disconnected-busy-prompt" })),
                 ] {
                     let g = setup_gated_host(true, false).await;
+                    let turn_task = start_busy_turn(&g).await;
                     let (client, server) = tokio::io::duplex(65536);
                     let (sr, sw) = tokio::io::split(server);
                     let mut server_task =
-                        tokio::task::spawn_local(serve(g.host.clone(), sr, sw, true, std::future::pending()));
+                        tokio::task::spawn_local(serve(g.host.clone(), sr, sw, false, std::future::pending()));
                     let (cr, mut cw) = tokio::io::split(client);
                     let mut cr = BufReader::new(cr);
 
@@ -1822,9 +1884,12 @@ pub(super) mod tests {
                         }
                     }
 
+                    let disconnect_observed = arm_disconnect_notify();
                     drop(cw);
                     drop(cr);
-                    tokio::task::yield_now().await;
+                    tokio::time::timeout(Duration::from_secs(5), disconnect_observed.notified())
+                        .await
+                        .unwrap_or_else(|_| panic!("server did not observe disconnect for {method}"));
                     g.pre_commit_release.notify_one();
                     tokio::time::timeout(Duration::from_secs(5), &mut server_task).await.unwrap().unwrap();
 
@@ -1832,20 +1897,39 @@ pub(super) mod tests {
                         !g.pub_called.load(Ordering::SeqCst),
                         "queue publication must not run after {method} pre-commit disconnect"
                     );
+                    let state = g.host.state().await;
+                    assert_eq!(
+                        state["queued"].as_u64(),
+                        Some(0),
+                        "actual queue must stay empty after {method} pre-commit disconnect: {state}"
+                    );
+                    if let Some(session_path) = state["session"].as_str()
+                        && let Ok(persisted) = std::fs::read_to_string(session_path)
+                    {
+                        assert!(
+                            !persisted.contains(expected_text),
+                            "disconnected input {expected_text} must not be persisted in {session_path}"
+                        );
+                    }
+
+                    g.turn_release.notify_one();
+                    let _ = tokio::time::timeout(Duration::from_secs(5), turn_task).await.unwrap().unwrap().unwrap();
+                    g.host.shutdown().await;
                 }
 
                 // 2. Post-commit disconnect must still complete publication/finalization
-                // for `steer`, `follow_up`, and busy `prompt`.
+                // for `steer`, `follow_up`, and busy `prompt`, hitting real `steer` vs `follow` queues.
                 for (method, queue_key, expected_text, params) in [
-                    (methods::STEER, "follow", "committed-steer", json!({ "text": "committed-steer" })),
+                    (methods::STEER, "steer", "committed-steer", json!({ "text": "committed-steer" })),
                     (methods::FOLLOW_UP, "follow", "committed-follow", json!({ "text": "committed-follow" })),
                     (methods::PROMPT, "follow", "committed-busy-prompt", json!({ "text": "committed-busy-prompt" })),
                 ] {
                     let g = setup_gated_host(false, true).await;
+                    let turn_task = start_busy_turn(&g).await;
                     let (client, server) = tokio::io::duplex(65536);
                     let (sr, sw) = tokio::io::split(server);
                     let mut server_task =
-                        tokio::task::spawn_local(serve(g.host.clone(), sr, sw, true, std::future::pending()));
+                        tokio::task::spawn_local(serve(g.host.clone(), sr, sw, false, std::future::pending()));
                     let (cr, mut cw) = tokio::io::split(client);
                     let mut cr = BufReader::new(cr);
 
@@ -1870,8 +1954,21 @@ pub(super) mod tests {
                     assert_eq!(
                         snap[queue_key][0]["text"].as_str(),
                         Some(expected_text),
-                        "committed input must not be lost after {method} post-commit disconnect: {snap}"
+                        "committed input must be in {queue_key} queue after {method} post-commit disconnect: {snap}"
                     );
+
+                    g.turn_release.notify_one();
+                    let turn_res = tokio::time::timeout(Duration::from_secs(5), turn_task)
+                        .await
+                        .unwrap()
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(
+                        turn_res["text"].as_str(),
+                        Some(format!("echo: {expected_text}").as_str()),
+                        "running turn must drain {queue_key} queue and produce result for {method}: {turn_res}"
+                    );
+                    g.host.shutdown().await;
                 }
             })
             .await;

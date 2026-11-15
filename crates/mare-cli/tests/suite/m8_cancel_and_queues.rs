@@ -227,6 +227,14 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
             local block_commit = false
             local entered_tx, entered_rx = mare.task.channel()
             local release_tx, release_rx = mare.task.channel()
+            local queued_texts = {}
+
+            C:on("agent/queue", function(snap)
+                queued_texts = {}
+                for _, item in ipairs(snap.follow or {}) do
+                    queued_texts[item.text] = true
+                end
+            end)
 
             C:on("session/commit-ready", function()
                 if block_commit then
@@ -245,16 +253,21 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
                 block_commit = false
 
                 local tok = mare.task.token()
+                local racer_started_tx, racer_started_rx = mare.task.channel()
+                local racer_done = false
                 local racer_ok, racer_err
                 local racer = mare.task.spawn(function()
+                    racer_started_tx:send(true)
                     racer_ok, racer_err = pcall(function()
                         A:follow_up(nil, "racer-" .. order, { cancel = tok })
                     end)
+                    racer_done = true
                 end)
 
-                -- Let racer enter inputs.lua's lock(cancel) -> mare.task.select(rx:recv(), cancel:wait()).
+                -- Confirm racer reached lock(cancel) -> mare.task.select(rx:recv(), cancel:wait()) and is blocked.
+                assert(racer_started_rx:recv() == true)
                 mare.task.yield()
-                mare.task.yield()
+                assert(not racer_done, "racer must be waiting on inputs lock before race: " .. order)
 
                 if order == "cancel_first" then
                     tok:cancel()
@@ -266,12 +279,21 @@ async fn inputs_lock_cancel_race_does_not_leak_lock_token() {
 
                 assert(mare.task.timeout(1000, function() holder:wait() end), "holder timed out for " .. order)
                 assert(mare.task.timeout(1000, function() racer:wait() end), "racer timed out for " .. order)
+                assert(not racer_ok, "racer must fail with cancellation for " .. order)
+                assert(
+                    tostring(racer_err):find("cancelled", 1, true) ~= nil,
+                    "expected cancelled error for " .. order .. ", got: " .. tostring(racer_err)
+                )
 
                 -- Subsequent queue mutation must still acquire the lock without deadlocking.
                 local after_ok = mare.task.timeout(1000, function()
                     A:follow_up(nil, "after-" .. order)
                 end)
                 assert(after_ok, "inputs lock token leaked after cancel race: " .. order)
+
+                assert(queued_texts["holder-" .. order], "holder input missing from queue for " .. order)
+                assert(not queued_texts["racer-" .. order], "cancelled racer input must not be enqueued for " .. order)
+                assert(queued_texts["after-" .. order], "after input missing from queue for " .. order)
             end
 
             return true

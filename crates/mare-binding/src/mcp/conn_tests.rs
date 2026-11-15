@@ -1116,3 +1116,109 @@ async fn http_initialize_retry_backoff_sequence_is_pinned() {
         "second retry delay ~1000ms: {d2:?}"
     );
 }
+
+#[tokio::test]
+async fn event_queue_full_reconnect_and_close_finish_without_deadlock() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    let n = match stream.read(&mut tmp).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+                    let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let headers = String::from_utf8_lossy(&buf[..hdr_end]).to_string();
+                    let content_len = headers
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim().eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    if buf.len() < hdr_end + 4 + content_len {
+                        continue;
+                    }
+                    let body = &buf[hdr_end + 4..hdr_end + 4 + content_len];
+                    let first_line = headers.lines().next().unwrap_or("");
+                    let (status, resp_body) = if first_line.starts_with("GET ") {
+                        ("405 Method Not Allowed", String::new())
+                    } else if first_line.starts_with("DELETE ") {
+                        ("200 OK", String::new())
+                    } else {
+                        let req: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
+                        let method = req["method"].as_str().unwrap_or("");
+                        if req.get("id").is_none() {
+                            ("202 Accepted", String::new())
+                        } else {
+                            let result = match method {
+                                "initialize" => serde_json::json!({
+                                    "protocolVersion": "2025-03-26",
+                                    "capabilities": {},
+                                    "serverInfo": { "name": "test", "version": "1.0" }
+                                }),
+                                "tools/list" => serde_json::json!({ "tools": [] }),
+                                "prompts/list" => serde_json::json!({ "prompts": [] }),
+                                "resources/list" => serde_json::json!({ "resources": [] }),
+                                "resources/templates/list" => serde_json::json!({ "resourceTemplates": [] }),
+                                _ => serde_json::json!({}),
+                            };
+                            let resp = serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": req["id"],
+                                "result": result,
+                            });
+                            ("200 OK", resp.to_string())
+                        }
+                    };
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
+                        resp_body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    break;
+                }
+            });
+        }
+    });
+
+    let raw = serde_json::json!({ "url": format!("http://{addr}/mcp") });
+    let inner = Inner::new(Spec::parse(raw).unwrap(), None);
+    inner.start().await.unwrap();
+
+    // Simulate transport drop so the next refresh() triggers reconnect with had == true.
+    inner.conn.lock().await.svc.take();
+
+    // Fill the bounded event queue completely before the consumer calls refresh().
+    for _ in 0..EVENT_CAPACITY {
+        inner.tx.try_send(Event::ToolsChanged).unwrap();
+    }
+
+    // Trigger many debounced notifications while the queue is full; waiting tasks must stay bounded.
+    let handler = inner.handler();
+    for _ in 0..50 {
+        handler.debounced(0);
+    }
+
+    let refresh_res = tokio::time::timeout(Duration::from_secs(2), inner.refresh()).await;
+    assert!(refresh_res.is_ok(), "refresh() deadlocked on full event queue during reconnect");
+    refresh_res.unwrap().unwrap();
+
+    let close_res = tokio::time::timeout(Duration::from_secs(2), inner.close()).await;
+    assert!(close_res.is_ok(), "close() deadlocked after reconnect on full event queue");
+    assert!(inner.next_event().await.is_none(), "closed client must return None from next_event()");
+
+    server.abort();
+}

@@ -137,7 +137,7 @@ fn groups(_session: u32) -> io::Result<BTreeMap<i32, i32>> {
     Err(io::Error::other("session inspection unsupported"))
 }
 
-pub(super) fn alive(session: u32) -> bool {
+pub(crate) fn alive(session: u32) -> bool {
     // Inspection failure is unknown, never confirmed stopped.
     groups(session).map_or(true, |g| !g.is_empty())
 }

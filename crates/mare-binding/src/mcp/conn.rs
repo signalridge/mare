@@ -7,7 +7,7 @@
 //! really fetched again. Page cap and list budget after dsh `mcp-client/src/probe.ts` (MIT).
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use rmcp::model::{
     CallToolRequest, CallToolRequestParams, CancelledNotificationParam, ClientRequest, ProgressToken, ServerResult,
 };
 use rmcp::service::{ClientCacheConfig, Peer, PeerRequestOptions, RoleClient};
-use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+use tokio::sync::{Mutex, Notify, broadcast, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::conn_handler::{Handler, ProgressTracker, Service};
@@ -64,6 +64,8 @@ pub(crate) struct Inner {
     human_waits: crate::human_wait::HumanWaits,
     pub stderr: Arc<StdMutex<VecDeque<String>>>,
     closed: CancellationToken,
+    reconnected: AtomicBool,
+    reconnected_notify: Notify,
     /// the host whose shutdown ends a stdio server's tree
     owner: Option<crate::trees::Owner>,
     #[cfg(test)]
@@ -94,6 +96,8 @@ impl Inner {
             human_waits: Default::default(),
             stderr: Default::default(),
             closed: CancellationToken::new(),
+            reconnected: AtomicBool::new(false),
+            reconnected_notify: Notify::new(),
             owner,
             #[cfg(test)]
             response_received: StdMutex::new(None),
@@ -104,6 +108,7 @@ impl Inner {
         Handler {
             server: Arc::from(self.spec.name.as_str()),
             tx: self.tx.clone(),
+            closed: self.closed.clone(),
             pending: self.pending.clone(),
             next_id: self.next_id.clone(),
             roots: Arc::new(roots_of(&self.spec)),
@@ -207,7 +212,8 @@ impl Inner {
         }
         self.open(&mut conn).await.map_err(|e| redact_str(&e))?;
         if had {
-            let _ = self.tx.send(Event::Reconnected).await;
+            self.reconnected.store(true, Ordering::SeqCst);
+            self.reconnected_notify.notify_one();
         }
         Ok(conn.svc.as_ref().map(|s| s.peer().clone()).expect("connected"))
     }
@@ -221,7 +227,8 @@ impl Inner {
         }
         self.teardown(&mut conn).await;
         self.open(&mut conn).await.map_err(|e| redact_str(&e))?;
-        let _ = self.tx.send(Event::Reconnected).await;
+        self.reconnected.store(true, Ordering::SeqCst);
+        self.reconnected_notify.notify_one();
         Ok(())
     }
 
@@ -277,10 +284,30 @@ impl Inner {
     }
 
     pub(crate) async fn next_event(&self) -> Option<Event> {
+        if self.closed.is_cancelled() {
+            return None;
+        }
+        if self.reconnected.swap(false, Ordering::SeqCst) {
+            return Some(Event::Reconnected);
+        }
         let mut rx = self.rx.lock().await;
-        tokio::select! {
-            ev = rx.recv() => ev,
-            _ = self.closed.cancelled() => None,
+        loop {
+            if self.closed.is_cancelled() {
+                return None;
+            }
+            if self.reconnected.swap(false, Ordering::SeqCst) {
+                return Some(Event::Reconnected);
+            }
+            tokio::select! {
+                biased;
+                _ = self.closed.cancelled() => return None,
+                _ = self.reconnected_notify.notified() => {
+                    if self.reconnected.swap(false, Ordering::SeqCst) {
+                        return Some(Event::Reconnected);
+                    }
+                }
+                ev = rx.recv() => return ev,
+            }
         }
     }
 

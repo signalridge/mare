@@ -238,6 +238,7 @@ impl<T: rmcp::transport::Transport<RoleClient>> rmcp::transport::Transport<RoleC
 pub(crate) struct Handler {
     pub(super) server: Arc<str>,
     pub(super) tx: mpsc::Sender<Event>,
+    pub(super) closed: CancellationToken,
     pub(super) pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
     pub(super) next_id: Arc<AtomicU64>,
     pub(super) roots: Arc<Vec<Root>>,
@@ -266,20 +267,28 @@ fn client_config() -> ClientConfig {
 }
 
 impl Handler {
-    fn debounced(&self, kind: usize) {
+    pub(super) fn debounced(&self, kind: usize) {
         let g = self.gens[kind].fetch_add(1, Ordering::SeqCst) + 1;
         let gens = self.gens.clone();
         let tx = self.tx.clone();
+        let closed = self.closed.clone();
+        let server = self.server.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(DEBOUNCE).await;
-            if gens[kind].load(Ordering::SeqCst) == g {
-                let _ = tx
-                    .send(match kind {
-                        0 => Event::ToolsChanged,
-                        1 => Event::PromptsChanged,
-                        _ => Event::ResourcesChanged,
-                    })
-                    .await;
+            tokio::select! {
+                biased;
+                _ = closed.cancelled() => return,
+                _ = tokio::time::sleep(DEBOUNCE) => {}
+            }
+            if closed.is_cancelled() || gens[kind].load(Ordering::SeqCst) != g {
+                return;
+            }
+            let ev = match kind {
+                0 => Event::ToolsChanged,
+                1 => Event::PromptsChanged,
+                _ => Event::ResourcesChanged,
+            };
+            if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(ev) {
+                mcp_log(&server, "warn", "event queue full; dropping debounced list_changed event");
             }
         });
     }
@@ -323,6 +332,7 @@ impl ClientHandler for Handler {
         let send_res = tokio::select! {
             res = self.tx.send(Event::Elicit { id, params, cancel: cancelled.clone() }) => res,
             _ = cancelled.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
+            _ = self.closed.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
         };
         if send_res.is_err() {
             return cancel().map_err(|e| McpError::internal_error(e.to_string(), None));
@@ -330,6 +340,7 @@ impl ClientHandler for Handler {
         let answer = tokio::select! {
             result = tokio::time::timeout(ELICIT_TIMEOUT, rx) => result,
             _ = cancelled.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
+            _ = self.closed.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
         };
         match answer {
             Ok(Ok(v)) => serde_json::from_value::<ElicitResult>(v)

@@ -75,6 +75,11 @@ fn tree_has_live_member(pid: u32) -> bool {
     if !platform::tree_alive(Some(pid)) {
         return false;
     }
+    // Check all process groups in the PTY session first; inspection failure returns true
+    // so an unreadable /proc is never misreported as cleanly stopped.
+    if platform::session_alive(pid) {
+        return true;
+    }
     if let Some((state, _)) = proc_stat_state_and_pgrp(pid)
         && state != 'Z'
     {
@@ -82,7 +87,7 @@ fn tree_has_live_member(pid: u32) -> bool {
     }
     let target_pgrp = pid as i32;
     let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
+        return true;
     };
     for entry in entries.flatten() {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
@@ -326,5 +331,71 @@ mod tests {
             assert!(LIVE.lock().unwrap().as_ref().is_some_and(|set| set.contains(&pid)));
         }
         assert!(LIVE.lock().unwrap().as_ref().is_none_or(|set| !set.contains(&pid)));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn end_all_graceful_kills_other_pgrp_in_session_after_leader_exits() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let mut cmd = std::process::Command::new("sh");
+        cmd.arg("-c")
+            .arg(
+                r#"python3 -c 'import os, signal, sys, time; os.setpgid(0, 0); signal.signal(signal.SIGTERM, signal.SIG_IGN); f = open(sys.argv[1], "w"); f.write(f"{os.getpid()}\n"); f.close(); time.sleep(30)' "$1" &"#,
+            )
+            .arg("_")
+            .arg(&pid_file);
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut leader = cmd.spawn().unwrap();
+        let leader_pid = leader.id();
+        let _ = leader.wait().unwrap();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let child_pid: u32 = loop {
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && text.ends_with('\n')
+                && let Ok(pid) = text.trim().parse::<u32>()
+            {
+                break pid;
+            }
+            assert!(std::time::Instant::now() < deadline, "timed out waiting for child pid");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+
+        struct KillOnDrop(i32);
+        impl Drop for KillOnDrop {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::kill(self.0, libc::SIGKILL);
+                }
+            }
+        }
+        let _guard = KillOnDrop(child_pid as i32);
+
+        // Ensure child is alive in the same session (leader_pid) but a different process group.
+        assert_eq!(unsafe { libc::kill(child_pid as i32, 0) }, 0);
+        let child_pgid = unsafe { libc::getpgid(child_pid as i32) };
+        let child_sid = unsafe { libc::getsid(child_pid as i32) };
+        assert_eq!(child_sid, leader_pid as i32);
+        assert_ne!(child_pgid, leader_pid as i32);
+
+        let lua = Lua::new();
+        Owner::of(&lua).set(leader_pid, true);
+        let unconfirmed = end_all_graceful(&lua).await;
+        assert!(unconfirmed.is_empty(), "expected clean shutdown, got unconfirmed: {unconfirmed:?}");
+        assert_ne!(
+            unsafe { libc::kill(child_pid as i32, 0) },
+            0,
+            "job in another process group of the PTY session survived shutdown"
+        );
     }
 }
