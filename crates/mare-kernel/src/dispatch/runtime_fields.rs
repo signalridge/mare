@@ -1,5 +1,5 @@
 use mare_shared::lua::{HISTORY_LOSSLESS_MAX_NODES, json_to_lua_lossless_bounded, strict_lua_to_json_bounded};
-use mlua::{Lua, MultiValue, Table, Value};
+use mlua::{Lua, LuaSerdeExt, MultiValue, Table, Value};
 use tokio_util::sync::CancellationToken;
 
 /// Projected runtime-only fields and table identities captured before converting an event's
@@ -42,7 +42,233 @@ fn collect_runtime_fields(table: &Table) -> mlua::Result<Vec<(&'static str, Valu
     Ok(fields)
 }
 
-/// Project runtime-only fields (`cancel` token, `_rebuild_tool_declarations` function) out of a
+fn copy_table_with_overrides(
+    lua: &Lua,
+    table: &Table,
+    metatable: Option<Table>,
+    mut override_entry: impl FnMut(&Value, Value) -> mlua::Result<Option<Value>>,
+) -> mlua::Result<Table> {
+    let copy = lua.create_table()?;
+    for pair in table.pairs::<Value, Value>() {
+        let (k, v) = pair?;
+        if let Some(new_v) = override_entry(&k, v)? {
+            copy.raw_set(k, new_v)?;
+        }
+    }
+    if let Some(mt) = metatable {
+        copy.set_metatable(Some(mt))?;
+    }
+    Ok(copy)
+}
+
+fn is_bool_wire_key(key: &Value) -> bool {
+    match key {
+        Value::Boolean(_) => true,
+        Value::String(s) => s.to_str().is_ok_and(|k| k == "true" || k == "false"),
+        _ => false,
+    }
+}
+
+/// A bool parameter's per-route mapping is keyed by the value: `[true]` / `[false]` (or their
+/// string forms, which `P.mapping` falls back to). Project boolean keys to their string form and
+/// drop function mappings; a boolean key wins over its string twin, as it does in `P.mapping`.
+fn project_bool_wire_map(lua: &Lua, map: &Table) -> mlua::Result<Option<Table>> {
+    if map.metatable().is_some() {
+        return Ok(None);
+    }
+    let mut changed = false;
+    let mut bool_keys = [false; 2];
+    for pair in map.pairs::<Value, Value>() {
+        let (k, v) = pair?;
+        if let Value::Boolean(b) = k {
+            bool_keys[usize::from(b)] = true;
+            changed = true;
+        } else if is_bool_wire_key(&k) && matches!(v, Value::Function(_)) {
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let copy = lua.create_table()?;
+    for pair in map.pairs::<Value, Value>() {
+        let (k, v) = pair?;
+        if is_bool_wire_key(&k) && matches!(v, Value::Function(_)) {
+            continue;
+        }
+        match k {
+            Value::Boolean(b) => copy.raw_set(if b { "true" } else { "false" }, v)?,
+            Value::String(ref s)
+                if s.to_str().is_ok_and(|k| bool_keys[usize::from(k == "true")] && (k == "true" || k == "false")) => {}
+            k => copy.raw_set(k, v)?,
+        }
+    }
+    Ok(Some(copy))
+}
+
+fn project_wire_table(lua: &Lua, wire: &Table, allow_bool_map: bool) -> mlua::Result<Option<Table>> {
+    if wire.metatable().is_some() {
+        return Ok(None);
+    }
+    let mut overrides: Vec<(String, Option<Value>)> = Vec::new();
+    for pair in wire.pairs::<Value, Value>() {
+        let (k, v) = pair?;
+        let Value::String(ref s) = k else {
+            continue;
+        };
+        let Ok(route) = s.to_str() else {
+            continue;
+        };
+        if matches!(v, Value::Function(_)) {
+            overrides.push((route.to_string(), None));
+        } else if allow_bool_map
+            && let Value::Table(ref bool_map) = v
+            && let Some(projected) = project_bool_wire_map(lua, bool_map)?
+        {
+            overrides.push((route.to_string(), Some(Value::Table(projected))));
+        }
+    }
+    if overrides.is_empty() {
+        return Ok(None);
+    }
+    copy_table_with_overrides(lua, wire, None, |k, v| {
+        if let Value::String(s) = k
+            && let Ok(route) = s.to_str()
+            && let Some((_, replacement)) = overrides.iter().find(|(name, _)| name == &*route)
+        {
+            return Ok(replacement.clone());
+        }
+        Ok(Some(v))
+    })
+    .map(Some)
+}
+
+fn project_options_table(lua: &Lua, options: &Table) -> mlua::Result<Option<Table>> {
+    let mt = match options.metatable() {
+        None => None,
+        Some(mt) if mt == lua.array_metatable() => Some(mt),
+        Some(_) => return Ok(None),
+    };
+    let mut updates: Vec<(usize, Table)> = Vec::new();
+    for pair in options.pairs::<Value, Value>() {
+        let (k, v) = pair?;
+        let (Value::Integer(idx), Value::Table(opt_table)) = (k, v) else {
+            continue;
+        };
+        if opt_table.metatable().is_some() {
+            continue;
+        }
+        if let Value::Table(opt_wire) = opt_table.raw_get::<Value>("wire")?
+            && let Some(projected_wire) = project_wire_table(lua, &opt_wire, false)?
+        {
+            let projected_opt = copy_table_with_overrides(lua, &opt_table, None, |ok, ov| {
+                if let Value::String(s) = ok
+                    && s.to_str().is_ok_and(|name| name == "wire")
+                {
+                    return Ok(Some(Value::Table(projected_wire.clone())));
+                }
+                Ok(Some(ov))
+            })?;
+            updates.push((idx as usize, projected_opt));
+        }
+    }
+    if updates.is_empty() {
+        return Ok(None);
+    }
+    copy_table_with_overrides(lua, options, mt, |k, v| {
+        if let Value::Integer(idx) = k
+            && let Some((_, updated)) = updates.iter().find(|(i, _)| *i == *idx as usize)
+        {
+            return Ok(Some(Value::Table(updated.clone())));
+        }
+        Ok(Some(v))
+    })
+    .map(Some)
+}
+
+fn project_param_def_table(lua: &Lua, def: &Table) -> mlua::Result<Option<Table>> {
+    if def.metatable().is_some() {
+        return Ok(None);
+    }
+    let projected_wire = match def.raw_get::<Value>("wire")? {
+        Value::Table(wire) => project_wire_table(lua, &wire, true)?,
+        _ => None,
+    };
+    let projected_options = match def.raw_get::<Value>("options")? {
+        Value::Table(options) => project_options_table(lua, &options)?,
+        _ => None,
+    };
+    if projected_wire.is_none() && projected_options.is_none() {
+        return Ok(None);
+    }
+    copy_table_with_overrides(lua, def, None, |k, v| {
+        if let Value::String(s) = k
+            && let Ok(name) = s.to_str()
+        {
+            if name == "wire"
+                && let Some(ref w) = projected_wire
+            {
+                return Ok(Some(Value::Table(w.clone())));
+            }
+            if name == "options"
+                && let Some(ref o) = projected_options
+            {
+                return Ok(Some(Value::Table(o.clone())));
+            }
+        }
+        Ok(Some(v))
+    })
+    .map(Some)
+}
+
+fn project_model_table(lua: &Lua, model: &Table) -> mlua::Result<Option<Table>> {
+    if model.metatable().is_some() {
+        return Ok(None);
+    }
+    let Value::Table(params) = model.raw_get::<Value>("params")? else {
+        return Ok(None);
+    };
+    if params.metatable().is_some() {
+        return Ok(None);
+    }
+    let mut updated_params: Vec<(String, Table)> = Vec::new();
+    for pair in params.pairs::<Value, Value>() {
+        let (k, v) = pair?;
+        let (Value::String(s), Value::Table(def)) = (k, v) else {
+            continue;
+        };
+        let Ok(name) = s.to_str() else {
+            continue;
+        };
+        if let Some(projected_def) = project_param_def_table(lua, &def)? {
+            updated_params.push((name.to_string(), projected_def));
+        }
+    }
+    if updated_params.is_empty() {
+        return Ok(None);
+    }
+    let projected_params = copy_table_with_overrides(lua, &params, None, |k, v| {
+        if let Value::String(s) = k
+            && let Ok(name) = s.to_str()
+            && let Some((_, updated)) = updated_params.iter().find(|(n, _)| n == &*name)
+        {
+            return Ok(Some(Value::Table(updated.clone())));
+        }
+        Ok(Some(v))
+    })?;
+    copy_table_with_overrides(lua, model, None, |k, v| {
+        if let Value::String(s) = k
+            && s.to_str().is_ok_and(|name| name == "params")
+        {
+            return Ok(Some(Value::Table(projected_params.clone())));
+        }
+        Ok(Some(v))
+    })
+    .map(Some)
+}
+
+/// Project runtime-only fields (`cancel` token, `_rebuild_tool_declarations` function,
+/// `on_attempt` function, and supported functional parameter rules in `model.params`) out of a
 /// Lua value before strict bounded JSON conversion. Any other function, userdata, or unsupported
 /// metatable is rejected by `strict_lua_to_json_bounded`.
 pub(crate) fn project_value_for_strict_json(
@@ -56,7 +282,21 @@ pub(crate) fn project_value_for_strict_json(
             let fields = collect_runtime_fields(&table)?;
             let orig_model = table.raw_get::<Value>("model")?;
             let orig_tools = table.raw_get::<Value>("tools")?;
-            let json = if fields.is_empty() {
+            let projected_model = match &orig_model {
+                Value::Table(model_table) => project_model_table(lua, model_table)?,
+                _ => None,
+            };
+            let projected_self_model = if matches!(orig_model, Value::Nil)
+                && matches!(table.raw_get::<Value>("id")?, Value::String(_))
+                && matches!(table.raw_get::<Value>("provider")?, Value::String(_))
+            {
+                project_model_table(lua, &table)?
+            } else {
+                None
+            };
+            let json = if let Some(self_model) = projected_self_model {
+                strict_lua_to_json_bounded(lua, Value::Table(self_model), max_nodes)?
+            } else if fields.is_empty() && projected_model.is_none() {
                 strict_lua_to_json_bounded(lua, Value::Table(table), max_nodes)?
             } else {
                 let copy = lua.create_table()?;
@@ -64,9 +304,16 @@ pub(crate) fn project_value_for_strict_json(
                     let (k, v) = pair?;
                     if let Value::String(ref s) = k
                         && let Ok(key) = s.to_str()
-                        && fields.iter().any(|(name, _)| *name == &*key)
                     {
-                        continue;
+                        if fields.iter().any(|(name, _)| *name == &*key) {
+                            continue;
+                        }
+                        if key == "model"
+                            && let Some(ref proj_model) = projected_model
+                        {
+                            copy.raw_set(k, proj_model.clone())?;
+                            continue;
+                        }
                     }
                     copy.raw_set(k, v)?;
                 }
@@ -185,4 +432,120 @@ pub fn restore_event_result(
         }
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_supported_model_param_functions_and_restores_identity() {
+        let lua = Lua::new();
+        let req: Table = lua
+            .load(
+                r#"
+                local arr_mt = ...
+                local model = {
+                    id = "m",
+                    provider = "p",
+                    ref = "p/m",
+                    extra_array = setmetatable({}, arr_mt),
+                    params = {
+                        custom = {
+                            default = true,
+                            wire = {
+                                responses = function(r) r.test = true end,
+                                chat = { ["reasoning.effort"] = "$value" },
+                            },
+                        },
+                        mode = {
+                            type = "enum",
+                            default = "fast",
+                            options = setmetatable({
+                                { value = "fast", wire = { responses = function(r) r.fast = true end } },
+                                "deep",
+                            }, arr_mt),
+                        },
+                        flag = {
+                            type = "bool",
+                            default = true,
+                            wire = {
+                                responses = {
+                                    [true] = function(r) r.flag = true end,
+                                    [false] = function(r) r.flag = false end,
+                                },
+                            },
+                        },
+                        toggle = {
+                            type = "bool",
+                            default = false,
+                            wire = {
+                                chat = { [true] = { ["a.b"] = true }, [false] = false, ["true"] = "shadowed" },
+                            },
+                        },
+                    },
+                }
+                return {
+                    model = model,
+                    system = "sys",
+                    _rebuild_tool_declarations = function() end,
+                }
+                "#,
+            )
+            .call(lua.array_metatable())
+            .unwrap();
+
+        let orig_model_ptr = req.get::<Table>("model").unwrap().to_pointer();
+        let projected =
+            project_event_args(&lua, "request/build", MultiValue::from_vec(vec![Value::Table(req.clone())])).unwrap();
+
+        let mut returned = projected.json_args[0].clone();
+        assert_eq!(returned["model"]["params"]["custom"]["wire"]["chat"]["reasoning.effort"], "$value");
+        assert!(returned["model"]["params"]["custom"]["wire"].get("responses").is_none());
+        assert!(returned["model"]["params"]["mode"]["options"][0]["wire"].get("responses").is_none());
+        assert_eq!(returned["model"]["params"]["flag"]["wire"]["responses"], serde_json::json!({}));
+        assert_eq!(
+            returned["model"]["params"]["toggle"]["wire"]["chat"],
+            serde_json::json!({"true": {"a.b": true}, "false": false})
+        );
+
+        returned["system"] = serde_json::json!("edited");
+        let restored = restore_event_result(&lua, &projected, &returned).unwrap();
+        let Value::Table(restored_req) = restored else {
+            panic!("expected table");
+        };
+        assert_eq!(restored_req.get::<String>("system").unwrap(), "edited");
+        let restored_model: Table = restored_req.get("model").unwrap();
+        assert_eq!(restored_model.to_pointer(), orig_model_ptr);
+        assert!(
+            lua.load("local m = ...; return type(m.params.custom.wire.responses) == 'function' and type(m.params.mode.options[1].wire.responses) == 'function' and type(m.params.flag.wire.responses[true]) == 'function' and m.params.toggle.wire.chat[true]['a.b'] == true")
+                .call::<bool>(restored_model)
+                .unwrap()
+        );
+
+        // Mutating model in the hook response must prevent identity restoration.
+        let mut mutated = projected.json_args[0].clone();
+        mutated["model"]["id"] = serde_json::json!("tampered");
+        let restored_mutated = restore_event_result(&lua, &projected, &mutated).unwrap();
+        let Value::Table(mutated_req) = restored_mutated else {
+            panic!("expected table");
+        };
+        assert_ne!(mutated_req.get::<Table>("model").unwrap().to_pointer(), orig_model_ptr);
+    }
+
+    #[test]
+    fn rejects_unsupported_functions_inside_model() {
+        let lua = Lua::new();
+        for script in [
+            "return { model = { id = 'm', provider = 'p', bad_fn = function() end } }",
+            "return { model = { id = 'm', provider = 'p', params = { custom = { bad_fn = function() end } } } }",
+            "return { model = { id = 'm', provider = 'p', params = { custom = { wire = { responses = { nested = function() end } } } } } }",
+        ] {
+            let req: Table = lua.load(script).eval().unwrap();
+            let err = project_event_args(&lua, "request/build", MultiValue::from_vec(vec![Value::Table(req)]))
+                .err()
+                .expect("unsupported function on model must still be rejected");
+            assert!(err.to_string().contains("unsupported JSON value"), "unexpected error: {err}");
+        }
+    }
 }
