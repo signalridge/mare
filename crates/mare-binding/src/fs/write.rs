@@ -6,6 +6,31 @@ use std::path::{Path, PathBuf};
 /// re-anchored to the root it was checked against when it actually happens.
 pub type Beneath = Option<Vec<PathBuf>>;
 
+/// Reject any existing symlink component between a controlled root and `raw_path`,
+/// including symlinks that point back inside the same root.
+fn reject_symlinks_under_root(roots: &[PathBuf], raw_path: &Path) -> std::io::Result<()> {
+    for root in roots {
+        if let Ok(rel) = raw_path.strip_prefix(root) {
+            let mut cur = root.clone();
+            for comp in rel.components() {
+                cur.push(comp);
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(m) if m.file_type().is_symlink() => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            format!("refusing symlink in controlled root write: {}", cur.display()),
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The canonical writable root containing `path` and the path relative to it.
 fn anchor(roots: &[PathBuf], path: &Path) -> Option<(PathBuf, PathBuf)> {
     let real = crate::ossandbox::resolve(path);
@@ -431,9 +456,9 @@ fn write_file_inner(
     // them, as the kernel does — dsh fs-sandbox index.ts:148-175): `ws/link/..` can't be checked
     // as `ws/` and then opened as link's parent, and a write through a link edits its target
     let physical = crate::ossandbox::resolve(path);
-    let path: &Path = &physical;
     if let Some(roots) = beneath {
-        match anchor(roots, path) {
+        reject_symlinks_under_root(roots, path)?;
+        match anchor(roots, &physical) {
             Some((_root, _rel)) => {
                 #[cfg(target_os = "linux")]
                 if let Some(r) = write_beneath(&_root, &_rel, data, append, atomic, create_new, mode) {
@@ -441,18 +466,19 @@ fn write_file_inner(
                 }
             }
             // checked as writable a moment ago, now resolves outside every root: swapped
-            None if !crate::ossandbox::resolve(path).starts_with("/dev") => {
+            None if !physical.starts_with("/dev") => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     format!(
                         "sandbox: {} changed after the policy check (now outside the writable roots)",
-                        path.display()
+                        physical.display()
                     ),
                 ));
             }
             None => {}
         }
     }
+    let path: &Path = &physical;
     // a private file (mode without group/other bits: auth.json, state, locks); Windows has no mode
     // bits: such a file gets the private DACL instead (`mare_shared::private`), anything else
     // inherits the directory's ACL

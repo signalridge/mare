@@ -389,22 +389,48 @@ local function sanitize_utf8(s)
 		if c < 0x80 then
 			out[#out + 1] = string.char(c)
 			i = i + 1
-		else
-			local ok_cp, next_i = nil, nil
-			if utf8 then
-				local cp = utf8.codepoint(s, i, i)
-				if cp then
-					ok_cp = true
-					next_i = utf8.offset(s, 2, i) or (n + 1)
-				end
-			end
-			if ok_cp then
-				out[#out + 1] = s:sub(i, next_i - 1)
-				i = next_i
+		elseif c >= 0xC2 and c <= 0xDF and i + 1 <= n then
+			local c2 = s:byte(i + 1)
+			if c2 >= 0x80 and c2 <= 0xBF then
+				out[#out + 1] = s:sub(i, i + 1)
+				i = i + 2
 			else
 				out[#out + 1] = string.format("\\x%02x", c)
 				i = i + 1
 			end
+		elseif c >= 0xE0 and c <= 0xEF and i + 2 <= n then
+			local c2, c3 = s:byte(i + 1, i + 2)
+			local valid = c2 >= 0x80 and c2 <= 0xBF and c3 >= 0x80 and c3 <= 0xBF
+			if valid and c == 0xE0 and c2 < 0xA0 then
+				valid = false
+			elseif valid and c == 0xED and c2 > 0x9F then
+				valid = false
+			end
+			if valid then
+				out[#out + 1] = s:sub(i, i + 2)
+				i = i + 3
+			else
+				out[#out + 1] = string.format("\\x%02x", c)
+				i = i + 1
+			end
+		elseif c >= 0xF0 and c <= 0xF4 and i + 3 <= n then
+			local c2, c3, c4 = s:byte(i + 1, i + 3)
+			local valid = c2 >= 0x80 and c2 <= 0xBF and c3 >= 0x80 and c3 <= 0xBF and c4 >= 0x80 and c4 <= 0xBF
+			if valid and c == 0xF0 and c2 < 0x90 then
+				valid = false
+			elseif valid and c == 0xF4 and c2 > 0x8F then
+				valid = false
+			end
+			if valid then
+				out[#out + 1] = s:sub(i, i + 3)
+				i = i + 4
+			else
+				out[#out + 1] = string.format("\\x%02x", c)
+				i = i + 1
+			end
+		else
+			out[#out + 1] = string.format("\\x%02x", c)
+			i = i + 1
 		end
 	end
 	return table.concat(out)
@@ -487,17 +513,10 @@ function M.quarantine_path(state_dir, session_id)
 	return ("%s/quarantine/%s-%s-%s.jsonl"):format(state_dir, sid, ts, suffix)
 end
 
---- Append failed session `entries` as JSONL to `path`, creating `<state_dir>/quarantine` if needed.
-function M.quarantine_records(path, entries, reason)
+--- Append failed session `entries` as JSONL to `path`, anchored to `root_dir` (refusing symlinks).
+function M.quarantine_records(path, entries, reason, root_dir)
 	if type(path) ~= "string" or path == "" then
 		return nil, "missing quarantine path"
-	end
-	local dir = path:match("^(.*)/[^/]+$")
-	if dir and dir ~= "" then
-		local ok_dir, err_dir = pcall(mare.fs.mkdir, dir)
-		if not ok_dir then
-			return nil, tostring(err_dir)
-		end
 	end
 	local lines = {}
 	for _, entry in ipairs(entries or {}) do
@@ -507,7 +526,11 @@ function M.quarantine_records(path, entries, reason)
 		return path, nil
 	end
 	local payload = table.concat(lines, "\n") .. "\n"
-	local pcall_ok, w_ok, w_err = pcall(mare.fs.write, path, payload, { append = true, mode = 384 })
+	local opts = { append = true, mode = 384 }
+	if type(root_dir) == "string" and root_dir ~= "" then
+		opts.root = root_dir
+	end
+	local pcall_ok, w_ok, w_err = pcall(mare.fs.write, path, payload, opts)
 	if not pcall_ok then
 		return nil, tostring(w_ok)
 	end

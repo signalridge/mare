@@ -110,11 +110,12 @@ return function(D)
 			return { error = "session changed before the agent record could be persisted" }
 		end
 	end
-	local function write_failure(err, qpath, qerr)
+	local function write_failure(err, qpath, qerr, quarantined_current)
 		return {
 			error = "session write failed: " .. tostring(err),
 			quarantine_path = qpath,
 			quarantine_error = qerr,
+			quarantined_current = quarantined_current == true,
 		}
 	end
 	ctx:on("agent/tool-state", function(ev)
@@ -138,10 +139,11 @@ return function(D)
 			function()
 				S.tool_states[ev.call_id] =
 					{ state = ev.state, side_effect = ev.side_effect, idempotent = ev.idempotent }
-			end
+			end,
+			ev._skip_quarantine and { skip_quarantine = true } or nil
 		)
 		if not ok then
-			return write_failure(err, qpath, qerr)
+			return write_failure(err, qpath, qerr, qpath ~= nil)
 		end
 		return true
 	end)
@@ -173,9 +175,10 @@ return function(D)
 		if not S.initial_model_recorded then
 			local entry, recorded = initial_model_entry()
 			if entry then
-				local ok, err, qpath, qerr = add(entry, S.file ~= nil)
+				local ok, err, qpath, qerr =
+					add(entry, S.file ~= nil, nil, nil, nil, ev._skip_quarantine and { skip_quarantine = true } or nil)
 				if not ok then
-					return write_failure(err, qpath, qerr)
+					return write_failure(err, qpath, qerr, false)
 				end
 			end
 			S.initial_model_recorded = recorded
@@ -202,9 +205,9 @@ return function(D)
 					end
 				end
 			end
-		end)
+		end, ev._skip_quarantine and { skip_quarantine = true } or nil)
 		if not ok then
-			return write_failure(err, qpath, qerr)
+			return write_failure(err, qpath, qerr, qpath ~= nil)
 		end
 		-- the index follows the session from its first message (not only at agent/end), so a
 		-- crash mid-run still leaves it resumable from /resume
@@ -234,9 +237,9 @@ return function(D)
 			kind = "agent/run-end",
 			data = { session_id = S.id, run_id = ev.run_id, leaf = S.leaf },
 			timestamp = mare.task.now(),
-		}, nil, true)
+		}, nil, true, nil, nil, ev._skip_quarantine and { skip_quarantine = true } or nil)
 		if not ok then
-			return write_failure(err, qpath, qerr)
+			return write_failure(err, qpath, qerr, qpath ~= nil)
 		end
 		return true
 	end)
@@ -252,10 +255,13 @@ return function(D)
 			local ok, err, qpath, qerr = add(
 				{ type = "custom", kind = kind, data = data, timestamp = mare.task.now() },
 				S.file ~= nil,
-				ev.durable
+				ev.durable,
+				nil,
+				nil,
+				ev._skip_quarantine and { skip_quarantine = true } or nil
 			)
 			if not ok and S.file then
-				return write_failure(err, qpath, qerr)
+				return write_failure(err, qpath, qerr, qpath ~= nil)
 			end
 			return true
 		end)

@@ -31,7 +31,7 @@ fn headless_plain_save_failure_outputs_final_answer_quarantines_warns_and_exits_
     assert_eq!(out.status.code(), Some(5), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("final answer from model"), "expected final answer on stdout, got:\n{stdout}");
     assert!(stderr.contains("mare: warning:"), "expected warning on stderr, got:\n{stderr}");
-    assert!(stderr.contains("quarantine"), "expected quarantine path in stderr warning, got:\n{stderr}");
+    assert!(stderr.contains("quarantined at "), "expected quarantine path in stderr warning, got:\n{stderr}");
 
     let qdir = home.path().join("state/quarantine");
     let qfiles: Vec<_> = std::fs::read_dir(&qdir)
@@ -40,6 +40,12 @@ fn headless_plain_save_failure_outputs_final_answer_quarantines_warns_and_exits_
         .map(|e| e.path())
         .collect();
     assert_eq!(qfiles.len(), 1, "expected 1 quarantine file, got: {qfiles:?}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&qfiles[0]).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "quarantine file should be private 0600, got {mode:o}");
+    }
     let qtext = std::fs::read_to_string(&qfiles[0]).unwrap();
     assert!(stderr.contains(qfiles[0].to_string_lossy().as_ref()), "stderr should name quarantine file:\n{stderr}");
     let records: Vec<Value> = qtext
@@ -82,10 +88,20 @@ fn headless_json_save_failure_emits_settled_text_reason_save_failed_and_quaranti
     assert_eq!(settled["data"]["reason"], "save_failed", "{settled}");
     assert_eq!(settled["data"]["text"], "json final answer", "{settled}");
     assert!(
-        settled["data"]["error"].as_str().unwrap_or("").contains("quarantine"),
-        "settled.error should mention quarantine: {settled}"
+        settled["data"]["error"].as_str().unwrap_or("").contains("quarantined at "),
+        "settled.error should mention quarantine path: {settled}"
     );
     assert!(stderr.contains("mare: warning:"), "stderr:\n{stderr}");
+
+    let qdir = home.path().join("state/quarantine");
+    let qfiles: Vec<_> = std::fs::read_dir(&qdir)
+        .expect("quarantine dir should exist")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(qfiles.len(), 1, "expected 1 quarantine file, got: {qfiles:?}");
+    let qtext = std::fs::read_to_string(&qfiles[0]).unwrap();
+    assert!(qtext.contains("json final answer"), "quarantine should contain assistant reply:\n{qtext}");
 }
 
 #[test]
@@ -123,7 +139,7 @@ fn run_end_save_failure_after_response_outputs_answer_quarantines_and_exits_5() 
     assert_eq!(out.status.code(), Some(5), "stdout:\n{stdout}\nstderr:\n{stderr}");
     assert!(stdout.contains("answer before run-end fail"), "stdout:\n{stdout}");
     assert!(stderr.contains("mare: warning:"), "stderr:\n{stderr}");
-    assert!(stderr.contains("quarantine"), "stderr:\n{stderr}");
+    assert!(stderr.contains("quarantined at "), "stderr:\n{stderr}");
 
     let qdir = home.path().join("state/quarantine");
     let qfiles: Vec<_> = std::fs::read_dir(&qdir)
@@ -137,17 +153,21 @@ fn run_end_save_failure_after_response_outputs_answer_quarantines_and_exits_5() 
 }
 
 #[test]
-fn save_failure_does_not_override_max_turns() {
+fn save_failure_does_not_override_max_turns_and_still_warns() {
     let home = tempfile::tempdir().unwrap();
     let plugins = home.path().join("config/plugins");
     std::fs::create_dir_all(&plugins).unwrap();
+    // Fail persistence on the tool_result message so turn 1 completes its tool call,
+    // persistence fault + quarantine are genuinely triggered, and turn 2 hits --max-turns 1.
     std::fs::write(
-        plugins.join("fail_run_end.lua"),
+        plugins.join("fail_tool_result.lua"),
         r#"return {
-  name = "fail_run_end",
+  name = "fail_tool_result",
   apply = function(ctx)
-    ctx:on("agent/run-end", function()
-      return { error = "run-end disk full" }
+    ctx:on("agent/persist", function(ev)
+      if ev.message and ev.message.role == "tool_result" then
+        return { error = "tool_result disk full" }
+      end
     end, { priority = 1000 })
   end
 }"#,
@@ -158,7 +178,7 @@ fn save_failure_does_not_override_max_turns() {
     std::fs::write(
         &script,
         json!([
-            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo hi" } }] },
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "faux.json" } }] },
             { "text": "never reached" }
         ])
         .to_string(),
@@ -179,9 +199,63 @@ fn save_failure_does_not_override_max_turns() {
         .unwrap();
 
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(out.status.code(), Some(4), "max_turns (4) must win over save_failed:\n{stdout}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(4), "max_turns (4) must win over save_failed:\n{stdout}\n{stderr}");
     let last: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
     assert_eq!(last["data"]["reason"], "max_turns", "{last}");
+
+    // Save warning must not be masked by max_turns error.
+    assert!(stderr.contains("mare: warning:"), "expected save warning on stderr:\n{stderr}");
+    assert!(stderr.contains("quarantined at "), "expected quarantine path in stderr warning:\n{stderr}");
+    let qdir = home.path().join("state/quarantine");
+    let qfiles: Vec<_> = std::fs::read_dir(&qdir)
+        .expect("quarantine dir should exist")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
+    assert_eq!(qfiles.len(), 1, "expected 1 quarantine file, got: {qfiles:?}");
+    let qtext = std::fs::read_to_string(&qfiles[0]).unwrap();
+    assert!(qtext.contains("tool_result"), "quarantine should contain tool_result:\n{qtext}");
+}
+
+#[test]
+fn structured_output_preserved_on_save_failed() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("state")).unwrap();
+    std::fs::write(home.path().join("state/sessions"), "").unwrap();
+
+    let schema = home.path().join("schema.json");
+    std::fs::write(
+        &schema,
+        json!({
+            "type": "object",
+            "properties": { "answer": { "type": "integer" } },
+            "required": ["answer"],
+            "additionalProperties": false
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "{\"answer\":42}" }]).to_string()).unwrap();
+
+    let out = Command::new(mare_bin())
+        .args(["--json", "--model", "faux/echo", "--output-schema", schema.to_str().unwrap(), "compute"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(5), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let settled: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(settled["data"]["reason"], "save_failed", "{settled}");
+    assert_eq!(settled["data"]["exit_code"], 5, "{settled}");
+    assert_eq!(settled["data"]["text"], "{\"answer\":42}", "{settled}");
+    assert_eq!(settled["data"]["structured"], json!({ "answer": 42 }), "{settled}");
 }
 
 #[tokio::test]
@@ -192,7 +266,6 @@ async fn quarantine_handles_non_utf8_bytes_with_safe_fallback() {
         std::fs::write(env.home.path().join("state/sessions"), "").unwrap();
         let h = env.host().build().await;
         expose(&h);
-        // Trigger a session.record write with invalid UTF-8 bytes in the payload while session writes fail.
         let ok: bool = eval(
             &h,
             r#"local ok, err = S:record(nil, "bad_bytes", { raw = "\xff\xfe\x00abc" }, { persist = true })
@@ -215,7 +288,140 @@ async fn quarantine_handles_non_utf8_bytes_with_safe_fallback() {
             .filter(|l| !l.trim().is_empty())
             .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("invalid JSONL fallback ({e}): {l}")))
             .collect();
-        assert!(!lines.is_empty(), "quarantine file should contain fallback JSONL record");
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["type"], "custom", "{}", lines[0]);
+        assert_eq!(lines[0]["kind"], "bad_bytes", "{}", lines[0]);
+        let raw = lines[0]["data"]["raw"].as_str().expect("raw field should be preserved as string");
+        assert!(raw.contains("abc"), "valid text should be preserved: {raw:?}");
+        assert!(raw.contains("\\xff\\xfe"), "invalid bytes should be escaped: {raw:?}");
+    })
+    .await
+}
+
+#[cfg(unix)]
+#[test]
+fn quarantine_rejects_symlink_outside_state_dir() {
+    let home = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("state")).unwrap();
+    std::fs::write(home.path().join("state/sessions"), "").unwrap();
+    std::os::unix::fs::symlink(outside.path(), home.path().join("state/quarantine")).unwrap();
+
+    let script = home.path().join("faux.json");
+    std::fs::write(&script, json!([{ "text": "still answered" }]).to_string()).unwrap();
+
+    let out = Command::new(mare_bin())
+        .args(["-p", "--model", "faux/echo", "hello"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(5), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    assert!(stdout.contains("still answered"), "stdout:\n{stdout}");
+    assert!(stderr.contains("quarantine failed:"), "expected quarantine failure in stderr:\n{stderr}");
+    assert_eq!(
+        std::fs::read_dir(outside.path()).unwrap().count(),
+        0,
+        "nothing may be written through symlink outside state dir"
+    );
+}
+
+#[tokio::test]
+async fn save_failure_after_open_file_and_initial_model_failure_quarantine_reliably() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "reply after open" }])).build().await;
+        expose(&h);
+        // Wrap mare.store.open so the 1st append_batch (ensure_file) succeeds and opens S.file,
+        // and subsequent append_batch calls (initial_model_entry inside call_sync) fail.
+        exec(
+            &h,
+            r#"local real_open = mare.store.open
+               mare.store.open = function(p, opts)
+                 local f = real_open(p, opts)
+                 local calls = 0
+                 return setmetatable({
+                   append_batch = function(_, batch, o)
+                     calls = calls + 1
+                     if calls >= 3 then
+                       return nil, "injected append_batch failure after open"
+                     end
+                     return f:append_batch(batch, o)
+                   end,
+                 }, {
+                   __index = function(_, k)
+                     local v = f[k]
+                     if type(v) == "function" then
+                       return function(_, ...)
+                         return v(f, ...)
+                       end
+                     end
+                     return v
+                   end,
+                 })
+               end"#,
+        )
+        .await;
+        let opened: String = eval(
+            &h,
+            r#"local ok, err = S:record(nil, "pre_open", { ok = true }, { persist = true })
+               local info = S:info(nil)
+               if ok and info and info.path then return "ok" end
+               return "ok=" .. tostring(ok) .. " err=" .. tostring(err) .. " path=" .. tostring(info and info.path)"#,
+        )
+        .await;
+        assert_eq!(opened, "ok", "session file should be open");
+
+        let res = h.prompt("hello after open", json!({})).await.unwrap();
+        assert_eq!(res["error_kind"], "save_failed", "{res}");
+        assert_eq!(res["text"], "reply after open", "{res}");
+        h.shutdown().await;
+
+        let qdir = env.home.path().join("state/quarantine");
+        let qfiles: Vec<_> = std::fs::read_dir(&qdir)
+            .expect("quarantine dir should exist")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(qfiles.len(), 1, "expected 1 quarantine file, got: {qfiles:?}");
+        let qtext = std::fs::read_to_string(&qfiles[0]).unwrap();
+        assert!(qtext.contains("\"type\":\"model\""), "initial model entry should be quarantined:\n{qtext}");
+        assert!(qtext.contains("hello after open"), "user prompt must still be quarantined:\n{qtext}");
+        assert!(qtext.contains("reply after open"), "assistant reply must be quarantined:\n{qtext}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn persistent_fault_does_not_duplicate_quarantined_records() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.home.path().join("state")).unwrap();
+        std::fs::write(env.home.path().join("state/sessions"), "").unwrap();
+        let h = env.host().faux(json!([{ "text": "reply one" }, { "text": "reply two" }])).build().await;
+        let res1 = h.prompt("first prompt", json!({})).await.unwrap();
+        assert_eq!(res1["error_kind"], "save_failed", "{res1}");
+        let res2 = h.prompt("second prompt", json!({})).await.unwrap();
+        assert_eq!(res2["error_kind"], "save_failed", "{res2}");
+        h.shutdown().await;
+
+        let qdir = env.home.path().join("state/quarantine");
+        let qfiles: Vec<_> = std::fs::read_dir(&qdir)
+            .expect("quarantine dir should exist")
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .collect();
+        assert_eq!(qfiles.len(), 1, "expected 1 quarantine file, got: {qfiles:?}");
+        let qtext = std::fs::read_to_string(&qfiles[0]).unwrap();
+        assert_eq!(qtext.matches("first prompt").count(), 1, "first prompt duplicated:\n{qtext}");
+        assert_eq!(qtext.matches("reply one").count(), 1, "reply one duplicated:\n{qtext}");
+        assert_eq!(qtext.matches("second prompt").count(), 1, "second prompt duplicated:\n{qtext}");
+        assert_eq!(qtext.matches("reply two").count(), 1, "reply two duplicated:\n{qtext}");
     })
     .await
 }

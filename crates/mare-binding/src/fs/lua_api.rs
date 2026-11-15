@@ -227,13 +227,38 @@ fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
                 .map(|boundary| crate::exec_ctx::check(&lua, "write", &boundary.to_string_lossy()))
                 .transpose();
             // the roots the check was made against: the write is re-anchored to them
-            let beneath: Beneath = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy.writable.clone());
+            let explicit_root = opts
+                .as_ref()
+                .map(|o| o.get::<Option<String>>("root"))
+                .transpose()
+                .map(|r| r.flatten().map(|p| resolve(&c, &p)));
+            let active_beneath: Beneath =
+                crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy.writable.clone());
             // inside a tool call: back up the original first (SPEC §5.4.1 snapshot journal)
             let snap = crate::snapshot::in_tool(&lua);
             async move {
                 denied?;
                 let sync_boundary = sync_boundary?;
                 boundary_denied?;
+                let explicit_root = explicit_root?;
+                let beneath: Beneath = match (active_beneath, explicit_root) {
+                    (Some(roots), _) => Some(roots),
+                    (None, Some(root)) => {
+                        if !root.exists() {
+                            let private = mode.is_some_and(|m| m & 0o077 == 0);
+                            let res = if private {
+                                mare_shared::private::create_dir_all(&root)
+                            } else {
+                                std::fs::create_dir_all(&root)
+                            };
+                            if let Err(e) = res {
+                                return nil_err(&lua, e);
+                            }
+                        }
+                        Some(vec![crate::ossandbox::resolve(&root)])
+                    }
+                    (None, None) => None,
+                };
                 let r = tokio::task::spawn_blocking(move || {
                     if let Some(s) = &snap {
                         s.capture(&path);

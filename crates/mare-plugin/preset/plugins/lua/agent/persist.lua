@@ -47,7 +47,7 @@ return function(D)
 				timestamp = mare.task.now(),
 			}
 		end
-		local qpath, qerr = lib.quarantine_records(A.quarantine.path, { entry }, reason)
+		local qpath, qerr = lib.quarantine_records(A.quarantine.path, { entry }, reason, state_dir)
 		if qpath then
 			mare.log("warn", ("agent persistence failed; quarantined record to %s: %s"):format(qpath, tostring(reason)))
 		else
@@ -63,14 +63,17 @@ return function(D)
 	--- agent/tool-state for call states). `durable` asks for an fsync (fault recovery).
 	--- A persistent session requires an explicit acknowledgement. Only --no-session and
 	--- child sessions may proceed without a persistence listener.
-	local function write_record(rec, durable, record_owner)
+	local function write_record(rec, durable, record_owner, already_quarantined)
 		local r
 		durable = durable or rec.durable
+		local skip_q = already_quarantined or nil
 		if rec.kind == "message" then
-			r = ctx:bail(
-				"agent/persist",
-				{ message = rec.msg, durable = durable or nil, _session_owner = record_owner }
-			)
+			r = ctx:bail("agent/persist", {
+				message = rec.msg,
+				durable = durable or nil,
+				_session_owner = record_owner,
+				_skip_quarantine = skip_q,
+			})
 		elseif
 			rec.kind == "request"
 			or rec.kind == "request-end"
@@ -80,37 +83,50 @@ return function(D)
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
 			p._session_owner = record_owner
+			p._skip_quarantine = skip_q
 			r = ctx:bail("agent/" .. rec.kind, p)
 		else
 			local p = table.copy(rec.payload)
 			p.durable = durable or nil
 			p._session_owner = record_owner
+			p._skip_quarantine = skip_q
 			r = ctx:bail("agent/tool-state", p)
 		end
 		if type(r) == "table" and r.error then
 			local err = tostring(r.error)
-			local qpath, qerr = r.quarantine_path, r.quarantine_error
-			if not qpath and not qerr then
-				qpath, qerr = quarantine_agent_record(rec, record_owner, err)
+			if r.quarantine_path then
+				A.quarantine_path = r.quarantine_path
 			end
-			if qpath then
-				A.quarantine_path = qpath
+			if r.quarantine_error then
+				A.quarantine_error = r.quarantine_error
 			end
-			if qerr then
-				A.quarantine_error = qerr
+			local handled = r.quarantined_current == true
+			if not already_quarantined and not handled then
+				local qpath, qerr = quarantine_agent_record(rec, record_owner, err)
+				if qpath then
+					A.quarantine_path = qpath
+					handled = true
+				end
+				if qerr then
+					A.quarantine_error = qerr
+				end
 			end
-			return nil, err
+			return nil, err, already_quarantined or handled
 		end
 		if r ~= true and not ((mare.args and mare.args.no_session) or mare.mode == "child") then
 			local err = "session persistence was not acknowledged; enable a session provider or use --no-session"
-			local qpath, qerr = quarantine_agent_record(rec, record_owner, err)
-			if qpath then
-				A.quarantine_path = qpath
+			local handled = already_quarantined == true
+			if not handled then
+				local qpath, qerr = quarantine_agent_record(rec, record_owner, err)
+				if qpath then
+					A.quarantine_path = qpath
+					handled = true
+				end
+				if qerr then
+					A.quarantine_error = qerr
+				end
 			end
-			if qerr then
-				A.quarantine_error = qerr
-			end
-			return nil, err
+			return nil, err, handled
 		end
 		return true
 	end
@@ -125,8 +141,11 @@ return function(D)
 				A.persist_error = "pending session records belong to a different session generation"
 				return false
 			end
-			local ok, err = write_record(pending.record, true, pending.owner)
+			local ok, err, q_now = write_record(pending.record, true, pending.owner, pending.quarantined)
 			if not ok then
+				if q_now then
+					pending.quarantined = true
+				end
 				A.persist_error = err
 				return false
 			end
@@ -152,14 +171,23 @@ return function(D)
 		end
 		if not same_owner(record_owner, owner()) then
 			A.persist_error = "pending session records belong to a different session generation"
-			table.insert(A.pending, { record = rec, owner = record_owner })
+			local qpath, qerr = quarantine_agent_record(rec, record_owner, A.persist_error)
+			if qpath and not A.quarantine_path then
+				A.quarantine_path = qpath
+			end
+			if qerr and not A.quarantine_error then
+				A.quarantine_error = qerr
+			end
+			table.insert(A.pending, { record = rec, owner = record_owner, quarantined = qpath ~= nil })
 			return nil, A.persist_error
 		end
+		local quarantined = false
 		if #A.pending == 0 then
-			local ok, err = write_record(rec, nil, record_owner)
+			local ok, err, q_now = write_record(rec, nil, record_owner, false)
 			if ok then
 				return true
 			end
+			quarantined = q_now == true
 			if not A.persist_error then
 				local notice = require("mare_lib").format_save_error(err, A.quarantine_path, A.quarantine_error)
 				ctx:emit("agent/notice", { level = "warning", text = notice })
@@ -176,8 +204,9 @@ return function(D)
 			if qerr and not A.quarantine_error then
 				A.quarantine_error = qerr
 			end
+			quarantined = qpath ~= nil
 		end
-		table.insert(A.pending, { record = rec, owner = record_owner })
+		table.insert(A.pending, { record = rec, owner = record_owner, quarantined = quarantined })
 		return nil, A.persist_error
 	end
 

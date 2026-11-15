@@ -155,12 +155,19 @@ return function(D)
 				S.structured = parsed
 			end
 		end
-		if not S.run_error and A.persist_error then
-			S.run_error = require("mare_lib").format_save_error(A.persist_error, A.quarantine_path, A.quarantine_error)
-			S.error_kind = "save_failed"
-		elseif A.halt and A.persist_error and not S.error_kind then
-			S.run_error = require("mare_lib").format_save_error(S.run_error, A.quarantine_path, A.quarantine_error)
-			S.error_kind = "save_failed"
+		local save_warning
+		if A.persist_error then
+			local formatted =
+				require("mare_lib").format_save_error(A.persist_error, A.quarantine_path, A.quarantine_error)
+			if not S.run_error then
+				S.run_error = formatted
+				S.error_kind = "save_failed"
+			elseif A.halt and not S.error_kind then
+				S.run_error = require("mare_lib").format_save_error(S.run_error, A.quarantine_path, A.quarantine_error)
+				S.error_kind = "save_failed"
+			else
+				save_warning = formatted
+			end
 		end
 		local new_msgs = A.run_msgs or mare.json.array()
 		A.run_msgs = nil
@@ -179,6 +186,7 @@ return function(D)
 			usage = S.usage,
 			error = S.run_error,
 			error_kind = error_kind,
+			save_warning = save_warning,
 			termination_reason = S.termination_reason,
 			-- stopped before any request (preparation or readiness refused, e.g. a blocking
 			-- plugin failure): the frontend says "not sent", not how long it worked

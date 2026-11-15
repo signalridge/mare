@@ -610,19 +610,22 @@ fn build_settled(
     forced: Option<Outcome>,
     approval_abort: bool,
     run_cost: &mut Option<Value>,
-) -> (headless::Settled, bool) {
+) -> (headless::Settled, bool, Option<String>) {
     let mut invalid_output = false;
+    let mut save_warning = None;
     let (mut settled, outcome) = match res {
         Ok(v) => {
             let error = v.get("error").and_then(|e| e.as_str()).map(clean_error);
             let kind = v.get("error_kind").and_then(|e| e.as_str());
+            save_warning = v.get("save_warning").and_then(|w| w.as_str()).map(clean_error);
             let termination_reason = v
                 .get("termination_reason")
                 .cloned()
                 .and_then(|value| serde_json::from_value::<mare_protocol::AgentTerminationReason>(value).ok());
             invalid_output = kind == Some("invalid_output");
             let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
-            let structured = if error.is_none() { v.get("structured").cloned() } else { None };
+            let structured =
+                if error.is_none() || kind == Some("save_failed") { v.get("structured").cloned() } else { None };
             let outcome = match (forced, termination_reason, kind, &error) {
                 (Some(f), _, _, _) => f,
                 (None, Some(mare_protocol::AgentTerminationReason::TurnLimit), _, _)
@@ -659,7 +662,15 @@ fn build_settled(
     }
     settled.exit_code = outcome.code();
     settled.reason = outcome.reason().into();
-    (settled, invalid_output)
+    (settled, invalid_output, save_warning)
+}
+
+/// Stderr notes printed after the settled result: a save-failure warning (M8-SAVEFAIL) and the
+/// resume hint for a persisted session (headless-resume-hint).
+#[derive(Default, Clone, Copy)]
+struct StderrNotes<'a> {
+    save_warning: Option<&'a str>,
+    resume_hint: Option<&'a str>,
 }
 
 async fn emit_settled_and_denials(
@@ -669,7 +680,7 @@ async fn emit_settled_and_denials(
     invalid_output: bool,
     settled: &headless::Settled,
     denials: &[String],
-    resume_hint: Option<&str>,
+    notes: StderrNotes<'_>,
 ) -> Result<i32> {
     if json {
         if let Some(e) = &settled.error {
@@ -693,6 +704,11 @@ async fn emit_settled_and_denials(
             eprintln!("{d}");
         }
     }
+    if let Some(w) = notes.save_warning
+        && settled.exit_code != Outcome::SaveFailed.code()
+    {
+        eprintln!("mare: warning: {w}");
+    }
     if let Some(e) = &settled.error {
         if settled.exit_code == Outcome::SaveFailed.code() {
             eprintln!("mare: warning: {e}");
@@ -700,7 +716,7 @@ async fn emit_settled_and_denials(
             eprintln!("mare: {e}");
         }
     }
-    if let Some(hint) = resume_hint {
+    if let Some(hint) = notes.resume_hint {
         eprintln!("{hint}");
     }
     Ok(settled.exit_code)
@@ -760,17 +776,10 @@ async fn run_inner(
         tracing::info!("headless: stdout closed — the turn was stopped");
         return Ok(STDOUT_CLOSED_CODE);
     }
-    let (settled, invalid_output) = build_settled(&res, forced, state.approval_abort, &mut state.run_cost);
-    emit_settled_and_denials(
-        output,
-        json,
-        res.is_ok(),
-        invalid_output,
-        &settled,
-        &state.denials,
-        resume_hint.as_deref(),
-    )
-    .await
+    let (settled, invalid_output, save_warning) =
+        build_settled(&res, forced, state.approval_abort, &mut state.run_cost);
+    let notes = StderrNotes { save_warning: save_warning.as_deref(), resume_hint: resume_hint.as_deref() };
+    emit_settled_and_denials(output, json, res.is_ok(), invalid_output, &settled, &state.denials, notes).await
 }
 
 /// Widest a denied call's summary goes on its stderr line.

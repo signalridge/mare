@@ -125,12 +125,13 @@ function M.attachments_dir(path) end
 ---@return string
 function M.quarantine_path(state_dir, session_id) end
 
---- Append failed session `entries` as JSONL to `path`, creating `<state_dir>/quarantine` if needed.
+--- Append failed session `entries` as JSONL to `path`, anchored to `root_dir` (refusing symlinks).
 ---@param path string
 ---@param entries table[]
 ---@param reason? string
+---@param root_dir? string
 ---@return string|nil path, string|nil err
-function M.quarantine_records(path, entries, reason) end
+function M.quarantine_records(path, entries, reason, root_dir) end
 
 --- Append quarantine status to a persistence error message without duplicating it.
 ---@param err any

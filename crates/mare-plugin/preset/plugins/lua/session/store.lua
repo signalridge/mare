@@ -340,7 +340,7 @@ return function(D)
 				path = lib.quarantine_path(state_dir, S.id),
 			}
 		end
-		local qpath, qerr = lib.quarantine_records(S.quarantine.path, entries, reason)
+		local qpath, qerr = lib.quarantine_records(S.quarantine.path, entries, reason, state_dir)
 		if qpath then
 			mare.log(
 				"warn",
@@ -379,6 +379,9 @@ return function(D)
 		if persisting then
 			local ok, err = pcall(ensure_file, current)
 			if not ok then
+				if options.skip_quarantine then
+					return nil, err
+				end
 				local qpath, qerr = quarantine_failed(entries, err)
 				return nil, err, qpath, qerr
 			end
@@ -394,13 +397,13 @@ return function(D)
 			end
 		end)
 		if not prepared then
-			if persisting then
+			if persisting and not options.skip_quarantine then
 				local qpath, qerr = quarantine_failed(entries, prepare_error)
 				return nil, prepare_error, qpath, qerr
 			end
 			return nil, prepare_error
 		end
-		return call_sync(function()
+		local ok, err, needs_quarantine = call_sync(function()
 			local blocked = poison_reason()
 			if blocked then
 				return nil, blocked
@@ -412,11 +415,10 @@ return function(D)
 				return nil, "session transaction became stale"
 			end
 			if persisting and file then
-				local ok, err =
+				local ok_append, append_err =
 					pcall(checked_call, file.append_batch, file, stored, { sync = options.sync, ack = options.ack })
-				if not ok then
-					local qpath, qerr = quarantine_failed(entries, err)
-					return nil, err, qpath, qerr
+				if not ok_append then
+					return nil, append_err, true
 				end
 			end
 			-- A committed batch cannot be rolled back by a failed or yielding replacement
@@ -440,9 +442,14 @@ return function(D)
 			end
 			return true
 		end)
+		if not ok and needs_quarantine and persisting and not options.skip_quarantine then
+			local qpath, qerr = quarantine_failed(entries, err)
+			return nil, err, qpath, qerr
+		end
+		return ok, err
 	end
 
-	local function add(entry, persist, sync, validate, publication)
+	local function add(entry, persist, sync, validate, publication, opts)
 		local parent = entry.parent
 		local function current()
 			return (not validate or validate()) and (entry.type ~= "message" or S.leaf == parent)
@@ -450,6 +457,7 @@ return function(D)
 		return write_batch({ entry }, {
 			persist = persist,
 			allow_readonly = true,
+			skip_quarantine = opts and opts.skip_quarantine or nil,
 			sync = sync == true
 				or entry.type == "message"
 				or entry.type == "compaction"
