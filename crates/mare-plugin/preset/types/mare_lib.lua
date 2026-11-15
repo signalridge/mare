@@ -135,7 +135,7 @@ function M.quarantine_records(path, entries, reason, root_dir) end
 
 --- Append quarantine status to a persistence error message without duplicating it.
 ---@param err any
----@param quarantine_path? string
+---@param quarantine_path? string|string[]
 ---@param quarantine_error? string
 ---@return string
 function M.format_save_error(err, quarantine_path, quarantine_error) end

@@ -157,13 +157,13 @@ return function(D)
 		end
 		local save_warning
 		if A.persist_error then
-			local formatted =
-				require("mare_lib").format_save_error(A.persist_error, A.quarantine_path, A.quarantine_error)
+			local qpaths = A.quarantine_paths or A.quarantine_path
+			local formatted = require("mare_lib").format_save_error(A.persist_error, qpaths, A.quarantine_error)
 			if not S.run_error then
 				S.run_error = formatted
 				S.error_kind = "save_failed"
 			elseif A.halt and not S.error_kind then
-				S.run_error = require("mare_lib").format_save_error(S.run_error, A.quarantine_path, A.quarantine_error)
+				S.run_error = require("mare_lib").format_save_error(S.run_error, qpaths, A.quarantine_error)
 				S.error_kind = "save_failed"
 			else
 				save_warning = formatted

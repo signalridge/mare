@@ -607,3 +607,80 @@ async fn partial_quarantine_failure_current_message_fails_then_recovers_on_retry
     })
     .await
 }
+
+#[tokio::test]
+async fn retry_initial_model_does_not_overwrite_earlier_quarantine_path() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "reply one" }, { "text": "reply two" }])).build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local real_open = mare.store.open
+               mare.store.open = function(p, opts)
+                 local f = real_open(p, opts)
+                 local calls = 0
+                 return setmetatable({
+                   append_batch = function(_, batch, o)
+                     calls = calls + 1
+                     if calls >= 3 then
+                       return nil, "injected append_batch failure"
+                     end
+                     return f:append_batch(batch, o)
+                   end,
+                 }, {
+                   __index = function(_, k)
+                     local v = f[k]
+                     if type(v) == "function" then
+                       return function(_, ...)
+                         return v(f, ...)
+                       end
+                     end
+                     return v
+                   end,
+                 })
+               end
+               local real_write = mare.fs.write
+               local failed_once = false
+               mare.fs.write = function(p, data, opts)
+                 if not failed_once and type(p) == "string" and p:find("/quarantine/", 1, true) and type(data) == "string" and data:find('"type":"model"', 1, true) then
+                   failed_once = true
+                   return nil, "injected quarantine write failure on initial model"
+                 end
+                 return real_write(p, data, opts)
+               end"#,
+        )
+        .await;
+        let opened: String = eval(
+            &h,
+            r#"local ok, err = S:record(nil, "pre_open", { ok = true }, { persist = true })
+               local info = S:info(nil)
+               if ok and info and info.path then return "ok" end
+               return "ok=" .. tostring(ok) .. " err=" .. tostring(err)"#,
+        )
+        .await;
+        assert_eq!(opened, "ok", "session file should be open");
+
+        let res1 = h.prompt("first prompt", json!({})).await.unwrap();
+        assert_eq!(res1["error_kind"], "save_failed", "{res1}");
+        let err1 = res1["error"].as_str().unwrap_or("");
+        let marker = "quarantined at ";
+        let start = err1.find(marker).expect("err1 should contain quarantine path") + marker.len();
+        let rest = &err1[start..];
+        let end = rest.find([';', ')']).unwrap_or(rest.len());
+        let first_qpath = rest[..end].trim().to_string();
+        assert!(!first_qpath.is_empty(), "empty first_qpath from: {err1}");
+
+        // Second prompt retries initial_model into S.quarantine (a different path);
+        // the earlier message's quarantine path must still be preserved in res2["error"].
+        let res2 = h.prompt("second prompt", json!({})).await.unwrap();
+        assert_eq!(res2["error_kind"], "save_failed", "{res2}");
+        let err2 = res2["error"].as_str().unwrap_or("");
+        assert!(
+            err2.contains(&first_qpath),
+            "earlier quarantine path {first_qpath} was overwritten in res2 error: {err2}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

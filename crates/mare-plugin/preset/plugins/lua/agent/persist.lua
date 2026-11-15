@@ -19,6 +19,24 @@ return function(D)
 		})
 	end
 
+	local function record_quarantine_path(path)
+		if type(path) ~= "string" or path == "" then
+			return
+		end
+		if not A.quarantine_path then
+			A.quarantine_path = path
+		end
+		if not A.quarantine_paths then
+			A.quarantine_paths = {}
+		end
+		for _, existing in ipairs(A.quarantine_paths) do
+			if existing == path then
+				return
+			end
+		end
+		A.quarantine_paths[#A.quarantine_paths + 1] = path
+	end
+
 	local function quarantine_agent_record(rec, record_owner, reason)
 		local state_dir = mare.paths and mare.paths.state
 		if not state_dir or state_dir == "" then
@@ -97,9 +115,9 @@ return function(D)
 		if type(r) == "table" and r.error then
 			local err = tostring(r.error)
 			if r.quarantine_path then
-				A.quarantine_path = r.quarantine_path
+				record_quarantine_path(r.quarantine_path)
 			end
-			if r.quarantine_error then
+			if r.quarantine_error and not A.quarantine_error then
 				A.quarantine_error = r.quarantine_error
 			end
 			local q_init = already_quarantined_initial_model == true or r.quarantined_initial_model == true
@@ -107,7 +125,7 @@ return function(D)
 			if not handled then
 				local qpath, qerr = quarantine_agent_record(rec, record_owner, err)
 				if qpath then
-					A.quarantine_path = qpath
+					record_quarantine_path(qpath)
 					handled = true
 				end
 				if qerr then
@@ -123,7 +141,7 @@ return function(D)
 			if not handled then
 				local qpath, qerr = quarantine_agent_record(rec, record_owner, err)
 				if qpath then
-					A.quarantine_path = qpath
+					record_quarantine_path(qpath)
 					handled = true
 				end
 				if qerr then
@@ -167,6 +185,7 @@ return function(D)
 		if A.persist_error then
 			A.persist_error = nil
 			A.quarantine_path = nil
+			A.quarantine_paths = nil
 			A.quarantine_error = nil
 			A.quarantine = nil
 			ctx:emit("agent/notice", { level = "info", text = "session writes recovered" })
@@ -185,8 +204,8 @@ return function(D)
 		if not same_owner(record_owner, owner()) then
 			A.persist_error = "pending session records belong to a different session generation"
 			local qpath, qerr = quarantine_agent_record(rec, record_owner, A.persist_error)
-			if qpath and not A.quarantine_path then
-				A.quarantine_path = qpath
+			if qpath then
+				record_quarantine_path(qpath)
 			end
 			if qerr and not A.quarantine_error then
 				A.quarantine_error = qerr
@@ -204,7 +223,11 @@ return function(D)
 			quarantined = q_now == true
 			initial_model_quarantined = q_init_now == true
 			if not A.persist_error then
-				local notice = require("mare_lib").format_save_error(err, A.quarantine_path, A.quarantine_error)
+				local notice = require("mare_lib").format_save_error(
+					err,
+					A.quarantine_paths or A.quarantine_path,
+					A.quarantine_error
+				)
 				ctx:emit("agent/notice", { level = "warning", text = notice })
 				if mare.ui.connected() then
 					mare.ui.notify(notice, "warning")
@@ -213,8 +236,8 @@ return function(D)
 			A.persist_error = err
 		else
 			local qpath, qerr = quarantine_agent_record(rec, record_owner, A.persist_error)
-			if qpath and not A.quarantine_path then
-				A.quarantine_path = qpath
+			if qpath then
+				record_quarantine_path(qpath)
 			end
 			if qerr and not A.quarantine_error then
 				A.quarantine_error = qerr

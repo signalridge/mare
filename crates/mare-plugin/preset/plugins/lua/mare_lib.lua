@@ -604,18 +604,27 @@ function M.format_save_error(err, quarantine_path, quarantine_error)
 	if tb then
 		base = base:sub(1, tb - 1):gsub("%s+$", "")
 	end
-	local has_path = quarantine_path and quarantine_path ~= ""
+	local qpath_str
+	if type(quarantine_path) == "table" then
+		local parts = {}
+		for _, p in ipairs(quarantine_path) do
+			if type(p) == "string" and p ~= "" then
+				parts[#parts + 1] = p
+			end
+		end
+		if #parts > 0 then
+			qpath_str = table.concat(parts, ", ")
+		end
+	elseif type(quarantine_path) == "string" and quarantine_path ~= "" then
+		qpath_str = quarantine_path
+	end
+	local has_path = qpath_str ~= nil
 	local has_err = quarantine_error and quarantine_error ~= ""
 	if has_path and has_err then
-		return base
-			.. " (quarantined at "
-			.. quarantine_path
-			.. "; quarantine failed: "
-			.. tostring(quarantine_error)
-			.. ")"
+		return base .. " (quarantined at " .. qpath_str .. "; quarantine failed: " .. tostring(quarantine_error) .. ")"
 	end
-	if has_path and not base:find(quarantine_path, 1, true) then
-		return base .. " (quarantined at " .. quarantine_path .. ")"
+	if has_path and not base:find(qpath_str, 1, true) then
+		return base .. " (quarantined at " .. qpath_str .. ")"
 	end
 	if has_err and not base:find("quarantine", 1, true) then
 		return base .. " (quarantine failed: " .. tostring(quarantine_error) .. ")"
