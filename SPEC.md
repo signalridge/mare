@@ -488,7 +488,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 | 接口 | 等级 | 当前契约和依据 |
 |---|---|---|
 | 工具执行和权限 | 安全敏感，改动要先审契约 | 内置 Lua `tools:execute` 跑策略流水线，持久会话要求传 `on_state`。默认 agent 要求明确的持久化确认，收不到就阻止工具；它还负责持久化结果和完成标记。Rust 执行上下文在工具运行期间强制执行选定的策略。替换 Lua `tools` 服务、绕过它、传一个不做持久化的回调或虚报持久化，都可能绕过这些 Lua 层的保证。`--no-session` 和子代理模式没有持久的工具状态日志。见第 3.6 节和 `suite::plugins` 里的第三方工具契约测试。 |
-| 请求就绪 | 安全敏感，属于 Lua agent 的契约 | 内置 agent 用 `emit_checked` 发 `request/prepare`，遵守 fail-closed 的 `request/ready`，从组装请求到 provider 流结束一直持有宿主的请求租约。各项检查按第 3.6 节第六部分“就绪契约”的固定顺序进行（宿主、llm、mcp、context、第三方），结果统一是 “not sent: <原因>”。已定（2026-11-11）：每一段只由当前的服务提供者判断（Codex `model-provider/src/provider.rs:172-179`）；context 插件失败只警告，系统提示建不出来才拒绝（Codex `core/src/agents_md.rs:69-77`）；provider `prepare` 的临时失败先短暂重试（见第 3.6 节第六部分）。持有租约期间不能开始配置重载、完整重载或单个插件重载。替换的 agent 必须调用并遵守这些机制；宿主不会强制绕过它们的插件。 |
+| 请求就绪 | 安全敏感，属于 Lua agent 的契约 | 内置 agent 用 `{checked = true}` 的 `emit` 发 `request/prepare`，遵守 fail-closed 的 `request/ready`，从组装请求到 provider 流结束一直持有宿主的请求租约。各项检查按第 3.6 节第六部分“就绪契约”的固定顺序进行（宿主、llm、mcp、context、第三方），结果统一是 “not sent: <原因>”。已定（2026-11-11）：每一段只由当前的服务提供者判断（Codex `model-provider/src/provider.rs:172-179`）；context 插件失败只警告，系统提示建不出来才拒绝（Codex `core/src/agents_md.rs:69-77`）；provider `prepare` 的临时失败先短暂重试（见第 3.6 节第六部分）。持有租约期间不能开始配置重载、完整重载或单个插件重载。替换的 agent 必须调用并遵守这些机制；宿主不会强制绕过它们的插件。 |
 | 会话 JSONL | 有版本的持久化格式 | 会话记录带版本；读取和续接只接受当前格式，不认识的版本明确拒绝并保留原文件和备份；用户可经确认按路径显式删除不支持版本的会话。写入成功不代表任何旧的或损坏的会话都能恢复。见 `mare-store` 和 `suite::session`。 |
 | provider 和传输 | 可替换，仍在演进 | `llm` 和 provider 钩子是公开的集成点；协议字段、取消、终止状态和错误语义每次改动都要有兼容测试。见 `suite::providers`；RPC 线上接口单独定版本，见 `docs/rpc.md`。 |
 | UI 组件和钩子 | 可替换，仍在演进 | 插件可以覆盖或包装组件、注册钩子。布局和呈现可以演进；保持文档里的签名或提供迁移，并用 `suite::render` 和 `suite::tui` 验证渲染结果。 |
@@ -652,7 +652,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 - **内存上限和慢回调告警**（照 Maki `maki-lua/src/runtime.rs:133,202`）：每个 Lua VM 设内存上限（mlua `set_memory_limit`，默认 512 MiB，`lua_memory_mb` 和 `watchdog_ms` 一样只能用 `--set` 或环境变量设置），超出时当前回调报错、插件标记为出错，不拖垮进程；单次回调超过 1 秒但没到看门狗时限时，记一条带插件名和位置的警告进 `/profile` 和日志，同一回调每轮只记一次；
 - **看门狗触发后锁定**：一旦触发，在运行时真正推进之前，这个协程的每次调用都抛错，`while true do pcall(死循环) end` 不能靠 `pcall` 把它吞掉继续转；
 - **policy 监听者默认超时 30 秒**（`timeout_ms = 0` 或 `false` 表示不设超时），超时按拒绝处理；
-- **内核事件通道有界**：容量 4096；`policy`、`tool/rewrite`、审批、`session/*`、轮次结束、`shutdown`、`trust/changed` 这些关键事件在通道满时阻塞，最多等 5 秒；其余事件满了就丢弃，合并成一条 `kernel/tap-dropped` 事件；
+- **内核事件通道有界**：容量 4096；声明为 `required` 的事件在通道满时阻塞，最多等 5 秒；其余事件满了就丢弃并计数（线上消费者的缺口由 5.8.3 第五、六部分的 `dropped` / `lagged` 表示）；
 - **运行模型**：主 Lua VM 和 TUI 的线程模型见第 3.2 节；agent 运行器、子代理各自另开线程和 VM。界面响应以第 6.7 节的预算实测为准；
 - **取消的保证分两级**（照 dsh `ptc-runtime-node`、`subagent-acp` 和 Codex `code-mode`：要能强制结束的放进子进程；进程内的只能协作取消）：
   - **线程和 `spawn_blocking` 里的工作只承诺协作取消**：取消令牌在 `mare.*` 原语的调用点生效；已经开始的阻塞调用（比如一次大文件读取）跑完才停，mare 不能强行打断它；
@@ -681,9 +681,9 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 标为 `required = true` 的 MCP server | 等它完成连接、工具注册并保持可用，不设时限；每次请求前检查 | 失败或断线则拒绝请求并写明原因；用户可取消等待 |
 | 模型目录 | 用磁盘缓存，后台刷新 | — |
 
-模型切换的进程内 `llm/model-changing` checked 监听器（`on_local` / `emit_checked_local`）只准备目标上下文；事件的 `stage(fn)` 允许一个拥有者登记最终提交，第二个拥有者拒绝。所有监听器成功后才执行该单一提交；摘要和仅投影压缩均在私有上下文中准备。最终输入校验、摘要或 prune 与目标 model 的持久 batch、历史与模型的内存发布共享一个无 yield 的提交边界。后续监听器报错或超时不得留下摘要、prune 或目标模型记录；持久写失败不发布内存。提交后的 `llm/model-changed` 与 `model/changed` 为观察通知，不能否决已提交切换。参考 dsh `compaction-basic/src/index.ts:181-200`（先等路由选择完成）、`region.ts:430-509`（准备后复核并同步替换），Codex `core/src/compact.rs:374` 的统一历史替换入口。
+模型切换的进程内 `llm/model-changing` checked 监听器（声明 `expose = spi`，以 `{checked = true}` 派发，见 5.8.3）只准备目标上下文；事件的 `stage(fn)` 允许一个拥有者登记最终提交，第二个拥有者拒绝。所有监听器成功后才执行该单一提交；摘要和仅投影压缩均在私有上下文中准备。最终输入校验、摘要或 prune 与目标 model 的持久 batch、历史与模型的内存发布共享一个无 yield 的提交边界。后续监听器报错或超时不得留下摘要、prune 或目标模型记录；持久写失败不发布内存。提交后的 `llm/model-changed` 与 `model/changed` 为观察通知，不能否决已提交切换。参考 dsh `compaction-basic/src/index.ts:181-200`（先等路由选择完成）、`region.ts:430-509`（准备后复核并同步替换），Codex `core/src/compact.rs:374` 的统一历史替换入口。
 
-内置 agent 先通过 `emit_checked` 发 `request/prepare` 刷新数据，再对 `request/ready` 做拒绝式 policy 投票；准备监听器报错或超时、就绪拒绝、就绪监听器报错或超时都在构建模型请求之前停止；等待用户交互的监听器可显式取消该监听器时限，但底层连接仍有自己的超时。MCP 插件在该投票中逐次检查必需 server，普通 `emit` 只记录监听器错误，不能单独充当阻断。这个流程由可替换的 Lua agent 调用，替换 agent 必须遵守同一契约；当前宿主不会强制阻止自行绕过它的第三方实现。
+内置 agent 先以 `{checked = true}` 的 `emit` 发 `request/prepare` 刷新数据，再对 `request/ready` 做拒绝式 policy 投票；准备监听器报错或超时、就绪拒绝、就绪监听器报错或超时都在构建模型请求之前停止；等待用户交互的监听器可显式取消该监听器时限，但底层连接仍有自己的超时。MCP 插件在该投票中逐次检查必需 server，普通 `emit` 只记录监听器错误，不能单独充当阻断。这个流程由可替换的 Lua agent 调用，替换 agent 必须遵守同一契约；当前宿主不会强制阻止自行绕过它的第三方实现。
 
 **就绪契约**（2026-11-11 核对后定）：每个提示在发出第一个请求之前，按下面**固定的顺序**检查，第一个不满足的条件就是拒绝的原因；`request/prepare` 和 `request/ready` 的内置监听器都按优先级分段（宿主 `i64::MAX` > llm 300 > mcp 200 > context 100 > 没写优先级的插件 0；常量在 `mare-host` 的 `startup::request_gate::HOST_VOTE_PRIORITY` 和 `mare_lib.READY_PRIORITY`），所以顺序不随加载顺序或重载改变（以前按注册顺序，单独重载一个插件就会把它排到后面）。
 
@@ -745,7 +745,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | M1 | 公开接口契约（Lua/RPC/CLI 派生） | 5.8.1 | API3 一致性检查、API4 生成物 | REV-BASE |
 | M2 | 配置（声明、预设、逐叶子解析、来源） | 5.8.2 | config_schema 检查与生成（CFG） | 设计已审（5.8.2），执行待落地（CFG） |
 | M3 | 注册、归属与释放（插件生命周期内的一切注册） | 3.2、5.8.1 | registrations.release 泄漏检查 | REV-BASE + API5 |
-| M4 | 事件与 hook（turn/step/item、命名、载荷、顺序、续接） | 5.8.1 第六部分、5.13.1 | 待审 | MVP 基线审查 |
+| M4 | 事件与 hook（注册表、模式与投递、命名、载荷、信封、续接） | 5.8.3、5.13.1 第 4 点 | 待落地（进 just accept 后逐条标定稿）：`event_registry` 测试组——声明合法与跨来源冲突、运行时门、发射点扫描、核心无契约事件名、schema 快照与生成物逐字节比较、公开载荷入环校验、协议族穷尽覆盖、派发语义回归、远程权限、续接与基线 | 设计已审、执行待落地（review/mech/M4/fable-v2.md） |
 | M5 | 持久化格式（内置持久化产物：会话与旁路文件、索引、状态与命名空间、凭据、信任与审批、spill、缓存、日志、包锁、远程令牌） | 3.6 第四部分（会话日志与旁路文件、crash-guard）、3.6.1（产物登记与共用规则）、5.8.1 第六部分（item 与记录的关系） | 已生效：mare-store 的会话故障测试、宿主落盘闸门测试。待落地（进 just accept 后逐条标定稿）：产物契约测试、受控场景落盘检查、check_persist 静态扫描、记录读写一致、item 映射行为测试 | 设计已审、执行待落地（review/mech/M5/fable-v2.md） |
 | M6 | 安全栈（权限、沙箱、审批、项目信任、远程令牌） | 3.3、5.9、5.13 | 待审 | MVP 基线审查 |
 | M7 | 插件系统（加载、依赖、服务注入、替换、重载、包） | 3.2、3.3、3.5 | 待审 | MVP 基线审查 |
@@ -849,7 +849,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 包管理和项目信任 | 第 3.3 节 |
 | TUI | 渲染器、组件、输入框、弹窗、组件区、主题机制、快捷键分发和配置（`/hotkeys`） |
 | 会话存储格式 | JSONL 会话树（id 和 parent），支持追加、读取、分叉 |
-| 运行模式 | 交互式 TUI、headless（`mare -p`）、JSON 事件流输出；RPC 模式和 ACP 服务（第二阶段）。JSON 事件流（`mare --json`）是稳定的公开契约：第一行是 `session` 记录（`protocol_version`、`id`、`path`、`cwd`、`model`，调用方据此 `mare -r` 续接）；中间只输出公开事件白名单里的事件（agent 的开始/轮次/流式/消息/工具开始更新结束/工具结果/结束/错误、审批结果、重试、压缩（含 `compact/stalled`）、后台任务、统一状态、会话切换、模型和用量变化，清单和类型定义在 `mare-protocol` 的 `headless` 模块，`mare rpc schema` 一并导出），插件内部事件不外泄；公开载荷必须是可无损编码的 JSON，编码失败时订阅明确失败；进程内对象走仅本进程可见的事件；失败时先输出结构化的 `turn.failed {error}`；最后一行固定是 `settled {text, usage, error, exit_code, reason}`（照 pi 的 `agent_settled` 和 Codex `exec --json` 的 turn/item 事件）。扩展点：`public_events` 选项（事件名或 `前缀*`）把插件自己的事件加进公开事件流（headless 和 RPC 一致）；记录里新增字段不破坏旧的读取方 |
+| 运行模式 | 交互式 TUI、headless（`mare -p`）、JSON 事件流输出；RPC 模式和 ACP 服务（第二阶段）。JSON 事件流（`mare --json`）是稳定的公开契约：第一行是 `session` 记录（`protocol_version`、`id`、`path`、`cwd`、`model`，调用方据此 `mare -r` 续接）；中间只输出注册表里 `expose = both` 的事件（第 5.8.3 节，`mare rpc schema` 一并导出），插件内部事件不外泄；公开载荷必须是可无损编码的 JSON，编码失败时不入事件日志、发射方收到错误；进程内对象走 `expose = spi` 的事件；失败时先输出结构化的 `turn.failed {error}`；最后一行固定是 `settled {text, usage, error, exit_code, reason}`（照 pi 的 `agent_settled` 和 Codex `exec --json` 的 turn/item 事件）。扩展点：插件在自己契约的 `events` 里声明 `expose = both`，事件即进入公开事件流（headless 和 RPC 一致）；记录里新增字段不破坏旧的读取方 |
 | 后台任务事件 | `jobs/changed` 是公开 JSON 事件；带进程句柄的完整 job 对象通过仅进程内的 `jobs/internal-changed` 事件提供。进程内事件不进入 headless 或 RPC，任意选中的公开扩展字段若不能无损编码则订阅明确失败。 |
 | 模型事件 | `model/changed` 是只含 `ref`、`provider`、`id` 的公开 JSON 事件；完整模型对象及可执行参数映射通过仅进程内的 `llm/model-changed` 事件提供。进程内事件不进入 headless 或 RPC，任意选中的公开扩展字段若不能无损编码则订阅明确失败。 |
 | 工具结果事件 | `agent/tool-result` 在工具结果追加到当前运行的内存消息后发出，按模型调用顺序，包含 `call`、模型可见的 `message`（`tool_call_id` 与 call.id 对应）、`result_status`（`success`、`error`、`denied`、`cancelled`、`persist-failed`）和 `execution_status = "unknown"`。`denied` 表示调用未获准或未通过执行前检查；`cancelled` 表示调用被取消；`persist-failed` 表示结果消息或完成标记未能持久化；这些状态不证明工具副作用是否发生。普通工具错误为 `error`。会话所有权改变导致结果无法追加时运行失败且不发该结果；异常中断时缺失的结果未确认。原有 `agent/tool-end` 是截断策略处理后的执行结果，仍在提交前发出，拒绝等路径可缺失。 |
@@ -1212,21 +1212,21 @@ mare.tool.command {
 | `compact` | 触发上下文压缩 |
 | `shutdown` | 正常退出 |
 
-**二、mare 推送给宿主的通知**：事件流，格式和 headless 模式的 JSON 事件完全一致，包括会话和轮次的开始与结束、流式文本、reasoning 摘要、工具调用的开始、更新、结束和结果、后台任务、用量、错误。宿主可以用 `events.subscribe` 只订阅自己关心的事件类型。每条事件都带 `sessionId`、`turnId`（和 `prompt` 返回的一致）和按连接严格递增的 `seq`。
+**二、mare 推送给宿主的通知**：事件流，格式和 headless 模式的 JSON 事件完全一致，包括会话和轮次的开始与结束、流式文本、reasoning 摘要、工具调用的开始、更新、结束和结果、后台任务、用量、错误。宿主可以用 `events.subscribe` 只订阅自己关心的事件类型。信封、`seq` 与续接见第 5.8.3 节。
 
 **三、mare 回调宿主（这是 SDK 能力的关键）**
 
 | 回调 | 作用 | 对应的 SDK 能力 |
 |---|---|---|
 | `tools.register`（宿主调用）加 `tool.call`（mare 回调） | 宿主用自己的语言定义工具：先注册名字、描述和 schema，模型调用时 mare 转发给宿主执行、等结果。无法解析的回包成为工具错误，不能变成空成功。和内置工具完全平等 | Claude Agent SDK 的自定义工具 |
-| `hooks.subscribe`（宿主调用）加 `hook.call`（mare 回调） | 策略类订阅要求 `initialize.capabilities.hooks = true`；未声明或撤回能力时，所有策略类 hook 一律拒绝，观察类 hook 不干预。宿主订阅内核事件（比如 `tool/before`、`request/build`、`agent/turn-stopping`），mare 按插件内核同样规则等待宿主的结果：bail 是第一个返回值生效，waterfall 是依次改写 | Claude Agent SDK 的 hooks |
+| `hooks.subscribe`（宿主调用）加 `hook.call`（mare 回调） | 策略类订阅要求 `initialize.capabilities.hooks = true`；未声明或撤回能力时，所有策略类 hook 一律拒绝，观察类 hook 不干预。宿主订阅 `expose = both` 的事件（比如 `tool/before`、`request/build`、`agent/turn-stopping`，含 `rewrite` 模式；第 5.8.3 节），mare 按插件内核同样规则等待宿主的结果：bail 是第一个返回值生效，waterfall 是依次改写 | Claude Agent SDK 的 hooks |
 | `approval.request`（mare 回调） | 工具调用或网络主机需要审批时发给宿主（宿主在 `initialize` 声明 `capabilities.approvals`，只限主连接）：带调用 id、工具、命令或 diff、主机、工作目录、理由；宿主回答上面五种决定之一；默认等到回答，不设期限；回合取消、连接断开或 `shutdown` 时立即结束等待并按拒绝处理，无效回答也按拒绝处理；`initialize.approvalTimeoutMs` 可以另设期限 | Codex 的 `item/*/requestApproval`、dsh 的 `approval/request` |
 | `ui.select` / `ui.input` / `ui.confirm` / `ui.notify`（mare 回调） | 插件或 agent 需要交互时，转发给宿主显示 | pi 的 `rpc-extension-ui`、Kimi 的 reverse-rpc |
 
 - 宿主工具、hook、界面回调有超时（默认 30 秒，`callbackTimeoutMs`）；人工审批另按上表处理。宿主没响应、或者没有声明支持某种回调时，**按第 3.6 节第三部分的分类处理**：宿主工具返回错误；观察类 hook（`emit`）记日志并忽略；**所有策略类 hook（`mode = "policy"`，含所有经 `ctx:policy` / `Kernel::policy` 派发的事件，以实际派发类别为准，不按事件名或订阅 mode 判断）和 `approval.request` 按拒绝处理**；其他 `bail` / `waterfall` hook 视为不干预；界面类调用取消。mare 不再等待某个回调时发送 `$/cancelRequest {id}`，迟到的回答丢弃；
 - 宿主注册的工具和 hook 归属于这次 RPC 连接，断开时自动撤销（复用插件内核的 ctx 和 dispose）。
 - **主连接输出失败**（stdout 写入或 flush 出错）：取消本宿主当前回合（按 `turn_id` 条件取消），清理全部待回复的反向请求；不跟踪回合属于哪条连接。peer 断开只撤销它自己的注册和待回复请求，不取消回合（Codex `app-server/src/request_processors/thread_processor.rs:3021-3034`：连接关闭只移除订阅）。
-- **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流默认只发公开事件，`public_events` 选项或 `events.subscribe { include }` 可以加入更多事件；含鉴权信息或原始请求的 `provider/request`、`provider/transport`、`provider/event`，以及带进程句柄或可执行模型映射的 `jobs/internal-changed`、`llm/model-changed`，生产者使用显式 `emit_local` / `emit_checked_local` / `bail_local` / `waterfall_local` 进程内通道，监听者使用 `ctx:on_local`（init.lua 使用 `mare.on_local`）。这些通道和普通事件即使同名也不互收；RPC 的 `hooks.subscribe` 只注册普通通道，因此收不到进程内数据。内核不按插件名或事件名判断私密性。
+- **扩展点**（第 1 节的要求）：宿主工具、宿主 hook（含 `policy` 模式）、宿主 UI 都是插件内核的普通注册，和内置插件平等；`approval.request` 的回答里不认识的 `decision` 会被拒收并按 `deny` 处理，多余字段忽略；事件流只发 `expose = both` 的事件；含鉴权信息或原始请求的 `provider/*` 事件，以及带进程句柄或可执行模型映射的 `jobs/internal-changed`、`llm/model-changed`，声明为 `expose = spi`，只给进程内监听器，RPC 的 `events.subscribe` 和 `hooks.subscribe` 都收不到（第 5.8.3 节）。内核不按插件名或事件名判断私密性。
 
 **四、协议定义和兼容**
 
@@ -1237,11 +1237,9 @@ mare.tool.command {
 
 **五、事件投递**
 
-- Headless JSON 每次运行使用最多 4096 条记录的有界队列，不按字节数拒绝单条记录。该条数上限不构成内存上限：单条记录和并发等待中的必达记录都可能很大。`agent/stream`、`agent/message`、`agent/tool-result`、`agent/turn-end`、`agent/end` 和 headless 自己的生命周期记录必达；队列满时等待空间，不因最佳努力事件溢出而中止运行。审批结果和用量变化作为 headless 内部跟踪数据也必达。
-- 其他已选事件是最佳努力记录。队列满时丢弃并饱和累计条数；下一条能接纳的记录前发送 `lagged { skipped }`，终态前还要排空尾部计数。标记本身不计入丢弃条数；缺口不承诺逐事件或逐字节定位。进程内值不能编码成 JSON 时，受影响的 headless/RPC 订阅明确失败，不把值替换成 null 或静默省略。
-- RPC 每个连接仍独立使用有界队列；慢 peer 队列溢出时只断开该连接。连接内 `seq` 只排序本连接实际发送的通知，不是跨连接恢复游标。
+- Headless JSON、RPC 连接、ACP 都是会话事件日志上的游标加过滤器（第 5.8.3 节第五部分）；必达还是可丢读事件声明的 `delivery`，不另列名单。headless 是固定游标：日志满时 `required` 事件让生产方等待，`lossy` 事件按 `retain` 补发或以 `dropped` 计数。其他游标落后被淘汰时收到 `lagged` 并重新建立基线，不断开连接。不能编码成 JSON 的值不入日志，发射方收到错误，不替换成 null 或静默省略。
 - `--rpc` 主 stdio 的 stdin EOF 或读取错误等同连接关闭：取消活动回合、结束待回复回调并关闭 RPC 服务。peer EOF 只断开该 peer，不取消共享回合；一次性提示使用 headless `-p`。
-- Headless JSON 的 `session`、`turn.failed`、`settled` 和 `lagged` 是前端保留记录名；插件事件不能用这些名字伪造控制记录。
+- Headless JSON 的 `session`、`turn.failed`、`settled` 和流记录 `snapshot`、`lagged`、`dropped` 是保留记录名；插件事件不能用这些名字伪造控制记录。
 
 **六、测试**：一个最小的 Python 示例客户端放进测试目录，覆盖启动、发消息、收事件、注册工具并被调用、hook 拦截、中断这几步，同时当作集成测试。
 
@@ -1253,15 +1251,15 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 
 | 层 | 唯一真相 | 派生 |
 |---|---|---|
-| 协议层：信封、`initialize`、`shutdown`、事件流、`$/cancelRequest`、通用注册与回调方法、内置事件载荷 | `mare-protocol` 的 Rust 类型（照 Codex `app-server-protocol`） | JSON Schema（`mare rpc schema`）；事件载荷的 LuaLS 类型 |
-| 领域 API：每一个服务方法 | 服务契约（`types/mare/services/contracts.lua` 扩展为完整规格：`doc`、参数和结果的 JSON Schema、参数顺序 `order`、`expose = both/lua/remote`、`access = primary/peer`、回调参数、领域错误码 `errors`） | LuaLS 服务类型、RPC 方法和 schema 条目、文档、RPC 访问名单；Lua 与 RPC 的适配由内核在加载契约时派生，不做编译期代码生成 |
+| 协议层：信封、`initialize`、`shutdown`、事件流、`$/cancelRequest`、通用注册与回调方法、协议事件族与核心自有事件（`protocol_events!` 表） | `mare-protocol` 的 Rust 类型（照 Codex `app-server-protocol`） | JSON Schema（`mare rpc schema`）；事件注册表条目 |
+| 领域 API：每一个服务方法 | 服务契约（`types/mare/services/contracts.lua` 扩展为完整规格：`doc`、参数和结果的 JSON Schema、参数顺序 `order`、`expose = both/lua/remote`、`access = primary/peer`、回调参数、领域错误码 `errors`）及其 `events` | LuaLS 服务类型、RPC 方法和 schema 条目、文档、RPC 访问名单；Lua 与 RPC 的适配由内核在加载契约时派生，不做编译期代码生成 |
 | 原语：`mare.fs`、`mare.proc`、`mare.text`、`ui.*`、任务等 | 手写 LuaLS（同 Neovim 的 `vim.*` 便捷层） | 文档；默认只在 Lua 侧，确实需要远程时加契约条目 |
 
 和 Neovim 的差别：Neovim 的真相是 C 实现本身；mare 的服务由可替换的 Lua 插件实现，所以真相是**契约**而不是实现。第三方插件用同样方式声明自己的服务契约，`services.list` 在运行时列出全部契约（相当于 `nvim_get_api_info`）。
 
 **二、映射规则**
 
-- **命名**：操作名 `service.method`，全部 snake_case（Lua `ctx.theme:cancel_preview()`，RPC `theme.cancel_preview`）；**线上字段名也全部 snake_case**（事件、工具和服务参数原样透传，只有这条能全局成立）；内核事件名保持 `namespace/kebab-name`；通知和方法同样命名（`fs.changed`、`process.output_delta`），`$/cancelRequest` 是唯一协议级例外；下划线开头的名字不进公开类型。
+- **命名**：操作名 `service.method`，全部 snake_case（Lua `ctx.theme:cancel_preview()`，RPC `theme.cancel_preview`）；**线上字段名也全部 snake_case**（事件、工具和服务参数原样透传，只有这条能全局成立）；事件名规则见第 5.8.3 节；通知和方法同样命名（`fs.changed`、`process.output_delta`），`$/cancelRequest` 是唯一协议级例外；下划线开头的名字不进公开类型。
 - **一个领域一个根名，以 Lua 侧的名字为准**：`pkg`（不是 `packages`）、`proc`（不是 `process`）、`spill`（不是 `save`），`commands.run`（不是 `command.run`）。CLI 子命令用同一名词。
 - **注册与释放**：Lua 返回幂等的释放函数，归属 ctx 释放时自动调用；RPC 返回 `{registration_id}`，**唯一的** `registrations.release {registration_id}` 取代各领域的 unregister / unsubscribe / unwatch；连接关闭立即释放该连接的全部注册并取消进行中的调用。
 - **回调**：契约里声明函数类型的参数及其参数和结果 schema；Lua 直接传函数，RPC 变成带 `registration_id` 的反向请求，受能力声明约束，沿用现有超时和 `$/cancelRequest`。压缩阶段、Markdown presenter 等由此自然具备远程注册能力。
@@ -1287,7 +1285,7 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 **六、目标 API 内容**（2026-11-15 用户全部采纳；MVP 阶段破坏兼容没有问题；完整清单见协调记录 review/api-semantics/fable-content.md 第 7 节）
 
 - **资源与寻址**：宿主 → 工作区（以规范化 `cwd` 寻址）→ 会话 → turn（一次提问到完成）→ step（一次模型请求）→ item（对外呈现的语义单元）。消息 item 的 `item_id` 是该消息记录的 id，在条目开始时预分配；工具调用 item 的 `item_id` 是它的 `call_id`（会话内唯一），带 `entry_id` 指向包含它的 assistant 消息记录，完成后带 `result_entry_id`。一条磁盘消息记录可以包含多个工具调用，item 与磁盘记录不是一一对应。日志控制记录（会话头、状态、leaf、名称、标签、归档、模型、tool_state、prune、compaction、custom）不是 item，只经 `session.entries` 读取。所有 id 写作 `<资源>_id`。契约方法声明 `scope = host | workspace | session`；RPC 的会话级方法一律必填 `session_id`，没有“当前会话”；`initialize` 返回预先打开的会话。`session.create / load / fork` 返回会话对象，不改变其他调用的目标；线上去掉 `generation`。Lua 侧仍以所在会话为隐含目标。
-- **事件**：`event {type, session_id, turn_id, seq, data}`，id 由产生方填写，`seq` 按会话编号。公开事件集合：`turn/started|completed`、`step/*`、`item/started|delta|completed`、`queue/changed`、`approval/*`、`interaction/resolved`；载荷不带整段历史，增量只发一次。直接改内核事件名（插件和 RPC 看到同一套），不另做投影层；每个事件一张载荷表，声明模式（观察 / 策略 / 改写）和投递类别。创建或加载会话的连接默认订阅该会话（`subscribe: false` 关闭）。
+- **事件**：见第 5.8.3 节。公开事件集合为 `turn/started|completed`、`step/started|completed`、`item/started|delta|completed`、`queue/changed`、`approval/requested|resolved`、`interaction/requested|resolved`、`status/changed`、`subagent/started|completed`；载荷不带整段历史，增量只发一次。直接改内核事件名，不另做投影层。
 - **输入**：`agent.prompt {input, when_busy}`、`agent.steer {expected_turn_id}`、`agent.cancel {turn_id}`、`agent.continue`、`agent.wait` 加三个队列方法；删除 `prompt.try`、`follow_up`。队列项有连接与会话归属，入队前完成内容校验，持久化成功才确认，`request_id` 指纹包含 delivery。
 - **结果与错误**：列表返回 `{data, next_cursor?}`；修改返回资源本身或 `{}`；不用 `ok` 标志；契约方法不以 `nil, err` 返回错误，统一抛出第二部分的错误值。
 - **公开范围**：契约方法默认 `expose = "lua"`；提供者内部接口标 `spi`；对外公开的只有目标清单里的方法。有权限的操作（`llm.login/logout`、`permissions.set`、`approvals.set_policy`、`workspace.set_trust`、`plugins.reload`）对远程开放但 `access = primary`，不能通过模式授权给 peer。
@@ -1295,7 +1293,7 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 - **命名**：子代理改为 `subagent.*`（Lua `mare.subagent`），以子会话 `session_id` 标识，`agent.*` 只指本会话的 agent；代码单元服务改名为 `cells`，`sandbox` 只指 OS 沙箱；`state` 只表示命名空间；`output` 服务并入 `spill`。`peer.client_*` 移出核心归 peers 插件，空闲订阅改用 `status/changed` 事件。
 - **实现前核实**：`generation` 除防隐式切换外是否还承担其他保护。item id 预分配的前置条件：写入方接受并校验外部传入的 id（非空、不重复）；重试重置 id，空失败与中止不落盘、不留空洞；未落盘的 id 不得当作已提交的 leaf 或 `after_entry_id`；`parent` 在提交时绑定，不在预分配时绑定。`call_id` 会话内唯一须先核实。公开事件载荷类型在 mare-protocol；磁盘记录的核心读取集类型在 mare-store；两边只共用消息内容块、工具调用块、usage 这类组件。结论与本节冲突时回报用户。
 
-完成后 `crates/mare-cli/src/rpc` 只剩协议层和通用桥，不再认识任何领域名。插件仓库只按契约开发，缺口反馈给核心（第 5.3 节）。不做：给原语全部开远程、从 Rust 类型生成 Lua 类型或反过来、SDK、第二种传输、通用 `mare call` 命令。
+完成后 `crates/mare-cli/src/rpc` 只剩协议层和通用桥，不再认识任何领域名。插件仓库只按契约开发，缺口反馈给核心（第 5.3 节）。不做：给原语全部开远程、从 Rust 类型生成 Lua 类型或反过来、SDK、第二种传输、通用 `mare call` 命令。事件的 LuaLS 类型从注册表的 JSON Schema 生成，与契约方法用同一个生成器。
 
 ### 5.8.2 配置约定（2026-11-15 用户采纳；依据 review/config-granularity/fable.md，terra max 复核 review/config-granularity/terra.md 后由协调定稿）
 
@@ -1314,6 +1312,24 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 **工作行**（`ui.working`）：`preset`（`mare|codex|cc|kimi|combined`，用户 20:40 定默认 `combined`）、`glyph`（`swell|maelstrom|beacon|ripple|pulse|bullet|braille|none`，默认 `swell`，这是对当前 main 默认外观 braille 的有意改变）、`label`（文字与 `sweep` 动画）、`elapsed`（`auto|seconds|off`，`off` 真正隐藏）、`tokens`（显示为估算值 `~1.2k`）、`interrupt_hint`（文字从 keymap 派生）、`sep`、`text_throttle_ms=250`、`verbs`（默认保留按工具名生成的文字，只拆出确需单独定制的阶段）、`presets`、`glyphs`（每个 glyph：帧、帧间隔、静止帧、ASCII 替代、tint/hold，复杂动画可给通用渲染回调）。不设 `tail` 总开关（各叶子独立，`kimi` 预设分别关掉）；工具行转圈归 `ui.tool_call.spinner`、停止行归 `ui.stopping.spinner`，可引用同一帧数据；`mare.ui.Working.*` 只作同一配置的只读视图。状态栏：用户定 `layout = "combined"`；diff：`diff_fold_lines = 8`。
 
 **排期**：API1–API4 合入即开始按本节重构配置（台账 CFG），与底座双审第二段、API5–API7 并行；其中三条现存安全缺陷不等 CFG，立即修（台账 CFG-SEC）：项目层对 MCP server 的部分覆盖保留旧来源导致绕过项目审批、`--permission` 被恢复的会话预设覆盖、未知权限预设回退为 `auto`。工作行按上文重做后，`ui/zoom-rotate` 只取样式素材在新 main 上重做，不合旧分支。
+
+### 5.8.3 事件与 hook（M4；设计见 review/mech/M4/fable-v2.md）
+
+**一、注册表。** 每个事件有且只有一份声明：协议事件族和核心自己发射的事件在 `mare-protocol` 的 `protocol_events!` 表（照 Codex `server_notification_definitions!`），其余事件在所属服务契约的 `events` 里，第三方插件用同样方式声明。加载时并入一个运行时注册表，同名即拒绝；协议表占用的根是保留根。内置声明在进程内一直存在，发射权属于 owner 服务的当前提供者；第三方声明随插件加载和卸载。契约之间用 Lua 值共享形状，协议层组件由内核以展开后的 schema 提供，不使用 `$ref`。`mare rpc schema` 描述内置静态集合，`events.list` 描述当前已加载的集合。
+
+**二、声明内容。** `doc`、`data`（JSON Schema）、`mode`（`emit` / `bail` / `waterfall` / `rewrite` / `policy`）、`expose`（`spi` 只给进程内监听器，可带本地值；`lua` 加进程内前端；`both` 加线上事件流和远程 hook）、`scope`（`host` / `session` / `turn`）、`delivery`（`required` / `lossy`）、`ignorable`、`retain`、`on_error`、`example`；bail 和 policy 另有 `result`。公开事件必须有 schema、投递类别、`ignorable` 和样例，载荷必须可编码并通过校验。`lossy` 只用于有 `retain` 或可忽略的事件。`ignorable` 只表示不认识该类型的客户端能否跳过；不认识且不可忽略时客户端报告需要升级。内核、RPC、headless、ACP 不出现契约事件的名字；必达、公开与否、默认决定都读声明。
+
+**三、命名。** `<契约根>/<kebab-name>`。起止成对用 `started` / `completed`；状态变化以 `changed` 结尾并声明 `retain`。载荷字段 snake_case，id 写作 `<资源>_id`。
+
+**四、派发与订阅。** `ctx:emit / bail / waterfall / rewrite / policy`，动词必须与声明的模式一致；已登记的根下不能发射或订阅未声明的事件；发射方必须是 owner 服务的当前提供者。`emit` 与 `waterfall` 可带 `{checked = true}`，监听器出错或超时即中止并向调用方报错。监听器按 `priority` 从高到低、同值按注册顺序串行执行，核心监听器最先；`timeout_ms`、`slot`、`once` 照旧。迁移完成后每个事件一个载荷表，监听器为 `fn(data, ev)`，`ev` 带 `type`、`session_id`、`session_epoch`、`seq`、`turn_id`。
+
+**五、信封与日志。** 线上 `event {type, session_id, session_epoch, seq, turn_id?, ignorable?, data}`，由内核和宿主填写。宿主为每个会话保留有界事件日志（默认 4096 条 / 8 MiB），所有线上消费者都是它上面的游标；`seq` 在事件入日志时分配，每会话每 epoch 从 1 连续递增。`seq`、`session_epoch` 和日志不落盘。单条事件超过上限（默认 1 MiB）或不能编码时不入日志，发射方收到错误。日志满且有固定游标的消费者（headless）未读走时：`required` 事件让生产方等待，最多 5 秒，超时该流失败；`lossy` 事件不入日志，有 `retain` 的稍后以最新值补发，其余计数后以 `dropped {count}` 报告。被订阅过滤掉的事件照常占 `seq`。
+
+**六、续接。** `events.subscribe {session_id, session_epoch?, last_seq?}`：epoch 相同且其后的事件仍在日志里就补发；否则建立基线。基线是同一会话实例的一个切面 `seq = S`：宿主在不让出的一步里记下 `S`、全部 `retain` 值、条目视图的标记和活动 item 截至 `S` 的内容，发 `snapshot {session_epoch, seq, baseline_id, retained, parts}`；条目和活动 item 内容用 `baseline.read {baseline_id, part, cursor}` 分页读取，都固定在该切面。`S` 之后的事件照常发送，客户端先缓存，读完基线后按序应用。基线过期（读完、空闲超时、连接关闭、epoch 改变）后读取返回 `stale`；收到 `stale`，或基线期间游标被淘汰收到 `lagged {from_seq, to_seq}`，客户端重新订阅。`snapshot`、`lagged`、`dropped` 是保留的流记录，不是事件。创建或加载会话的连接默认订阅该会话（`subscribe: false` 关闭）。
+
+**七、进程外边界。** 远程调用方只能订阅公开事件和它有权访问的会话，信封字段不接受调用方的值，协议里没有发射事件的方法。进程内的 owner 检查是注册表完整性检查，不是安全边界。
+
+**八、执行手段。** 见 3.7 表 M4 行。迁移期未登记的根可以照旧派发，名单只减不增，协议升 3.0 时为空。
 
 ### 5.9 权限插件 `permissions`（内置插件，默认启用；两层：沙箱加审批；沙箱实现照 dsh，功能照 dsh 和 Cursor CLI）
 
@@ -1734,7 +1750,7 @@ mare.ui.renderer("workflow/panel", function(run, width, max_height) --[[ 整块�
 1. **拆开 `primary`**：现在一个布尔值同时表示三件事，改为三个独立概念。**权限**：持有令牌的连接是 owner；peer 按授予的操作名有限权限。**应答方**：每个会话指定一个连接负责回答审批和界面交互（默认是创建或加载该会话的交互客户端，可以转交）；应答方断开时，待回答的审批按拒绝处理。**归属**：注册的工具、钩子、服务归注册它的连接，连接断开时全部释放。
 2. **宿主级监听器**：HTTP/WebSocket 监听器、连接表、令牌校验都在 Rust 的 HostManager 里，与具体会话无关；插件通过契约注册路由和前端资源，由宿主转发到对应会话的运行时。
 3. **连接注册跨会话**：连接级的注册放在宿主层，按连接索引；注册时声明作用范围（某个会话或全部），会话关闭只移除该会话范围的部分，连接断开移除全部。
-4. **事件订阅与续接**：事件按会话编号 `seq`，宿主为每个会话保留有界的重放缓冲；客户端重连时带上 `session_epoch` 和 `last_seq`；epoch 与当前实例相同且缓冲里有就补发，epoch 与当前实例不同，或缓冲里已没有，就先发一份会话快照（当前条目、队列、待审批），再从快照的 `seq` 继续。快照加游标是 3.0 协议的一部分。`session_epoch`、`seq` 和重放缓冲不落盘，每次创建或加载会话是新的 epoch。
+4. **事件订阅与续接**：事件按会话编号 `seq`，宿主为每个会话保留有界的事件日志；客户端重连时带上 `session_epoch` 和 `last_seq`，日志里有就补发，否则建立基线——同一切面的快照、条目和活动 item 内容，可分页读取（细则见 5.8.3 六）。`session_epoch`、`seq` 和日志不落盘，每次创建或加载会话是新的 epoch。基线加游标是 3.0 协议的一部分。
 5. **传输认证**：按第 5.13 节阶段 A/B；stdio 的 RPC/ACP 由父进程持有，不需要令牌；本机 peer 套接字沿用文件权限加授权名单。
 6. **WebSocket 帧规则**：一条文本帧承载一条 JSON-RPC 消息，不分片拼接、不批量；单条消息上限与 stdio 主连接一致；用 ping/pong 保活，超时断开；关闭码区分正常关闭、认证失败、协议错误和过载。过载时若连接仍可写，尽力发送过载关闭码；连接已断或无法发送时记录原因并终止，不声称对方收到关闭帧。
 
