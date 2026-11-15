@@ -202,34 +202,40 @@ async fn cancelled_oauth_lock_waiter_never_dispatches_a_refresh() {
         );
         let h = codex_host(&mut env, &server).await;
         exec(&h, WRITE_LOGIN).await;
+        let lock_path = eval::<String>(&h, "return mare.paths.auth..'.lock'").await;
+        let contended = mare_binding::filelock::testing::watch_contended(std::path::Path::new(&lock_path));
         exec(
             &h,
             r#"
             LOGIN('expired','initial-refresh',0,'fixture-account')
-            local lock_file=mare.lock.file
-            local guard=lock_file(mare.paths.auth..'.lock',{timeout_ms=1000})
-            local entered_tx,entered_rx=mare.task.channel()
+            LOCK_FILE=mare.lock.file
+            GUARD=LOCK_FILE(mare.paths.auth..'.lock',{timeout_ms=1000})
             local finished_tx,finished_rx=mare.task.channel()
+            FINISHED_RX=finished_rx
             mare.lock.file=function(...)
-                entered_tx:send(true)
-                local ok,result=pcall(lock_file,...)
+                local ok,result=pcall(LOCK_FILE,...)
                 finished_tx:send({ok=ok,result=tostring(result)})
                 if not ok then error(result,0) end
                 return result
             end
-            local cancel=mare.task.token()
-            local prepare=mare.task.spawn(function()
-                READY,REASON=LLM:prepare(nil,LLM:resolve(nil,'openai/gpt-6.1-terra'),{cancel=cancel})
+            CANCEL=mare.task.token()
+            PREPARE=mare.task.spawn(function()
+                READY,REASON=LLM:prepare(nil,LLM:resolve(nil,'openai/gpt-6.1-terra'),{cancel=CANCEL})
             end)
-            entered_rx:recv()
-            for _=1,10 do mare.task.yield() end
-            assert(finished_rx:try_recv()==nil,'lock_file returned before cancel')
-            cancel:cancel(); prepare:wait()
-            local lock_res=finished_rx:recv() -- the independent owner actually left its lock wait
+        "#,
+        )
+        .await;
+        contended.wait().await;
+        exec(
+            &h,
+            r#"
+            assert(FINISHED_RX:try_recv()==nil,'lock_file returned before cancel')
+            CANCEL:cancel(); PREPARE:wait()
+            local lock_res=FINISHED_RX:recv() -- the independent owner actually left its lock wait
             assert(not lock_res.ok and (lock_res.result:find('aborted',1,true) or lock_res.result:find('cancelled',1,true)),lock_res.result)
             assert(not READY and REASON:find('cancelled',1,true))
-            mare.lock.file=lock_file
-            guard:release()
+            mare.lock.file=LOCK_FILE
+            GUARD:release()
         "#,
         )
         .await;

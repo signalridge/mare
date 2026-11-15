@@ -55,7 +55,73 @@ async fn acquire(
         if timeout.is_some_and(|t| start.elapsed() >= t) {
             return Err(rt_err(format!("timed out waiting for the lock on {path}")));
         }
+        #[cfg(debug_assertions)]
+        testing::notify_contended(&p);
         tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[cfg(debug_assertions)]
+pub mod testing {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use tokio::sync::Notify;
+
+    static HOOKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Notify>>>> = OnceLock::new();
+
+    fn hooks() -> &'static Mutex<HashMap<PathBuf, Arc<Notify>>> {
+        HOOKS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn canonical_lock_path(p: &Path) -> PathBuf {
+        if let Ok(c) = dunce::canonicalize(p) {
+            return c;
+        }
+        if let (Some(parent), Some(name)) = (p.parent(), p.file_name())
+            && let Ok(cp) = dunce::canonicalize(parent)
+        {
+            return cp.join(name);
+        }
+        p.to_path_buf()
+    }
+
+    /// Drop guard that unregisters the contended-wait hook for a lock path.
+    pub struct ContendedWait {
+        key: PathBuf,
+        notify: Arc<Notify>,
+    }
+
+    impl ContendedWait {
+        /// Wait until a caller hits `WouldBlock` and enters the contended retry sleep.
+        pub async fn wait(&self) {
+            self.notify.notified().await;
+        }
+    }
+
+    impl Drop for ContendedWait {
+        fn drop(&mut self) {
+            if let Ok(mut map) = hooks().lock() {
+                map.remove(&self.key);
+            }
+        }
+    }
+
+    /// Observe when `acquire` hits `WouldBlock` and enters the contended wait for `path`.
+    pub fn watch_contended(path: &Path) -> ContendedWait {
+        let key = canonical_lock_path(path);
+        let notify = Arc::new(Notify::new());
+        hooks().lock().expect("filelock hooks poisoned").insert(key.clone(), notify.clone());
+        ContendedWait { key, notify }
+    }
+
+    pub(super) fn notify_contended(path: &Path) {
+        let key = canonical_lock_path(path);
+        if let Ok(map) = hooks().lock()
+            && let Some(notify) = map.get(&key)
+        {
+            notify.notify_one();
+        }
     }
 }
 
