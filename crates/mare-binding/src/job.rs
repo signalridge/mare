@@ -430,21 +430,13 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     let cols = opts.get::<Option<u16>>("cols")?.unwrap_or(80);
     let rows = opts.get::<Option<u16>>("rows")?.unwrap_or(24);
     let cap = opts.get::<Option<usize>>("buffer_bytes")?.unwrap_or(DEFAULT_CAP);
-    let spill = match opts.get::<Option<String>>("spill")? {
-        Some(p) => {
-            let p = super::proc::checked_spill_path(lua, &p)?;
-            if let Some(d) = p.parent() {
-                let _ = std::fs::create_dir_all(d);
-            }
-            Some(std::fs::File::create(&p).map_err(rt_err)?)
-        }
-        None => None,
-    };
+    let spill: Option<String> = opts.get("spill")?;
     if tty {
-        return start_pty(lua, &o, cwd, input, cap, spill, cols, rows);
+        return start_pty(lua, &o, cwd, input, cap, spill.as_deref(), cols, rows);
     }
     let mut cmd = build(lua, &o, cwd)?;
     let sandbox = o.prepared.take();
+    let spill = open_spill(lua, spill.as_deref(), sandbox.as_ref())?;
     let monitor = sandbox.as_ref().map(|sb| sb.start_monitor()).transpose()?.flatten();
     let mut child = match super::platform::spawn(&mut cmd) {
         Ok(child) => child,
@@ -567,6 +559,21 @@ fn start(lua: &Lua, opts: &Table, cwd: &str) -> mlua::Result<Job> {
     Ok(Job { pid, started: Instant::now(), state, exited: rx, input: Input::Pipe(AsyncMutex::new(stdin)), sandbox })
 }
 
+/// Open (truncate) the spill file only after the command's own sandbox was prepared: a refused
+/// sandbox must leave the named file untouched, and its deny_read covers the spill too.
+fn open_spill(
+    lua: &Lua,
+    path: Option<&str>,
+    sandbox: Option<&super::ossandbox::Prepared>,
+) -> mlua::Result<Option<std::fs::File>> {
+    let Some(p) = path else { return Ok(None) };
+    let p = super::proc::checked_spill_path(lua, p, sandbox.map(|sb| &sb.policy))?;
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    Ok(Some(std::fs::File::create(&p).map_err(rt_err)?))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_pty(
     lua: &Lua,
@@ -574,12 +581,13 @@ fn start_pty(
     default_cwd: &str,
     input: Option<mlua::LuaString>,
     cap: usize,
-    spill: Option<std::fs::File>,
+    spill: Option<&str>,
     cols: u16,
     rows: u16,
 ) -> mlua::Result<Job> {
     let cwd_str = o.cwd.clone().unwrap_or_else(|| default_cwd.to_string());
     let prepared = super::ossandbox::Prepared::new(lua, &o.sandbox, std::path::Path::new(&cwd_str))?;
+    let spill = open_spill(lua, spill, prepared.as_ref())?;
     let pty = Arc::new(super::pty::Pty::spawn_for_job(
         &o.cmd,
         &o.args,

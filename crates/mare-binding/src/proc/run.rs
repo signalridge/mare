@@ -78,9 +78,13 @@ fn parse_run_opts(opts: &Table) -> mlua::Result<RunOpts> {
     Ok(RunOpts { spawn, input, timeout, grace, on_output, max_output, spill, merge_stderr, token })
 }
 
-async fn open_spill_file(lua: &Lua, spill: Option<&str>) -> mlua::Result<Option<tokio::fs::File>> {
+async fn open_spill_file(
+    lua: &Lua,
+    spill: Option<&str>,
+    call: Option<&Prepared>,
+) -> mlua::Result<Option<tokio::fs::File>> {
     let Some(p) = spill else { return Ok(None) };
-    let p = checked_spill_path(lua, p)?;
+    let p = checked_spill_path(lua, p, call.map(|sb| &sb.policy))?;
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
@@ -294,8 +298,8 @@ async fn execute_run(lua: Lua, opts: Table, cwd: String) -> mlua::Result<Table> 
     let ectx = mare_shared::exec_ctx::current(&lua);
     let ro = parse_run_opts(&opts)?;
     let mut cmd = build(&lua, &ro.spawn, &cwd)?;
-    let spill = open_spill_file(&lua, ro.spill.as_deref()).await?;
     let sandbox = ro.spawn.prepared.take();
+    let spill = open_spill_file(&lua, ro.spill.as_deref(), sandbox.as_ref()).await?;
     let (mut child, monitor) = spawn_monitored(&mut cmd, sandbox.as_ref(), "spawn")?;
     let pid = child.id();
     // registered until the tree is gone: a run abandoned midway (its task aborted,

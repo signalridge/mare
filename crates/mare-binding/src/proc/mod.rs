@@ -192,11 +192,20 @@ fn spill_path(path: &str) -> mlua::Result<std::path::PathBuf> {
 }
 
 /// Arbitrary spill paths obey the write policy. The dedicated housekeeping path keeps its
-/// existing exemption from writable roots, but never from an explicit deny-read subtree.
-pub(crate) fn checked_spill_path(lua: &Lua, path: &str) -> mlua::Result<std::path::PathBuf> {
-    let Some(a) = crate::exec_ctx::active(lua)? else { return Ok(path.into()) };
+/// existing exemption from writable roots, but never from an explicit deny-read subtree —
+/// neither the active tool context's nor the spawned command's own per-call `sandbox`
+/// (`call`, prepared before the spill is opened, so a refused sandbox truncates nothing).
+pub(crate) fn checked_spill_path(
+    lua: &Lua,
+    path: &str,
+    call: Option<&crate::ossandbox::Policy>,
+) -> mlua::Result<std::path::PathBuf> {
     let p = std::path::PathBuf::from(path);
     let p = if p.is_absolute() { p } else { std::env::current_dir().map_err(rt_err)?.join(p) };
+    if call.is_some_and(|c| !c.can_write_deny_read(&p)) {
+        return Err(rt_err("sandbox: spill path intersects deny_read"));
+    }
+    let Some(a) = crate::exec_ctx::active(lua)? else { return Ok(p) };
     if spill_path(&p.to_string_lossy()).is_ok() {
         if !a.policy.can_write_deny_read(&p) {
             return Err(rt_err("sandbox: spill path intersects deny_read"));
@@ -217,7 +226,7 @@ fn register_spill_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         "spill_write",
         lua.create_function(|lua, (path, data, append): (String, mlua::LuaString, Option<bool>)| {
             let p = spill_path(&path)?;
-            let p = checked_spill_path(lua, &p.to_string_lossy())?;
+            let p = checked_spill_path(lua, &p.to_string_lossy(), None)?;
             if let Some(d) = p.parent() {
                 std::fs::create_dir_all(d).map_err(rt_err)?;
             }
@@ -237,7 +246,7 @@ fn register_spill_ops(lua: &Lua, t: &Table) -> mlua::Result<()> {
         "spill_remove",
         lua.create_function(|lua, path: String| {
             let p = spill_path(&path)?;
-            let p = checked_spill_path(lua, &p.to_string_lossy())?;
+            let p = checked_spill_path(lua, &p.to_string_lossy(), None)?;
             let _ = std::fs::remove_file(p);
             Ok(())
         })?,

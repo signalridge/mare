@@ -244,7 +244,18 @@ async fn separate_hosts_keep_concurrent_sandboxes_protected() {
     }
     let workspace = tempfile::tempdir().unwrap();
     let root = dunce::canonicalize(workspace.path()).unwrap();
-    let mut children = Vec::new();
+    // A failed assertion must not leave the host processes (and their sandboxes) running.
+    struct Hosts(Vec<std::process::Child>);
+    impl Drop for Hosts {
+        fn drop(&mut self) {
+            for child in &mut self.0 {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+    let mut hosts = Hosts(Vec::new());
+    let children = &mut hosts.0;
     for label in ["a", "b"] {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
