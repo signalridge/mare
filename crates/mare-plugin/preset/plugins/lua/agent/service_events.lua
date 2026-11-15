@@ -1,0 +1,72 @@
+-- agent.service_events: dispose hook, service publication, orphan recovery, and frontend event handlers.
+return function(S)
+	local ctx, A, orphans, agent = S.ctx, S.A, S.orphans, S.agent
+
+	-- disposing the agent (e.g. /reload) cancels the running turn and its tool tasks
+	ctx:on_dispose(function()
+		if A.token then
+			A.token:cancel()
+		end
+	end)
+
+	ctx:provide("agent", agent)
+
+	-- a resumed crashed session or a fork writes its missing tool results at once (SPEC §3.6 part 4)
+	local load_reason -- `session/changed` names why the next `session/loaded` comes
+	ctx:on("session/changed", function(ev)
+		load_reason = ev and ev.reason
+	end)
+	ctx:on("session/loaded", function(ev)
+		local why = load_reason
+		load_reason = nil
+		if why == "resume" or why == "fork" then
+			orphans().on_loaded(ev, why)
+		end
+	end)
+
+	-- frontend contract: the host (TUI, print, RPC, ACP, child agents) speaks these events
+	-- instead of calling this service directly, so another plugin can implement the loop
+	ctx:on("frontend/prompt", function(req)
+		return agent.prompt(agent, ctx, req.text, req.opts)
+	end)
+	-- bail isolates listener exceptions; encode failures before crossing that boundary.
+	local function answer(fn, ...)
+		local ok, result = pcall(fn, ...)
+		if not ok then
+			return { error = tostring(result) }
+		end
+		return result
+	end
+	ctx:on("frontend/steer", function(req)
+		return answer(agent.steer, agent, ctx, req.text, req.opts)
+	end)
+	ctx:on("frontend/follow-up", function(req)
+		return answer(agent.follow_up, agent, ctx, req.text, req.opts)
+	end)
+	ctx:on("frontend/abort", function(req)
+		return answer(function()
+			local cancelled, err, conflict, replayed = agent.abort(agent, ctx, req)
+			if not cancelled then
+				return { error = tostring(err), conflict = conflict or nil }
+			end
+			return { ok = true, cancelled = mare.json.array(cancelled), replayed = replayed or nil }
+		end)
+	end)
+	-- The ID check prevents a disconnect from cancelling a different, newer turn.
+	ctx:on("frontend/abort-turn", function(req)
+		if A.busy and req.turn_id == A.turn_id and A.token then
+			-- Transport loss cannot return drafts to its caller. Retain the durable inbox.
+			A.token:cancel()
+		end
+		return true
+	end)
+	ctx:on("frontend/continue", function(req)
+		return agent.continue(agent, ctx, req and req.opts)
+	end)
+	ctx:on("frontend/busy", function()
+		return agent.busy(agent, ctx)
+	end)
+	ctx:on("frontend/state", function()
+		return agent.state(agent, ctx)
+	end)
+end
