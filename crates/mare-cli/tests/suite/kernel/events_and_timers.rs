@@ -332,3 +332,49 @@ async fn hook_lifecycle_events_cover_all_dispatch_modes_and_skip_local_channels(
         })
         .await;
 }
+
+#[tokio::test]
+async fn hook_end_error_does_not_publish_raw_listener_failure() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let k = kernel();
+            let def = k
+                .load_def(&src(
+                    "hook_leak_probe",
+                    r#"return { name = "hook_leak_probe", apply = function(ctx)
+            ctx:on("test/leak", function()
+                error("INTERNAL_LISTENER_SECRET: token=secret-123\nstack traceback:\n\tinternal.lua:42")
+            end)
+        end }"#,
+                ))
+                .unwrap();
+            k.set_defs(vec![def]);
+            k.start().await.unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+            let failure = k.add_reliable_tap(
+                tx,
+                1 << 20,
+                1 << 20,
+                std::sync::Arc::new(|e| matches!(e, "hook/start" | "hook/end").then_some(true)),
+            );
+            k.emit_json("test/leak", serde_json::json!({})).await;
+            assert!(failure.borrow().is_none());
+            let mut ends = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                if ev.event.name == "hook/end" {
+                    ends.push(ev.event.payload);
+                }
+            }
+            assert_eq!(ends.len(), 1, "{ends:?}");
+            assert_eq!(ends[0]["status"], "error");
+            let text = ends[0].to_string();
+            assert!(ends[0]["error"].as_str().is_some_and(|e| !e.is_empty()), "{text}");
+            assert!(
+                !text.contains("INTERNAL_LISTENER_SECRET")
+                    && !text.contains("secret-123")
+                    && !text.contains("stack traceback"),
+                "raw listener failure leaked into hook/end: {text}"
+            );
+        })
+        .await;
+}

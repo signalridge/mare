@@ -519,7 +519,16 @@ impl Kernel {
         if let Some(err) = error
             && let Some(obj) = payload.as_object_mut()
         {
-            obj.insert("error".to_string(), serde_json::Value::String(err.to_string()));
+            // Public events reach RPC clients and other plugins: listener failures (error/timeout)
+            // carry raw Lua error text and tracebacks, so publish a stable message instead. Full
+            // detail stays on the internal `report` / tracing path. Policy denial reasons are
+            // intentional author-written text and pass through.
+            let public = match status {
+                "error" => "listener failed".to_string(),
+                "timeout" => timeout_text(err),
+                _ => err.to_string(),
+            };
+            obj.insert("error".to_string(), serde_json::Value::String(public));
         }
         self.emit_hook_lifecycle("hook/end", payload).await;
     }
@@ -583,6 +592,18 @@ pub fn recent_events() -> Vec<String> {
     RECENT.lock().map(|r| r.iter().cloned().collect()).unwrap_or_default()
 }
 
+/// Public timeout text: keeps only the (non-sensitive) duration from a `timed out after Nms` error.
+fn timeout_text(err: &str) -> String {
+    err.find("timed out after ")
+        .and_then(|i| {
+            let rest = &err[i + "timed out after ".len()..];
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            (digits > 0 && rest[digits..].starts_with("ms"))
+                .then(|| format!("listener timed out after {}ms", &rest[..digits]))
+        })
+        .unwrap_or_else(|| "listener timed out".to_string())
+}
+
 #[cfg(test)]
 mod hook_reentrancy_tests {
     use std::sync::Arc;
@@ -591,6 +612,17 @@ mod hook_reentrancy_tests {
     use mlua::{Lua, MultiValue, Table};
 
     use crate::{Kernel, root_ctx};
+
+    #[test]
+    fn timeout_text_keeps_only_the_duration() {
+        use super::timeout_text;
+        assert_eq!(timeout_text("timed out after 5000ms"), "listener timed out after 5000ms");
+        assert_eq!(
+            timeout_text("policy check by p failed: runtime error: x\nstack traceback:\n\ttimed out after 7ms"),
+            "listener timed out after 7ms"
+        );
+        assert_eq!(timeout_text("SECRET boom"), "listener timed out");
+    }
 
     async fn setup() -> (Kernel, u64) {
         let k = Kernel::new(Lua::new(), serde_json::json!({})).expect("kernel");
