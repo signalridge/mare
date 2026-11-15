@@ -48,7 +48,11 @@ function M.entry(m)
 			efforts = nil
 		end
 	end
-	local reasoning = efforts ~= nil or m.default_reasoning_level ~= nil
+	local default_effort = type(m.default_reasoning_level) == "string"
+			and m.default_reasoning_level ~= ""
+			and (EFFORT_WIRE_TO_MARE[m.default_reasoning_level] or m.default_reasoning_level)
+		or nil
+	local reasoning = efforts ~= nil or default_effort ~= nil
 	if type(m.supported_reasoning_levels) == "table" and #m.supported_reasoning_levels == 0 then
 		reasoning = false
 	end
@@ -83,6 +87,7 @@ function M.entry(m)
 			or nil,
 		truncation = trunc,
 		efforts = efforts,
+		default_effort = default_effort,
 		edit_tool = m.apply_patch_tool_type ~= nil and "apply_patch" or nil,
 		input = input,
 	}

@@ -83,11 +83,19 @@ return function(D)
 			headers[k] = v
 		end
 		local url = mare.http.build_url(base .. "/codex/models", { client_version = codex_models.client_version() })
+		local wire = { provider = "openai", url = url, headers = headers }
+		wire = ctx:waterfall_local("provider/request", wire) or wire
+		local ok_url, uerr = codex_models.valid_base(wire.url)
+		if not ok_url then
+			error(uerr, 0)
+		end
 		local resp = mare.http.request({
 			method = "GET",
-			url = url,
-			headers = headers,
-			timeout_ms = 15000,
+			url = wire.url,
+			headers = wire.headers,
+			proxy = wire.proxy,
+			connect_timeout_ms = wire.connect_timeout_ms,
+			timeout_ms = wire.timeout_ms or 15000,
 			redirect = "same-origin",
 		})
 		if not resp.ok then

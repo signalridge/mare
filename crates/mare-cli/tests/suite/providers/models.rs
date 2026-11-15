@@ -295,20 +295,31 @@ return tostring(out.openai), LLM:resolve(nil, "openai/cached-codex") ~= nil, LLM
         }
 
         // Non-loopback plain HTTP codex_base_url must be refused before any network request.
+        // Route openai through server2 as a proxy so any attempted request would hit server2.
         let mut env2 = TestEnv::new().await;
+        env2.set_var("NO_PROXY", "");
+        env2.set_var("no_proxy", "");
         let server2 = MockServer::start().await;
-        let h2 = provider_host(
-            &mut env2,
-            &server2,
-            json!({
+        std::fs::create_dir_all(env2.config_dir()).unwrap();
+        std::fs::write(
+            env2.config_dir().join("init.lua"),
+            format!(r#"mare.provider("openai", {{ proxy = {:?} }})"#, server2.base),
+        )
+        .unwrap();
+        let h2 = env2
+            .host()
+            .user_config(false)
+            .config(json!({
                 "plugins": {
                     "provider-openai": {
                         "codex_base_url": "http://example.com/backend-api"
                     }
                 }
-            }),
-        )
-        .await;
+            }))
+            .no_session()
+            .build()
+            .await;
+        global(&h2, "LLM", h2.service_table("llm").unwrap());
         let unsafe_err: String = eval(
             &h2,
             r#"
@@ -322,8 +333,165 @@ return tostring(out.openai)
         .await;
         assert!(unsafe_err.contains("https"), "expected https boundary error: {unsafe_err}");
         assert!(!unsafe_err.contains("tok-never-sent"));
-        assert_eq!(server2.requests().len(), 0);
+        assert!(server2.requests().is_empty(), "server2 must not receive any proxied request: {:?}", server2.requests());
         h2.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn codex_models_discovery_proxy_headers_refresh_and_effort() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("NO_PROXY", "");
+        env.set_var("no_proxy", "");
+        let origin = MockServer::start().await;
+        let proxy = MockServer::start().await;
+        proxy.route(
+            &format!("{}/codex/codex/models", origin.base),
+            vec![
+                Resp::status(
+                    200,
+                    json!({
+                        "models": [
+                            {
+                                "slug": "gpt-6-ultra",
+                                "display_name": "GPT-6 Ultra",
+                                "visibility": "list",
+                                "default_reasoning_level": "low",
+                                "supported_reasoning_levels": [
+                                    { "effort": "low" },
+                                    { "effort": "medium" },
+                                    { "effort": "high" },
+                                    { "effort": "ultra" }
+                                ]
+                            },
+                            {
+                                "slug": "gpt-6-stale",
+                                "display_name": "GPT-6 Stale",
+                                "visibility": "list"
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ),
+                Resp::status(
+                    200,
+                    json!({
+                        "models": [
+                            {
+                                "slug": "gpt-6-ultra",
+                                "display_name": "GPT-6 Ultra",
+                                "visibility": "list",
+                                "default_reasoning_level": "low",
+                                "supported_reasoning_levels": [
+                                    { "effort": "low" },
+                                    { "effort": "medium" },
+                                    { "effort": "high" },
+                                    { "effort": "ultra" }
+                                ]
+                            },
+                            {
+                                "slug": "gpt-6-stale",
+                                "display_name": "GPT-6 Stale",
+                                "visibility": "none"
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ),
+                Resp::status(500, "upstream down"),
+            ],
+        );
+        proxy.route(&format!("{}/codex/codex/responses", origin.base), vec![Resp::sse(fixture("openai-responses.sse"))]);
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                r#"mare.provider("openai", {{ proxy = {:?}, headers = {{ ["x-prov-custom"] = "prov-val" }} }})"#,
+                proxy.base
+            ),
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(false)
+            .config(json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0, "retry_base_ms": 1 },
+                    "provider-openai": { "codex_base_url": format!("{}/codex", origin.base) }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (default_eff, active_eff, has_ultra_opt): (String, String, bool) = eval(
+            &h,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = { type = "oauth", access = "proxy-tok", refresh = "proxy-ref", expires = 9999999999999, account_id = "acct-proxy" }
+}), { mode = 384 })
+local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
+assert(type(out.openai) == "number" and out.openai >= 2, tostring(out.openai))
+assert(LLM:resolve(nil, "openai/gpt-6-stale") ~= nil, "stale model initially listed")
+LLM:set_model(nil, "openai/gpt-6-ultra", { save = false })
+local def_eff = LLM:effort(nil)
+local opts = LLM:effort_options(nil) or {}
+local found_ultra = false
+for _, o in ipairs(opts) do if o == "ultra" then found_ultra = true end end
+LLM:set_effort(nil, "ultra")
+return def_eff, LLM:effort(nil), found_ultra
+"#,
+        )
+        .await;
+        assert_eq!(default_eff, "low", "default_reasoning_level=low must map to effort default");
+        assert_eq!(active_eff, "ultra", "set_effort(ultra) must succeed");
+        assert!(has_ultra_opt, "effort_options must include ultra");
+
+        let stop_reason: String = eval(
+            &h,
+            r#"
+local m = assert(LLM:resolve(nil, "openai/gpt-6-ultra"))
+local msg = LLM:stream(nil, {
+  model = m, system = "S",
+  messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+}, function() end)
+return tostring(msg.stop_reason)
+"#,
+        )
+        .await;
+        assert_eq!(stop_reason, "tool_use");
+
+        let (stale_after_refresh, ultra_after_fail, err_msg): (bool, bool, String) = eval(
+            &h,
+            r#"
+LLM:refresh_catalog(nil, { name = "openai", force = true })
+local stale_in_picker = false
+for _, m in ipairs(LLM:models(nil)) do
+  if m.id == "gpt-6-stale" then stale_in_picker = true end
+end
+local r_stale = LLM:resolve(nil, "openai/gpt-6-stale")
+local stale_present = stale_in_picker or (r_stale ~= nil and r_stale.listed == true)
+local out2 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local r_ultra = LLM:resolve(nil, "openai/gpt-6-ultra")
+local ultra_present = r_ultra ~= nil and r_ultra.listed == true
+return stale_present, ultra_present, tostring(out2.openai)
+"#,
+        )
+        .await;
+        assert!(!stale_after_refresh, "stale model with visibility=none must be removed on refresh");
+        assert!(ultra_after_fail, "cached model must survive failed refresh");
+        assert!(err_msg.contains("HTTP 500"), "{err_msg}");
+
+        assert!(origin.requests().is_empty(), "origin bypassed proxy: {:?}", origin.requests());
+        let preqs = proxy.requests();
+        let mreq = preqs.iter().find(|r| r.path.contains("/codex/codex/models")).unwrap();
+        assert_eq!(mreq.header("x-prov-custom"), Some("prov-val"));
+        let rreq = preqs.iter().find(|r| r.path.contains("/codex/codex/responses")).unwrap();
+        let body: Value = serde_json::from_str(&rreq.body).unwrap();
+        assert_eq!(body["reasoning"]["effort"], "ultra");
+        h.shutdown().await;
     })
     .await
 }

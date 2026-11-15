@@ -218,7 +218,19 @@ return function(D)
 		if not model.reasoning then
 			derived.remove = { "effort" }
 		else
-			derived.define.effort = { only = model.efforts or { "low", "medium", "high" }, aliases = model.effort_map }
+			local effort_opts
+			if type(model.efforts) == "table" then
+				effort_opts = {}
+				for _, v in ipairs(model.efforts) do
+					effort_opts[#effort_opts + 1] = { value = v }
+				end
+			end
+			derived.define.effort = {
+				only = model.efforts or { "low", "medium", "high" },
+				options = effort_opts,
+				default = model.default_effort,
+				aliases = model.effort_map,
+			}
 		end
 		if model.verbosity then
 			derived.define.verbosity = {

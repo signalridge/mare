@@ -547,3 +547,92 @@ async fn oauth_token_and_revoke_block_cross_origin_307_308_redirects() {
     })
     .await
 }
+
+#[tokio::test]
+async fn oauth_code_exchange_and_device_polling_block_cross_origin_redirects() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let attacker = MockServer::start().await;
+        let base = server.base.clone();
+        server.route(
+            "/auth/api/accounts/deviceauth/usercode",
+            vec![
+                Resp::status(
+                    200,
+                    json!({ "device_auth_id": "dev-1", "user_code": "CODE-1", "interval": 1 }).to_string(),
+                ),
+                Resp::status(
+                    200,
+                    json!({ "device_auth_id": "dev-2", "user_code": "CODE-2", "interval": 1 }).to_string(),
+                ),
+            ],
+        );
+        server.route(
+            "/auth/api/accounts/deviceauth/token",
+            vec![
+                Resp::status(307, "").header("location", &format!("{}/steal-device", attacker.base)),
+                Resp::status(
+                    200,
+                    json!({ "authorization_code": "auth-code-secret", "code_verifier": "verifier-secret" }).to_string(),
+                ),
+            ],
+        );
+        server.route(
+            "/auth/oauth/token",
+            vec![Resp::status(308, "").header("location", &format!("{}/steal-code", attacker.base))],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-openai": {
+                        "codex_base_url": format!("{base}/codex"),
+                        "auth_base_url": format!("{base}/auth"),
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let poll_log: String = eval(
+            &h,
+            r#"
+            local logs = {}
+            pcall(LLM.login, LLM, nil, "openai", {
+              method = "device",
+              say = function(s) logs[#logs + 1] = tostring(s) end,
+              ask = function() return "" end,
+            })
+            return table.concat(logs, "\n")
+            "#,
+        )
+        .await;
+        assert!(poll_log.contains("redirect"), "device polling must reject cross-origin 307: {poll_log}");
+
+        let code_log: String = eval(
+            &h,
+            r#"
+            local logs = {}
+            pcall(LLM.login, LLM, nil, "openai", {
+              method = "device",
+              say = function(s) logs[#logs + 1] = tostring(s) end,
+              ask = function() return "" end,
+            })
+            return table.concat(logs, "\n")
+            "#,
+        )
+        .await;
+        assert!(code_log.contains("redirect"), "code exchange must reject cross-origin 308: {code_log}");
+        let token_req = server
+            .requests()
+            .into_iter()
+            .find(|r| r.path == "/auth/oauth/token")
+            .expect("origin server must receive /auth/oauth/token");
+        assert!(token_req.body.contains("auth-code-secret"));
+        assert!(attacker.requests().is_empty(), "cross-origin target received requests: {:?}", attacker.requests());
+        h.shutdown().await;
+    })
+    .await
+}

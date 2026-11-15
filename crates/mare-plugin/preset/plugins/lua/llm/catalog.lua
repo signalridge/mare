@@ -37,8 +37,22 @@ return function(D)
 	--- a listed model keeps what the listing (merged with models.dev) says — reasoning, efforts,
 	--- input modalities, price, limits; only what nobody knows gets the conservative defaults.
 	--- A static entry is never replaced; an earlier listed one is (fresher metadata).
-	local function add_listed(p, list)
-		local added = 0
+	local function add_listed(p, list, replace)
+		local added, removed = 0, 0
+		if replace then
+			local keep = {}
+			for _, l in ipairs(list or {}) do
+				if type(l) == "table" and type(l.id) == "string" then
+					keep[p.name .. "/" .. l.id] = true
+				end
+			end
+			for ref, m in pairs(models) do
+				if m.provider == p.name and m.listed and not keep[ref] then
+					models[ref] = nil
+					removed = removed + 1
+				end
+			end
+		end
 		for _, l in ipairs(list or {}) do
 			local ref = type(l) == "table" and type(l.id) == "string" and (p.name .. "/" .. l.id)
 			if ref and (not models[ref] or models[ref].listed) then
@@ -60,6 +74,7 @@ return function(D)
 					verbosity = type(l.verbosity) == "string" and l.verbosity or nil,
 					truncation = type(l.truncation) == "table" and l.truncation or nil,
 					efforts = type(l.efforts) == "table" and l.efforts or nil,
+					default_effort = type(l.default_effort) == "string" and l.default_effort or nil,
 					edit_tool = type(l.edit_tool) == "string" and l.edit_tool or nil,
 					input = type(l.input) == "table" and l.input or nil,
 					cost = type(l.cost) == "table" and l.cost or nil,
@@ -68,7 +83,7 @@ return function(D)
 				})
 			end
 		end
-		return added
+		return added, removed
 	end
 
 	-- models.dev v1 SDK packages → wire protocols (the v2 protocol keys; pi
@@ -193,8 +208,8 @@ return function(D)
 				{ atomic = true }
 			)
 		end
-		local added = add_listed(p, list)
-		if added > 0 then
+		local added, removed = add_listed(p, list, true)
+		if added > 0 or removed > 0 then
 			ctx:emit("llm/providers-changed")
 		end
 		return added
