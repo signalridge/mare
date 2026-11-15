@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -98,6 +99,50 @@ FULL_SUITE_RE = re.compile(
     r"|\b(?:ba)?sh\s+scripts/accept\.sh\b"
     r")"
 )
+FULL_SUITE_DISALLOWED_FLAGS = {
+    "--no-run",
+    "-E",
+    "--filter-expr",
+    "--filter",
+    "--lib",
+    "--bin",
+    "--bins",
+    "--test",
+    "--tests",
+    "--doc",
+    "--example",
+    "--examples",
+    "--bench",
+    "--benches",
+    "-p",
+    "--package",
+    "--exclude",
+    "--ignored",
+}
+CARGO_VALUE_FLAGS = {
+    "--target",
+    "--features",
+    "-F",
+    "--profile",
+    "-P",
+    "--jobs",
+    "-j",
+    "--manifest-path",
+    "--color",
+    "--message-format",
+    "--config",
+    "--target-dir",
+    "--cargo-profile",
+    "--test-threads",
+    "--retries",
+    "--status-level",
+    "--final-status-level",
+    "--failure-output",
+    "--success-output",
+    "--archive-file",
+    "--workspace-remap",
+    "--run-ignored",
+}
 
 
 @dataclass(frozen=True)
@@ -226,6 +271,76 @@ def is_passing_command_line(line: str) -> bool:
     return bool(TEST_CMD_RE.search(line)) and has_passing_result(line)
 
 
+def is_full_suite_command_line(line: str) -> bool:
+    if not is_passing_command_line(line):
+        return False
+    match = FULL_SUITE_RE.search(line)
+    if not match:
+        return False
+
+    matched_cmd = match.group(0).lstrip().lower()
+    if matched_cmd.startswith(("just ", "sh ", "bash ")):
+        return True
+
+    cmd_tail = line[match.start() :]
+    try:
+        tokens = shlex.split(cmd_tail)
+    except ValueError:
+        tokens = cmd_tail.split()
+
+    # Skip the leading command/subcommand words (e.g. cargo, test / nextest, run).
+    idx = 0
+    for expected in ("cargo", "cargo-slot", "nextest", "test", "run"):
+        if idx < len(tokens) and tokens[idx].lower() == expected:
+            idx += 1
+            if expected in ("cargo", "cargo-slot") and idx < len(tokens) and tokens[idx].lower() == "nextest":
+                idx += 1
+            if idx < len(tokens) and tokens[idx].lower() in ("test", "run"):
+                idx += 1
+            break
+
+    expect_flag_value = False
+    after_double_dash = False
+    while idx < len(tokens):
+        raw_tok = tokens[idx]
+        idx += 1
+        if raw_tok.startswith(("(", "[", ";", "&&", "||", "|")):
+            break
+        ended_with_colon = raw_tok.endswith(":")
+        tok = raw_tok.rstrip(":,")
+        if not tok:
+            break
+        if expect_flag_value:
+            expect_flag_value = False
+            if ended_with_colon:
+                break
+            continue
+        if tok == "--":
+            after_double_dash = True
+            continue
+        if tok.lower() in {"pass", "passed", "ok", "exit", "rc"} or tok == "-":
+            break
+        if (
+            tok.isdigit()
+            and idx < len(tokens)
+            and tokens[idx].rstrip(":,").lower() in {"passed", "failed", "skipped"}
+        ):
+            break
+
+        flag_name = tok.split("=", 1)[0]
+        if flag_name in FULL_SUITE_DISALLOWED_FLAGS:
+            return False
+        if not tok.startswith("-"):
+            # Positional test-name filter (either before or after `--`).
+            return False
+        if not after_double_dash and flag_name in CARGO_VALUE_FLAGS and "=" not in tok:
+            expect_flag_value = True
+        if ended_with_colon:
+            break
+
+    return True
+
+
 def validate_commit_evidence(commit: CommitData) -> list[str]:
     """Return a list of violation messages; empty list means valid."""
     errors: list[str] = []
@@ -300,7 +415,7 @@ def validate_commit_evidence(commit: CommitData) -> list[str]:
         )
 
     if "global_flag" in change_types:
-        if not has_category_evidence(FULL_SUITE_RE):
+        if not any(is_full_suite_command_line(line) for line in tests_lines):
             errors.append(
                 "global feature/config change missing passing full test suite command evidence (SPEC 3.7.1 row 16)"
             )
@@ -561,6 +676,58 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             "- just accept (exit 0)",
         )
         for cmd in real_full_suite_cmds:
+            with self.subTest(cmd=cmd):
+                good = CommitData(
+                    message=self._base_msg(
+                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                    ),
+                    files=files,
+                    added=12,
+                    deleted=4,
+                )
+                self.assertEqual(validate_commit_evidence(good), [])
+
+    def test_global_flag_rejects_non_full_suite_cargo_forms(self) -> None:
+        files = ("Cargo.toml",)
+        non_full_suite_cmds = (
+            "- cargo test --workspace --no-run: PASS",
+            "- cargo-slot test --workspace --no-run (exit 0)",
+            "- cargo nextest run --workspace --no-run: PASS",
+            "- cargo nextest run --workspace -E 'test(foo)': PASS",
+            "- cargo nextest run --workspace --filter-expr 'package(mare-cli)' (5 passed)",
+            "- cargo test --workspace --filter foo: PASS",
+            "- cargo test --workspace foo_test: PASS",
+            "- cargo test --workspace -- foo_test (1 passed)",
+            "- cargo test --workspace --lib: PASS",
+            "- cargo test --workspace --bin mare (10 passed)",
+            "- cargo test --workspace --bins (10 passed)",
+            "- cargo test --workspace -p mare-shared (10 passed)",
+            "- cargo test --workspace --doc (10 passed)",
+            "- cargo test --workspace --exclude mare-cli (90 passed)",
+        )
+        for cmd in non_full_suite_cmds:
+            with self.subTest(cmd=cmd):
+                bad = CommitData(
+                    message=self._base_msg(
+                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                    ),
+                    files=files,
+                    added=12,
+                    deleted=4,
+                )
+                errs = validate_commit_evidence(bad)
+                self.assertTrue(
+                    any("full test suite" in e for e in errs),
+                    f"expected full test suite rejection for {cmd!r}, got {errs}",
+                )
+
+        valid_full_suite_cmds = (
+            "- cargo test --workspace --all-targets (100 passed)",
+            "- cargo test --workspace --all-features -- --nocapture (100 passed)",
+            "- cargo-slot nextest run --workspace --profile ci --no-fail-fast (500 passed, 0 failed)",
+            "- sh scripts/accept.sh (exit 0)",
+        )
+        for cmd in valid_full_suite_cmds:
             with self.subTest(cmd=cmd):
                 good = CommitData(
                     message=self._base_msg(
