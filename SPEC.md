@@ -124,7 +124,7 @@ strip = false
 **模块结构（2026-11-11 用户要求，常设规则）**：开发时要为以后的开发着想，文件不能越写越肥，项目结构和模块划分要始终保持清楚：
 - 一个文件只做一件事；加新功能时先想它属于哪个模块，没有合适的模块就新建，而不是往最大的文件里追加；
 - Rust 照 Codex 的 `tui/src/chatwidget/`（按职责拆成目录加多个文件）和 Yazi 的多 crate 结构；内置 Lua 插件照第 3.2.1 节的两层结构（入口只做注册，实现放 `lua/<名字>/`：结构性子模块在 `apply` 开头加载，已有的实现模块按需加载）；
-- 每一批改动的报告里列出新增和修改文件的行数；一个文件超过约 1000 行（Rust）或 800 行（Lua）时要说明为什么还不拆，或者在同一批里拆开；超线文件的说明登记在 `.config/file-size.toml`，由 `just accept` 检查（第 3.7.1 节第 8 条）；测试支撑代码同样按职责拆分：`crates/mare-cli/tests/common/` 下进程、HTTP mock、RPC、PTY、屏障各一个文件，测试不各自实现这些驱动。
+- 每一批改动的报告里列出新增和修改文件的行数；一个文件超过约 1000 行（Rust）或 800 行（Lua）时尽量按职责拆开，做不到就在报告里说一句为什么，放宽也可以（用户 2026-11-15：不做硬门槛）；测试文件、生成文件和数据表不计；超线文件由 `just accept` 列出提醒，不判失败（第 3.7.1 节第 8 条）；测试支撑代码同样按职责拆分：`crates/mare-cli/tests/common/` 下进程、HTTP mock、RPC、PTY、屏障各一个文件，测试不各自实现这些驱动。
 - 拆分本身不改行为：只搬代码、改可见性和模块路径，测试不改；拆分方案（目录结构和每个文件的职责）先给出，并说明参考了哪个项目的同类结构。
 
 ### 2.2 平台支持：macOS、Linux、Windows
@@ -783,7 +783,7 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 5 | 产品代码里的测试钩子只在 debug 构建生效，登记在接缝清单；faux provider 只在 debug 构建或 `faux` feature 下打包 | `seam inventory` | linux、macos | 执行待落地 |
 | 6 | 标准 release 构建下全部测试目标可编译；清单内接缝在正式二进制里不起作用、在 debug 构建里能触发；默认 release 不含 faux。编译覆盖不等于这些测试已运行，被排除的测试模块在报告中列出 | `release tests compile`、`release seams inert`、`release faux absent`（`just accept --release`） | 全部 | 执行待落地 |
 | 7 | 发布只在同一提交的验收作业实际成功后进行 | `release.yml` 的门作业 | — | 执行待落地 |
-| 8 | 文件超过第 2.1 节的行数时，在 `.config/file-size.toml` 登记理由与台账 ID；未登记或超过登记值即失败 | `file size` | linux、macos | 执行待落地 |
+| 8 | 文件超过第 2.1 节的行数时只提醒、不失败（测试、生成文件、数据表不计）；报告列出新增超线与明显增长的文件 | `file size`（提醒） | linux、macos | 执行待落地 |
 | 9 | 测试等待用实际条件、事件或有上限的轮询；测试代码新增固定 sleep 必须写明理由（`sleep-ok`） | `new sleeps` | linux、macos | 执行待落地 |
 | 10 | 测试回收自己创建的进程；仍握着测试输出句柄的残留子进程使测试失败。不宣称覆盖所有孤儿进程 | `nextest`（`leak-timeout`）、`temporary-file cleanup` | 全部 | 执行待落地 |
 | 11 | 驱动 mare 进程的测试（PTY、RPC）用 Rust 写在测试二进制里，共用 `tests/common` 的一个 PTY 驱动和一个 RPC 会话；仓库里的 Python 文件逐个登记在 `.config/python-files.toml`（类别、行数上限；待迁文件带台账 ID），未登记、超上限、登记后已删除即失败。eval 任务的共用验证辅助文件不提交副本 | `python inventory` | linux、macos | 执行待落地 |
