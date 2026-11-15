@@ -449,6 +449,39 @@ return function(deps)
 		return false
 	end
 
+	local picker_ui = require("session.picker_ui")
+
+	local function picker_deps()
+		return {
+			PAGE = PAGE,
+			R = R,
+			view = view,
+			cfg = cfg,
+			ctx = ctx,
+			S = S,
+			open_transcript = deps.open_transcript,
+			index_rows = index_rows,
+			open_elsewhere = open_elsewhere,
+			list_width = list_width,
+			project_root = project_root,
+			short_map = short_map,
+			crashed_marks = crashed_marks,
+			short_id = short_id,
+			picker_rows = picker_rows,
+			picker_items = picker_items,
+			session_preview = session_preview,
+			scan_crashes = scan_crashes,
+			pick_archived = pick_archived,
+			archive_session = archive_session,
+			delete_session = delete_session,
+			tail_cache = tail_cache,
+			rename_session = rename_session,
+			refuse_busy = refuse_busy,
+			after_pick = after_pick,
+			options_line = options_line,
+		}
+	end
+
 	--- /resume picker (Codex resume_picker.rs, pi session-selector.ts, Cursor): reads only the
 	--- session index, never session files (the conversation tail of the highlighted row is
 	--- read lazily). It opens at once on the index as it is; a background reconcile follows and,
@@ -461,6 +494,7 @@ return function(deps)
 	--- "(no matches)", the first Esc clears it and shows the whole list.
 	local function pick_session(all, opts)
 		opts = opts or {}
+		local P = picker_deps()
 		local st = {
 			sort = "updated",
 			named = false,
@@ -470,167 +504,9 @@ return function(deps)
 			limit = PAGE,
 			gen = 0,
 		}
-		local keys = {
-			{ key = "ctrl+d", label = "delete (asks first)" },
-			{ key = "ctrl+r", label = "rename" },
-			{ key = "ctrl+s", label = "sort by created / updated" },
-			{ key = "ctrl+n", label = "named only" },
-			{ key = "ctrl+a", label = "archived" },
-			{ key = "ctrl+x", label = "archive (asks first)" },
-			{ key = "ctrl+e", label = "expand" },
-			{ key = "ctrl+t", label = "transcript" },
-			{ key = "ctrl+l", label = "layout" },
-			{ key = "ctrl+g", label = "agents" },
-		}
 		local cur = { maps = {} } -- the maps (and select handle) of the picker on screen
-
-		--- the rows of both tabs, one page each (`limit`), and how many more the index holds
-		local function read_lists()
-			local lists, more, unsupported = {}, {}, {}
-			if opts.fixed then
-				lists[1], more[1], unsupported[1] = opts.fixed, 0, {}
-			else
-				for t, scope_all in ipairs({ false, true }) do
-					local l, total, invalid = index_rows(scope_all, true, false, st.limit, true)
-					lists[t], more[t], unsupported[t] = l, math.max(0, total - st.limit), invalid
-				end
-			end
-			return lists, more, unsupported
-		end
-
-		--- the select spec and the row actions for `lists`; nil when there is nothing to list
-		local function build(lists, more, unsupported)
-			local tabs, maps, rowsets = {}, {}, {}
-			st.open = st.open or open_elsewhere()
-			local look = {
-				rows = R.look(view.style, cfg),
-				wide = (ui.width() or 0) >= 84,
-				width = list_width(),
-				base = project_root(),
-				segments = cfg.picker_segments,
-				expanded = st.expanded,
-				short = short_map(),
-				marks = { current = S.id, open = st.open, crashed = crashed_marks() },
-			}
-			for t, l in ipairs(lists) do
-				local rows = picker_rows(l, st)
-				rowsets[t] = rows
-				local items, map =
-					picker_items(rows, opts.fixed or t == 2, st.limit, false, more[t], look, unsupported[t])
-				maps[t] = map
-				local sel = 1
-				for i, a in pairs(map) do
-					if a.session and st.sel_id and a.session.id == st.sel_id then
-						sel = i
-					end
-				end
-				tabs[t] = { name = t == 1 and "This project" or "All", items = items, selected = sel }
-			end
-			if
-				#rowsets[1] == 0
-				and #(unsupported[1] or {}) == 0
-				and (not rowsets[2] or #rowsets[2] == 0)
-				and #(unsupported[2] or {}) == 0
-				and not st.named
-			then
-				return nil
-			end
-			-- until the highlight is reported, the cursor is on the first session of the tab
-			-- (the core skips the day heading): a refresh right away keeps that one
-			if not st.sel_id then
-				local first
-				for i, a in pairs(maps[st.tab] or {}) do
-					if a.session and (not first or i < first) then
-						first, st.sel_id = i, a.session.id
-					end
-				end
-			end
-			local spec = {
-				title = opts.title or "Resume session",
-				title_right = options_line(st),
-				-- list and preview share a wide popup about evenly; the list never narrower than a
-				-- row's title, time and mark plus the border options (data: `picker_split`)
-				split = cfg.picker_split or { ratio = 0.5, min = 76 },
-				-- a search that starts filled in takes letters as text (j/k/h/l move once it's gone)
-				vim = not st.prefill,
-				filter = st.filter,
-				keys = keys,
-				on_highlight = function(i, t)
-					local a = cur.maps[t] and cur.maps[t][i]
-					-- the row the user is on survives a refresh
-					if a and a.session then
-						st.sel_id, st.tab = a.session.id, t
-					end
-					-- below 84 columns the rows carry it: no preview stacked under the list
-					if not a or not a.session or (ui.width() or 0) < 84 then
-						return nil
-					end
-					return session_preview(a.session, true, short_id(a.session.id))
-				end,
-			}
-			if #tabs > 1 then
-				spec.tabs, spec.tab = tabs, st.tab
-			else
-				spec.items, spec.selected = tabs[1].items, tabs[1].selected
-			end
-			return spec, maps
-		end
-
-		local refresh_open -- (below) replace the open picker's items in place
-
-		--- ui.select, keeping the handle of the open one (`on_open`) so a refresh can replace its
-		--- items in place (`sel:update`)
-		local function show(spec, maps)
-			cur.maps = maps
-			st.in_select, st.gen = true, st.gen + 1
-			spec.on_open = function(sel)
-				cur.sel = sel
-				-- the crash marks of the rows on screen, read after the picker shows
-				local gen, rows = st.gen, {}
-				for _, l in ipairs(cur.lists or {}) do
-					for _, s in ipairs(l) do
-						rows[#rows + 1] = s
-					end
-				end
-				local skip = table.copy(st.open or {})
-				skip[S.id or ""] = true
-				ctx:spawn(function()
-					if scan_crashes(rows, skip) and st.gen == gen then
-						refresh_open()
-					end
-				end)
-			end
-			local r = table.pack(ui.select(spec))
-			cur.sel = nil
-			st.in_select = false
-			return table.unpack(r, 1, r.n)
-		end
-
-		--- the index changed under the picker: read it again and replace the items of the open
-		--- one in place. The search text, the searching state and the highlighted session (by id)
-		--- stay as they are, and keys typed meanwhile are not lost — the picker is never closed
-		--- and opened again. Only while the list itself is open — a dialog on top of it (delete,
-		--- rename) or an action in progress keeps its screen, and the next list reads the fresh
-		--- index anyway.
-		function refresh_open()
-			if not (st.in_select and cur.sel) then
-				st.stale = true
-				return
-			end
-			local gen, sel = st.gen, cur.sel
-			local lists, more, unsupported = read_lists()
-			-- the user may have chosen something while the index was being read
-			if not st.in_select or st.gen ~= gen then
-				st.stale = true
-				return
-			end
-			local spec, maps = build(lists, more, unsupported)
-			if not spec then
-				return
-			end
-			cur.lists = lists
-			cur.maps = maps -- the indices the picker answers with refer to the new items
-			sel:update(spec.tabs and { tabs = spec.tabs } or { items = spec.items })
+		local function refresh_open()
+			picker_ui.refresh_open(P, st, cur, opts)
 		end
 
 		local seen = refresh.changes
@@ -639,16 +515,16 @@ return function(deps)
 		while true do
 			st.stale = false
 			st.open = nil -- read the peer registry again for each list
-			local lists, more, unsupported = read_lists()
-			local spec, maps = build(lists, more, unsupported)
+			local lists, more, unsupported = picker_ui.read_lists(P, st, opts)
+			local spec, maps = picker_ui.build_spec(P, st, cur, opts, lists, more, unsupported)
 			if not spec and not synced then
 				-- an index that knows no sessions at all may just not have caught up: with
 				-- nothing to show yet, wait for the reconcile before saying "No sessions found"
 				synced = true
 				refresh.reconcile()
 				seen = refresh.changes
-				lists, more, unsupported = read_lists()
-				spec, maps = build(lists, more, unsupported)
+				lists, more, unsupported = picker_ui.read_lists(P, st, opts)
+				spec, maps = picker_ui.build_spec(P, st, cur, opts, lists, more, unsupported)
 			end
 			if not spec then
 				ui.notify(opts.fixed and "No matching sessions" or "No sessions found")
@@ -659,87 +535,13 @@ return function(deps)
 				watching = true
 				refresh.watch(seen, refresh_open)
 			end
-			do
-				local i, tab, key, filter = show(spec, maps)
-				if not i then
-					return
+			local i, tab, key, filter = picker_ui.show_picker(P, st, cur, spec, maps, refresh_open)
+			local done, res = picker_ui.handle_choice(P, st, cur, opts, i, tab, key, filter)
+			if done then
+				if res then
+					return table.unpack(res, 1, res.n)
 				end
-				st.prefill = false
-				st.tab, st.filter = tab or 1, filter or ""
-				local a = cur.maps[st.tab] and cur.maps[st.tab][i]
-				if not a or a.header then
-					return
-				end
-				-- Only session rows perform a resume action (Codex
-				-- codex-rs/tui/src/resume_picker.rs:1139-1165). If a host does not honor `disabled`,
-				-- choosing a diagnostic just reopens the picker with its path still visible.
-				st.sel_id = a.session and a.session.id or st.sel_id
-				if a.more then
-					st.limit = st.limit + PAGE
-				elseif key == "ctrl+s" then
-					st.sort = st.sort == "updated" and "created" or "updated"
-				elseif key == "ctrl+n" then
-					st.named = not st.named
-				elseif key == "ctrl+a" then
-					pick_archived(st.tab == 2)
-				elseif key == "ctrl+e" and a.session then
-					-- open the highlighted session up in place, or close it (Codex ctrl+e)
-					st.expanded = st.expanded ~= a.session.id and a.session.id or nil
-				elseif key == "ctrl+l" then
-					local order = R.LOOK_ORDER
-					local at = 1
-					for k, n in ipairs(order) do
-						if n == view.style then
-							at = k
-						end
-					end
-					view.style = order[at % #order + 1]
-				elseif key == "ctrl+t" and a.session then
-					-- the whole conversation, read-only (Codex ctrl+t; Claude Code's preview)
-					return deps.open_transcript(a.session.path, a.session.title or a.session.preview or a.session.id)
-				elseif key == "ctrl+g" then
-					-- the other screen (agents-ui: two screens, cross-linked)
-					if not (ctx.commands and ctx.commands:run("/agents")) then
-						ui.notify("/agents needs the agents plugin", "warning")
-					end
-					return
-				elseif key == "ctrl+x" and a.session then
-					if archive_session(a.session) and opts.fixed then
-						for k, s in ipairs(opts.fixed) do
-							if s == a.session then
-								table.remove(opts.fixed, k)
-								break
-							end
-						end
-					end
-				elseif key == "ctrl+d" and a.session then
-					if delete_session(a.session) then
-						tail_cache[a.session.path] = nil
-						if opts.fixed then
-							for k, s in ipairs(opts.fixed) do
-								if s == a.session then
-									table.remove(opts.fixed, k)
-									break
-								end
-							end
-						end
-					end
-				elseif key == "ctrl+r" and a.session then
-					local name = ui.input({ title = "Rename session", placeholder = a.session.title or "" })
-					if name and name ~= "" then
-						if rename_session(a.session, name) and opts.fixed then
-							a.session.title = name
-						end
-					end
-				elseif a.current then
-					ui.notify("Already in this session")
-					return
-				elseif a.session then
-					if refuse_busy("/resume") then
-						return
-					end
-					return after_pick(a.session, opts)
-				end
+				return
 			end
 		end
 	end

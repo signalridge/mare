@@ -357,356 +357,60 @@ return function(D)
 		end
 		return table.unpack(res, 2, res.n)
 	end
+	local load_helpers = require("session.load_helpers")
 	load_opened = function(path, known, opened, f, revision, reuse, lease)
-		local fork_it, readonly, lenient, readonly_opened = false, false, false, false
+		local fork_it, readonly, lenient = false, false, false
 		if not opened then
-			local msg = tostring(f)
-			local here = msg:find("session is already open in this process", 1, true) ~= nil
-			local locked = here or msg:find("session locked", 1, true) ~= nil
-			local corrupt = msg:find("session file is corrupt", 1, true) ~= nil
-			if not (locked or corrupt) then
-				error(f, 0)
-			end
-			local hint = here and "this session is already open in this mare process (e.g. by a sub-agent)"
-				or corrupt and ("this session file is damaged and was left untouched (" .. msg .. ")")
-				or "this session is open in another mare process"
-			if not mare.ui.connected() then
-				error(
-					hint
-						.. (
-							locked and ": close the other writer and reopen, or view read-only in the TUI"
-							or ": back up or repair the source, or view read-only in the TUI"
-						),
-					0
-				)
-			end
-			local items = {}
-			local fork_available = locked and not corrupt
-			local snapshot_error
-			if fork_available then
-				-- A lock error may hide a damaged source. Offer Fork only after a strict stable
-				-- snapshot and completed-turn validation; the chosen action reads its own snapshot.
-				local read_ok, observed = pcall(mare.store.read_fork_snapshot, path, known and known.id or nil)
-				if not read_ok then
-					snapshot_error = tostring(observed)
-				else
-					local valid, validation_error = pcall(D.validate_fork_source, observed, path)
-					if not valid then
-						snapshot_error = tostring(validation_error)
-					end
-				end
-				if snapshot_error then
-					fork_available = false
-					if snapshot_error:find("session file is corrupt", 1, true) then
-						corrupt = true
-					elseif snapshot_error:find("id mismatch", 1, true) then
-						error("Cannot fork: " .. snapshot_error, 0)
-					end
-				end
-			end
-			if corrupt and snapshot_error then
-				hint = "this session file is damaged and was left untouched (" .. snapshot_error .. ")"
-			elseif snapshot_error then
-				hint = hint
-					.. ": a stable completed snapshot could not be read; view read-only or retry after the writer finishes"
-			end
-			if fork_available then
-				items[#items + 1] = { label = "Fork into a new session", detail = "use the last completed snapshot" }
-			end
-			items[#items + 1] = {
-				label = "View read-only",
-				detail = corrupt and "unreadable lines are skipped; nothing is written"
-					or "nothing is written; tools with side effects won't run",
-			}
-			local i = ui.select({ title = hint, items = items })
-			if i == nil then
-				error("session switch cancelled", 0)
-			end
-			if fork_available and i == 1 then
-				fork_it = true
-			else
-				readonly = true
-			end
-			lenient = corrupt
+			fork_it, readonly, lenient = load_helpers.resolve_unopened_mode(D, path, known, f)
 		end
-		-- read backwards to the latest compaction only (SPEC §3.2.1): long sessions resume
-		-- without parsing their whole history (a damaged file is read whole, leniently)
-		local tail
-		local skipped = 0
-		-- lock-free reads (another writer, or a damaged file) are stat-checked: a file that keeps
-		-- changing may still roll back its last batch (SPEC §3.6 part four)
-		local stable = true
-		if not opened then
-			local all, nskipped
-			if fork_it then
-				all = mare.store.read_fork_snapshot(path, known and known.id or nil)
-				D.validate_fork_source(all, path)
-			else
-				all, nskipped = mare.store.read_bound(path, lenient)
-			end
-			skipped = nskipped or 0
-			local h = all[1]
-			tail = { entries = all, partial = false, header = (h and h.type == "session") and h or nil }
-		else
-			tail = mare.store.read_tail_snapshot(f)
-			lease.target_revision = tail.revision
-			stable = tail.stable ~= false
-		end
-		if not opened and not stable and fork_it then
-			error(
-				"this session is being written right now and its end may still change — fork it again in a moment",
-				0
-			)
-		end
-		local entries = tail.entries
+		local tail, skipped, stable = load_helpers.read_session_tail(D, path, known, opened, f, lease, fork_it, lenient)
 		local active = S
-		local S = D.store.new_snapshot()
-		local history = require("session.history")({ ctx = ctx, S = S, disabled = disabled, store = D.store })
-		local path_to, context_for, apply_entries, tail_covers_leaf =
-			history.path_to, history.context_for, history.apply_entries, history.tail_covers_leaf
-		S.path = path
-		S.lenient = lenient or nil
-		S.partial = tail.partial
+		local snap = D.store.new_snapshot()
+		local history = require("session.history")({ ctx = ctx, S = snap, disabled = disabled, store = D.store })
+		snap.path = path
+		snap.lenient = lenient or nil
+		snap.partial = tail.partial
 		if tail.header and tail.header.id then
-			S.id = tail.header.id
-			S.parent_session = tail.header.parent_session
-			S.created = tail.header.created
+			snap.id = tail.header.id
+			snap.parent_session = tail.header.parent_session
+			snap.created = tail.header.created
 		end
-		-- the session was recorded somewhere else (SPEC §3.6 part four): never switch silently;
-		-- the recorded directory is kept in the file whatever is chosen
-		local rec = tail.header and tail.header.cwd
-		local preparation_warnings = {}
-		local last_to
-		for _, e in ipairs(tail.entries or {}) do
-			if e.type == "custom" and e.kind == "working-directory/change" and e.data then
-				last_to = e.data.to
-			end
-		end
-		S.resume_cwd = nil
-		if type(rec) == "string" and rec ~= mare.cwd and not readonly then
-			local st = mare.fs.stat(rec)
-			local exists = st and st.kind == "dir"
-			local mode = cfg.resume_cwd
-			if mode == "ask" and mare.ui.connected() then
-				local items = {}
-				if exists then
-					items[#items + 1] = { label = "Use the session's directory", detail = rec }
-				end
-				items[#items + 1] = { label = "Use the current directory", detail = mare.cwd }
-				items[#items + 1] = { label = "View read-only", detail = "nothing is written" }
-				local i = ui.select({
-					title = exists and "This session was recorded in another directory"
-						or ("This session's directory no longer exists: " .. rec),
-					items = items,
-				})
-				if i == nil then
-					error("session switch cancelled", 0)
-				end
-				local pick = items[i].label
-				if pick == "View read-only" then
-					readonly = true
-					if opened then
-						readonly_opened = true
-						lease.source_file, lease.source_path, lease.source_revision = f, path, tail.revision
-						lease.discard_target = not reuse
-					end
-				elseif pick == "Use the session's directory" then
-					S.resume_cwd = rec
-				end
-			elseif mode == "session" and exists then
-				S.resume_cwd = rec
-			end
-			if not exists and not S.resume_cwd and not readonly then
-				-- never fall back silently (pi session-cwd.ts): say where it runs instead
-				local note = ("the session's directory %s no longer exists; continuing in %s"):format(rec, mare.cwd)
-				preparation_warnings[#preparation_warnings + 1] = note
-			end
-		end
-		-- where the shell starts: the last recorded directory when resuming in the session's
-		-- own directory (or when it was chosen), otherwise the launch directory — and only
-		-- while that directory still exists
-		S.restore_cwd = rec == mare.cwd or S.resume_cwd ~= nil
-		S.shell_cwd = nil
-		if rec == mare.cwd or S.resume_cwd then
-			S.shell_cwd = last_to or S.resume_cwd
-			local st = S.shell_cwd and mare.fs.stat(S.shell_cwd)
-			if S.shell_cwd and not (st and st.kind == "dir") then
-				local note = ("the shell's last directory %s no longer exists; it starts in %s"):format(
-					S.shell_cwd,
-					S.resume_cwd or mare.cwd
-				)
-				preparation_warnings[#preparation_warnings + 1] = note
-				S.shell_cwd = S.resume_cwd
-			end
-		end
-		S.msg_count = known and known.messages or 0
-		S.preview = known and known.preview or nil
-		if not known then
-			for _, e in ipairs(entries) do
-				if e.type == "message" then
-					S.msg_count = S.msg_count + 1
-				end
-			end
-		end
-		apply_entries(entries, fork_it)
-		-- The tail's current branch must include its compaction ancestry.
-		if S.partial and (readonly_opened or fork_it or not tail_covers_leaf()) then
-			S.entries, S.list = {}, {}
-			local all, _, _, st
-			if opened then
-				all, st = mare.store.read_snapshot(f, tail.revision), true
-			else
-				all, _, _, st = mare.store.read(path)
-			end
-			apply_entries(all)
-			S.partial = false
-			if st == false then
-				stable = false
-				if not opened and fork_it then
-					error(
-						"this session is being written right now and its end may still change — fork it again in a moment",
-						0
-					)
-				end
-			end
-		end
-		local precomputed_settings
-		if S.partial then
-			-- Inbox snapshots, message commit identities, and branch settings can precede
-			-- the compaction tail. Replay a detached projection without expanding live history.
-			local inbox = D.store.new_snapshot()
-			inbox.restore_cwd, inbox.resume_cwd = S.restore_cwd, S.resume_cwd
-			local all = opened and mare.store.read_snapshot(f, tail.revision) or mare.store.read(path)
-			local inbox_history =
-				require("session.history")({ ctx = ctx, S = inbox, disabled = disabled, store = D.store })
-			inbox_history.apply_entries(all, true)
-			S.queue = inbox.queue
-			S.operations = inbox.operations or {}
-			precomputed_settings = D.prepare_settings(S.leaf, inbox_history, inbox)
-		end
-
-		if not opened and not stable then
-			S.unstable = true
-		end
+		local readonly_opened, preparation_warnings
+		readonly, readonly_opened, preparation_warnings =
+			load_helpers.resolve_resume_cwd(cfg, tail, path, opened, f, reuse, lease, snap, readonly)
 		local source_path = path
-		local made_fork = fork_it
-		local msgs
-		if made_fork then
-			S = D.completed_fork_source(S, nil, true)
-			S, msgs = D.prepare_fork(S, nil, true)
-			D.store.prepare_file(S, lease)
-			f, path, opened, readonly = S.file, S.path, S.file ~= nil, false
-			history = require("session.history")({ ctx = ctx, S = S, disabled = disabled, store = D.store })
-			path_to = history.path_to
-		else
-			msgs = context_for(S.leaf)
-		end
-		if readonly_opened then
-			opened = false
-		end
-		S.file = opened and f or nil
-		S.readonly = readonly or nil
-		S.crashed = opened and not made_fork and S.last_state ~= "closed" or nil
-		D.store.publish(lease, S, revision, msgs)
-		S = active
-		return D.store.finish_switch(lease, function(attempt)
-			attempt(function()
-				for _, note in ipairs(preparation_warnings) do
-					ctx:log("warn", note)
-					if not mare.ui.connected() then
-						io.stderr:write("mare: " .. note .. "\n")
-					end
-				end
-				if S.unstable and mare.ui.connected() then
-					ui.notify(
-						"Unstable: this session is being written right now — the read-only view may be incomplete",
-						"warning"
-					)
-				end
-			end)
-			attempt(function()
-				if opened and not made_fork then
-					-- no clean close after the last open: that run crashed or was killed (an older
-					-- file without markers counts as one too — it can't prove otherwise)
-					critical_call(f.append, f, { type = "state", state = "running", timestamp = mare.task.now() })
-				end
-			end, true)
-			attempt(function()
-				if readonly then
-					if mare.ui.connected() then
-						ui.notify(require("session.readonly")().notice, "info")
-					end
-				end
-			end)
-			attempt(function()
-				D.restore_settings(S.leaf, precomputed_settings)
-			end, true)
-			attempt(function()
-				-- inputs queued when the process stopped (dsh inbox) run as follow-ups
-				if S.queue and ((#(S.queue.steer or {}) + #(S.queue.follow or {})) > 0) then
-					if mare.ui.connected() then
-						ui.notify(
-							"Restored queued messages from the last run — they run after your next prompt",
-							"info"
-						)
-					end
-				end
-			end)
-			attempt(function()
-				ctx:emit("agent/messages-replaced", { messages = ctx.agent:messages() })
-			end)
-			-- a request that never got a reply (crash mid-request): the agent records `aborted`
-			-- and retries it with the same request id (SPEC §3.6 part four)
-			attempt(function()
-				if S.pending_request and S.file and ctx.agent.set_pending_request then
-					critical_call(
-						ctx.agent.set_pending_request,
-						ctx.agent,
-						S.pending_request,
-						{ clean = not S.crashed }
-					)
-					S.pending_request = nil
-				else
-					S.pending_request = nil
-				end
-			end, true)
-			attempt(function()
-				changed(made_fork and "fork" or "resume")
-			end)
-			attempt(function()
-				ctx:emit("session/loaded", {
-					messages = ctx.agent:messages(),
-					path = path,
-					name = S.name,
-					shell_cwd = S.shell_cwd,
-					compacted = ctx.agent:messages() ~= msgs or nil,
-				})
-			end)
-			attempt(function()
-				if ctx.agent:interrupted() and mare.ui.connected() then
-					ui.notify("The last turn was interrupted — /continue resumes it from here", "warning")
-				end
-			end)
-			attempt(function()
-				-- never skip damaged records silently (unlike pi): say how many were left out
-				if skipped > 0 then
-					local what = fork_it and "the fork keeps only the history before the first damaged record"
-						or "read-only view"
-					if mare.ui.connected() then
-						ui.notify(
-							("Skipped %d damaged record%s — %s"):format(skipped, skipped == 1 and "" or "s", what),
-							"warning"
-						)
-					end
-				end
-			end)
-			if skipped > 0 then
-				attempt(function()
-					ctx:emit("session/damaged", { path = source_path, skipped = skipped, fork = fork_it })
-				end)
-			end
-			return msgs
-		end)
+		local msgs, made_fork, precomputed_settings
+		snap, msgs, f, path, opened, readonly, made_fork, precomputed_settings = load_helpers.hydrate_snapshot(
+			D,
+			ctx,
+			disabled,
+			snap,
+			history,
+			tail,
+			path,
+			known,
+			opened,
+			f,
+			lease,
+			fork_it,
+			readonly,
+			readonly_opened,
+			stable
+		)
+		D.store.publish(lease, snap, revision, msgs)
+		return load_helpers.run_finish_switch(D, ctx, active, critical_call, changed, lease, {
+			preparation_warnings = preparation_warnings,
+			opened = opened,
+			made_fork = made_fork,
+			f = f,
+			readonly = readonly,
+			msgs = msgs,
+			path = path,
+			skipped = skipped,
+			fork_it = fork_it,
+			source_path = source_path,
+			precomputed_settings = precomputed_settings,
+		})
 	end
 	function session.switching(_, _)
 		return D.store.switching()
