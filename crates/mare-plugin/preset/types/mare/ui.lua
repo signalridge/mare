@@ -456,6 +456,10 @@ function ui.editor_hint(text) end
 --- The input's key bindings, `{ key = action }` (each key's topmost binding; `mare.keymap.set` changes them).
 ---@return table<string, string>
 function ui.keymap() end
+--- The canonical name of a key ("<C-t>" -> "ctrl+t").
+---@param key string
+---@return string
+function ui.normalize_key(key) end
 ---@param colors table<string, string>
 function ui.theme(colors) end
 function ui.clear() end
@@ -579,6 +583,14 @@ ui.TurnEnd = {}
 ---@param info {secs: number, interrupted: boolean, failed: boolean, output_tokens: integer, clock: string}
 ---@return mare.Node? nil shows nothing
 function ui.TurnEnd:render(info) end
+--- `secs` as "42s" or "3m 05s".
+---@param secs number
+---@return string
+function ui.TurnEnd.duration(secs) end
+--- A token count as "512", "1.2k" or "3.4M".
+---@param n number
+---@return string
+function ui.TurnEnd.tokens(n) end
 
 ---@class mare.ui.AssistantMessage
 ---@field render? fun(self, text: string): mare.Node replace the finished message (streaming stays native)
@@ -629,6 +641,14 @@ function ui.ToolCall:result_text(text, is_error, expanded) end
 ---@param info mare.ToolCallInfo
 ---@return mare.Node
 function ui.ToolCall:render(call, result, expanded, info) end
+--- The head of a running call: a spinner, or a steady pending dot when `still` is set.
+---@param label mare.Span[]
+---@return mare.Node
+function ui.ToolCall:running(label) end
+--- Whether `node` is, or holds, a diff (edit / write / apply_patch results).
+---@param node any
+---@return boolean
+function ui.ToolCall:has_diff(node) end
 
 ---@class mare.ui.Status
 ---@field LEFT integer
@@ -645,6 +665,10 @@ function ui.Status:children_add(fn, order, side) end
 function ui.Status:children_remove(id, side) end
 ---@return mare.Line left, mare.Line right
 function ui.Status:render() end
+--- The spans one side (`self.LEFT` or `self.RIGHT`) of the status line draws now.
+---@param side any
+---@return mare.Span[]
+function ui.Status:children_redraw(side) end
 --- Install the function that pushes the rendered status bar to the core (UI plugins).
 ---@param fn fun()
 function ui.Status.set_redraw(fn) end

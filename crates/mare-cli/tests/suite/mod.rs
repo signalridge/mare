@@ -3,6 +3,7 @@
 
 mod agent;
 mod agent_admission;
+mod api_parity;
 mod c11_model_auth;
 mod c5_record_termination;
 mod cli;

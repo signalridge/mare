@@ -173,6 +173,11 @@ case "$(uname -s)" in
 esac
 step "check_test_flags" sh scripts/check_test_flags.sh
 step "clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
+# SPEC 5.8.1 part four, on its own line: contracts, mare rpc schema, the runtime catalog, LuaLS
+# service types and primitive types agree; schema snapshots (protocol and contract) are current
+if have cargo-nextest; then
+	step "API parity" cargo nextest run --workspace --no-fail-fast -E 'test(/api_parity::/) | test(contract_schema_snapshot) | test(schema_snapshot) | test(protocol_roots_are_reserved_or_owned_by_a_builtin_contract)'
+fi
 if have cargo-nextest; then
 	step "nextest" cargo nextest run --workspace --no-fail-fast
 	nextest_line=$(grep -E 'Summary \[' "$work/last" | tail -n 1 | sed 's/^ *//')
