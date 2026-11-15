@@ -464,13 +464,24 @@ return function(D)
 	function session.load(_, _, path)
 		return load_file(path)
 	end
-	function session.new(_, _)
+	local function new_session(opts)
 		local before = ctx:policy("session/before-switch", { reason = "new" })
 		if not before or before.decision ~= "allow" then
 			error((before and before.reason) or "session switch cancelled", 0)
 		end
 		local lease <close> = D.store.begin_switch()
 		D.store.require_idle()
+		local expected = type(opts) == "table" and opts.expected_session or nil
+		if expected then
+			if
+				S.id ~= expected.id
+				or S.generation ~= expected.generation
+				or S.path ~= expected.path
+				or S.file ~= expected.file
+			then
+				error("active session changed before switch", 0)
+			end
+		end
 		local owner = S.id
 		local drained, drain_err = D.store.drain_side(nil, owner)
 		if not drained then
@@ -478,6 +489,9 @@ return function(D)
 				ui.notify(drain_err, "warning")
 			end
 			error(drain_err, 0)
+		end
+		if type(opts) == "table" and opts.close_entries then
+			lease.close_entries = opts.close_entries
 		end
 		local revision = D.store.revision()
 		local snapshot = D.store.new_snapshot()
@@ -498,6 +512,9 @@ return function(D)
 				ctx:emit("session/new", { id = S.id, path = S.planned })
 			end)
 		end)
+	end
+	function session.new(_, _)
+		return new_session()
 	end
 	--- set_sandbox_mode(spec) -> policy | nil (unconfined): switch this session's sandbox policy
 	--- (`mare.proc.sandbox.set_current` spec). Logged in the session, effective from the next
@@ -542,5 +559,5 @@ return function(D)
 		end
 	end)
 
-	return { load_file = load_file, reset = reset }
+	return { load_file = load_file, new_session = new_session, reset = reset }
 end

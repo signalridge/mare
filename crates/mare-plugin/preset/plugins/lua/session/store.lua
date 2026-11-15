@@ -42,10 +42,19 @@ return function(D)
 		return table.unpack(result, 1, result.n)
 	end
 
-	local function close_file()
+	local function close_file(extra_entries)
 		local f = S.file
 		S.file = nil
 		if f and f.close then
+			if extra_entries then
+				for _, entry in ipairs(extra_entries) do
+					local ok_extra, extra_ok, extra_err = pcall(f.append, f, entry, { sync = true })
+					if not ok_extra or extra_ok == false or (extra_ok == nil and extra_err ~= nil) then
+						pcall(f.close, f)
+						return nil, "old session close entry failed: " .. tostring(ok_extra and extra_err or extra_ok)
+					end
+				end
+			end
 			-- Attempt both steps: neither an append failure nor a close failure proves
 			-- the old writer was cleanly retired.
 			local ok_append, appended, append_err = pcall(

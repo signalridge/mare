@@ -371,7 +371,7 @@ local function publish(st, lease, snapshot, rev, messages)
 		elseif target and target == st.S.file then
 			st.S.file = nil
 		end
-		local closed, close_err = st.close_file()
+		local closed, close_err = st.close_file(lease.close_entries)
 		if not closed then
 			poison("session publication failed: " .. tostring(close_err))
 			error("session publication failed: " .. tostring(close_err), 0)

@@ -169,18 +169,24 @@ return function(D)
 		if ctx.agent and ctx.agent:busy() then
 			return nil, "a turn is running — interrupt it first"
 		end
-		local prev_id, prev_path = S.id, S.path
-		local switched, serr = pcall(session.new, session, ctx)
+		local prev_id, prev_generation, prev_path, prev_file = S.id, S.generation, S.path, S.file
+		local switched, serr = pcall(D.lifecycle.new_session, {
+			expected_session = {
+				id = prev_id,
+				generation = prev_generation,
+				path = prev_path,
+				file = prev_file,
+			},
+			close_entries = {
+				{ type = "archive", archived = true, timestamp = mare.task.now() },
+			},
+		})
 		if not switched then
 			return nil, tostring(serr)
 		end
-		local ok, err = annotate(prev_path, { type = "archive", archived = true, timestamp = mare.task.now() })
-		if not ok then
-			local rok, rerr = pcall(D.lifecycle.load_file, prev_path, nil, { skip_policy = true })
-			if not rok then
-				return nil, ("session write failed: %s (rollback failed: %s)"):format(tostring(err), tostring(rerr))
-			end
-			return nil, "session write failed: " .. tostring(err)
+		local iok, ierr = pcall(mare.store.index_append, { path = prev_path })
+		if not iok then
+			ctx:log("warn", "session index not updated: " .. tostring(ierr))
 		end
 		return {
 			archived_id = prev_id,
