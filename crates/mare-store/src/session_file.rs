@@ -151,25 +151,26 @@ impl SessionFile {
             sync_dir(path)?;
         }
         let mut durable_syncs = 0;
-        if len > 0 {
-            let file_id = crate::lock::file_id(&file)?;
-            let lock_stamp = crate::stamp(&crate::lock_path(path))?;
-            let committed = crate::lock::read_committed_prefix(path)?;
-            let needs_commit_point = !committed.is_some_and(|point| {
-                (point.dev, point.ino) == file_id
-                    && point.len <= len
-                    && (point.lock_dev, point.lock_ino, point.revision)
-                        == (lock_stamp.dev, lock_stamp.ino, lock_stamp.len)
-            });
-            if needs_commit_point {
-                // The marker is a rebuildable projection. Establish a durable baseline for legacy
-                // journals before any new writer can append to them.
+        let file_id = crate::lock::file_id(&file)?;
+        let lock_stamp = crate::stamp(&crate::lock_path(path))?;
+        let committed = crate::lock::read_committed_prefix(path)?;
+        let needs_commit_point = !committed.is_some_and(|point| {
+            (point.dev, point.ino) == file_id
+                && point.len <= len
+                && (point.lock_dev, point.lock_ino, point.revision) == (lock_stamp.dev, lock_stamp.ino, lock_stamp.len)
+        });
+        if needs_commit_point {
+            // The marker is a rebuildable projection. Establish a durable baseline for legacy
+            // journals before any new writer can append to them; for empty sessions, record the
+            // zero-length commit point so an interrupted first batch cannot be mistaken for a
+            // legacy journal without a marker.
+            if len > 0 {
                 #[cfg(test)]
                 OPEN_BASELINE_SYNCS.with(|c| c.set(c.get() + 1));
                 file.sync_data()?;
                 durable_syncs += 1;
-                crate::lock::write_committed_prefix(path, &file, len)?;
             }
+            crate::lock::write_committed_prefix(path, &file, len)?;
         }
         Ok(Self {
             path: path.to_path_buf(),
@@ -507,19 +508,22 @@ mod independent_snapshot_tests {
     }
 
     #[test]
-    fn new_session_open_skips_redundant_baseline_sync_until_first_durable_write() {
+    fn new_session_open_establishes_zero_commit_marker_without_baseline_data_sync() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("new-session.jsonl");
         OPEN_BASELINE_SYNCS.with(|c| c.set(0));
         let mut writer = SessionFile::create_new(&path).unwrap();
         assert_eq!(OPEN_BASELINE_SYNCS.with(|c| c.get()), 0);
-        assert!(
-            crate::lock::read_committed_prefix(&path).unwrap().is_none(),
-            "empty newly created session must not write a commit marker before any entries exist"
-        );
+        assert_eq!(writer.durable_syncs(), 0);
+        let point = crate::lock::read_committed_prefix(&path)
+            .unwrap()
+            .expect("empty newly created session must establish a zero-length commit marker");
+        assert_eq!(point.len, 0);
+        assert!(crate::read_fork_snapshot(&path, Some("s")).is_err());
 
         writer.append_batch(&[serde_json::json!({"type":"session", "version":2, "id":"s"})], true).unwrap();
-        assert!(crate::lock::read_committed_prefix(&path).unwrap().is_some());
+        assert_eq!(writer.durable_syncs(), 1);
+        assert!(crate::lock::read_committed_prefix(&path).unwrap().is_some_and(|p| p.len > 0));
         assert_eq!(crate::read_fork_snapshot(&path, Some("s")).unwrap().len(), 1);
     }
 
@@ -532,5 +536,72 @@ mod independent_snapshot_tests {
         let _writer = SessionFile::open_existing(&path, None).unwrap();
         assert_eq!(OPEN_BASELINE_SYNCS.with(|c| c.get()), 1);
         assert!(crate::lock::read_committed_prefix(&path).unwrap().is_some());
+    }
+
+    /// Child process for first-batch crash-point tests (self-written, modeled after `rollback_crash_child`).
+    #[test]
+    fn first_batch_crash_child() {
+        let Some(path) = std::env::var_os("MARE_STORE_FIRST_BATCH_CRASH_PATH") else { return };
+        let mode = std::env::var("MARE_STORE_FIRST_BATCH_CRASH_MODE").unwrap();
+        let path = std::path::PathBuf::from(path);
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        let entries = match mode.as_str() {
+            "before_sync" => {
+                BEFORE_DURABLE_SYNC.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(|| std::process::exit(74)));
+                });
+                vec![
+                    serde_json::json!({"type":"session", "version":2, "id":"s"}),
+                    serde_json::json!({"type":"state", "state":"running", "timestamp":1}),
+                    serde_json::json!({"type":"message", "id":"m1", "parent":null, "timestamp":2, "message":{"role":"user","content":"partial fork"}}),
+                ]
+            }
+            "before_rollback" => {
+                BEFORE_ROLLBACK.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(|| std::process::exit(75)));
+                });
+                FAIL_NEXT_SYNC.with(|fail| fail.set(true));
+                vec![
+                    serde_json::json!({"type":"session", "version":2, "id":"s"}),
+                    serde_json::json!({"type":"custom", "kind":"agent/run-end", "data":{"run_id":"uncommitted"}}),
+                ]
+            }
+            other => panic!("unknown crash mode: {other}"),
+        };
+        let _ = writer.append_batch(&entries, true);
+        panic!("child must exit at crash point {mode}");
+    }
+
+    #[test]
+    fn first_batch_crash_before_sync_does_not_enter_fork_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crash-before-sync.jsonl");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "session_file::independent_snapshot_tests::first_batch_crash_child"])
+            .env("MARE_STORE_FIRST_BATCH_CRASH_PATH", &path)
+            .env("MARE_STORE_FIRST_BATCH_CRASH_MODE", "before_sync")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(74), "child must exit before initial sync_data");
+        let err = crate::read_fork_snapshot(&path, Some("s")).unwrap_err().to_string();
+        assert!(err.contains(CORRUPT), "uncommitted first batch must not be promoted into a forkable snapshot: {err}");
+    }
+
+    #[test]
+    fn first_batch_sync_failure_before_rollback_intent_does_not_enter_fork_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crash-before-rollback.jsonl");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "session_file::independent_snapshot_tests::first_batch_crash_child"])
+            .env("MARE_STORE_FIRST_BATCH_CRASH_PATH", &path)
+            .env("MARE_STORE_FIRST_BATCH_CRASH_MODE", "before_rollback")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(75), "child must exit after sync failure before rollback intent");
+        let err = crate::read_fork_snapshot(&path, Some("s")).unwrap_err().to_string();
+        assert!(
+            err.contains(CORRUPT),
+            "uncommitted first batch with agent/run-end must not be promoted into a forkable snapshot: {err}"
+        );
     }
 }
