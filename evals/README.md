@@ -33,4 +33,5 @@ Go key from gopass (`opencode-go/api_key`) into `OPENCODE_API_KEY`. Not part of 
   groups with Harbor into `target/eval-jobs/`, prints pass / time / tokens per trial.
 
 The same tasks can be run with Harbor's built-in Claude Code or Codex adapters for comparison
-(`harbor run -p evals/tasks -a claude-code -m …`); not done by default.
+(run `just eval-sync` first so each task's `tests/mare_log.py` is populated, then
+`harbor run -p evals/tasks -a claude-code -m …`); not done by default.
