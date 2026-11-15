@@ -851,3 +851,144 @@ async fn acp_and_pty_children_enforce_offline_guard_by_default() {
     })
     .await
 }
+
+/// A minimal local HTTP forward proxy: records the first request line, replies `200 OK` ("ok").
+fn recording_http_proxy() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Write};
+    let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = srv.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for c in srv.incoming() {
+            let Ok(mut c) = c else { break };
+            let s3 = s2.clone();
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap_or(0) > 0 {
+                    s3.lock().unwrap().push(line.trim().to_string());
+                }
+                loop {
+                    let mut h = String::new();
+                    if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
+                        break;
+                    }
+                }
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            });
+        }
+    });
+    (port, seen)
+}
+
+#[tokio::test]
+async fn fake_ip_local_proxy_uses_hostname_remote_proxy_rejected_and_config_off_disables() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (proxy_port, seen_http) = recording_http_proxy();
+        let (up_port, seen_connect) = upstream_proxy();
+        let (srv_port, _) = http_server(String::new());
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+            "fake.test".to_string(),
+            vec!["198.18.0.5".parse().unwrap(), "fdfe:dcba:9876::1".parse().unwrap()],
+        )])));
+        global(&h, "LOCAL_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        global(&h, "FAKE_URL", format!("http://fake.test:{srv_port}/hello"));
+        let (ok_local, body, ok_remote, remote_err, ok_lit, lit_err): (bool, String, bool, String, bool, String) =
+            eval(
+                &h,
+                r#"
+                local ctx = { sandbox = { level = "workspace-write", network = { allow = { "fake.test", "198.18.0.5" } } } }
+                return mare.exec.run(ctx, function()
+                    local ok1, r1 = pcall(function()
+                        return mare.http.request({ url = FAKE_URL, proxy = LOCAL_PROXY }):text()
+                    end)
+                    local ok2, r2 = pcall(function()
+                        return mare.http.request({ url = FAKE_URL, proxy = "http://203.0.113.10:8080" }):text()
+                    end)
+                    local ok3, r3 = pcall(function()
+                        return mare.http.request({ url = "http://198.18.0.5/hello" }):text()
+                    end)
+                    return ok1, tostring(r1), ok2, tostring(r2), ok3, tostring(r3)
+                end)
+            "#,
+            )
+            .await;
+        assert!(ok_local && body == "ok", "local proxy fake-ip failed: {body}");
+        assert!(
+            seen_http.lock().unwrap().iter().any(|l| l.contains("http://fake.test:") && !l.contains("198.18.0.5")),
+            "local proxy must receive hostname, got: {:?}",
+            seen_http.lock().unwrap()
+        );
+        assert!(!ok_remote && remote_err.contains("non-local proxy"), "{remote_err}");
+        assert!(!ok_lit && lit_err.contains("local/private"), "{lit_err}");
+
+        // Sandbox proxy: local upstream receives hostname; remote upstream is refused
+        let policy = {
+            let lua = mlua::Lua::new();
+            let t: mlua::Table = lua.load(r#"return { allow = { "fake.test" } }"#).eval().unwrap();
+            mare_binding::netauth::NetPolicy::from_lua(&t).unwrap()
+        };
+        let local_up = mare_binding::netproxy::ProxyHandle::start_with(
+            policy.clone(),
+            None,
+            Some(mare_binding::netproxy::Upstream::fixed(&format!("http://127.0.0.1:{up_port}"), "")),
+        )
+        .unwrap();
+        let remote_up = mare_binding::netproxy::ProxyHandle::start_with(
+            policy,
+            None,
+            Some(mare_binding::netproxy::Upstream::fixed("http://203.0.113.10:8080", "")),
+        )
+        .unwrap();
+        let (lp, rp) = (local_up.port(), remote_up.port());
+        let (s_local, s_remote) = tokio::task::spawn_blocking(move || {
+            let inner = "GET / HTTP/1.1\r\nHost: fake.test\r\nConnection: close\r\n\r\n";
+            (
+                connect_through(lp, &format!("fake.test:{srv_port}"), inner),
+                connect_through(rp, &format!("fake.test:{srv_port}"), inner),
+            )
+        })
+        .await
+        .unwrap();
+        assert!(s_local.0.contains(" 200 "), "local upstream CONNECT: {:?}", s_local);
+        assert!(
+            seen_connect.lock().unwrap().iter().any(|l| l.contains(&format!("fake.test:{srv_port}"))),
+            "upstream must receive hostname: {:?}",
+            seen_connect.lock().unwrap()
+        );
+        assert!(s_remote.0.contains(" 403 "), "remote upstream must be refused: {:?}", s_remote);
+        h.shutdown().await;
+        drop(local_up);
+        drop(remote_up);
+        drop(env);
+
+        // Config `net.fake_ip = "off"` disables fake-ip recognition
+        let env2 = TestEnv::new().await;
+        std::fs::create_dir_all(env2.config_dir()).unwrap();
+        std::fs::write(env2.config_dir().join("init.lua"), r#"mare.setup({ net = { fake_ip = "off" } })"#).unwrap();
+        let h2 = env2.host().no_session().user_config(false).build().await;
+        global(&h2, "LOCAL_PROXY", format!("http://127.0.0.1:{proxy_port}"));
+        global(&h2, "FAKE_URL", format!("http://fake.test:{srv_port}/hello"));
+        let (warns, ok_off, off_err): (Vec<String>, bool, String) = eval(
+            &h2,
+            r#"
+            local ctx = { sandbox = { level = "workspace-write", network = { allow = { "fake.test" } } } }
+            local ok, err = mare.exec.run(ctx, function()
+                return pcall(function()
+                    return mare.http.request({ url = FAKE_URL, proxy = LOCAL_PROXY }):text()
+                end)
+            end)
+            return mare.config_warnings(), ok, tostring(err)
+        "#,
+        )
+        .await;
+        mare_binding::netauth::set_resolver_override(None);
+        assert!(warns.is_empty(), "unexpected config warnings: {warns:?}");
+        assert!(!ok_off && off_err.contains("local/private"), "{off_err}");
+        h2.shutdown().await;
+    })
+    .await
+}

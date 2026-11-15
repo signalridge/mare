@@ -26,6 +26,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "markdown",
     "model",
     "models",
+    "net",
     "news",
     "paste_burst",
     "peer",

@@ -805,6 +805,30 @@ fn builder(
 
 const MAX_REDIRECTS: usize = 10;
 
+/// Determine whether `url` will connect directly or via a local/remote proxy.
+fn proxy_route_for_url(url: &url::Url, explicit_proxy: Option<&str>) -> crate::netauth::ProxyRoute {
+    let Ok(uri) = url.as_str().parse::<http::Uri>() else {
+        return crate::netauth::ProxyRoute::Direct;
+    };
+    let matcher = if let Some(p) = explicit_proxy {
+        let no_proxy = std::env::var("NO_PROXY").or_else(|_| std::env::var("no_proxy")).unwrap_or_default();
+        hyper_util::client::proxy::matcher::Matcher::builder()
+            .http(p.to_string())
+            .https(p.to_string())
+            .no(no_proxy)
+            .build()
+    } else {
+        hyper_util::client::proxy::matcher::Matcher::from_env()
+    };
+    match matcher.intercept(&uri) {
+        None => crate::netauth::ProxyRoute::Direct,
+        Some(intercept) => match intercept.uri().host() {
+            Some(h) if crate::netauth::is_local_proxy_host(h) => crate::netauth::ProxyRoute::LocalProxy,
+            _ => crate::netauth::ProxyRoute::RemoteProxy,
+        },
+    }
+}
+
 /// A tool call with a restricted network (SPEC §3.6 part 2.5): every hop — the first request and
 /// each redirect — goes through the shared authorization layer ([`crate::netauth`]): host rules
 /// and approval, DNS, private/loopback check on every resolved address; the connection is then
@@ -834,19 +858,29 @@ async fn send_authorized(
         }
         let host = url.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
         let port = url.port_or_known_default().unwrap_or(80);
-        let addrs = match np.authorize(&host, port, approver.as_ref()).await {
-            Ok(a) => a,
+        let route = proxy_route_for_url(&url, p.route.proxy.as_deref());
+        let fake_ip_mode = match crate::netauth::fake_ip_mode_from_lua(lua) {
+            crate::netauth::FakeIpMode::Off => crate::netauth::FakeIpMode::Off,
+            crate::netauth::FakeIpMode::Auto => np.fake_ip,
+        };
+        let target = match np.authorize_target(&host, port, approver.as_ref(), route, fake_ip_mode).await {
+            Ok(t) => t,
             Err(reason) => return Err(crate::exec_ctx::deny_network(lua, a, &host, &reason)),
         };
-        if offline_guard_active() && addrs.iter().any(|sa| !sa.ip().is_loopback()) {
+        if let crate::netauth::AuthTarget::Pinned(addrs) = &target
+            && offline_guard_active()
+            && addrs.iter().any(|sa| !sa.ip().is_loopback())
+        {
             return Err(rt_err(format!(
                 "offline test guard: {host} resolved to a non-loopback address; tests stay off the network"
             )));
         }
-        let client = build_client(
-            base_builder().map_err(rt_err)?.redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(&host, &addrs),
-        )
-        .map_err(rt_err)?;
+        let mut cb = apply_route(base_builder().map_err(rt_err)?, &p.route, p.fresh)?
+            .redirect(reqwest::redirect::Policy::none());
+        if let crate::netauth::AuthTarget::Pinned(addrs) = &target {
+            cb = cb.resolve_to_addrs(&host, addrs);
+        }
+        let client = build_client(cb).map_err(rt_err)?;
         // credentials never follow a cross-host redirect
         let mut rb = builder(&client, p, url.as_str(), method.clone(), with_body, host != first_host);
         if let Some(deadline) = deadline {

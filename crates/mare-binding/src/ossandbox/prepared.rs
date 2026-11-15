@@ -235,7 +235,10 @@ impl Prepared {
     /// Parse the `sandbox` option; `None` = run unconfined. Errors with `SANDBOX_UNAVAILABLE`
     /// when no backend can enforce the level, `SANDBOX_INVALID_ROOT` for a bad extra root.
     pub fn new(lua: &Lua, v: &Value, cwd: &Path) -> mlua::Result<Option<Self>> {
-        let Some(policy) = Policy::from_lua(lua, v, cwd)? else { return Ok(None) };
+        let Some(mut policy) = Policy::from_lua(lua, v, cwd)? else { return Ok(None) };
+        if let Network::Proxy(np) = &mut policy.network {
+            np.fake_ip = crate::netauth::fake_ip_mode_from_lua(lua);
+        }
         let approver = crate::netauth::approver(lua);
         Self::from_policy_with_approver(policy, cwd, approver).map(Some)
     }

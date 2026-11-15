@@ -5,10 +5,13 @@
 //! that passed (pinning; no second resolution an attacker could rebind). Proxy environment
 //! variables are only a convenience on top of this, never the restriction itself.
 //! Host rules and the non-public ranges are adapted from Codex `codex-rs/network-proxy`
-//! (`policy.rs`, Apache-2.0 — see THIRD_PARTY_NOTICES.md).
+//! (`policy.rs`, Apache-2.0 — see THIRD_PARTY_NOTICES.md). Special-range IPv6 checks (NAT64,
+//! 6to4, Teredo, etc.) and fake-IP resolution shape / local-proxy routing are adapted from
+//! Magpie (`internal/netguard/netguard.go`, `internal/gateway/image_fetch_guard.go`, MIT — see
+//! THIRD_PARTY_NOTICES.md).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::RwLock;
 
 use mlua::{Lua, Table};
@@ -90,12 +93,75 @@ pub const GUARANTEE: &str = "domain rules limit the connection target (proxy CON
 addresses — never local/private unless allowed — and the address actually connected to); they do not \
 limit the application-level name inside a pass-through HTTPS tunnel (no TLS termination, no SNI check)";
 
+/// How `198.18.0.0/15` fake-IP answers are handled (configured via `net.fake_ip`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FakeIpMode {
+    /// Recognize fake-IP resolution shape (all A records in `198.18.0.0/15`, ignoring paired
+    /// ULA / `2001:2::/48` AAAA records).
+    #[default]
+    Auto,
+    /// Disable fake-IP recognition; treat `198.18.0.0/15` as normal non-public addresses.
+    Off,
+}
+
+/// How an authorized connection will reach the target.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProxyRoute {
+    /// Direct connection (no upstream proxy).
+    #[default]
+    Direct,
+    /// Connection goes through a proxy on this machine (loopback / `localhost`).
+    LocalProxy,
+    /// Connection goes through a non-local proxy.
+    RemoteProxy,
+}
+
+/// Result of [`NetPolicy::authorize_target`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthTarget {
+    /// Connect to these pinned socket addresses (never re-resolve).
+    Pinned(Vec<SocketAddr>),
+    /// Fake-IP answer routed via a local proxy: pass the hostname to the proxy, not the fake IP.
+    ViaLocalProxyByName,
+}
+
+/// Read `net.fake_ip` from Lua `mare.o` / `mare.config` (`"off"` -> `Off`, else `Auto`).
+pub fn fake_ip_mode_from_lua(lua: &Lua) -> FakeIpMode {
+    let Ok(mare) = lua.globals().get::<Table>("mare") else {
+        return FakeIpMode::Auto;
+    };
+    let cfg = mare.get::<Table>("o").or_else(|_| mare.get::<Table>("config"));
+    let Ok(cfg) = cfg else {
+        return FakeIpMode::Auto;
+    };
+    let Ok(net) = cfg.get::<Table>("net") else {
+        return FakeIpMode::Auto;
+    };
+    match net.get::<Option<String>>("fake_ip") {
+        Ok(Some(s)) if s.trim().eq_ignore_ascii_case("off") => FakeIpMode::Off,
+        _ => FakeIpMode::Auto,
+    }
+}
+
+/// Whether `host` refers to this machine (`localhost` or a loopback IP, including `::ffff:127.x`).
+pub fn is_local_proxy_host(host: &str) -> bool {
+    let h = normalize_host(host);
+    if h == "localhost" {
+        return true;
+    }
+    h.parse::<IpAddr>().is_ok_and(|ip| match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+    })
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct NetPolicy {
     allow: Vec<String>,
     deny: Vec<String>,
     default_allow: bool,
     allow_local: bool,
+    pub fake_ip: FakeIpMode,
 }
 
 pub(crate) fn normalize_host(h: &str) -> String {
@@ -128,18 +194,67 @@ pub fn is_non_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => non_public_v4(v4),
         IpAddr::V6(v6) => {
-            // mapped (`::ffff:a.b.c.d`) and IPv4-compatible (`::a.b.c.d`) addresses both reach
-            // the IPv4 host (Codex network-proxy policy.rs:84 uses to_ipv4)
-            if let Some(v4) = v6.to_ipv4() {
-                return non_public_v4(v4) || v6.is_loopback() || v6.is_unspecified();
+            // IPv4-mapped (`::ffff:a.b.c.d`) reaches the embedded IPv4 host
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return non_public_v4(v4);
             }
-            v6.is_loopback()
+            let o = v6.octets();
+            // `::/96` (deprecated IPv4-compatible)
+            if o[..12] == [0; 12] {
+                return true;
+            }
+            // `64:ff9b::/96` (NAT64 well-known prefix): check embedded IPv4
+            if o[..12] == [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0] {
+                return is_non_public(IpAddr::V4(Ipv4Addr::new(o[12], o[13], o[14], o[15])));
+            }
+            // `2002::/16` (6to4): check embedded IPv4
+            if o[0] == 0x20 && o[1] == 0x02 {
+                return is_non_public(IpAddr::V4(Ipv4Addr::new(o[2], o[3], o[4], o[5])));
+            }
+            // `64:ff9b:1::/48` (local-use NAT64), `2001::/32` (Teredo), `2001:2::/48`
+            // (benchmarking), `2001:db8::/32` (documentation), `100::/64` (discard),
+            // `fec0::/10` (deprecated site-local)
+            let special = o[..6] == [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01]
+                || o[..4] == [0x20, 0x01, 0x00, 0x00]
+                || is_benchmark_v6(v6)
+                || o[..4] == [0x20, 0x01, 0x0d, 0xb8]
+                || o[..8] == [0x01, 0x00, 0, 0, 0, 0, 0, 0]
+                || (o[0] == 0xfe && (o[1] & 0xc0) == 0xc0);
+            special
+                || v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || v6.is_unique_local()
                 || v6.is_unicast_link_local()
         }
     }
+}
+
+fn is_benchmark_v6(v6: Ipv6Addr) -> bool {
+    v6.octets()[..6] == [0x20, 0x01, 0x00, 0x02, 0x00, 0x00]
+}
+
+fn is_fake_v4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 198 && (o[1] & 0xfe) == 18
+}
+
+fn is_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_fake_v4(v4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().is_some_and(is_fake_v4),
+    }
+}
+
+fn is_fake_paired_v6(ip: IpAddr, addrs: &[SocketAddr]) -> bool {
+    let IpAddr::V6(v6) = ip else { return false };
+    if v6.to_ipv4_mapped().is_some() {
+        return false;
+    }
+    if !(v6.is_unique_local() || is_benchmark_v6(v6)) {
+        return false;
+    }
+    addrs.iter().any(|a| is_fake_ip(a.ip()))
 }
 
 fn non_public_v4(ip: Ipv4Addr) -> bool {
@@ -210,7 +325,12 @@ impl NetPolicy {
         deny.extend(o.deny.iter().cloned());
         deny.sort();
         deny.dedup();
-        Self { allow, deny, default_allow, allow_local: self.allow_local && o.allow_local }
+        let fake_ip = if self.fake_ip == FakeIpMode::Off || o.fake_ip == FakeIpMode::Off {
+            FakeIpMode::Off
+        } else {
+            FakeIpMode::Auto
+        };
+        Self { allow, deny, default_allow, allow_local: self.allow_local && o.allow_local, fake_ip }
     }
 
     pub fn is_deny_all(&self) -> bool {
@@ -237,6 +357,7 @@ impl NetPolicy {
             deny: list("deny")?,
             default_allow,
             allow_local: t.get::<Option<bool>>("allow_local").map_err(|e| e.to_string())?.unwrap_or(false),
+            fake_ip: FakeIpMode::default(),
         })
     }
 
@@ -291,6 +412,22 @@ impl NetPolicy {
         port: u16,
         approver: Option<&NetApprover>,
     ) -> Result<Vec<SocketAddr>, String> {
+        match self.authorize_target(host, port, approver, ProxyRoute::Direct, self.fake_ip).await? {
+            AuthTarget::Pinned(addrs) => Ok(addrs),
+            AuthTarget::ViaLocalProxyByName => unreachable!("direct route never returns ViaLocalProxyByName"),
+        }
+    }
+
+    /// Full decision for one connection (one hop), aware of whether the connection goes direct or
+    /// through a local/remote proxy and whether fake-IP recognition is active.
+    pub async fn authorize_target(
+        &self,
+        host: &str,
+        port: u16,
+        approver: Option<&NetApprover>,
+        route: ProxyRoute,
+        fake_ip_mode: FakeIpMode,
+    ) -> Result<AuthTarget, String> {
         if let Err(e) = self.check_host(host) {
             // only an allow-list miss can be approved; deny-listed and local hosts stay refused
             if !(self.not_listed(host) && ask_approver(approver, &normalize_host(host), port).await) {
@@ -298,16 +435,34 @@ impl NetPolicy {
             }
         }
         let h = normalize_host(host);
+        let is_literal = h.parse::<IpAddr>().is_ok();
         let addrs = lookup(&h, port).await?;
         if addrs.is_empty() {
             return Err(format!("resolve {h}: no addresses"));
         }
+        if fake_ip_mode == FakeIpMode::Auto && !is_literal {
+            let non_paired: Vec<SocketAddr> =
+                addrs.iter().copied().filter(|a| !is_fake_paired_v6(a.ip(), &addrs)).collect();
+            if !non_paired.is_empty() && non_paired.iter().all(|a| is_fake_ip(a.ip())) {
+                return match route {
+                    ProxyRoute::Direct => Ok(AuthTarget::Pinned(non_paired)),
+                    ProxyRoute::LocalProxy => Ok(AuthTarget::ViaLocalProxyByName),
+                    ProxyRoute::RemoteProxy if self.allow_local => Ok(AuthTarget::Pinned(non_paired)),
+                    ProxyRoute::RemoteProxy => Err(format!(
+                        "{h} resolves to a fake-ip address, which cannot be routed through a non-local proxy"
+                    )),
+                };
+            }
+        }
         if !self.allow_local && addrs.iter().any(|a| is_non_public(a.ip())) {
             return Err(format!("{h} resolves to a local/private address (set allow_local = true)"));
         }
-        Ok(addrs)
+        Ok(AuthTarget::Pinned(addrs))
     }
 }
+
+#[cfg(test)]
+static RESOLVER_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[cfg(test)]
 mod tests {
@@ -319,6 +474,7 @@ mod tests {
             deny: vec![validate("bad.example.com").unwrap()],
             default_allow: false,
             allow_local: local,
+            fake_ip: FakeIpMode::Auto,
         }
     }
 
@@ -340,6 +496,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolved_private_addresses_are_refused_and_addresses_pinned() {
+        let _guard = RESOLVER_TEST_LOCK.lock().await;
         set_resolver_override(Some(HashMap::from([
             ("rebind.test".to_string(), vec!["127.0.0.1".parse().unwrap()]),
             ("public.test".to_string(), vec!["93.184.216.34".parse().unwrap()]),
@@ -358,11 +515,92 @@ mod tests {
 
 #[cfg(test)]
 mod v6_tests {
+    use super::*;
+
     #[test]
     fn ipv4_compatible_and_mapped_v6_loopback_are_non_public() {
-        for a in ["::127.0.0.1", "::ffff:127.0.0.1", "::10.0.0.1", "::1", "::"] {
-            assert!(super::is_non_public(a.parse().unwrap()), "{a}");
+        for a in ["::127.0.0.1", "::ffff:127.0.0.1", "::10.0.0.1", "::8.8.8.8", "::1", "::"] {
+            assert!(is_non_public(a.parse().unwrap()), "{a}");
         }
-        assert!(!super::is_non_public("2606:4700::1111".parse().unwrap()));
+        assert!(!is_non_public("::ffff:8.8.8.8".parse().unwrap()));
+        assert!(!is_non_public("2606:4700::1111".parse().unwrap()));
+    }
+
+    #[test]
+    fn nat64_6to4_and_special_v6_ranges() {
+        // NAT64 and 6to4 pointing to private/loopback are rejected
+        for a in [
+            "64:ff9b::10.0.0.1",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::192.168.1.1",
+            "2002:0a00:0001::1", // 10.0.0.1
+            "2002:7f00:0001::1", // 127.0.0.1
+        ] {
+            assert!(is_non_public(a.parse().unwrap()), "expected non-public: {a}");
+        }
+        // Public NAT64 and public 6to4 are allowed
+        for a in ["64:ff9b::8.8.8.8", "64:ff9b::93.184.216.34", "2002:0808:0808::1"] {
+            assert!(!is_non_public(a.parse().unwrap()), "expected public: {a}");
+        }
+        // Special ranges directly classified as non-public
+        for a in ["64:ff9b:1::1", "2001::1", "2001:2::1", "100::1", "fec0::1", "2001:db8::1"] {
+            assert!(is_non_public(a.parse().unwrap()), "expected non-public: {a}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_ip_recognition_pinning_paired_aaaa_and_proxy_modes() {
+        let _guard = RESOLVER_TEST_LOCK.lock().await;
+        set_resolver_override(Some(HashMap::from([
+            ("fake.test".to_string(), vec!["198.18.0.5".parse().unwrap()]),
+            (
+                "fake-paired.test".to_string(),
+                vec!["198.18.0.6".parse().unwrap(), "fdfe:dcba:9876::1".parse().unwrap(), "2001:2::1".parse().unwrap()],
+            ),
+            ("mixed-priv.test".to_string(), vec!["198.18.0.7".parse().unwrap(), "10.0.0.1".parse().unwrap()]),
+            ("mixed-pub.test".to_string(), vec!["198.18.0.8".parse().unwrap(), "93.184.216.34".parse().unwrap()]),
+            ("ula-only.test".to_string(), vec!["fdfe:dcba:9876::1".parse().unwrap()]),
+        ])));
+        let p = NetPolicy {
+            allow: vec![
+                validate("fake.test").unwrap(),
+                validate("fake-paired.test").unwrap(),
+                validate("mixed-priv.test").unwrap(),
+                validate("mixed-pub.test").unwrap(),
+                validate("ula-only.test").unwrap(),
+                validate("198.18.0.5").unwrap(),
+            ],
+            deny: vec![],
+            default_allow: false,
+            allow_local: false,
+            fake_ip: FakeIpMode::Auto,
+        };
+        // 1. fake-ip hostname allowed & pinned
+        assert_eq!(
+            p.authorize_target("fake.test", 443, None, ProxyRoute::Direct, FakeIpMode::Auto).await.unwrap(),
+            AuthTarget::Pinned(vec!["198.18.0.5:443".parse().unwrap()])
+        );
+        // 2. fake-ip literal IP rejected
+        assert!(p.authorize_target("198.18.0.5", 443, None, ProxyRoute::Direct, FakeIpMode::Auto).await.is_err());
+        // 3. mixed resolution follows normal rules (rejected)
+        assert!(p.authorize_target("mixed-priv.test", 443, None, ProxyRoute::Direct, FakeIpMode::Auto).await.is_err());
+        assert!(p.authorize_target("mixed-pub.test", 443, None, ProxyRoute::Direct, FakeIpMode::Auto).await.is_err());
+        // 4. paired AAAA (ULA / 2001:2::/48) not dialed (stripped from pinned addresses)
+        assert_eq!(
+            p.authorize_target("fake-paired.test", 443, None, ProxyRoute::Direct, FakeIpMode::Auto).await.unwrap(),
+            AuthTarget::Pinned(vec!["198.18.0.6:443".parse().unwrap()])
+        );
+        // unpaired ULA is still rejected
+        assert!(p.authorize_target("ula-only.test", 443, None, ProxyRoute::Direct, FakeIpMode::Auto).await.is_err());
+        // 5. via local proxy, request uses hostname (not fake address)
+        assert_eq!(
+            p.authorize_target("fake.test", 443, None, ProxyRoute::LocalProxy, FakeIpMode::Auto).await.unwrap(),
+            AuthTarget::ViaLocalProxyByName
+        );
+        // 6. via non-local proxy, rejected
+        assert!(p.authorize_target("fake.test", 443, None, ProxyRoute::RemoteProxy, FakeIpMode::Auto).await.is_err());
+        // 7. net.fake_ip = "off" rejects fake-ip hostname
+        assert!(p.authorize_target("fake.test", 443, None, ProxyRoute::Direct, FakeIpMode::Off).await.is_err());
+        set_resolver_override(None);
     }
 }

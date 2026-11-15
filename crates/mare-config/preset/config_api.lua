@@ -156,6 +156,13 @@ mare.options = mare.options
 			},
 			desc = 'packages (SPEC §3.3): { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { "owner/repo", … } (more extras catalogs) }',
 		},
+		net = {
+			type = "table",
+			default = {
+				fake_ip = "auto",
+			},
+			desc = 'network authorization: { fake_ip = "auto"|"off" } ("auto" recognizes fake-IP 198.18.0.0/15 resolution shape; "off" disables)',
+		},
 		public_events = {
 			type = "table",
 			desc = "extra event names (or prefix*) added to the public headless/RPC event stream",

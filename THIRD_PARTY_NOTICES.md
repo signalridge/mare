@@ -1000,6 +1000,7 @@ fixtures from Vercel AI SDK (`vercel/ai@8ba3940`):
     Copyright 2023 Vercel, Inc.
     Licensed under the Apache License, Version 2.0
     ([`licenses/vercel-ai-Apache-2.0.txt`](licenses/vercel-ai-Apache-2.0.txt)).
+
 ## DeepSeek Harness (dsh) — bounded recurrence arithmetic (MIT License)
 
 `crates/mare-binding/src/time/recurrence.rs` translates the bounded UTC-shaped wall-period
@@ -1010,3 +1011,33 @@ from dsh `packages/util/time/src/rrule.ts` (commit fcc0ad4621, lines 270-410 and
 `mare.time.query` API; the Rust `rrule` dependency only enumerates bounded UTC periods.
 Copyright (c) 2026 DeepSeek. Full MIT license: `crates/mare-binding/src/time/LICENSE.dsh`
 (and the dsh MIT section above).
+
+## Magpie — MIT License
+
+`crates/mare-binding/src/netauth.rs` adapts special-range IPv6 checks (NAT64 `64:ff9b::/96`,
+6to4 `2002::/16`, Teredo `2001::/32`, `64:ff9b:1::/48`, `2001:2::/48`, `100::/64`, `fec0::/10`,
+`::/96`) and fake-IP resolution shape / local-proxy routing logic from Magpie
+(`internal/netguard/netguard.go` and `internal/gateway/image_fetch_guard.go`, commit
+`923cc8747fd09dddd0e6f9e227cf62bdb522d1b5`):
+
+    MIT License
+
+    Copyright (c) 2026 yetone
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.

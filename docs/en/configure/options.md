@@ -30,6 +30,7 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `markdown` | table |  | Markdown rendering: { glyphs = { bullet1 = "•", rule = "─", … }, code_line_numbers = false } |
 | `model` | string |  | model as provider/id |
 | `models` | table |  | per-model overrides |
+| `net` | table | `{ fake_ip = "off" }` | network authorization: { fake_ip = "off"\|"auto" } ("off" default; "auto" recognizes fake-IP 198.18.0.0/15 resolution shape and relaxes non-public checks for it) |
 | `news` | boolean | `true` | after mare or an enabled extra is upgraded, show its NEWS.md once in the scrollback |
 | `paste_burst` | boolean |  | treat a fast stream of keys as a paste (an Enter inside it inserts a newline); default on Windows only, where pastes aren't bracketed |
 | `peer` | boolean or table |  | peer socket + registry (SPEC §5.11): false disables; { name = "...", allow = { "prompt", "events", ... } } names the session and opens methods beyond the peer defaults; inbound messages always wait for the user |

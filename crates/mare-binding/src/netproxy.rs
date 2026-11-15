@@ -16,7 +16,7 @@
 //! (`Connection: close`), so a keep-alive connection can't smuggle an unchecked second request
 //! to another virtual host on the same address. No `Upgrade` over plain HTTP (use CONNECT).
 
-use crate::netauth::normalize_host;
+use crate::netauth::{AuthTarget, ProxyRoute, is_local_proxy_host, normalize_host};
 pub use crate::netauth::{NetApprover, NetAsk, NetPolicy, approver, is_non_public, set_approver};
 
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -59,6 +59,16 @@ impl Upstream {
         }
         let auth = i.basic_auth().and_then(|v| v.to_str().ok()).map(str::to_string);
         Some((addr, auth))
+    }
+    fn route_for(&self, scheme: &str, host: &str, port: u16) -> ProxyRoute {
+        let Some((proxy, _)) = self.for_target(scheme, host, port) else {
+            return ProxyRoute::Direct;
+        };
+        if proxy.starts_with("unsupported:") {
+            return ProxyRoute::RemoteProxy;
+        }
+        let (proxy_host, _) = split_host_port(&proxy, 80);
+        if is_local_proxy_host(&proxy_host) { ProxyRoute::LocalProxy } else { ProxyRoute::RemoteProxy }
     }
 }
 
@@ -480,14 +490,20 @@ async fn http(
             return forbid(r.get_mut(), denied, &host_header, &reason).await;
         }
     };
-    let (host, port) = match &req {
-        Request::Connect { host, port } | Request::Forward { host, port, .. } => (host.clone(), *port),
+    let (host, port, scheme) = match &req {
+        Request::Connect { host, port } => (host.clone(), *port, if *port == 80 { "http" } else { "https" }),
+        Request::Forward { host, port, .. } => (host.clone(), *port, "http"),
     };
-    let addrs = match policy.authorize(&host, port, approver).await {
-        Ok(a) => a,
+    let route = upstream.map_or(ProxyRoute::Direct, |u| u.route_for(scheme, &host, port));
+    let target = match policy.authorize_target(&host, port, approver, route, policy.fake_ip).await {
+        Ok(t) => t,
         Err(reason) => return forbid(r.get_mut(), denied, &host, &reason).await,
     };
-    let mut up = match connect_target(upstream, &host, port, &addrs).await {
+    let addrs = match &target {
+        AuthTarget::Pinned(a) => a.as_slice(),
+        AuthTarget::ViaLocalProxyByName => &[],
+    };
+    let mut up = match connect_target(upstream, &host, port, addrs).await {
         Ok(s) => s,
         Err(e) => return respond(r.get_mut(), "502 Bad Gateway", "", &format!("mare sandbox proxy: {e}\n")).await,
     };
@@ -578,15 +594,21 @@ async fn socks5(
         // only CONNECT
         return sock.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).await;
     }
-    let addrs = match policy.authorize(&host, port, approver).await {
-        Ok(a) => a,
+    let route =
+        upstream.map_or(ProxyRoute::Direct, |u| u.route_for(if port == 80 { "http" } else { "https" }, &host, port));
+    let target = match policy.authorize_target(&host, port, approver, route, policy.fake_ip).await {
+        Ok(t) => t,
         Err(reason) => {
             record(denied, &host, &reason);
             // 0x02: connection not allowed by ruleset
             return sock.write_all(&[5, 2, 0, 1, 0, 0, 0, 0, 0, 0]).await;
         }
     };
-    let Ok(mut up) = connect_target(upstream, &host, port, &addrs).await else {
+    let addrs = match &target {
+        AuthTarget::Pinned(a) => a.as_slice(),
+        AuthTarget::ViaLocalProxyByName => &[],
+    };
+    let Ok(mut up) = connect_target(upstream, &host, port, addrs).await else {
         return sock.write_all(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0]).await;
     };
     sock.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
