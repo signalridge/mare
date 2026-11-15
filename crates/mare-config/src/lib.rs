@@ -246,9 +246,7 @@ mod tests {
         ] {
             assert!(CORE_OPTIONS.contains(&name), "missing {name} in CORE_OPTIONS");
             let needle = format!("\t\t{name} = {{");
-            let start = CONFIG_API
-                .find(&needle)
-                .unwrap_or_else(|| panic!("missing {name} in CONFIG_API"));
+            let start = CONFIG_API.find(&needle).unwrap_or_else(|| panic!("missing {name} in CONFIG_API"));
             let rest = &CONFIG_API[start..];
             let end = rest.find("\n\t\t},").unwrap_or_else(|| rest.find('\n').unwrap_or(rest.len()));
             let entry = &rest[..end];
