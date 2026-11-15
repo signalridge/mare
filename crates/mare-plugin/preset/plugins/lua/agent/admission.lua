@@ -69,7 +69,7 @@ return function(D)
 		then
 			return rejected(failure or "session is not writable and ready")
 		end
-		if A.busy then
+		if A.busy or (D.compacting and D.compacting()) then
 			return { status = "busy" }
 		end
 		if A.token and A.token:is_cancelled() then

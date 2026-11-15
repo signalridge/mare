@@ -318,3 +318,329 @@ async fn idle_admission_rejects_unsupported_media_in_images_and_content() {
     })
     .await
 }
+
+/// TDD (dsh agent.ts:192-225, loop.spec.ts:341-403): manual compaction must be rejected
+/// while an agent turn is busy, and agent turns (prompt / try_prompt / continue) must be
+/// rejected/blocked while compaction is running.
+#[tokio::test]
+async fn compaction_and_agent_turn_are_mutually_exclusive() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1, "stages": ["local"] } } });
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "slow turn ".repeat(1000), "delay_ms": 15 },
+                { "text": "unused summary" }
+            ]))
+            .config(cfg.clone())
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+
+        // (a) Compaction rejected while an agent turn is busy.
+        exec(
+            &h,
+            r#"
+            local msgs = {}
+            for i = 1, 4 do
+                msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = ("OLD-%d "):format(i) .. string.rep("words ", 200) } } }
+                msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
+            end
+            A:set_messages(nil, msgs)
+            STREAM = false
+            ENDS = {}
+            C:on("agent/stream", function() STREAM = true end)
+            C:on("agent/end", function(e) ENDS[#ENDS + 1] = e end)
+            local info = S:info()
+            OWNER = { session_id = info.id, generation = info.generation }
+            START = A:try_prompt(nil, "busy turn", OWNER)
+            assert(START.status == "started")
+        "#,
+        )
+        .await;
+        wait_until(10, "agent stream", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return STREAM").await }
+        })
+        .await;
+        let (compact_ok, compact_err): (bool, String) = eval(
+            &h,
+            r#"
+            local ok, err = K:run(nil)
+            return ok == true, tostring(err)
+        "#,
+        )
+        .await;
+        assert!(!compact_ok, "compaction must be rejected while agent turn is busy, got ok=true");
+        assert!(!compact_err.is_empty(), "expected rejection reason, got: {compact_err}");
+        exec(&h, "A:abort(nil)").await;
+        wait_until(10, "aborted turn end", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return #ENDS >= 1").await }
+        })
+        .await;
+        h.shutdown().await;
+        drop(env);
+
+        // (b) Agent turn rejected/blocked while compaction is running.
+        let env2 = TestEnv::new().await;
+        let h2 = env2
+            .host()
+            .faux(json!([
+                { "text": "slow summary ".repeat(150), "delay_ms": 15 },
+                { "text": "must not run during compact" }
+            ]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h2);
+        global(&h2, "K", h2.service_table("compact").unwrap());
+        exec(
+            &h2,
+            r#"
+            local msgs = {}
+            for i = 1, 4 do
+                msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = ("OLD-%d "):format(i) .. string.rep("words ", 200) } } }
+                msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
+            end
+            A:set_messages(nil, msgs)
+            COMPACT_STARTED = false
+            COMPACT_ENDS = {}
+            C:on("compact/start", function() COMPACT_STARTED = true end)
+            C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
+            C:spawn(function() K:run(nil) end)
+        "#,
+        )
+        .await;
+        wait_until(10, "compaction started", || {
+            let h2 = h2.clone();
+            async move { eval::<bool>(&h2, "return COMPACT_STARTED and K:busy(nil)").await }
+        })
+        .await;
+        let blocked_json: String = eval(
+            &h2,
+            r#"
+            local info = S:info()
+            local owner = { session_id = info.id, generation = info.generation }
+            local try_res = A:try_prompt(nil, "during compact", owner)
+            local prompt_res = A:prompt(nil, "during compact")
+            local cont_res = A:continue(nil)
+            return mare.json.encode({
+                try_res = try_res,
+                prompt_res = prompt_res,
+                cont_res = cont_res,
+                agent_busy = A:busy(nil),
+            })
+        "#,
+        )
+        .await;
+        let blocked: serde_json::Value = serde_json::from_str(&blocked_json).unwrap();
+        assert_eq!(blocked["try_res"]["status"], "busy", "try_prompt must not start during compaction: {blocked}");
+        assert!(
+            blocked["prompt_res"]["error"].is_string(),
+            "prompt must be rejected during compaction: {blocked}"
+        );
+        assert!(
+            blocked["cont_res"]["error"].is_string(),
+            "continue must be rejected during compaction: {blocked}"
+        );
+        assert_eq!(blocked["agent_busy"], false, "{blocked}");
+
+        wait_until(10, "compaction finished", || {
+            let h2 = h2.clone();
+            async move { eval::<bool>(&h2, "return #COMPACT_ENDS == 1").await }
+        })
+        .await;
+        h2.shutdown().await;
+    })
+    .await
+}
+
+/// TDD (dsh agent.ts:192-202, loop.spec.ts:353-382): public `agent:abort()` must also cancel
+/// an in-progress compaction.
+#[tokio::test]
+async fn agent_abort_cancels_in_progress_compaction() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "auto": false, "keep_recent_tokens": 1, "stages": ["local"] } } });
+        let h = env
+            .host()
+            .faux(json!([
+                { "text": "slow summary ".repeat(1000), "delay_ms": 20 }
+            ]))
+            .config(cfg)
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(
+            &h,
+            r#"
+            local msgs = {}
+            for i = 1, 4 do
+                msgs[#msgs + 1] = { role = "user", content = { { type = "text", text = ("OLD-%d "):format(i) .. string.rep("words ", 200) } } }
+                msgs[#msgs + 1] = { role = "assistant", content = { { type = "text", text = "ack" } } }
+            end
+            A:set_messages(nil, msgs)
+            COMPACT_STARTED = false
+            COMPACT_ENDS = {}
+            C:on("compact/start", function() COMPACT_STARTED = true end)
+            C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
+            C:spawn(function()
+                COMPACT_OK, COMPACT_ERR, COMPACT_KIND = K:run(nil)
+            end)
+        "#,
+        )
+        .await;
+        wait_until(10, "compaction started", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return COMPACT_STARTED and K:busy(nil)").await }
+        })
+        .await;
+        exec(&h, "A:abort(nil)").await;
+        wait_until(10, "compaction cancelled", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return #COMPACT_ENDS == 1 and not K:busy(nil)").await }
+        })
+        .await;
+        let (ok, kind, cancelled): (bool, Option<String>, bool) = eval(
+            &h,
+            "return COMPACT_OK == true, COMPACT_KIND, COMPACT_ENDS[1].cancelled == true",
+        )
+        .await;
+        assert!(!ok, "cancelled compaction must not succeed");
+        assert_eq!(kind.as_deref(), Some("cancelled"));
+        assert!(cancelled, "compact/end must report cancelled=true");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// TDD: RPC `compact`, `prompt`, `prompt.try`, and `abort` enforce mutual exclusion and
+/// compaction cancellation.
+#[test]
+fn rpc_compact_and_prompt_are_mutually_exclusive_and_abort_cancels_compact() {
+    use std::io::BufReader;
+    use std::process::{Command, Stdio};
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        r#"
+        mare.setup {
+            plugins = {
+                compact = { auto = false, keep_recent_tokens = 1, recent_user_tokens = 0, stages = { "local" } }
+            }
+        }
+        "#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            { "text": "first ".repeat(400) },
+            { "text": "second ".repeat(400) },
+            { "text": "third ".repeat(400) },
+            { "text": "slow turn ".repeat(200), "delay_ms": 20 },
+            { "text": "slow summary ".repeat(200), "delay_ms": 20 }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    rpc.call(
+        "events.subscribe",
+        json!({ "include": ["agent/stream", "agent/end", "compact/start", "compact/end"] }),
+        |_| json!(null),
+    );
+    let info = rpc.call("session.new", json!({}), |_| json!(null));
+    let owner = &info["result"];
+
+    // Build enough history for compaction.
+    rpc.call("prompt", json!({ "text": "msg 1", "wait": true }), |_| json!(null));
+    rpc.call("prompt", json!({ "text": "msg 2", "wait": true }), |_| json!(null));
+    rpc.call("prompt", json!({ "text": "msg 3", "wait": true }), |_| json!(null));
+
+    // (a) Start a slow turn (wait=false), wait for agent/stream, then call compact -> must be rejected.
+    let started = rpc.call("prompt", json!({ "text": "slow", "wait": false }), |_| json!(null));
+    assert_eq!(started["result"]["started"], true, "{started}");
+    loop {
+        let ev = rpc.read();
+        if ev.get("method").and_then(|m| m.as_str()) == Some("event")
+            && ev["params"]["type"].as_str() == Some("agent/stream")
+        {
+            break;
+        }
+    }
+    let compact_while_busy = rpc.call("compact", json!({}), |_| json!(null));
+    assert!(
+        compact_while_busy.get("error").is_some() || compact_while_busy["result"]["ok"] == false,
+        "RPC compact must be rejected while agent turn is busy: {compact_while_busy}"
+    );
+    rpc.call("abort", json!({}), |_| json!(null));
+    loop {
+        let ev = rpc.read();
+        if ev.get("method").and_then(|m| m.as_str()) == Some("event")
+            && ev["params"]["type"].as_str() == Some("agent/end")
+        {
+            break;
+        }
+    }
+
+    // (b) & (c) Start slow compaction asynchronously, wait for compact/start, then:
+    // - prompt (wait=false) must be rejected (not started=true)
+    // - prompt.try must return status="busy"
+    // - abort must cancel the in-progress compaction
+    let compact_id = rpc.request("compact", json!({}));
+    loop {
+        let ev = rpc.read();
+        if ev.get("method").and_then(|m| m.as_str()) == Some("event")
+            && ev["params"]["type"].as_str() == Some("compact/start")
+        {
+            break;
+        }
+        assert_ne!(
+            ev.get("id").and_then(|v| v.as_u64()),
+            Some(compact_id),
+            "compact finished before compact/start: {ev}"
+        );
+    }
+    let prompt_during_compact = rpc.call("prompt", json!({ "text": "during compact", "wait": false }), |_| json!(null));
+    assert!(
+        prompt_during_compact.get("error").is_some(),
+        "RPC prompt must be rejected while compaction is running: {prompt_during_compact}"
+    );
+    let try_during_compact = rpc.call(
+        "prompt.try",
+        json!({ "text": "during compact", "sessionId": owner["id"], "generation": owner["generation"] }),
+        |_| json!(null),
+    );
+    assert_eq!(
+        try_during_compact["result"]["status"], "busy",
+        "RPC prompt.try must report busy while compaction is running: {try_during_compact}"
+    );
+
+    let abort_res = rpc.call("abort", json!({}), |_| json!(null));
+    assert_eq!(abort_res["result"]["ok"], true, "{abort_res}");
+    let compact_res = rpc.wait(compact_id, |_| json!(null));
+    assert_eq!(compact_res["result"]["ok"], false, "aborted compaction must return ok=false: {compact_res}");
+
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(child.wait().unwrap().success());
+}

@@ -1015,6 +1015,18 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 remember(&v);
                 return Ok(v);
             }
+            let compacting = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
+                res = call_service(host, "compact", "busy", vec![]) => res,
+            }
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+            check_open()?;
+            if compacting {
+                return Err(rpc_err(codes::INTERNAL_ERROR, "compaction in progress; retry"));
+            }
             // the agent tags every event of this run with the turn id (`agent/start`)
             let turn_id = new_turn_id();
             let mut opts = json!({
@@ -1295,6 +1307,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::COMPACT => {
             let cp: proto::CompactParams = params(p).map_err(invalid)?;
+            if host.is_busy().await {
+                return Err(rpc_err(codes::INTERNAL_ERROR, "agent is busy; cannot compact"));
+            }
             let r = call_service(host, "compact", "run", vec![cp.instructions.map(J::String).unwrap_or(J::Null)])
                 .await
                 .map_err(internal)?;

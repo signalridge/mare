@@ -21,6 +21,11 @@ local function switching(s)
 	return session and type(session.switching) == "function" and session:switching()
 end
 
+local function compacting(s)
+	local compact = s.ctx:inject("compact")
+	return compact and type(compact.busy) == "function" and compact:busy()
+end
+
 -- Keep the run busy until its completed boundary is persisted, so a switch
 -- cannot publish a different owner while the marker is being written.
 local function complete_run(s, ok, res)
@@ -113,7 +118,7 @@ local function run_notes(s)
 	-- A replacement provider can appear before reload completes; wait before
 	-- consuming notifications or the request readiness check can reject them.
 	s.ctx:reload_barrier()
-	if switching(s) then
+	if switching(s) or compacting(s) then
 		s.A.wake = true
 		return
 	end
@@ -140,7 +145,7 @@ local function run_notes(s)
 end
 
 wake_if_noted = function(s)
-	if not s.A.busy and not switching(s) and s.A.wake and #s.A.notes > 0 then
+	if not s.A.busy and not switching(s) and not compacting(s) and s.A.wake and #s.A.notes > 0 then
 		s.A.wake = false
 		s.ctx:spawn(function()
 			run_notes(s)
@@ -176,6 +181,9 @@ local function agent_prompt(s, _, _, text, opts)
 		s.ctx:emit("agent/steer", { text = mare.projection.project(text) })
 		return { queued = true }
 	end
+	if compacting(s) then
+		return { error = "compaction in progress; retry" }
+	end
 	if opts.messages then
 		s.A.messages = opts.messages
 		local target = s.ctx.llm:current()
@@ -204,6 +212,9 @@ local function agent_continue(s, self, caller, opts)
 	end
 	if s.A.busy then
 		return { error = "busy" }
+	end
+	if compacting(s) then
+		return { error = "compaction in progress; retry" }
 	end
 	if not self.interrupted(self, caller) then
 		return { error = "nothing to continue" }
@@ -347,6 +358,10 @@ local function agent_abort(s, _, _, opts)
 	if s.A.token then
 		s.A.token:cancel()
 	end
+	local compact = s.ctx:inject("compact")
+	if compact and type(compact.busy) == "function" and compact:busy() and type(compact.abort) == "function" then
+		pcall(compact.abort, compact)
+	end
 	if opts and opts.keep_inbox then
 		return {}
 	end
@@ -437,6 +452,9 @@ return function(D)
 		switching = function()
 			return switching(s)
 		end,
+		compacting = function()
+			return compacting(s)
+		end,
 		poison_reason = poison_reason,
 		check_media_support = s.check_media_support,
 		claim = function(opts)
@@ -503,6 +521,9 @@ return function(D)
 	end
 
 	s.ctx:on("session/switch-complete", function()
+		wake_if_noted(s)
+	end)
+	s.ctx:on("compact/after", function()
 		wake_if_noted(s)
 	end)
 	-- A disposed session can no longer publish switch-complete. Retry once a replacement

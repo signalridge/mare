@@ -135,6 +135,17 @@ return function(D)
 			return summary, { dropped = #(dropped or {}) }
 		end
 		local reason = opts.reason or "manual"
+		if reason ~= "auto" and reason ~= "overflow" and ctx.agent and ctx.agent:busy() then
+			return nil, "agent is busy"
+		end
+		S.busy = true
+		S.token = opts.cancel or mare.task.token()
+		local busy_guard <close> = setmetatable({}, {
+			__close = function()
+				S.token = nil
+				S.busy = false
+			end,
+		})
 		local model = S.target_model or ctx.llm:current()
 		local limit, cerr = threshold(model)
 		if not limit then
@@ -147,8 +158,6 @@ return function(D)
 		elseif handled ~= nil then
 			return true
 		end
-		S.busy = true
-		S.token = opts.cancel or mare.task.token()
 		local st = {
 			reason = reason,
 			instructions = instructions,
