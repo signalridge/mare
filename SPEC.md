@@ -1615,13 +1615,28 @@ mare.ui.renderer("workflow/panel", function(run, width, max_height) --[[ 整块�
 
 ### 5.13 Web 接口（只提供接口，不做 Web 外壳；照 dsh `packages/host/webserver` 和 `packages/client/modules`）
 
-2026-11-15 用户决定并更正：
-- **只做本机接入，不内置远程**（照 pi、Claude Code、Maki 只做本机，dsh 默认只监听回环、远程靠 SSH 端口转发）：stdio 的 RPC/ACP/headless、本机 peer 套接字、本机浏览器；需要远程时用 SSH 转发到回环地址。不做远程认证、不做 TLS。
+2026-11-15 用户决定（17:00 更正：远程改为可选内置，带令牌认证；调查见协调记录 review/web-rpc/fable.md）：
+- **阶段 A：令牌认证一律开启**（照 dsh 回环也要认证、Jupyter 令牌、Codex 拒绝带 Origin 的请求）。宿主监听器启动时生成 32 字节随机令牌，存进只有用户可读的文件（0600），并列入沙箱的受保护路径，agent 的工具命令读不到。客户端用 `Authorization: Bearer` 发令牌；浏览器可以用 `?token=` 换一个只在内存里的 HttpOnly、SameSite=Strict cookie（令牌不写进日志，不留在 URL 里）。另外：校验 `Host`（默认只认回环名，`trusted_hosts` 可加 SSH、tailnet、反向代理用的主机名）；校验 `Origin` / `Sec-Fetch-Site`，拒绝跨站的浏览器请求和 WebSocket；连续失败限速；记录连接与认证的审计日志。令牌就代表用户本人：持有令牌的客户端有完整的主连接权限；可选 `remote_admin = false`，让非回环连接不能做登录、改权限、改信任这类有权限的操作。
+- **阶段 B：可选的远程绑定**（SSH 转发或 tailnet 不够用时）：允许绑定具体的非回环地址，但必须配置 TLS 证书和私钥（用依赖树里已有的 rustls），不允许明文；令牌规则与阶段 A 相同。首选的远程方式仍是 SSH 转发和 tailnet。
+- **不做**：OAuth、用户账号与密码、设备配对、中继、自动申请证书（ACME）、mTLS、JWT、CORS。单用户场景下令牌加 TLS 已经足够，账号体系只增加成本和攻击面。
 - **Web 接入一个主机进程，而不是每个会话各开一个服务**（方向 B，照 Codex app-server 一个服务多个线程、dsh 一个宿主多个工作区/会话）：多会话主机的分层设计见台账 MS0/MS1 的边界审计，定型前 `webserver` 服务、插件前端资源、RPC over WebSocket 暂停。
 
-当前只保留核心原语：`mare.http.serve { port, handler }` 返回服务句柄（`close()`、`addr()`）；`handler(req)` 是异步 Lua 函数，`req` 带 method、path、query、headers、body 读取器、取消令牌，返回 `{ status, headers, body }`，`body` 可以是字符串或生成器（流式，含 SSE）；`req:upgrade()` 得到 WebSocket 连接（文本和二进制帧都原样收发；有界队列背压）。**只监听回环地址**；校验 `Host` 头只接受回环名，防止 DNS 重绑定；`close()` 同时结束活动连接和处理函数。HTTP 实现用依赖树里已有的 hyper，不引入 Web 框架。
+核心原语：`mare.http.serve { port, handler }` 返回服务句柄（`close()`、`addr()`）；`handler(req)` 是异步 Lua 函数，`req` 带 method、path、query、headers、body 读取器、取消令牌，返回 `{ status, headers, body }`，`body` 可以是字符串或生成器（流式，含 SSE）；`req:upgrade()` 得到 WebSocket 连接（文本和二进制帧都原样收发；有界队列背压）。**只监听回环地址**；校验 `Host` 头只接受回环名，防止 DNS 重绑定；`close()` 同时结束活动连接和处理函数。HTTP 实现用依赖树里已有的 hyper，不引入 Web 框架。
 
-待多会话设计定型后再定：`webserver` 服务（命名路由、令牌与 Origin 校验）、插件前端资源（`web = { dir }`）、RPC over WebSocket（按调用方最小权限）。不做：Web 外壳、Web 面板、webhook 运行时（都可以作为插件）；模板引擎、cookie 会话、用户账号、远程认证。
+原语也要补齐：读请求头超时、WebSocket 单条消息与帧大小上限、accept 出错时继续服务而不是退出、令牌对原语同样强制（显式关闭需在配置里写明）。
+
+多会话主机定型后实现：宿主级的 `webserver` 监听器（Rust，不放在某个会话的 Lua VM 里；按第 5.13.1 节）、插件前端资源（`web = { dir }`，以契约注册）、RPC over WebSocket（帧规则见第 5.13.1 节）。不做：Web 外壳、Web 面板、webhook 运行时（都可以作为插件）、模板引擎。
+
+### 5.13.1 多会话主机与传输（方向 B 的六个决定，2026-11-15 用户采纳协调建议）
+
+1. **拆开 `primary`**：现在一个布尔值同时表示三件事，改为三个独立概念。**权限**：持有令牌的连接是 owner；peer 按授予的操作名有限权限。**应答方**：每个会话指定一个连接负责回答审批和界面交互（默认是创建或加载该会话的交互客户端，可以转交）；应答方断开时，待回答的审批按拒绝处理。**归属**：注册的工具、钩子、服务归注册它的连接，连接断开时全部释放。
+2. **宿主级监听器**：HTTP/WebSocket 监听器、连接表、令牌校验都在 Rust 的 HostManager 里，与具体会话无关；插件通过契约注册路由和前端资源，由宿主转发到对应会话的运行时。
+3. **连接注册跨会话**：连接级的注册放在宿主层，按连接索引；注册时声明作用范围（某个会话或全部），会话关闭只移除该会话范围的部分，连接断开移除全部。
+4. **事件订阅与续接**：事件按会话编号 `seq`，宿主为每个会话保留有界的重放缓冲；客户端重连时带上 `last_seq`，缓冲里有就补发，没有就先发一份会话快照（当前条目、队列、待审批），再从快照的 `seq` 继续。快照加游标是 3.0 协议的一部分。
+5. **传输认证**：按第 5.13 节阶段 A/B；stdio 的 RPC/ACP 由父进程持有，不需要令牌；本机 peer 套接字沿用文件权限加授权名单。
+6. **WebSocket 帧规则**：一条文本帧承载一条 JSON-RPC 消息，不分片拼接、不批量；单条消息上限与 stdio 主连接一致；用 ping/pong 保活，超时断开；关闭码区分正常关闭、认证失败、协议错误和过载。
+
+**握手与会话实例**：`initialize` 每个连接只允许一次，`protocol_version` 必填。线上去掉 `generation` 的同时保留会话实例标识 `session_epoch`：`session.create / load / fork` 返回它，需要比对的修改操作（会话切换、写记录、条件更新）可以带 `expected_epoch` 作为前提条件，不匹配就返回 stale；不要求每个调用都带。
 
 ## 6. UI
 
