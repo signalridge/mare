@@ -34,6 +34,7 @@ FN_DEF_RE = re.compile(
     r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:async[ \t]+)?fn[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 MODAL_ENUM_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+enum\s+Modal\s*\{")
+LUA_COMPONENT_CALL_RE = re.compile(r"\blua_component\s*\(")
 KEYCODE_RE = re.compile(r"\bKeyCode::")
 UI_KEY_LITERAL_RE = re.compile(
     r"(?:Ctrl\+|Alt\+|Shift\+|\bEsc\b|\bEnter\b|\bTab\b|\bPgUp\b|\bPgDn\b|\bBackspace\b)"
@@ -71,19 +72,11 @@ def strip_comments_and_cfg_test(source: str) -> str:
                         out.append("\n")
                     i += 1
             continue
-        # Normal string literal
-        if ch == '"':
-            j = i + 1
-            while j < n:
-                if source[j] == "\\":
-                    j += 2
-                elif source[j] == '"':
-                    j += 1
-                    break
-                else:
-                    j += 1
-            out.append(source[i:j])
-            i = j
+        # Normal, raw, or char literal
+        next_i = _skip_quoted(source, i)
+        if next_i != i:
+            out.append(source[i:next_i])
+            i = next_i
             continue
         # #[cfg(test)] item
         if source.startswith("#[cfg(test)]", i):
@@ -203,6 +196,28 @@ def _skip_quoted(source: str, i: int) -> int:
     return i
 
 
+def strip_comments_and_strings(source: str) -> str:
+    """Remove Rust comments and string/char literals while preserving code tokens."""
+    no_comments = strip_comments_and_cfg_test(source)
+    out: list[str] = []
+    i = 0
+    n = len(no_comments)
+    while i < n:
+        next_i = _skip_quoted(no_comments, i)
+        if next_i != i:
+            out.append(" ")
+            i = next_i
+            continue
+        out.append(no_comments[i])
+        i += 1
+    return "".join(out)
+
+
+def has_lua_component_call(source: str) -> bool:
+    """Return True if `source` invokes `lua_component(...)` outside comments/strings."""
+    return bool(LUA_COMPONENT_CALL_RE.search(strip_comments_and_strings(source)))
+
+
 def modal_variant_has_lua_component(modal_source: str, variant: str) -> bool:
     """Return True if a match arm or `if let` block for `Modal::{variant}` calls `lua_component(`."""
     pattern = re.compile(rf"\bModal::{re.escape(variant)}\b")
@@ -220,7 +235,7 @@ def modal_variant_has_lua_component(modal_source: str, variant: str) -> bool:
             if ch in "([{":
                 if ch == "{" and saw_assign and depth <= 0:
                     body = extract_brace_body(modal_source, i)
-                    if "lua_component(" in body:
+                    if has_lua_component_call(body):
                         return True
                     break
                 depth += 1
@@ -255,7 +270,7 @@ def modal_variant_has_lua_component(modal_source: str, variant: str) -> bool:
                             break
                         k += 1
                     body = modal_source[j:k]
-                if "lua_component(" in body:
+                if has_lua_component_call(body):
                     return True
                 break
             elif (
@@ -354,12 +369,15 @@ def check_repo(root: Path, baseline: dict) -> list[str]:
     known_modal_variants = set(widgets_cfg["modal_variants"])
     known_render_fns = set(widgets_cfg["render_fns"])
 
+    actual_modal_variants: set[str] = set()
+    actual_widget_fns: set[str] = set()
+
     view_dir = root / "crates/mare-cli/src/app/view"
     if view_dir.is_dir():
         for path in sorted(view_dir.rglob("*.rs")):
             rel = path.relative_to(root).as_posix()
             stripped = strip_comments_and_cfg_test(path.read_text(encoding="utf-8"))
-            has_lua_component = "lua_component(" in stripped
+            has_lua_component = has_lua_component_call(stripped)
 
             if rel not in known_view_files and not has_lua_component:
                 violations.append(
@@ -367,7 +385,9 @@ def check_repo(root: Path, baseline: dict) -> list[str]:
                 )
 
             if rel == "crates/mare-cli/src/app/view/modal.rs":
-                for variant in parse_modal_variants(stripped):
+                variants = parse_modal_variants(stripped)
+                actual_modal_variants.update(variants)
+                for variant in variants:
                     if variant not in known_modal_variants and not modal_variant_has_lua_component(
                         stripped, variant
                     ):
@@ -377,20 +397,36 @@ def check_repo(root: Path, baseline: dict) -> list[str]:
 
             for fn_name, fn_text in collect_view_fns(stripped):
                 key = f"{rel}:{fn_name}"
-                if (
-                    key not in known_render_fns
-                    and is_widget_render_fn(fn_name, fn_text)
-                    and "lua_component(" not in fn_text
-                ):
-                    violations.append(
-                        f"[rust-only-widget] new Rust-only UI function `{key}` (must use `lua_component(...)`)"
-                    )
+                if is_widget_render_fn(fn_name, fn_text):
+                    actual_widget_fns.add(key)
+                    if key not in known_render_fns and not has_lua_component_call(fn_text):
+                        violations.append(
+                            f"[rust-only-widget] new Rust-only UI function `{key}` (must use `lua_component(...)`)"
+                        )
+
+    for rel in sorted(known_view_files):
+        if not (root / rel).is_file():
+            violations.append(f"[baseline-sync] stale `view_files` entry `{rel}` does not exist")
+    for variant in sorted(known_modal_variants - actual_modal_variants):
+        violations.append(
+            f"[baseline-sync] stale `modal_variants` entry `{variant}` not found in `enum Modal`"
+        )
+    for key in sorted(known_render_fns - actual_widget_fns):
+        violations.append(
+            f"[baseline-sync] stale `render_fns` entry `{key}` not found as widget render fn"
+        )
 
     keys_cfg = baseline["hardcoded_keys"]
     exempt_files = set(keys_cfg["exempt_files"])
     max_keycode = keys_cfg["max_keycode_by_file"]
     max_ui_literals = keys_cfg["max_ui_key_literals_by_file"]
 
+    for rel in sorted(exempt_files):
+        if not (root / rel).is_file():
+            violations.append(f"[baseline-sync] stale `exempt_files` entry `{rel}` does not exist")
+
+    actual_keycodes: dict[str, int] = {}
+    actual_ui_literals: dict[str, int] = {}
     crates_dir = root / "crates"
     if crates_dir.is_dir():
         for path in sorted(crates_dir.rglob("*.rs")):
@@ -399,6 +435,7 @@ def check_repo(root: Path, baseline: dict) -> list[str]:
                 continue
             stripped = strip_comments_and_cfg_test(path.read_text(encoding="utf-8"))
             count = len(KEYCODE_RE.findall(stripped))
+            actual_keycodes[rel] = count
             allowed = max_keycode.get(rel, 0)
             if count > allowed:
                 violations.append(
@@ -408,11 +445,32 @@ def check_repo(root: Path, baseline: dict) -> list[str]:
             lit_count = sum(
                 1 for lit in iter_string_literals(stripped) if UI_KEY_LITERAL_RE.search(lit)
             )
+            actual_ui_literals[rel] = lit_count
             lit_allowed = max_ui_literals.get(rel, 0)
             if lit_count > lit_allowed:
                 violations.append(
                     f"[hardcoded-key] `{rel}` has {lit_count} UI key-name literals (baseline max {lit_allowed})"
                 )
+
+    for rel, expected in sorted(max_keycode.items()):
+        if rel not in actual_keycodes:
+            violations.append(
+                f"[baseline-sync] stale `max_keycode_by_file` entry `{rel}` not found in non-test crates"
+            )
+        elif actual_keycodes[rel] < expected:
+            violations.append(
+                f"[baseline-sync] stale baseline `max_keycode_by_file` for `{rel}`: baseline={expected}, actual={actual_keycodes[rel]}"
+            )
+
+    for rel, expected in sorted(max_ui_literals.items()):
+        if rel not in actual_ui_literals:
+            violations.append(
+                f"[baseline-sync] stale `max_ui_key_literals_by_file` entry `{rel}` not found in non-test crates"
+            )
+        elif actual_ui_literals[rel] < expected:
+            violations.append(
+                f"[baseline-sync] stale baseline `max_ui_key_literals_by_file` for `{rel}`: baseline={expected}, actual={actual_ui_literals[rel]}"
+            )
 
     return violations
 
@@ -644,6 +702,70 @@ class UiRatchetSelfTests(unittest.TestCase):
                 encoding="utf-8",
             )
             self.assertEqual(check_repo(repo, self._mini_baseline()), [])
+
+    def test_modal_variant_with_only_string_or_comment_lua_component_fails(self):
+        cases = (
+            'let _ = "lua_component("; vec![]',
+            'let _ = r#"lua_component("#; vec![]',
+            "// lua_component(\nvec![]",
+            "/* lua_component( */\nvec![]",
+            "let _ = self.not_lua_component(); vec![]",
+        )
+        for arm_body in cases:
+            with self.subTest(arm_body=arm_body), tempfile.TemporaryDirectory() as d:
+                repo = self._make_mini_repo(Path(d))
+                modal_rs = repo / "crates/mare-cli/src/app/view/modal.rs"
+                modal_rs.write_text(
+                    "pub enum Modal {\n"
+                    "    Select { title: String },\n"
+                    "    Help { filter: String },\n"
+                    "    Audit { title: String },\n"
+                    "}\n"
+                    "impl App {\n"
+                    "    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> {\n"
+                    "        match &self.modal {\n"
+                    f"            Some(Modal::Audit {{ .. }}) => {{ {arm_body} }}\n"
+                    "            _ => vec![],\n"
+                    "        }\n"
+                    "    }\n"
+                    "}\n",
+                    encoding="utf-8",
+                )
+                errs = check_repo(repo, self._mini_baseline())
+                self.assertTrue(any("Modal::Audit" in e for e in errs), (arm_body, errs))
+
+    def test_view_file_and_fn_with_only_string_lua_component_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            (repo / "crates/mare-cli/src/app/view/toast.rs").write_text(
+                'pub fn render_toast(&self, theme: &Theme) -> Option<Node> {\n'
+                '    let _ = "lua_component(";\n'
+                "    None\n}\n",
+                encoding="utf-8",
+            )
+            errs = check_repo(repo, self._mini_baseline())
+            self.assertTrue(any("toast.rs" in e for e in errs), errs)
+            self.assertTrue(any("render_toast" in e for e in errs), errs)
+
+    def test_stale_baseline_counts_and_entries_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            b1 = self._mini_baseline()
+            b1["hardcoded_keys"]["max_keycode_by_file"]["crates/mare-cli/src/app/input/keys.rs"] = 5
+            errs1 = check_repo(repo, b1)
+            self.assertTrue(any("baseline" in e.lower() and "keys.rs" in e for e in errs1), errs1)
+
+            b2 = self._mini_baseline()
+            b2["hardcoded_keys"]["max_ui_key_literals_by_file"]["crates/mare-cli/src/app/view/render.rs"] = 2
+            errs2 = check_repo(repo, b2)
+            self.assertTrue(any("baseline" in e.lower() and "render.rs" in e for e in errs2), errs2)
+
+            b3 = self._mini_baseline()
+            b3["rust_only_widgets"]["render_fns"].append(
+                "crates/mare-cli/src/app/view/render.rs:nonexistent_fn"
+            )
+            errs3 = check_repo(repo, b3)
+            self.assertTrue(any("nonexistent_fn" in e for e in errs3), errs3)
 
     def test_live_repo_baseline_passes(self):
         baseline = json.loads(DEFAULT_BASELINE.read_text(encoding="utf-8"))

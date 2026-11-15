@@ -59,7 +59,6 @@
       "crates/mare-cli/src/app/view/transcript.rs:overlay_modal",
       "crates/mare-cli/src/app/view/transcript.rs:render_transcript",
       "crates/mare-cli/src/app/view/transcript.rs:show_plugin_transcript",
-      "crates/mare-cli/src/app/view/transcript.rs:transcript_lines",
       "crates/mare-cli/src/app/view/transcript.rs:transcript_overlay",
       "crates/mare-cli/src/app/view/ui_cmd.rs:handle_modal_cmd"
     ]
@@ -78,7 +77,7 @@
       "crates/mare-cli/src/app/input/modal_keys.rs": 60,
       "crates/mare-cli/src/app/view/transcript.rs": 5,
       "crates/mare-tui/src/editor/keymap.rs": 39,
-      "crates/mare-tui/src/queue_keys.rs": 26
+      "crates/mare-tui/src/queue_keys.rs": 10
     },
     "max_ui_key_literals_by_file": {
       "crates/mare-cli/src/app/input/key_help.rs": 6,
@@ -92,7 +91,7 @@
       "crates/mare-cli/src/plain.rs": 3,
       "crates/mare-cli/src/terminal.rs": 5,
       "crates/mare-shared/src/bindings.rs": 5,
-      "crates/mare-tui/src/termdetect.rs": 2
+      "crates/mare-tui/src/termdetect.rs": 1
     }
   }
 }
