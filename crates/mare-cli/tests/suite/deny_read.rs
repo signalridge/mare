@@ -174,9 +174,7 @@ async fn an_approved_increment_keeps_the_denied_reads() {
         let h = main_host(&env, json!([])).await;
         let (mech, fs_read) = backend(&h).await;
         assert_ne!(mech, "none", "sandbox backend required on unix");
-        if !fs_read {
-            return h.shutdown().await;
-        }
+        assert!(fs_read, "sandbox backend {mech} with fs_read capability required on unix");
         global(&h, "CMD", format!("cat '{}'", o.secret.display()));
         exec(&h, RESTRICT).await;
         let content: String = eval(
@@ -251,9 +249,7 @@ async fn a_kept_escalation_still_does_what_was_approved() {
         let h = main_host(&env, json!([])).await;
         let (mech, fs_read) = backend(&h).await;
         assert_ne!(mech, "none", "sandbox backend required on unix");
-        if !fs_read {
-            return h.shutdown().await;
-        }
+        assert!(fs_read, "sandbox backend {mech} with fs_read capability required on unix");
         let d = shared.0.display();
         let cmd = format!(
             "cat '{}'; cat '{d}/note'; cat ws-note; echo approved > '{d}/out' && cat '{d}/out'",
@@ -282,9 +278,7 @@ async fn a_write_outside_the_kept_reads_is_write_only_or_refused() {
         let h = main_host(&env, json!([])).await;
         let (mech, fs_read) = backend(&h).await;
         assert_ne!(mech, "none", "sandbox backend required on unix");
-        if !fs_read {
-            return h.shutdown().await;
-        }
+        assert!(fs_read, "sandbox backend {mech} with fs_read capability required on unix");
         let t = target.0.display();
         let cmd = format!("cat '{t}/secret'; echo w > '{t}/out'; cat '{}'", o.secret.display());
         let content = kept_call(&h, &shared, &format!("write:{t}"), &cmd).await;

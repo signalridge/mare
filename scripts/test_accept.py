@@ -216,7 +216,8 @@ class AcceptanceCounterProofTests(unittest.TestCase):
         )
 
     def test_missing_required_tool_fails(self):
-        # Drop any PATH entry that contains stylua (or stylua.exe) so command -v stylua fails.
+        # Drop any PATH entry that contains stylua (or stylua.exe) so command -v stylua fails,
+        # while keeping every other required tool available via shims.
         filtered = []
         for entry in os.environ.get("PATH", "").split(os.pathsep):
             if not entry:
@@ -226,12 +227,30 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 continue
             filtered.append(entry)
         with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            shims = tmp_path / "bin"
+            shims.mkdir()
+            for name in (
+                "cargo-nextest",
+                "cargo-deny",
+                "lua-language-server",
+                "ast-grep",
+                "lua",
+                "python3",
+            ):
+                cmd = shims / name
+                cmd.write_text("#!/bin/sh\necho '1.0.0'\n")
+                cmd.chmod(0o755)
+            path_env = os.pathsep.join([str(shims), *filtered])
             result = self._run_steps(
                 "required tools,stylua --check",
-                os.pathsep.join(filtered),
-                Path(tmp) / "home",
+                path_env,
+                tmp_path / "home",
             )
             self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("missing required tool: stylua", result.stdout + result.stderr)
+            self.assertIn("| required tools | FAIL |", result.stdout)
+            self.assertIn("| stylua --check | FAIL |", result.stdout)
             self.assertIn(": FAIL", result.stdout)
 
     def test_shim_failure_fails(self):
@@ -275,39 +294,56 @@ class AcceptanceCounterProofTests(unittest.TestCase):
     def test_stale_generated_options_fails(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for rel in (
-                "scripts/gen_options.py",
-                "crates/mare-config/preset/config_api.lua",
-                "crates/mare-config/src/options_gen.rs",
-                "crates/mare-plugin/preset/types/mare/config.lua",
-            ):
+            files = ["scripts/accept.sh"]
+            if not WINDOWS:
+                files.extend(
+                    [
+                        "scripts/gen_options.py",
+                        "crates/mare-config/preset/config_api.lua",
+                        "crates/mare-config/src/options_gen.rs",
+                        "crates/mare-plugin/preset/types/mare/config.lua",
+                    ]
+                )
+            for rel in files:
                 dst = root / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(REPO_ROOT / rel, dst)
 
-            ok = subprocess.run(
-                ["python3", "scripts/gen_options.py", "--check"],
-                cwd=root,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=15,
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                CARGO_TARGET_DIR=shell_path(root / "target"),
+                MARE_ACCEPT_MIN_FREE_GB="0",
             )
+
+            def run_generated_options():
+                return subprocess.run(
+                    ["sh", "scripts/accept.sh", "--steps", "generated options"],
+                    cwd=root,
+                    check=False,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+
+            ok = run_generated_options()
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn(": PARTIAL", ok.stdout)
+            if WINDOWS:
+                self.assertIn("| generated options | n/a (Linux/macOS only) |", ok.stdout)
+                return
+
+            self.assertIn("| generated options | pass |", ok.stdout)
 
             target = root / "crates/mare-config/src/options_gen.rs"
             data = target.read_text(encoding="utf-8")
             target.write_text(data + " ", encoding="utf-8")
 
-            stale = subprocess.run(
-                ["python3", "scripts/gen_options.py", "--check"],
-                cwd=root,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
+            stale = run_generated_options()
             self.assertNotEqual(stale.returncode, 0, stale.stdout + stale.stderr)
+            self.assertIn("| generated options | FAIL |", stale.stdout)
+            self.assertIn(": FAIL", stale.stdout)
 
 
 if __name__ == "__main__":

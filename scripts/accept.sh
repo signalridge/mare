@@ -285,7 +285,7 @@ if [ "$is_windows" -eq 1 ]; then
 	na "lua regressions" "Linux/macOS only"
 else
 	if should_run "lua regressions"; then
-		step "lua regressions" sh -c 'cargo build -p mare-cli --bin mare && MARE_BIN="$1" python3 scripts/test_lua_regressions.py' _ "$target_dir/debug/mare"
+		step "lua regressions" sh -c 'cargo build -p mare-cli --bin mare && MARE_BIN="$1" MARE_DEV_PLUGINS="$PWD/crates/mare-plugin/preset/plugins" python3 scripts/test_lua_regressions.py' _ "$target_dir/debug/mare"
 	fi
 fi
 step "cargo deny check" cargo deny check
