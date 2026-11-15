@@ -284,7 +284,7 @@ function HttpServer:close() end
 --- Rejects non-loopback `host` binds and validates incoming `Host` headers against loopback names/IPs (DNS rebinding protection).
 --- `max_concurrency` and `max_connections` must be at least 1 and are clamped to Tokio's `Semaphore::MAX_PERMITS`.
 --- `close_grace_ms` sets the WebSocket close grace period in milliseconds (default `5000`, non-negative) before aborting a non-draining handler.
---- `body_stall_ms` bounds how long a request body may stay unread while the client keeps sending (default `60000`, non-negative); the connection is then cancelled and closed. A client disconnect cancels earlier.
+--- `body_stall_ms` bounds how long a request body may stay unread while the client keeps sending, and how long a WebSocket may stay backpressured by a full, unconsumed inbound queue (default `60000`, non-negative); the connection is then cancelled and closed. Cancellation happens early when a disconnect is observable; otherwise the stall timeout is the backstop.
 ---@async
 ---@param opts {host?: string, port?: integer, token?: string, max_body_bytes?: integer, max_concurrency?: integer, max_connections?: integer, close_grace_ms?: integer, body_stall_ms?: integer, handler: async fun(req: mare.HttpRequest): mare.HttpResponse|nil}
 ---@return mare.HttpServer|nil server, string|nil err
