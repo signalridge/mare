@@ -23,7 +23,7 @@ use hyper_util::rt::TokioIo;
 use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
 use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
-use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -37,13 +37,36 @@ use crate::task::{Token, opt_token};
 use mare_shared::lua::{nil_err, rt_err};
 
 const DEFAULT_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+const DEFAULT_MAX_CONCURRENCY: usize = 64;
+const DEFAULT_MAX_CONNECTIONS: usize = 256;
 const STREAM_QUEUE_CAPACITY: usize = 16;
 const WS_QUEUE_CAPACITY: usize = 64;
 
 type ServeBody = BoxBody<Bytes, std::io::Error>;
 
+struct CancelOnDrop(Option<CancellationToken>);
+
+impl CancelOnDrop {
+    fn new(token: CancellationToken) -> Self {
+        Self(Some(token))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        if let Some(tok) = self.0.take() {
+            tok.cancel();
+        }
+    }
+}
+
 struct ReceiverStreamBody {
     rx: mpsc::Receiver<Result<Frame<Bytes>, std::io::Error>>,
+    _cancel_guard: CancelOnDrop,
 }
 
 impl Body for ReceiverStreamBody {
@@ -66,17 +89,20 @@ fn full_body(bytes: impl Into<Bytes>) -> ServeBody {
     Full::new(bytes.into()).map_err(|never| match never {}).boxed()
 }
 
+fn is_loopback_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+    }
+}
+
 /// Returns true only for loopback hostnames/IPs (`127.0.0.0/8`, `::1`, `localhost`).
 pub fn is_loopback_host(host: &str) -> bool {
     let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
     if trimmed.eq_ignore_ascii_case("localhost") {
         return true;
     }
-    match trimmed.parse::<IpAddr>() {
-        Ok(IpAddr::V4(v4)) => v4.is_loopback(),
-        Ok(IpAddr::V6(v6)) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
-        Err(_) => false,
-    }
+    trimmed.parse::<IpAddr>().is_ok_and(is_loopback_ip)
 }
 
 /// Validates an HTTP `Host` header value (with optional `:port`) as a loopback name or IP.
@@ -252,6 +278,7 @@ impl ServerWs {
                 }
             }
             closed_r.store(true, std::sync::atomic::Ordering::SeqCst);
+            cancel_r.cancel();
         });
         tasks.push(r_handle);
 
@@ -557,6 +584,7 @@ fn build_lua_response(
     val: Value,
     req_cancel: CancellationToken,
     tasks: &ActiveTasks,
+    permit: tokio::sync::OwnedSemaphorePermit,
 ) -> mlua::Result<hyper::Response<ServeBody>> {
     match val {
         Value::Nil => hyper::Response::builder().status(StatusCode::NO_CONTENT).body(empty_body()).map_err(rt_err),
@@ -588,7 +616,9 @@ fn build_lua_response(
                     }
                     let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(STREAM_QUEUE_CAPACITY);
                     let lua_c = lua.clone();
+                    let stream_cancel = req_cancel.clone();
                     let gen_handle = tokio::task::spawn_local(async move {
+                        let _permit = permit;
                         loop {
                             if req_cancel.is_cancelled() || tx.is_closed() {
                                 break;
@@ -634,7 +664,7 @@ fn build_lua_response(
                         }
                     });
                     tasks.push(gen_handle);
-                    ReceiverStreamBody { rx }.boxed()
+                    ReceiverStreamBody { rx, _cancel_guard: CancelOnDrop::new(stream_cancel) }.boxed()
                 }
                 other => {
                     return Err(rt_err(format!("response body must be string or function, got {}", other.type_name())));
@@ -664,6 +694,18 @@ struct ServeCtx {
     max_body_bytes: usize,
     shutdown: CancellationToken,
     tasks: ActiveTasks,
+    req_sem: Arc<Semaphore>,
+}
+
+async fn acquire_permit(
+    sem: &Arc<Semaphore>,
+    shutdown: &CancellationToken,
+) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => None,
+        res = sem.clone().acquire_owned() => res.ok(),
+    }
 }
 
 async fn handle_http_request(
@@ -727,11 +769,16 @@ async fn handle_http_request(
         (None, None)
     };
 
+    let Some(permit) = acquire_permit(&ctx.req_sem, &ctx.shutdown).await else {
+        return Ok(plain_status_response(StatusCode::SERVICE_UNAVAILABLE, "server closed"));
+    };
+
     let incoming = req.into_body();
     let (resp_tx, resp_rx) = oneshot::channel::<hyper::Response<ServeBody>>();
     let upgrade_state = Arc::new(AsyncMutex::new(UpgradeState { on_upgrade, ws_key, resp_tx: Some(resp_tx) }));
 
     let req_cancel = ctx.shutdown.child_token();
+    let mut cancel_guard = CancelOnDrop::new(req_cancel.clone());
     let req_ud = HttpRequest {
         method,
         path,
@@ -755,7 +802,7 @@ async fn handle_http_request(
     let handler_handle = tokio::task::spawn_local(async move {
         let res = mare_shared::exec_ctx::call_in::<Value>(&lua_c, ectx_c.clone(), handler_c, req_ud).await;
         let resp = match res {
-            Ok(val) => match build_lua_response(&lua_c, ectx_c, val, req_cancel, &tasks_c) {
+            Ok(val) => match build_lua_response(&lua_c, ectx_c, val, req_cancel, &tasks_c, permit) {
                 Ok(r) => r,
                 Err(e) => {
                     tracing::warn!("mare.http.serve response error: {e}");
@@ -775,18 +822,14 @@ async fn handle_http_request(
 
     let resp = tokio::select! {
         biased;
-        _ = ctx.shutdown.cancelled() => {
-            plain_status_response(StatusCode::SERVICE_UNAVAILABLE, "server closed")
-        }
-        r = resp_rx => {
-            if ctx.shutdown.is_cancelled() {
-                plain_status_response(StatusCode::SERVICE_UNAVAILABLE, "server closed")
-            } else {
-                match r {
-                    Ok(r) => r,
-                    Err(_) => plain_status_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error"),
-                }
+        _ = ctx.shutdown.cancelled() => plain_status_response(StatusCode::SERVICE_UNAVAILABLE, "server closed"),
+        r = resp_rx => match r {
+            Ok(r) if !ctx.shutdown.is_cancelled() => {
+                cancel_guard.disarm();
+                r
             }
+            Ok(_) => plain_status_response(StatusCode::SERVICE_UNAVAILABLE, "server closed"),
+            Err(_) => plain_status_response(StatusCode::INTERNAL_SERVER_ERROR, "internal server error"),
         }
     };
     Ok(resp)
@@ -864,6 +907,10 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
     let port: u16 = opts.get::<Option<u16>>("port")?.unwrap_or(0);
     let handler: mlua::Function = opts.get("handler")?;
     let max_body_bytes = opts.get::<Option<usize>>("max_body_bytes")?.unwrap_or(DEFAULT_MAX_BODY_BYTES);
+    let max_concurrency = opts.get::<Option<usize>>("max_concurrency")?.unwrap_or(DEFAULT_MAX_CONCURRENCY);
+    if max_concurrency == 0 {
+        return nil_err(&lua, "max_concurrency must be at least 1");
+    }
     let token: Option<String> = opts.get::<Option<String>>("token")?.filter(|s| !s.is_empty());
 
     if !is_loopback_host(&host) {
@@ -878,11 +925,15 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
         Ok(a) => a,
         Err(e) => return nil_err(&lua, format!("local_addr: {e}")),
     };
+    if !is_loopback_ip(local_addr.ip()) {
+        return nil_err(&lua, format!("mare.http.serve bound non-loopback address {}", local_addr.ip()));
+    }
 
     let shutdown = CancellationToken::new();
     let shutdown_loop = shutdown.clone();
     let tasks = ActiveTasks::default();
     let tasks_loop = tasks.clone();
+    let conn_sem = Arc::new(Semaphore::new(max_concurrency.max(DEFAULT_MAX_CONNECTIONS)));
     let ctx = ServeCtx {
         lua: lua.clone(),
         ectx: mare_shared::exec_ctx::current(&lua),
@@ -891,10 +942,14 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
         max_body_bytes,
         shutdown: shutdown.clone(),
         tasks: tasks.clone(),
+        req_sem: Arc::new(Semaphore::new(max_concurrency)),
     };
 
     let task = tokio::task::spawn_local(async move {
         loop {
+            let Some(conn_permit) = acquire_permit(&conn_sem, &shutdown_loop).await else {
+                break;
+            };
             let stream = tokio::select! {
                 _ = shutdown_loop.cancelled() => break,
                 res = listener.accept() => match res {
@@ -907,6 +962,7 @@ async fn serve(lua: Lua, opts: Table) -> mlua::Result<MultiValue> {
             };
             let ctx_conn = ctx.clone();
             let conn_handle = tokio::task::spawn_local(async move {
+                let _conn_permit = conn_permit;
                 serve_stream(stream, ctx_conn).await;
             });
             tasks_loop.push(conn_handle);

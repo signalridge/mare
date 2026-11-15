@@ -422,3 +422,270 @@ async fn token_auth_enforced_on_requests() {
         })
         .await;
 }
+
+#[test]
+fn is_loopback_ip_checks() {
+    assert!(is_loopback_ip("127.0.0.1".parse().unwrap()));
+    assert!(is_loopback_ip("::1".parse().unwrap()));
+    assert!(is_loopback_ip("::ffff:127.0.0.1".parse().unwrap()));
+    assert!(!is_loopback_ip("0.0.0.0".parse().unwrap()));
+    assert!(!is_loopback_ip("192.168.1.1".parse().unwrap()));
+    assert!(!is_loopback_ip("::".parse().unwrap()));
+}
+
+#[tokio::test]
+async fn localhost_bind_verifies_loopback_addr() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        host = "localhost",
+                        handler = function() return { status = 200, body = "ok" } end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            let addr_str: String = srv.call_method("addr", ()).unwrap();
+            let addr: SocketAddr = addr_str.parse().unwrap();
+            assert!(is_loopback_ip(addr.ip()), "expected loopback addr, got {addr}");
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn client_disconnect_cancels_request_token() {
+    use tokio::io::AsyncWriteExt;
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
+            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
+
+            lua.globals()
+                .set(
+                    "notify_started",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = started_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "notify_cancelled",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = cancelled_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        handler = function(req)
+                            notify_started()
+                            req.cancel:wait()
+                            notify_cancelled()
+                            return { status = 200, body = "done" }
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let mut stream = tokio::net::TcpStream::connect(&addr).await.unwrap();
+            stream.write_all(b"GET /hang HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").await.unwrap();
+
+            started_rx.await.unwrap();
+            drop(stream);
+
+            tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
+                .await
+                .expect("req.cancel should be cancelled on client disconnect")
+                .unwrap();
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn sse_client_disconnect_cancels_request_token() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (cancelled_tx, cancelled_rx) = oneshot::channel::<()>();
+            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
+            lua.globals()
+                .set(
+                    "watch_cancel",
+                    lua.create_function(move |_, tok: mlua::AnyUserData| {
+                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
+                        let tx_arc = cancelled_tx.clone();
+                        tokio::task::spawn_local(async move {
+                            t.cancelled().await;
+                            if let Some(tx) = tx_arc.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                        });
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        handler = function(req)
+                            watch_cancel(req.cancel)
+                            local sent = false
+                            return {
+                                status = 200,
+                                body = function()
+                                    if not sent then
+                                        sent = true
+                                        return { data = "first" }
+                                    end
+                                    req.cancel:wait()
+                                    return nil
+                                end
+                            }
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let client = reqwest::Client::new();
+            let mut resp = client.get(format!("http://{addr}/events")).send().await.unwrap();
+            assert_eq!(resp.status(), 200);
+            let first = resp.chunk().await.unwrap();
+            assert!(first.is_some());
+            drop(resp);
+
+            tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
+                .await
+                .expect("SSE req.cancel should be cancelled on client disconnect")
+                .unwrap();
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn bounded_concurrency_enforced() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let active = Arc::new(AtomicUsize::new(0));
+            let max_seen = Arc::new(AtomicUsize::new(0));
+            let (two_active_tx, two_active_rx) = oneshot::channel::<()>();
+            let two_active_tx = Arc::new(std::sync::Mutex::new(Some(two_active_tx)));
+            let release = Arc::new(tokio::sync::Notify::new());
+
+            let active_enter = active.clone();
+            let max_seen_enter = max_seen.clone();
+            let release_enter = release.clone();
+            lua.globals()
+                .set(
+                    "enter_and_wait",
+                    lua.create_async_function(move |_, ()| {
+                        let active = active_enter.clone();
+                        let max_seen = max_seen_enter.clone();
+                        let two_tx = two_active_tx.clone();
+                        let rel = release_enter.clone();
+                        async move {
+                            let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+                            max_seen.fetch_max(cur, Ordering::SeqCst);
+                            if cur == 2
+                                && let Some(tx) = two_tx.lock().unwrap().take()
+                            {
+                                let _ = tx.send(());
+                            }
+                            rel.notified().await;
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        max_concurrency = 2,
+                        handler = function(_req)
+                            enter_and_wait()
+                            return { status = 200, body = "ok" }
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let client = reqwest::Client::new();
+            let mut handles = Vec::new();
+            for _ in 0..4 {
+                let c = client.clone();
+                let url = format!("http://{addr}/");
+                handles.push(tokio::task::spawn_local(async move { c.get(url).send().await.unwrap().status() }));
+            }
+
+            two_active_rx.await.unwrap();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(max_seen.load(Ordering::SeqCst) <= 2, "concurrency exceeded cap");
+
+            let finisher = tokio::task::spawn_local(async move {
+                for _ in 0..40 {
+                    release.notify_waiters();
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            });
+
+            for h in handles {
+                assert_eq!(h.await.unwrap(), 200);
+            }
+            finisher.abort();
+            assert_eq!(max_seen.load(Ordering::SeqCst), 2);
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
