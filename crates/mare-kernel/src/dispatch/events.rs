@@ -438,6 +438,7 @@ impl Kernel {
             if !self.alive(event, id) {
                 continue;
             }
+            let f = if checked { self.checked_function(event, id, f) } else { f };
             self.consume(event, id);
             let mut args = MultiValue::new();
             args.push_back(value.clone());

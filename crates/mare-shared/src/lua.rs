@@ -37,6 +37,9 @@ pub fn lua_to_json(lua: &Lua, v: Value) -> mlua::Result<serde_json::Value> {
 /// Default node budget for strict Lua ↔ JSON conversions.
 pub const STRICT_JSON_MAX_NODES: usize = 10_000;
 
+/// Bounded node budget for history-bearing lossless Lua ↔ JSON conversions.
+pub const HISTORY_LOSSLESS_MAX_NODES: usize = 1_000_000;
+
 /// Lossless conversion of Lua values to JSON for tool schemas and arguments. Tables must be
 /// dense arrays or string-keyed objects; opaque metatables and all non-JSON values fail.
 pub fn strict_lua_to_json(lua: &Lua, value: Value) -> mlua::Result<serde_json::Value> {

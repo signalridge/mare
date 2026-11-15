@@ -44,47 +44,18 @@ pub(super) fn subscribe_approvals(conn: &Rc<Conn>) -> mlua::Result<()> {
                 let Some(conn) = weak.upgrade() else {
                     return unavailable("RPC host disconnected");
                 };
-                let max_args = if kind == "tool" { 4 } else { 1 };
-                if args.len() > max_args {
-                    return vote("deny", Some(format!("{kind} approval accepts at most {max_args} arguments")), None);
+                if kind != "tool" && args.len() > 1 {
+                    return vote("deny", Some(format!("{kind} approval accepts at most 1 arguments")), None);
                 }
-                let cancel = if kind == "tool" {
-                    match args.get(3) {
-                        None | Some(Value::Nil) => None,
-                        Some(Value::UserData(ud)) => match ud.borrow::<mare_binding::task::Token>() {
-                            Ok(t) => Some(t.0.clone()),
-                            Err(_) => {
-                                return vote(
-                                    "deny",
-                                    Some("tool/approval 4th argument must be nil or task token".into()),
-                                    None,
-                                );
-                            }
-                        },
-                        Some(_) => {
-                            return vote(
-                                "deny",
-                                Some("tool/approval 4th argument must be nil or task token".into()),
-                                None,
-                            );
-                        }
+                let event = format!("{kind}/approval");
+                let projected = match mare_kernel::project_event_args(&lua, &event, args) {
+                    Ok(projected) => projected,
+                    Err(e) => {
+                        return vote("deny", Some(format!("approval argument conversion failed: {e}")), None);
                     }
-                } else {
-                    None
                 };
-                let mut a = Vec::with_capacity(3);
-                for v in args.into_iter().take(3) {
-                    let json = match v {
-                        Value::Nil => J::Null,
-                        other => match mare_shared::lua::strict_lua_to_json(&lua, other) {
-                            Ok(j) => j,
-                            Err(e) => {
-                                return vote("deny", Some(format!("approval argument conversion failed: {e}")), None);
-                            }
-                        },
-                    };
-                    a.push(json);
-                }
+                let cancel = projected.cancel_token;
+                let mut a = projected.json_args;
                 a.resize(3, J::Null);
                 let s = |v: &J, k: &str| v.get(k).and_then(|x| x.as_str()).map(str::to_string);
                 let params = if kind == "tool" {

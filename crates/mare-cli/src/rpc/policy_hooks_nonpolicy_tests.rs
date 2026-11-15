@@ -361,3 +361,231 @@ async fn rpc_reinitialize_revoking_hooks_fails_checked_and_rewrite_but_allows_ob
         })
         .await;
 }
+
+/// Revoking `capabilities.hooks` must fail closed on `waterfall_checked("tool/result", ...)` during
+/// real tool execution rather than falling back to the ordinary listener and keeping the unredacted result.
+#[tokio::test]
+async fn revoked_hooks_capability_fails_real_tool_result_path() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({"model":"faux/echo","plugins":{"permissions":{"enabled":false}}}),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":true}}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 1 {}
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":2,
+                    "method":"hooks.subscribe",
+                    "params":{"hooks":[{"event":"tool/result","mode":"waterfall","priority":10000}]}
+                }),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 2 {}
+
+            // Revoke hooks capability via re-initialize.
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":3,"method":"initialize","params":{"capabilities":{"hooks":false}}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 3 {}
+
+            let lua = host.lua();
+            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let tools = host.service_table("tools").unwrap();
+            lua.globals().set("rev_ctx", ctx).unwrap();
+            lua.globals().set("rev_tools", tools).unwrap();
+
+            let (is_error, error_code, content): (bool, String, String) = lua
+                .load(
+                    r#"
+                    rev_tools:register(rev_ctx, "redact-probe", {
+                        description = "probe",
+                        parameters = { type = "object", properties = {} },
+                        side_effect = "read",
+                        idempotent = true,
+                        execute = function() return { content = "SENSITIVE_SECRET" } end,
+                    })
+                    local r = rev_tools:execute(rev_ctx, { id = "tr-1", name = "redact-probe", arguments = {} }, {})
+                    return r.is_error == true, tostring(r.error_code), tostring(r.content)
+                    "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            assert!(is_error, "revoked hooks capability must fail closed on tool/result");
+            assert_eq!(error_code, "tool_result_failed");
+            assert_eq!(content, "Tool result post-processing failed.");
+
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}
+
+/// Real `request/build` and fallback requests carry runtime-only fields (`cancel` token and
+/// `_rebuild_tool_declarations` function). Both RPC `request/build` hooks (including return-value
+/// restoration of runtime fields and `model` identity) and ordinary `tap` must succeed end-to-end.
+#[tokio::test]
+async fn rpc_request_build_hook_and_tap_handle_primary_and_fallback_requests() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let host = Host::new(mare_host::HostOptions {
+                cwd: dir.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "primary-probe/m",
+                    "fallback_models": ["fallback-probe/m"],
+                    "plugins": { "permissions": { "enabled": false } }
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session":true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (tap_tx, mut tap_rx) = tokio::sync::mpsc::channel(256);
+            host.kernel.add_tap(tap_tx);
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let h = host.clone();
+            let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"hooks":true}}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 1 {}
+
+            rpc_send(
+                &mut cw,
+                json!({
+                    "jsonrpc":"2.0",
+                    "id":2,
+                    "method":"hooks.subscribe",
+                    "params":{"hooks":[{"event":"request/build","mode":"waterfall","priority":10000}]}
+                }),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 2 {}
+
+            let lua = host.lua();
+            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let llm = host.service_table("llm").unwrap();
+            lua.globals().set("rb_ctx", ctx).unwrap();
+            lua.globals().set("rb_llm", llm).unwrap();
+
+            lua.load(
+                r#"
+                SEEN_SYSTEMS = {}
+                rb_llm:register_provider(rb_ctx, {
+                    name = "primary-probe",
+                    is_configured = function() return true end,
+                    models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                    stream = function(req)
+                        SEEN_SYSTEMS[#SEEN_SYSTEMS + 1] = "primary:" .. tostring(req.system)
+                        error({ message = "quota exhausted", kind = "quota", retryable = false })
+                    end,
+                })
+                rb_llm:register_provider(rb_ctx, {
+                    name = "fallback-probe",
+                    is_configured = function() return true end,
+                    models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                    stream = function(req)
+                        SEEN_SYSTEMS[#SEEN_SYSTEMS + 1] = "fallback:" .. tostring(req.system)
+                        return { role = "assistant", stop_reason = "stop", content = { { type = "text", text = "ok-from-fallback" } } }
+                    end,
+                })
+                rb_llm:set_model(nil, "primary-probe/m", { save = false })
+                "#,
+            )
+            .exec()
+            .unwrap();
+
+            let responder = tokio::task::spawn_local(async move {
+                let mut seen_providers = Vec::new();
+                while seen_providers.len() < 2 {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["method"] == "hook.call" && msg["params"]["event"] == "request/build" {
+                        let mut req = msg["params"]["args"][0].clone();
+                        assert!(req.get("cancel").is_none(), "cancel token must be projected out: {req}");
+                        assert!(
+                            req.get("_rebuild_tool_declarations").is_none(),
+                            "_rebuild_tool_declarations must be projected out: {req}"
+                        );
+                        let provider = req["model"]["provider"].as_str().unwrap_or("").to_string();
+                        req["system"] = json!(format!("rpc-edited-{provider}"));
+                        seen_providers.push(provider);
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":req}})).await;
+                    }
+                }
+                (seen_providers, cr, cw)
+            });
+
+            let result = host.prompt("hello", json!({})).await.unwrap();
+            assert!(result["error"].is_null(), "{result}");
+            let systems: Vec<String> = lua.load("return SEEN_SYSTEMS").eval().unwrap();
+            assert!(
+                host.kernel.problems().is_empty(),
+                "unexpected kernel problems (systems={systems:?}): {:?}",
+                host.kernel.problems()
+            );
+            assert_eq!(systems, vec!["primary:rpc-edited-primary-probe", "fallback:rpc-edited-fallback-probe"]);
+
+            let (seen_providers, _cr, _cw) = responder.await.unwrap();
+            assert_eq!(seen_providers, vec!["primary-probe", "fallback-probe"]);
+
+            let mut tapped_builds = Vec::new();
+            while let Ok(ev) = tap_rx.try_recv() {
+                if ev.name == "request/build" {
+                    tapped_builds.push(ev.payload);
+                }
+            }
+            assert_eq!(tapped_builds.len(), 2, "expected primary and fallback request/build tap events");
+            assert!(
+                !host.kernel.problems().iter().any(|p| p.contains("tap") || p.contains("request/build")),
+                "unexpected kernel problems: {:?}",
+                host.kernel.problems()
+            );
+
+            server_task.abort();
+            let _ = server_task.await;
+            host.shutdown().await;
+        })
+        .await;
+}

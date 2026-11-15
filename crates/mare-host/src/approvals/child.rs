@@ -272,10 +272,13 @@ impl Host {
         if let Some(schema) = call.get("schema") {
             action.set("schema", mare_shared::lua::json_to_lua_lossless(lua, schema)?)?;
         }
-        const MAX_HISTORY_LOSSLESS_NODES: usize = 1_000_000;
         action.set(
             "history",
-            mare_shared::lua::json_to_lua_lossless_bounded(lua, &history, MAX_HISTORY_LOSSLESS_NODES)?,
+            mare_shared::lua::json_to_lua_lossless_bounded(
+                lua,
+                &history,
+                mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES,
+            )?,
         )?;
         let service =
             self.service_table("approvals").ok_or_else(|| mlua::Error::runtime("approval service disappeared"))?;

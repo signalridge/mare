@@ -50,30 +50,14 @@ pub(super) fn bridge_approvals(
                 t.set("reason", reason)?;
                 Ok::<Value, mlua::Error>(Value::Table(t))
             };
-            if args.len() > 4 {
-                return deny_reason("tool/approval accepts at most 4 arguments".into()).await;
-            }
-            let cancel = match args.get(3) {
-                None | Some(Value::Nil) => None,
-                Some(Value::UserData(ud)) => match ud.borrow::<mare_binding::task::Token>() {
-                    Ok(t) => Some(t.0.clone()),
-                    Err(_) => return deny_reason("tool/approval 4th argument must be nil or task token".into()).await,
-                },
-                Some(_) => return deny_reason("tool/approval 4th argument must be nil or task token".into()).await,
+            let projected = match mare_kernel::project_event_args(&lua, "tool/approval", args) {
+                Ok(projected) => projected,
+                Err(e) => {
+                    return deny_reason(format!("approval argument conversion failed: {e}")).await;
+                }
             };
-            let mut a = Vec::with_capacity(3);
-            for v in args.into_iter().take(3) {
-                let json = match v {
-                    Value::Nil => serde_json::Value::Null,
-                    other => match mare_shared::lua::strict_lua_to_json(&lua, other) {
-                        Ok(j) => j,
-                        Err(e) => {
-                            return deny_reason(format!("approval argument conversion failed: {e}")).await;
-                        }
-                    },
-                };
-                a.push(json);
-            }
+            let cancel = projected.cancel_token;
+            let mut a = projected.json_args;
             a.resize(3, serde_json::Value::Null);
             let (rtx, rrx) = oneshot::channel();
             let req = ChildApproval {

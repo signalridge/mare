@@ -378,8 +378,8 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategor
                     DispatchCategory::Observer => Ok(Value::Nil),
                 };
             }
-            let jargs = match project_hook_args(&lua, &event, args) {
-                Ok(jargs) => jargs,
+            let projected = match mare_kernel::project_event_args(&lua, &event, args) {
+                Ok(projected) => projected,
                 Err(why) => {
                     return if policy {
                         deny(&lua, &format!("argument conversion failed: {why}"))
@@ -388,7 +388,11 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategor
                     };
                 }
             };
-            let params = match serde_json::to_value(proto::HookCallParams { event: event.clone(), mode, args: jargs }) {
+            let params = match serde_json::to_value(proto::HookCallParams {
+                event: event.clone(),
+                mode,
+                args: projected.json_args.clone(),
+            }) {
                 Ok(params) => params,
                 Err(why) => {
                     return if policy {
@@ -418,7 +422,7 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategor
                 | (proto::HookMode::Emit, _)
                 | (_, None)
                 | (_, Some(J::Null)) => Ok(Value::Nil),
-                (_, Some(v)) => match mare_shared::lua::json_to_lua_lossless(&lua, &v) {
+                (_, Some(v)) => match mare_kernel::restore_event_result(&lua, &projected, &v) {
                     Ok(value) => Ok(value),
                     Err(e) if policy => deny(&lua, &format!("invalid answer: {e}")),
                     Err(e) => Err(e),
@@ -426,52 +430,4 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategor
             }
         }
     })
-}
-
-fn strict_arg_to_json(lua: &mlua::Lua, value: Value) -> Result<J, String> {
-    match value {
-        Value::Nil => Ok(J::Null),
-        other => mare_shared::lua::strict_lua_to_json(lua, other).map_err(|e| e.to_string()),
-    }
-}
-
-fn is_task_token(value: &Value) -> bool {
-    matches!(value, Value::UserData(ud) if ud.borrow::<mare_binding::task::Token>().is_ok())
-}
-
-fn project_hook_args(lua: &mlua::Lua, event: &str, args: MultiValue) -> Result<Vec<J>, String> {
-    let mut values: Vec<Value> = args.into_iter().collect();
-    match event {
-        "tool/approval" => {
-            if values.len() > 4 {
-                return Err("tool/approval accepts at most 4 arguments".into());
-            }
-            if values.len() == 4 {
-                let cancel = values.pop().unwrap();
-                if !matches!(cancel, Value::Nil) && !is_task_token(&cancel) {
-                    return Err("tool/approval 4th argument must be nil or task token".into());
-                }
-            }
-            values.into_iter().map(|v| strict_arg_to_json(lua, v)).collect()
-        }
-        "request/prepare" => {
-            if values.len() == 1
-                && let Value::Table(table) = &values[0]
-                && table.metatable().is_none()
-                && matches!(table.raw_get::<Value>("cancel"), Ok(ref v) if is_task_token(v))
-            {
-                let copy = lua.create_table().map_err(|e| e.to_string())?;
-                for pair in table.pairs::<Value, Value>() {
-                    let (k, v) = pair.map_err(|e| e.to_string())?;
-                    if matches!(k, Value::String(ref s) if s.as_bytes() == b"cancel") {
-                        continue;
-                    }
-                    copy.raw_set(k, v).map_err(|e| e.to_string())?;
-                }
-                return Ok(vec![strict_arg_to_json(lua, Value::Table(copy))?]);
-            }
-            values.into_iter().map(|v| strict_arg_to_json(lua, v)).collect()
-        }
-        _ => values.into_iter().map(|v| strict_arg_to_json(lua, v)).collect(),
-    }
 }
