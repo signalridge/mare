@@ -559,6 +559,9 @@ mod resource_limit_tests;
 mod custom_messages_tests;
 
 #[cfg(test)]
+#[path = "hook_number_tests.rs"]
+mod hook_number_tests;
+#[cfg(test)]
 #[path = "policy_hooks_nonpolicy_tests.rs"]
 mod policy_hooks_nonpolicy_tests;
 #[cfg(test)]

@@ -656,4 +656,104 @@ mod tests {
             })
             .await;
     }
+
+    /// LZ55 on the child-approval path: integers and decimals in the projected history and in the
+    /// child's call reach the reviewer exactly; a call number Lua cannot hold fails the review
+    /// (deny) instead of being rounded or exposed as serde_json's private number map.
+    #[tokio::test]
+    async fn review_child_approval_numbers_are_exact_or_refused() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = std::env::temp_dir().join(format!("mare-child-numbers-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let host = Host::new(crate::HostOptions {
+                    cwd: dir.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "approvals": { "reviewer": "fixture" }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({"no_session":true}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua();
+                lua.globals().set("child_num_ctx", mare_kernel::root_ctx(&host.kernel).unwrap()).unwrap();
+                lua.load(
+                    r#"
+                    REVIEWED = 0
+                    local function show(n)
+                        if type(n) ~= "number" then return type(n) end
+                        return math.type(n) .. ":" .. (math.type(n) == "integer" and tostring(n) or ("%.17g"):format(n))
+                    end
+                    local approvals = assert(child_num_ctx:inject("approvals"))
+                    approvals:register_reviewer("fixture", function(action)
+                        REVIEWED = REVIEWED + 1
+                        local meta = action.history[1].meta
+                        SEEN = {
+                            hist_int = show(meta.i), hist_neg = show(meta.neg), hist_dec = show(meta.f),
+                            call = show(action.call.arguments.n),
+                        }
+                        return { decision = "allow" }
+                    end)
+                    local agent = assert(child_num_ctx:inject("agent"))
+                    agent:set_messages({ { role = "user", content = { { type = "text", text = "hi" } },
+                        meta = { i = 9007199254740993, neg = -42, f = 0.1 } } }, { notify = false })
+                    "#,
+                )
+                .exec_async()
+                .await
+                .unwrap();
+
+                let info = serde_json::json!({});
+                let verdict = serde_json::json!({"decision":"ask"});
+                let call_with = |raw: &str| -> serde_json::Value {
+                    let n: serde_json::Value = serde_json::from_str(raw).unwrap();
+                    assert_eq!(n.to_string(), raw, "the call must carry the exact number text");
+                    serde_json::json!({"id":"c1","name":"bash","arguments":{"command":"echo hi","n":n}})
+                };
+
+                for (raw, want) in [("9007199254740993", "integer:9007199254740993"), ("0.1", "float:0.1")] {
+                    let (vote, _) = host.review_child_approval(false, &call_with(raw), &info, &verdict).await.unwrap();
+                    assert_eq!(vote["decision"], "allow", "{raw}: {vote}");
+                    let seen: std::collections::HashMap<String, String> = lua.load("return SEEN").eval().unwrap();
+                    assert_eq!(seen["hist_int"], "integer:9007199254740993", "{seen:?}");
+                    assert_eq!(seen["hist_neg"], "integer:-42", "{seen:?}");
+                    let float = |s: &str| s.strip_prefix("float:").map(|v| v.parse::<f64>().unwrap());
+                    assert_eq!(float(&seen["hist_dec"]), Some(0.1), "{seen:?}");
+                    match float(want) {
+                        Some(f) => assert_eq!(float(&seen["call"]), Some(f), "{raw}: {seen:?}"),
+                        None => assert_eq!(seen["call"], want, "{raw}: {seen:?}"),
+                    }
+                }
+                let reviewed_ok = lua.load("return REVIEWED").eval::<i64>().unwrap();
+                assert_eq!(reviewed_ok, 2);
+
+                for raw in ["1.00000000000000001", "18446744073709551616"] {
+                    let error = host
+                        .review_child_approval(false, &call_with(raw), &info, &verdict)
+                        .await
+                        .unwrap_err()
+                        .to_string();
+                    assert!(error.contains("cannot be represented losslessly"), "{raw}: {error}");
+                    assert!(!error.contains("$serde_json"), "{raw}: private number map leaked: {error}");
+                }
+                assert_eq!(
+                    lua.load("return REVIEWED").eval::<i64>().unwrap(),
+                    reviewed_ok,
+                    "refused calls reach no reviewer"
+                );
+
+                host.shutdown().await;
+                let _ = std::fs::remove_dir_all(&dir);
+            })
+            .await;
+    }
 }
