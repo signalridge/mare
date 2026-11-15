@@ -194,6 +194,16 @@ def check_ratchet(
             errors.append(f"ratchet: {path} removed from floors while still present in repo (was {prev_val:.2f}%)")
         elif current_floors[path] + 1e-9 < prev_val:
             errors.append(f"ratchet: {path} floor decreased from {prev_val:.2f}% to {current_floors[path]:.2f}%")
+    baseline_median = compute_median_floor(prev_floors)
+    for path, curr_val in sorted(current_floors.items()):
+        if path in prev_floors:
+            continue
+        if existing_sources is not None and path not in existing_sources:
+            continue
+        if curr_val + 1e-9 < baseline_median:
+            errors.append(
+                f"ratchet: new file {path} floor {curr_val:.2f}% is below baseline median {baseline_median:.2f}%"
+            )
     return errors
 
 
@@ -201,12 +211,22 @@ def check_coverage(
     measured: dict[str, float],
     floors: dict[str, float],
     all_sources: list[str],
+    prev_floors: dict[str, float] | None = None,
 ) -> tuple[list[str], float]:
-    median_floor = compute_median_floor(floors)
+    median_floor = compute_median_floor(prev_floors if prev_floors is not None else floors)
     failures: list[str] = []
     for path in all_sources:
         actual = measured.get(path, 0.0)
-        if path in floors:
+        is_new_against_baseline = prev_floors is not None and path not in prev_floors
+        if is_new_against_baseline:
+            registered = floors.get(path)
+            if registered is not None and registered + 1e-9 >= median_floor:
+                required = registered
+                kind = "floor"
+            else:
+                required = median_floor
+                kind = "new-file median"
+        elif path in floors:
             required = floors[path]
             kind = "floor"
         else:
@@ -329,6 +349,42 @@ class CoverageFloorsSelfTests(unittest.TestCase):
         curr_ok = {"crates/a/src/lib.rs": 75.0, "crates/b/src/lib.rs": 55.0}
         self.assertEqual(check_ratchet(curr_ok, prev, existing_sources=set(prev)), [])
 
+    def test_new_file_registered_below_median_rejected(self) -> None:
+        prev = {
+            "crates/a/src/lib.rs": 40.0,
+            "crates/b/src/lib.rs": 60.0,
+            "crates/c/src/lib.rs": 80.0,
+        }
+        all_sources = sorted(list(prev) + ["crates/d/src/new.rs"])
+
+        # Registering 0% or any value below baseline median (60.0%) must be rejected by ratchet.
+        for low_floor in (0.0, 55.0):
+            curr_bad = dict(prev, **{"crates/d/src/new.rs": low_floor})
+            errors = check_ratchet(curr_bad, prev, existing_sources=set(all_sources))
+            self.assertEqual(len(errors), 1)
+            self.assertIn("crates/d/src/new.rs", errors[0])
+            self.assertIn("below baseline median 60.00%", errors[0])
+
+        # Effective floor in check_coverage must also remain at least baseline median (60.0%).
+        curr_zero = dict(prev, **{"crates/d/src/new.rs": 0.0})
+        measured_low = {
+            "crates/a/src/lib.rs": 40.0,
+            "crates/b/src/lib.rs": 60.0,
+            "crates/c/src/lib.rs": 80.0,
+            "crates/d/src/new.rs": 10.0,
+        }
+        failures, median = check_coverage(measured_low, curr_zero, all_sources, prev_floors=prev)
+        self.assertAlmostEqual(median, 60.0)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("crates/d/src/new.rs: 10.00% < 60.00% (new-file median)", failures[0])
+
+        # Registering >= baseline median and meeting it passes.
+        curr_ok = dict(prev, **{"crates/d/src/new.rs": 65.0})
+        measured_ok = dict(measured_low, **{"crates/d/src/new.rs": 65.0})
+        self.assertEqual(check_ratchet(curr_ok, prev, existing_sources=set(all_sources)), [])
+        failures_ok, _ = check_coverage(measured_ok, curr_ok, all_sources, prev_floors=prev)
+        self.assertEqual(failures_ok, [])
+
     def test_parse_llvm_cov_json_and_luacov(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -411,16 +467,18 @@ def main() -> int:
         return 1
 
     floors = load_floors(args.floors)
+    prev_floors: dict[str, float] | None = None
     ratchet_errors: list[str] = []
     if args.prev_floors is not None:
-        ratchet_errors = check_ratchet(floors, load_floors(args.prev_floors), set(all_sources))
+        prev_floors = load_floors(args.prev_floors)
+        ratchet_errors = check_ratchet(floors, prev_floors, set(all_sources))
     elif args.git_ratchet_ref:
         rel_floors = args.floors.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
-        prev = git_show_floors(REPO_ROOT, args.git_ratchet_ref, rel_floors)
-        if prev is not None:
-            ratchet_errors = check_ratchet(floors, prev, set(all_sources))
+        prev_floors = git_show_floors(REPO_ROOT, args.git_ratchet_ref, rel_floors)
+        if prev_floors is not None:
+            ratchet_errors = check_ratchet(floors, prev_floors, set(all_sources))
 
-    failures, median_floor = check_coverage(measured, floors, all_sources)
+    failures, median_floor = check_coverage(measured, floors, all_sources, prev_floors=prev_floors)
     all_errors = ratchet_errors + failures
     if all_errors:
         print(f"coverage floors FAILED ({len(all_errors)} violations, median={median_floor:.2f}%):", file=sys.stderr)
