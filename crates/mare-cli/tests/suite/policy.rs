@@ -1159,6 +1159,7 @@ async fn nested_permission_verdict_constraints_reach_the_tool() {
         let env = TestEnv::new().await;
         let h = env
             .host()
+            .user_config(true)
             .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "full-access" } } }))
             .no_session()
             .build()

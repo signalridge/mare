@@ -498,10 +498,6 @@ return function(D)
 		if not def then
 			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
 		end
-		running = def._running
-		if running then
-			running[tok] = true
-		end
 		local info = {
 			side_effect = def.side_effect,
 			idempotent = def.idempotent,
@@ -578,6 +574,10 @@ return function(D)
 			return changed_refusal(), frozen
 		end
 		-- per-call token: cancelled by the caller (Esc) or by the tool's owner being disposed
+		running = def._running
+		if running then
+			running[tok] = true
+		end
 		if mare.agent and mare.agent.permission_lift then
 			mare.agent.permission_lift(frozen)
 		end
