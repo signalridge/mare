@@ -1213,6 +1213,22 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 
 完成后 `crates/mare-cli/src/rpc` 只剩协议层和通用桥，不再认识任何领域名。插件仓库只按契约开发，缺口反馈给核心（第 5.3 节）。不做：给原语全部开远程、从 Rust 类型生成 Lua 类型或反过来、SDK、第二种传输、通用 `mare call` 命令。
 
+### 5.8.2 配置约定（2026-11-15 用户采纳；依据协调记录 review/config-granularity/fable.md，terra 复核中）
+
+原则：所有行为都可配置，配置拆到最小单位；预设只是一组最小单位的默认值。照 Neovim 的选项注册表（每个选项一条带类型和文档的登记，文档与类型由它生成）、WezTerm 的 `color_scheme` 加 `colors` 覆盖、Yazi 的预设主题加用户覆盖。
+
+1. **选项放在哪**：只有 Rust 核心读取或配置宿主本身的才放 `mare.o.<name>`；插件读取的一律放该插件的 `config`。一个设置只有一条路径，不在两处同时存在。
+2. **一份声明**：核心注册表与插件用同一种条目格式 `{ type, default, desc, choices?, fields?, unit?, preset_of? }`；插件声明 `config_schema`（取代 `config` + `config_types`）。由它生成默认值、校验（含枚举值和嵌套键，提示相近名称）、每个插件的 LuaLS 类型、选项文档与 `/config`；`just accept` 检查每个被读取的键都已声明、生成文件最新。
+3. **预设是数据，只有一个解析器**：有预设的功能声明 `presets = { 名字 = { 最小单位键 } }` 和一个 `preset` 键；共用的解析器按 `声明默认值 < presets[preset] < 用户设置的键` 逐键合并（“用户设置”取自现有来源记录，覆盖全部六层）。预设名与最小单位的取值不共用名字空间；预设只能设置同一份声明里的键；未知预设给警告并用默认组合。`/config` 显示每个键来自预设还是哪一层。
+4. **优先级**：沿用第 9.1 节的六层，按每个最小单位键分别比较；高层设置 `preset` 不抹掉低层设置的单个键；`state.json` 只填任何一层都没设置的键。
+5. **运行时与环境变量**：在配置执行之外调用 `mare.plugin(name, { key = v })` 视为运行时写入（合并、记录运行时层、发 `option/changed { name = "plugins.<p>.<key>" }`）；环境变量只给核心选项；脚本用 `--set plugins.<p>.<key>=…`；专用命令行参数只是在第 6 层写同一个选项的简写，不走 `mare.args` 旁路。
+6. **命名**：snake_case；单位后缀必写（`_ms`、`_bytes`、`_chars`、`_lines`、`_tokens`、`_ratio`、`_percent`、`_hours`、`_days`）；`max_<名词>`；开关一律 `enabled`；真布尔值；枚举值描述行为而不是产品（产品名只做预设名）；一个键只有一种类型。
+7. **形状**：一个功能超过约 3 个键时用以功能命名的嵌套表（如 `ui.working`、`session.picker`、`web.search`），不用前缀；列表整体替换，表按键合并。
+8. **快捷键不是选项**：按键绑定声明为有名字的动作并带默认键，只通过 `mare.keymap` / `mare.o.keys` 改绑。
+9. **不留别名**：改名时同一次改动删掉旧键；发布前被删除的键按未知键警告。
+
+**排期**：公开接口重构的底座（API1–API4 与底座双审）完成后立即按本节重构配置（台账 CFG），先于其他功能工作；工作行按 `ui.working = { preset, glyph, label, elapsed, tokens, interrupt_hint, sep, tail, tool_spinner, refresh_ms, verbs, presets, glyphs }` 重做后再合入 `ui/zoom-rotate`。
+
 ### 5.9 权限插件 `permissions`（内置插件，默认启用；两层：沙箱加审批；沙箱实现照 dsh，功能照 dsh 和 Cursor CLI）
 
 **独立审批策略与自动审查**（参考 dsh `user-approval` 的 service 内 gate、Codex `tools/approvals.rs` 的 reviewer 路由）：内置 `approvals` 服务独立于 sandbox/preset。`approval_policy` 配置（环境层 `MARE_APPROVAL_POLICY`）、CLI `--approval-policy ask|never|untrusted`、`/approval`、Lua `ctx.approvals:set(value)` 和 RPC `options.get/set` 使用同一状态（`options.get.approval_constraints` 另返回祖先与当前策略链及强制 review_all，且只读）。默认 `ask`；`never` 在 answerer、custom `opts.approve`、RPC/UI 回调之前拒绝所有新审批申请，不改变允许直接执行的调用，也不改变沙箱；缺少 answerer 仍为 unavailable deny。无效策略在生效前报错。运行时切换先确认 `approval/policy` 会话记录写入成功，再更新策略；恢复重放最后一条 override；显式 CLI approval policy 在本次启动优先于保存值，新会话使用配置默认值。`approval/changed` 使模型提示、已冻结批准和网络 session cache 的策略版本失效，撤销权限插件中的临时 session/turn 批准与范围缓存。禁用/损坏该服务时沿用第 3.3 节 essential service 失败规则；显式禁用仍遵守插件产品契约。
