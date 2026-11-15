@@ -110,12 +110,13 @@ return function(D)
 			return { error = "session changed before the agent record could be persisted" }
 		end
 	end
-	local function write_failure(err, qpath, qerr, quarantined_current)
+	local function write_failure(err, qpath, qerr, quarantined_current, quarantined_initial_model)
 		return {
 			error = "session write failed: " .. tostring(err),
 			quarantine_path = qpath,
 			quarantine_error = qerr,
 			quarantined_current = quarantined_current == true,
+			quarantined_initial_model = quarantined_initial_model == true,
 		}
 	end
 	ctx:on("agent/tool-state", function(ev)
@@ -175,10 +176,16 @@ return function(D)
 		if not S.initial_model_recorded then
 			local entry, recorded = initial_model_entry()
 			if entry then
-				local ok, err, qpath, qerr =
-					add(entry, S.file ~= nil, nil, nil, nil, ev._skip_quarantine and { skip_quarantine = true } or nil)
+				local ok, err, qpath, qerr = add(
+					entry,
+					S.file ~= nil,
+					nil,
+					nil,
+					nil,
+					ev._skip_initial_model_quarantine and { skip_quarantine = true } or nil
+				)
 				if not ok then
-					return write_failure(err, qpath, qerr, false)
+					return write_failure(err, qpath, qerr, false, qpath ~= nil)
 				end
 			end
 			S.initial_model_recorded = recorded

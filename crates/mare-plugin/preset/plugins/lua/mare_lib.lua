@@ -436,6 +436,60 @@ local function sanitize_utf8(s)
 	return table.concat(out)
 end
 
+local function is_dense_array(t)
+	local n = #t
+	if n == 0 then
+		return false
+	end
+	for k in pairs(t) do
+		if type(k) ~= "number" or k < 1 or k > n or k ~= math.floor(k) then
+			return false
+		end
+	end
+	return true
+end
+
+local function validate_json_keys(v, seen, depth)
+	if type(v) ~= "table" or seen[v] or depth >= 32 then
+		return true
+	end
+	seen[v] = true
+	if is_dense_array(v) then
+		for i = 1, #v do
+			local ok, err = validate_json_keys(v[i], seen, depth + 1)
+			if not ok then
+				seen[v] = nil
+				return false, err
+			end
+		end
+	else
+		for k, val in pairs(v) do
+			local kt = type(k)
+			if kt == "string" then
+				if not (utf8 and utf8.len(k)) then
+					seen[v] = nil
+					return false, "invalid UTF-8 object key"
+				end
+			elseif kt == "number" then
+				if k ~= k or k == math.huge or k == -math.huge then
+					seen[v] = nil
+					return false, "invalid numeric object key"
+				end
+			else
+				seen[v] = nil
+				return false, "invalid object key type: " .. kt
+			end
+			local ok, err = validate_json_keys(val, seen, depth + 1)
+			if not ok then
+				seen[v] = nil
+				return false, err
+			end
+		end
+	end
+	seen[v] = nil
+	return true
+end
+
 local function sanitize_json_value(v, seen, depth)
 	local t = type(v)
 	if t == "string" then
@@ -475,7 +529,7 @@ local function sanitize_json_value(v, seen, depth)
 			end
 		else
 			for k, val in pairs(v) do
-				local sk = type(k) == "string" and sanitize_utf8(k) or tostring(k)
+				local sk = type(k) == "string" and k or tostring(k)
 				out[sk] = sanitize_json_value(val, seen, depth + 1)
 			end
 		end
@@ -486,23 +540,22 @@ local function sanitize_json_value(v, seen, depth)
 	end
 end
 
-local function encode_quarantine_entry(entry, reason)
+local function encode_quarantine_entry(entry)
+	local keys_ok, key_err = validate_json_keys(entry, {}, 0)
+	if not keys_ok then
+		return nil, key_err
+	end
 	local ok, line = pcall(mare.json.encode, entry)
 	if ok and type(line) == "string" then
-		return line
+		return line, nil
 	end
 	local ok_sanitized, sline = pcall(function()
 		return mare.json.encode(sanitize_json_value(entry, {}, 0))
 	end)
 	if ok_sanitized and type(sline) == "string" then
-		return sline
+		return sline, nil
 	end
-	return mare.json.encode({
-		type = "quarantine_fallback",
-		raw = tostring(entry),
-		encode_error = tostring(line),
-		save_error = reason and tostring(reason) or nil,
-	})
+	return nil, tostring(sline or line or "quarantine encode failed")
 end
 
 --- Unique quarantine JSONL path under `<state_dir>/quarantine/`.
@@ -520,7 +573,11 @@ function M.quarantine_records(path, entries, reason, root_dir)
 	end
 	local lines = {}
 	for _, entry in ipairs(entries or {}) do
-		lines[#lines + 1] = encode_quarantine_entry(entry, reason)
+		local line, enc_err = encode_quarantine_entry(entry)
+		if not line then
+			return nil, enc_err or "quarantine encode failed"
+		end
+		lines[#lines + 1] = line
 	end
 	if #lines == 0 then
 		return path, nil
@@ -547,10 +604,20 @@ function M.format_save_error(err, quarantine_path, quarantine_error)
 	if tb then
 		base = base:sub(1, tb - 1):gsub("%s+$", "")
 	end
-	if quarantine_path and quarantine_path ~= "" and not base:find(quarantine_path, 1, true) then
+	local has_path = quarantine_path and quarantine_path ~= ""
+	local has_err = quarantine_error and quarantine_error ~= ""
+	if has_path and has_err then
+		return base
+			.. " (quarantined at "
+			.. quarantine_path
+			.. "; quarantine failed: "
+			.. tostring(quarantine_error)
+			.. ")"
+	end
+	if has_path and not base:find(quarantine_path, 1, true) then
 		return base .. " (quarantined at " .. quarantine_path .. ")"
 	end
-	if quarantine_error and quarantine_error ~= "" and not base:find("quarantine", 1, true) then
+	if has_err and not base:find("quarantine", 1, true) then
 		return base .. " (quarantine failed: " .. tostring(quarantine_error) .. ")"
 	end
 	return base

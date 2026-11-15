@@ -425,3 +425,185 @@ async fn persistent_fault_does_not_duplicate_quarantined_records() {
     })
     .await
 }
+
+#[tokio::test]
+async fn quarantine_rejects_invalid_object_keys_without_fallback() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        let (p1, e1, p2, e2): (Option<String>, Option<String>, Option<String>, Option<String>) = eval(
+            &h,
+            r#"local lib = require("mare_lib")
+               local qpath1 = lib.quarantine_path(mare.paths.state, "bad-key-utf8")
+               local bad_utf8_key = { type = "message", [string.char(0xff, 0xfe)] = "val" }
+               local r1, err1 = lib.quarantine_records(qpath1, { bad_utf8_key }, "disk full", mare.paths.state)
+               local qpath2 = lib.quarantine_path(mare.paths.state, "bad-key-table")
+               local bad_tbl_key = { type = "message", [{}] = "val" }
+               local r2, err2 = lib.quarantine_records(qpath2, { bad_tbl_key }, "disk full", mare.paths.state)
+               return r1, err1, r2, err2"#,
+        )
+        .await;
+        h.shutdown().await;
+        assert!(p1.is_none(), "non-UTF8 key must fail quarantine: {p1:?} {e1:?}");
+        assert!(e1.as_deref().unwrap_or("").contains("invalid"), "{e1:?}");
+        assert!(p2.is_none(), "non-string key must fail quarantine: {p2:?} {e2:?}");
+        assert!(e2.as_deref().unwrap_or("").contains("invalid"), "{e2:?}");
+        let qdir = env.home.path().join("state/quarantine");
+        if qdir.exists() {
+            assert_eq!(std::fs::read_dir(&qdir).unwrap().count(), 0, "no fallback file may be written");
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn partial_quarantine_failure_initial_model_fails_then_recovers_on_retry() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "reply one" }, { "text": "reply two" }])).build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local real_open = mare.store.open
+               mare.store.open = function(p, opts)
+                 local f = real_open(p, opts)
+                 local calls = 0
+                 return setmetatable({
+                   append_batch = function(_, batch, o)
+                     calls = calls + 1
+                     if calls >= 3 then
+                       return nil, "injected append_batch failure"
+                     end
+                     return f:append_batch(batch, o)
+                   end,
+                 }, {
+                   __index = function(_, k)
+                     local v = f[k]
+                     if type(v) == "function" then
+                       return function(_, ...)
+                         return v(f, ...)
+                       end
+                     end
+                     return v
+                   end,
+                 })
+               end
+               local real_write = mare.fs.write
+               local failed_once = false
+               mare.fs.write = function(p, data, opts)
+                 if not failed_once and type(p) == "string" and p:find("/quarantine/", 1, true) and type(data) == "string" and data:find('"type":"model"', 1, true) then
+                   failed_once = true
+                   return nil, "injected quarantine write failure on initial model"
+                 end
+                 return real_write(p, data, opts)
+               end"#,
+        )
+        .await;
+        let opened: String = eval(
+            &h,
+            r#"local ok, err = S:record(nil, "pre_open", { ok = true }, { persist = true })
+               local info = S:info(nil)
+               if ok and info and info.path then return "ok" end
+               return "ok=" .. tostring(ok) .. " err=" .. tostring(err)"#,
+        )
+        .await;
+        assert_eq!(opened, "ok", "session file should be open");
+
+        let res1 = h.prompt("first prompt", json!({})).await.unwrap();
+        assert_eq!(res1["error_kind"], "save_failed", "{res1}");
+        let err1 = res1["error"].as_str().unwrap_or("");
+        assert!(err1.contains("quarantined at "), "current msg should be quarantined: {err1}");
+        assert!(err1.contains("quarantine failed:"), "partial quarantine failure must be reported: {err1}");
+
+        // Second prompt flushes pending without duplicating "first prompt", and quarantines initial model.
+        let res2 = h.prompt("second prompt", json!({})).await.unwrap();
+        assert_eq!(res2["error_kind"], "save_failed", "{res2}");
+        h.shutdown().await;
+
+        let qdir = env.home.path().join("state/quarantine");
+        let qfiles: Vec<_> = std::fs::read_dir(&qdir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        assert!(!qfiles.is_empty(), "expected at least 1 quarantine file, got: {qfiles:?}");
+        let qtext: String = qfiles.iter().map(|p| std::fs::read_to_string(p).unwrap()).collect();
+        assert_eq!(qtext.matches("\"type\":\"model\"").count(), 1, "initial model should recover once:\n{qtext}");
+        let first_msg_count =
+            qtext.lines().filter(|l| l.contains("\"type\":\"message\"") && l.contains("first prompt")).count();
+        assert_eq!(first_msg_count, 1, "first prompt must not duplicate:\n{qtext}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn partial_quarantine_failure_current_message_fails_then_recovers_on_retry() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "reply one" }, { "text": "reply two" }])).build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local real_open = mare.store.open
+               mare.store.open = function(p, opts)
+                 local f = real_open(p, opts)
+                 local calls = 0
+                 return setmetatable({
+                   append_batch = function(_, batch, o)
+                     calls = calls + 1
+                     if calls >= 3 then
+                       return nil, "injected append_batch failure"
+                     end
+                     return f:append_batch(batch, o)
+                   end,
+                 }, {
+                   __index = function(_, k)
+                     local v = f[k]
+                     if type(v) == "function" then
+                       return function(_, ...)
+                         return v(f, ...)
+                       end
+                     end
+                     return v
+                   end,
+                 })
+               end
+               local real_write = mare.fs.write
+               local failed_once = false
+               mare.fs.write = function(p, data, opts)
+                 if not failed_once and type(p) == "string" and p:find("/quarantine/", 1, true) and type(data) == "string" and data:find('"type":"message"', 1, true) and data:find("first prompt", 1, true) then
+                   failed_once = true
+                   return nil, "injected quarantine write failure on current message"
+                 end
+                 return real_write(p, data, opts)
+               end"#,
+        )
+        .await;
+        let opened: String = eval(
+            &h,
+            r#"local ok, err = S:record(nil, "pre_open", { ok = true }, { persist = true })
+               local info = S:info(nil)
+               if ok and info and info.path then return "ok" end
+               return "ok=" .. tostring(ok) .. " err=" .. tostring(err)"#,
+        )
+        .await;
+        assert_eq!(opened, "ok", "session file should be open");
+
+        let res1 = h.prompt("first prompt", json!({})).await.unwrap();
+        assert_eq!(res1["error_kind"], "save_failed", "{res1}");
+        let err1 = res1["error"].as_str().unwrap_or("");
+        assert!(err1.contains("quarantined at "), "initial model should be quarantined: {err1}");
+        assert!(err1.contains("quarantine failed:"), "partial quarantine failure must be reported: {err1}");
+
+        // Second prompt flushes pending: retries current message without duplicating initial model.
+        let res2 = h.prompt("second prompt", json!({})).await.unwrap();
+        assert_eq!(res2["error_kind"], "save_failed", "{res2}");
+        h.shutdown().await;
+
+        let qdir = env.home.path().join("state/quarantine");
+        let qfiles: Vec<_> = std::fs::read_dir(&qdir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).collect();
+        assert_eq!(qfiles.len(), 1, "expected 1 quarantine file, got: {qfiles:?}");
+        let qtext = std::fs::read_to_string(&qfiles[0]).unwrap();
+        assert_eq!(qtext.matches("\"type\":\"model\"").count(), 1, "initial model must not duplicate:\n{qtext}");
+        let first_msg_count =
+            qtext.lines().filter(|l| l.contains("\"type\":\"message\"") && l.contains("first prompt")).count();
+        assert_eq!(first_msg_count, 1, "first prompt should recover once:\n{qtext}");
+    })
+    .await
+}
