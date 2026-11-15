@@ -28,37 +28,14 @@ jobs:
       - run: sh scripts/check_test_flags.sh
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # one process per test (MARE_HOME is process-wide); profile in .config/nextest.toml
-      - run: cargo nextest run --workspace --profile ci
+      - run: cargo nextest run --workspace --profile gate
       # nextest doesn't run doctests
       - run: cargo test --workspace --doc
-      # a retry keeps one loaded runner from failing CI, but a test that passed only on its retry
-      # is a flaky test: name it in the job summary and fail the job (junit: <flakyFailure>)
-      - name: Fail on tests that passed only after a retry
-        if: always()
-        shell: bash
-        run: |
-          junit=target/nextest/ci/junit.xml
-          [ -f "$junit" ] || { echo "no junit file (the test step did not get that far)"; exit 0; }
-          flaky=$(awk '
-            /<testcase /      { n = ""; c = ""
-                                if (match($0, /name="[^"]*"/))      n = substr($0, RSTART + 6,  RLENGTH - 7)
-                                if (match($0, /classname="[^"]*"/)) c = substr($0, RSTART + 11, RLENGTH - 12) }
-            /<flakyFailure|<flakyError/ { k = c "  " n; if (!(k in seen)) { seen[k] = 1; print k } }
-          ' "$junit")
-          if [ -n "$flaky" ]; then
-            {
-              echo "### Flaky tests on ${{ matrix.os }} (passed only after a retry)"
-              echo
-              echo "$flaky" | sed 's/^/- `/; s/$/`/'
-            } | tee -a "$GITHUB_STEP_SUMMARY"
-            echo "::error::tests passed only after a retry (see the job summary)"
-            exit 1
-          fi
       # the restricted-token + ACL sandbox (default tier) only means something on real Windows:
       # writes inside the workspace / private temp succeed, outside fail, PowerShell pipelines work
       - name: Windows sandbox (default tier)
         if: runner.os == 'Windows'
-        run: cargo nextest run -p mare-cli --profile ci --no-capture -E 'test(/suite::win_sandbox::/)'
+        run: cargo nextest run -p mare-cli --profile gate --no-capture -E 'test(/suite::win_sandbox::/)'
       # Probe the actual runner station. Only WinSta0 exercises enhanced confinement;
       # service/SSH stations instead verify the explicit unavailable diagnostic.
       - name: Windows sandbox (enhanced tier or unsupported-station diagnosis)

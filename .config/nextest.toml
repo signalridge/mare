@@ -5,19 +5,36 @@
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
-[profile.ci]
-# retry once so one transient failure (a loaded runner) doesn't fail CI outright
+[profile.gate]
+# retry once so one transient failure (a loaded runner) doesn't fail the gate outright,
+# but any test that passes only on retry still fails the run (flaky-result = "fail").
 retries = 1
-slow-timeout = { period = "60s", terminate-after = 4 }
+flaky-result = "fail"
+slow-timeout = { period = "60s", terminate-after = 3 }
+leak-timeout = { period = "2s", result = "fail" }
+test-threads = 6
 failure-output = "immediate-final"
 fail-fast = false
-# the final summary lists every test that passed only after a retry ("FLAKY n/m"), so a retry
-# never hides a flaky test; CI also reads the junit file and fails the job on them (ci.yml)
+# the final summary lists every test that passed only after a retry ("FLAKY n/m"), and
+# flaky-result = "fail" ensures a retried test fails the gate run.
 final-status-level = "flaky"
 
-[profile.ci.junit]
-# target/nextest/ci/junit.xml: a test that passed after a retry carries <flakyFailure>/<flakyError>
+[profile.gate.junit]
 path = "junit.xml"
+
+[test-groups.pty]
+max-threads = 2
+
+[test-groups.sandbox]
+max-threads = 2
+
+[[profile.default.overrides]]
+filter = 'package(mare-cli) & (test(/pty/) | test(/tui_pty/))'
+test-group = 'pty'
+
+[[profile.default.overrides]]
+filter = 'package(mare-cli) & (test(/sandbox/) | test(/deny_read/) | test(/win_sandbox/) | test(/net_proxy_linux/))'
+test-group = 'sandbox'
 
 [profile.live]
 # real-model runs (`just live`): a task can take minutes — glm-5.3-flash has reasoned ~10k tokens

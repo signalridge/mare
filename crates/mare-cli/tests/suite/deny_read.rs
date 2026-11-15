@@ -127,9 +127,7 @@ async fn an_approved_escalation_keeps_the_denied_reads() {
             let o = Outside::new("approved");
             let h = main_host(&env, json!([])).await;
             let (mech, fs_read) = backend(&h).await;
-            if mech == "none" {
-                return h.shutdown().await;
-            }
+            assert_ne!(mech, "none", "sandbox backend required on unix");
             let (content, asks) = escalate(&h, &o.command(), restrict).await;
             assert_eq!(asks, 1, "{content}");
             if restrict {
@@ -153,9 +151,7 @@ async fn a_rule_allowed_bypass_keeps_the_denied_reads() {
             let o = Outside::new("rule");
             let h = main_host(&env, json!([])).await;
             let (mech, fs_read) = backend(&h).await;
-            if mech == "none" {
-                return h.shutdown().await;
-            }
+            assert_ne!(mech, "none", "sandbox backend required on unix");
             let (content, asks) = escalate(&h, &o.command(), restrict).await;
             assert_eq!(asks, 0, "the rule decided: {content}");
             if restrict {
@@ -177,7 +173,8 @@ async fn an_approved_increment_keeps_the_denied_reads() {
         let o = Outside::new("inc");
         let h = main_host(&env, json!([])).await;
         let (mech, fs_read) = backend(&h).await;
-        if mech == "none" || !fs_read {
+        assert_ne!(mech, "none", "sandbox backend required on unix");
+        if !fs_read {
             return h.shutdown().await;
         }
         global(&h, "CMD", format!("cat '{}'", o.secret.display()));
@@ -253,7 +250,8 @@ async fn a_kept_escalation_still_does_what_was_approved() {
         std::fs::write(env.cwd.join("ws-note"), "ws-note").unwrap();
         let h = main_host(&env, json!([])).await;
         let (mech, fs_read) = backend(&h).await;
-        if mech == "none" || !fs_read {
+        assert_ne!(mech, "none", "sandbox backend required on unix");
+        if !fs_read {
             return h.shutdown().await;
         }
         let d = shared.0.display();
@@ -283,7 +281,8 @@ async fn a_write_outside_the_kept_reads_is_write_only_or_refused() {
         std::fs::write(target.0.join("secret"), TOKEN).unwrap();
         let h = main_host(&env, json!([])).await;
         let (mech, fs_read) = backend(&h).await;
-        if mech == "none" || !fs_read {
+        assert_ne!(mech, "none", "sandbox backend required on unix");
+        if !fs_read {
             return h.shutdown().await;
         }
         let t = target.0.display();
@@ -311,9 +310,7 @@ async fn a_backend_without_fs_read_refuses_the_kept_escalation() {
         let o = Outside::new("refuse");
         let h = main_host(&env, json!([])).await;
         let (mech, fs_read) = backend(&h).await;
-        if mech == "none" {
-            return h.shutdown().await;
-        }
+        assert_ne!(mech, "none", "sandbox backend required on unix");
         assert!(!fs_read);
         let (content, _) = escalate(&h, &o.command(), true).await;
         assert_kept(&o, &content, &mech, false);
@@ -342,9 +339,7 @@ async fn a_child_escalation_keeps_the_ceiling_denied_reads() {
             ]);
             let h = main_host(&env, script).await;
             let (mech, fs_read) = backend(&h).await;
-            if mech == "none" {
-                return h.shutdown().await;
-            }
+            assert_ne!(mech, "none", "sandbox backend required on unix");
             if restrict {
                 exec(&h, RESTRICT).await;
             }

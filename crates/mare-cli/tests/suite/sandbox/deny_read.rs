@@ -248,9 +248,11 @@ async fn explicit_deny_read_is_refused_or_partial_for_process_and_pty() {
         std::fs::write(env.cwd.join("secret"), "secret-data").unwrap();
         std::fs::write(env.cwd.join("sibling"), "visible").unwrap();
         let h = host(&env).await;
-        if mechanism(&h).await != "bwrap" {
-            return h.shutdown().await;
-        }
+        let mech = mechanism(&h).await;
+        assert_eq!(
+            mech, "bwrap",
+            "Linux explicit deny_read test requires bwrap backend (got {mech})"
+        );
         let (proc_refused, pty_refused, code, enforcement, output, terminal): (String, String, i64, String, String, String) = eval(
             &h,
             r#"local strict = { level = "read-only", network = true, deny_read = { "secret" } }

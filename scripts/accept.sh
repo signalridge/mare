@@ -8,6 +8,33 @@
 set -u
 cd "$(dirname "$0")/.." || exit 2
 
+# Required tools checked upfront (never silently skipped).
+REQUIRED_TOOLS_COMMON="cargo-nextest cargo-deny stylua python3"
+REQUIRED_TOOLS_UNIX="lua-language-server ast-grep lua"
+
+steps_filter=""
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--steps)
+			[ "$#" -ge 2 ] || { echo "accept: --steps requires an argument" >&2; exit 2; }
+			steps_filter=$2
+			shift 2
+			;;
+		--steps=*)
+			steps_filter=${1#--steps=}
+			shift
+			;;
+		-h|--help)
+			echo "usage: $0 [--steps STEP1,STEP2,...]"
+			exit 0
+			;;
+		*)
+			echo "accept: unknown argument: $1" >&2
+			exit 2
+			;;
+	esac
+done
+
 # Keep acceptance on its explicit build disk. The mbx shim otherwise remaps the target
 # and can place its cache-agent socket beyond the Unix socket path limit.
 export MBX_DISABLE=1
@@ -123,13 +150,57 @@ table="$work/table"
 failed=0
 nextest_line=""
 doc_line=""
+tools_line=""
 
 have() { command -v "$1" >/dev/null 2>&1; }
+
+is_windows=0
+case "$(uname -s)" in
+	MINGW*|MSYS*|CYGWIN*|Windows_NT) is_windows=1 ;;
+esac
+
+should_run() {
+	[ -z "$steps_filter" ] && return 0
+	case ",$steps_filter," in
+		*",$1,"*) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+check_required_tools() {
+	tools=$REQUIRED_TOOLS_COMMON
+	if [ "$is_windows" -eq 0 ]; then
+		tools="$tools $REQUIRED_TOOLS_UNIX"
+	fi
+	missing=0
+	versions=""
+	for tool in $tools; do
+		if ! have "$tool"; then
+			echo "accept: missing required tool: $tool (install $tool and ensure it is on PATH)" >&2
+			missing=1
+			continue
+		fi
+		if [ "$tool" = "lua" ]; then
+			ver=$("$tool" -v 2>&1 | head -n 1)
+		else
+			ver=$("$tool" --version 2>&1 | head -n 1)
+		fi
+		echo "$tool: $ver"
+		if [ -z "$versions" ]; then
+			versions="$ver"
+		else
+			versions="$versions; $ver"
+		fi
+	done
+	printf '%s' "$versions" >"$work/tools"
+	return "$missing"
+}
 
 # step NAME CMD...: stream output, record status and duration in the table
 step() {
 	name=$1
 	shift
+	should_run "$name" || return 0
 	echo "==> $name: $*"
 	t0=$(date +%s)
 	{
@@ -145,9 +216,10 @@ step() {
 	printf '| %s | %s | %ss |\n' "$name" "$status" "$dur" >>"$table"
 }
 
-skip() {
-	echo "==> $1: skipped ($2)"
-	printf '| %s | skip (%s) | - |\n' "$1" "$2" >>"$table"
+na() {
+	should_run "$1" || return 0
+	echo "==> $1: n/a ($2)"
+	printf '| %s | n/a (%s) | - |\n' "$1" "$2" >>"$table"
 }
 
 # missing NAME REASON: a required step that could not run fails the acceptance
@@ -161,68 +233,85 @@ sum_results() {
 	awk '/^test result:/ { p += $4; f += $6; i += $8 } END { printf "%d passed, %d failed, %d ignored", p, f, i }' "$work/last"
 }
 
+step "required tools" check_required_tools
+[ -f "$work/tools" ] && tools_line=$(cat "$work/tools")
 step "cargo fmt --check" cargo fmt --all --check
-if have stylua; then
-	step "stylua --check" stylua --check crates/mare-plugin/preset
+step "stylua --check" stylua --check crates/mare-plugin/preset
+if [ "$is_windows" -eq 1 ]; then
+	na "lua public API selftest" "Linux/macOS only"
+	na "lua public API lint" "Linux/macOS only"
 else
-	skip "stylua --check" "stylua not installed"
-fi
-if have lua-language-server && have ast-grep; then
 	step "lua public API selftest" python3 scripts/check_lua_public_api.py --self-test
 	step "lua public API lint" python3 scripts/check_lua_public_api.py
-else
-	skip "lua public API lint" "lua-language-server or ast-grep not installed"
 fi
 step "acceptance selftests" python3 scripts/test_accept.py
 step "gen_docs selftests" python3 scripts/test_gen_docs.py
-case "$(uname -s)" in
-	MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "PTY cleanup selftests" "Unix PTY only" ;;
-	*) step "PTY cleanup selftests" python3 crates/mare-cli/tests/test_pty_cleanup.py ;;
-esac
+if [ "$is_windows" -eq 1 ]; then
+	na "generated options" "Linux/macOS only"
+	na "PTY cleanup selftests" "Unix PTY only"
+else
+	step "generated options" python3 scripts/gen_options.py --check
+	step "PTY cleanup selftests" python3 crates/mare-cli/tests/test_pty_cleanup.py
+fi
 step "check_test_flags" sh scripts/check_test_flags.sh
 step "clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
 # SPEC 5.8.1 part four, on its own line: contracts, mare rpc schema, the runtime catalog, LuaLS
 # service types and primitive types agree; schema snapshots (protocol and contract) are current
-if have cargo-nextest; then
-	step "API parity" cargo nextest run --workspace --no-fail-fast -E 'test(/api_parity::/) | test(contract_schema_snapshot) | test(schema_snapshot) | test(protocol_roots_are_reserved_or_owned_by_a_builtin_contract)'
-fi
-if have cargo-nextest; then
-	step "nextest" cargo nextest run --workspace --no-fail-fast
+step "API parity" cargo nextest run --workspace --no-fail-fast -E 'test(/api_parity::/) | test(contract_schema_snapshot) | test(schema_snapshot) | test(protocol_roots_are_reserved_or_owned_by_a_builtin_contract)'
+step "nextest" cargo nextest run --workspace --no-fail-fast --profile gate
+if should_run "nextest"; then
 	nextest_line=$(grep -E 'Summary \[' "$work/last" | tail -n 1 | sed 's/^ *//')
-else
-	step "cargo test (nextest missing)" cargo test --workspace --no-fail-fast
-	nextest_line="cargo test: $(sum_results)"
 fi
 step "doctests" cargo test --workspace --doc
-# read now: every later step overwrites $work/last
-doc_line=$(sum_results)
+if should_run "doctests"; then
+	# read now: every later step overwrites $work/last
+	doc_line=$(sum_results)
+fi
 # generated reference pages are current (SPEC 5.8.1 part four), made with this tree's own binary.
 # Cargo reports where it put the binary (CARGO_BUILD_TARGET adds a triple directory), so a guess
 # never picks up a stale `mare` elsewhere in a shared target directory; no binary fails the step.
+# Under --steps, "generated docs current" needs "build mare" selected too (otherwise it fails).
 step "build mare" sh -c 'cargo build -p mare-cli --bin mare --message-format=json >"$1"' - "$work/build.json"
-mare_bin=$(grep '"reason":"compiler-artifact"' "$work/build.json" 2>/dev/null | grep '"name":"mare"' |
-	grep '"kind":\["bin"\]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\\/g' | tail -n 1)
-if [ -n "$mare_bin" ] && [ -x "$mare_bin" ]; then
-	step "generated docs current" python3 scripts/gen_docs.py --mare "$mare_bin" --check
-else
-	missing "generated docs current" "cargo reported no mare executable"
+if should_run "generated docs current"; then
+	mare_bin=$(grep '"reason":"compiler-artifact"' "$work/build.json" 2>/dev/null | grep '"name":"mare"' |
+		grep '"kind":\["bin"\]' | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\\/g' | tail -n 1)
+	if [ -n "$mare_bin" ] && [ -x "$mare_bin" ]; then
+		step "generated docs current" python3 scripts/gen_docs.py --mare "$mare_bin" --check
+	else
+		missing "generated docs current" "cargo reported no mare executable"
+	fi
 fi
-if have cargo-deny; then
-	step "cargo deny check" cargo deny check
+if [ "$is_windows" -eq 1 ]; then
+	na "lua regressions" "Linux/macOS only"
 else
-	skip "cargo deny check" "cargo-deny not installed"
+	if should_run "lua regressions"; then
+		step "lua regressions" sh -c 'cargo build -p mare-cli --bin mare && MARE_BIN="$1" python3 scripts/test_lua_regressions.py' _ "$target_dir/debug/mare"
+	fi
 fi
+step "cargo deny check" cargo deny check
 
 step "temporary-file cleanup" check_tmp_leaks
 
+if [ -n "$steps_filter" ] && [ ! -s "$table" ]; then
+	echo "accept: --steps matched no known steps: $steps_filter" >&2
+	exit 2
+fi
+
 total=$(($(date +%s) - t_all))
-if [ "$failed" -eq 0 ]; then verdict=PASS; else verdict=FAIL; fi
+if [ "$failed" -ne 0 ]; then
+	verdict=FAIL
+elif [ -n "$steps_filter" ]; then
+	verdict=PARTIAL
+else
+	verdict=PASS
+fi
 {
 	echo "<!-- accept-section-begin -->"
 	echo "## $platform @ $host: $verdict"
 	echo
 	echo "- git: \`$sha\`$dirty"
 	echo "- started: $started, total ${total}s"
+	[ -n "$tools_line" ] && echo "- tools: $tools_line"
 	echo "- tests: ${nextest_line:-n/a}"
 	echo "- doctests: ${doc_line:-n/a}"
 	echo

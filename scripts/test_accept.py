@@ -51,6 +51,9 @@ class AcceptanceTempTests(unittest.TestCase):
                         "cargo-nextest",
                         "cargo-deny",
                         "stylua",
+                        "lua-language-server",
+                        "ast-grep",
+                        "lua",
                         "python3",
                     ):
                         command = commands / name
@@ -189,6 +192,122 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertFalse(list(temp_root.glob("mare-accept.*")))
                     finally:
                         shutil.rmtree(residue, ignore_errors=True)
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class AcceptanceCounterProofTests(unittest.TestCase):
+    def _run_steps(self, steps: str, path_env: str, home: Path) -> subprocess.CompletedProcess[str]:
+        env = dict(
+            os.environ,
+            HOME=shell_path(home),
+            PATH=path_env,
+            MARE_ACCEPT_MIN_FREE_GB="0",
+        )
+        return subprocess.run(
+            ["sh", "scripts/accept.sh", "--steps", steps],
+            cwd=REPO_ROOT,
+            check=False,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+
+    def test_missing_required_tool_fails(self):
+        # Drop any PATH entry that contains stylua (or stylua.exe) so command -v stylua fails.
+        filtered = []
+        for entry in os.environ.get("PATH", "").split(os.pathsep):
+            if not entry:
+                continue
+            p = Path(entry)
+            if (p / "stylua").exists() or (p / "stylua.exe").exists():
+                continue
+            filtered.append(entry)
+        with tempfile.TemporaryDirectory() as tmp:
+            result = self._run_steps(
+                "required tools,stylua --check",
+                os.pathsep.join(filtered),
+                Path(tmp) / "home",
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(": FAIL", result.stdout)
+
+    def test_shim_failure_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            shims = tmp_path / "bin"
+            shims.mkdir()
+            bad = shims / "stylua"
+            bad.write_text("#!/bin/sh\nexit 1\n")
+            bad.chmod(0o755)
+            path_env = os.pathsep.join((str(shims), os.environ.get("PATH", "")))
+            result = self._run_steps("stylua --check", path_env, tmp_path / "home")
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(": FAIL", result.stdout)
+
+    def test_steps_subset_reports_partial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            shims = tmp_path / "bin"
+            shims.mkdir()
+            for name in (
+                "cargo-nextest",
+                "cargo-deny",
+                "stylua",
+                "lua-language-server",
+                "ast-grep",
+                "lua",
+                "python3",
+            ):
+                cmd = shims / name
+                cmd.write_text("#!/bin/sh\necho '1.0.0'\n")
+                cmd.chmod(0o755)
+            path_env = os.pathsep.join((str(shims), os.environ.get("PATH", "")))
+            result = self._run_steps(
+                "required tools,stylua --check", path_env, tmp_path / "home"
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(": PARTIAL", result.stdout)
+            self.assertNotIn(": PASS", result.stdout)
+
+    def test_stale_generated_options_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in (
+                "scripts/gen_options.py",
+                "crates/mare-config/preset/config_api.lua",
+                "crates/mare-config/src/options_gen.rs",
+                "crates/mare-plugin/preset/types/mare/config.lua",
+            ):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(REPO_ROOT / rel, dst)
+
+            ok = subprocess.run(
+                ["python3", "scripts/gen_options.py", "--check"],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+
+            target = root / "crates/mare-config/src/options_gen.rs"
+            data = target.read_text(encoding="utf-8")
+            target.write_text(data + " ", encoding="utf-8")
+
+            stale = subprocess.run(
+                ["python3", "scripts/gen_options.py", "--check"],
+                cwd=root,
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertNotEqual(stale.returncode, 0, stale.stdout + stale.stderr)
 
 
 if __name__ == "__main__":
