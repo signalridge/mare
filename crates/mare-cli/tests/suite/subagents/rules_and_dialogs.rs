@@ -397,3 +397,83 @@ async fn a_replacing_dialog_shows_the_rule_that_is_stored_and_cannot_swap_it() {
     })
     .await
 }
+
+#[tokio::test]
+async fn child_auto_review_preserves_empty_arrays_and_null_fields_end_to_end() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.home.path().join("config/plugins")).unwrap();
+        std::fs::write(
+            env.home.path().join("config/plugins/shape-probe.lua"),
+            r#"
+            return {
+                name = "shape-probe",
+                inject = { "tools" },
+                apply = function(ctx)
+                    ctx.tools:register("shape_probe", {
+                        description = "probe JSON shape",
+                        side_effect = "write",
+                        parameters = {
+                            type = "object",
+                            properties = {
+                                paths = { type = "array", items = { type = "string" } },
+                                mode = { default = mare.json.null },
+                            },
+                        },
+                        execute = function(args)
+                            assert(mare.fs.write(mare.cwd .. "/executed.json", mare.json.encode_strict(args)))
+                            return { content = "ok" }
+                        end,
+                    })
+                end,
+            }
+            "#,
+        )
+        .unwrap();
+
+        let script = json!([
+            { "tool_calls": [{ "name": "shape_probe", "arguments": { "paths": [], "mode": null } }] },
+            { "text": "done" }
+        ]);
+        let mut b = env
+            .host()
+            .faux(script)
+            .config(json!({
+                "plugins": {
+                    "permissions": { "enabled": true },
+                    "approvals": { "reviewer": "fixture" }
+                }
+            }))
+            .args(json!({ "no_session": true, "permission": "read-only" }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "CWD", env.cwd.to_string_lossy().to_string());
+
+        let (ok, reviewed_args, call_schema_null, action_schema_null): (bool, String, bool, bool) = eval(
+            &h,
+            r#"
+            local A = assert(C:inject("approvals"))
+            local reviewed_args, call_schema_null, action_schema_null = "", false, false
+            A:register_reviewer("fixture", function(action)
+                reviewed_args = mare.json.encode_strict(action.call.arguments)
+                call_schema_null = action.call.schema.properties.mode.default == mare.json.null
+                action_schema_null = action.schema.properties.mode.default == mare.json.null
+                return { decision = "allow" }
+            end)
+            local a = mare.agent.spawn({ prompt = "probe shape", cwd = CWD, no_session = true })
+            local ok = pcall(a.wait, a)
+            return ok, reviewed_args, call_schema_null, action_schema_null
+            "#,
+        )
+        .await;
+        assert!(ok, "child agent should succeed");
+        assert_eq!(reviewed_args, r#"{"mode":null,"paths":[]}"#);
+        let executed = std::fs::read_to_string(env.cwd.join("executed.json")).unwrap();
+        assert_eq!(executed, reviewed_args);
+        assert!(call_schema_null, "call.schema.properties.mode.default must preserve null");
+        assert!(action_schema_null, "action.schema.properties.mode.default must preserve null");
+        h.shutdown().await;
+    })
+    .await;
+}

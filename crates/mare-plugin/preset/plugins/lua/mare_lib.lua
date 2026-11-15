@@ -166,6 +166,9 @@ function M.copy_deep(t)
 	for k, v in pairs(t) do
 		o[k] = M.copy_deep(v)
 	end
+	if mare and mare.json and mare.json.is_array and mare.json.is_array(t) then
+		return mare.json.array(o)
+	end
 	return o
 end
 

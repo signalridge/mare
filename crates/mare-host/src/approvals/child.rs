@@ -270,9 +270,9 @@ impl Host {
         action.set("info", mare_shared::lua::json_to_lua_lossless(lua, info)?)?;
         action.set("verdict", mare_shared::lua::json_to_lua_lossless(lua, verdict)?)?;
         if let Some(schema) = call.get("schema") {
-            action.set("schema", mare_shared::lua::json_to_lua(lua, schema)?)?;
+            action.set("schema", mare_shared::lua::json_to_lua_lossless(lua, schema)?)?;
         }
-        action.set("history", mare_shared::lua::json_to_lua(lua, &history)?)?;
+        action.set("history", mare_shared::lua::json_to_lua_lossless(lua, &history)?)?;
         let service =
             self.service_table("approvals").ok_or_else(|| mlua::Error::runtime("approval service disappeared"))?;
         let request: mlua::Function = service.get("request")?;

@@ -282,7 +282,7 @@ pub(super) fn is_policy_hook(mode: proto::HookMode) -> bool {
 
 /// Subscribe a host hook as a kernel listener on the connection ctx.
 pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Result<u64> {
-    let observer = hook_callback(conn, &h, is_policy_hook(h.mode))?;
+    let observer = hook_callback(conn, &h, false)?;
     let policy = hook_callback(conn, &h, true)?;
     conn.host.kernel.on_dispatch(conn.ctx_id, &h.event, observer, policy, h.priority)
 }
@@ -353,8 +353,17 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Re
                 Ok(Value::Table(t))
             };
             let Some(conn) = weak.upgrade() else {
-                return if policy { deny(&lua, "disconnected") } else { Ok(Value::Nil) };
+                return if policy {
+                    deny(&lua, "disconnected")
+                } else {
+                    Err(mlua::Error::runtime(format!("RPC host hook {event} disconnected")))
+                };
             };
+            if !policy && mode == proto::HookMode::Policy {
+                return Err(mlua::Error::runtime(format!(
+                    "RPC host hook {event} subscribed in policy mode cannot handle non-policy dispatch"
+                )));
+            }
             if !conn.caps.borrow().hooks {
                 return if policy { deny(&lua, "capabilities.hooks is required") } else { Ok(Value::Nil) };
             }
@@ -380,12 +389,18 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Re
             };
             let Some(v) = conn.call(methods::HOOK_CALL, params).await else {
                 // timeout / disconnect / error reply
-                return if policy { deny(&lua, "no answer (timeout or disconnect)") } else { Ok(Value::Nil) };
+                return if policy {
+                    deny(&lua, "no answer (timeout or disconnect)")
+                } else {
+                    Err(mlua::Error::runtime(format!(
+                        "RPC host hook {event} failed: no answer (timeout, disconnect, or error)"
+                    )))
+                };
             };
             let r: proto::HookCallResult = match serde_json::from_value(v) {
                 Ok(r) => r,
                 Err(e) if policy => return deny(&lua, &format!("invalid answer: {e}")),
-                Err(_) => proto::HookCallResult::default(),
+                Err(e) => return Err(mlua::Error::runtime(format!("RPC host hook {event} invalid answer: {e}"))),
             };
             match (mode, r.value) {
                 (proto::HookMode::Policy, None | Some(J::Null))

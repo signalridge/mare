@@ -5,7 +5,7 @@ use std::sync::Arc;
 use mlua::MultiValue;
 
 use crate::Kernel;
-use mare_shared::lua::{lua_to_json, strict_lua_to_json};
+use mare_shared::lua::strict_lua_to_json;
 
 #[derive(Debug, Clone)]
 pub struct TapEvent {
@@ -402,7 +402,8 @@ impl Kernel {
             return None;
         }
         let payload = match args.iter().next() {
-            Some(v) => match lua_to_json(self.lua(), v.clone()) {
+            Some(mlua::Value::Nil) | None => serde_json::Value::Null,
+            Some(v) => match strict_lua_to_json(self.lua(), v.clone()) {
                 Ok(j) => j,
                 Err(e) => {
                     tracing::warn!(event, error = %e, "tap event conversion failed");
@@ -410,7 +411,6 @@ impl Kernel {
                     return None;
                 }
             },
-            None => serde_json::Value::Null,
         };
         Some((taps, payload))
     }

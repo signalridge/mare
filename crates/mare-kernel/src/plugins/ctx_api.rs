@@ -12,6 +12,9 @@ fn args_from(lua: &Lua, rest: MultiValue) -> MultiValue {
 fn parse_policy_options(opts: Option<&Table>) -> mlua::Result<crate::PolicyOptions> {
     let mut out = crate::PolicyOptions::default();
     let Some(t) = opts else { return Ok(out) };
+    if t.metatable().is_some() {
+        return Err(mlua::Error::runtime("policy_with options table cannot have a metatable"));
+    }
     for pair in t.pairs::<Value, Value>() {
         let (k, v) = pair?;
         let Value::String(key) = k else {
@@ -486,4 +489,59 @@ pub fn root_ctx(k: &Kernel) -> mlua::Result<AnyUserData> {
         id
     };
     k.lua().create_userdata(Ctx { id, kernel: k.weak() })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn policy_with_rejects_metatable_options_and_enforces_explicit_approval() {
+        let lua = Lua::new();
+        let k = Kernel::new(lua, serde_json::json!({})).unwrap();
+        let ctx = root_ctx(&k).unwrap();
+        k.lua().globals().set("test_ctx", ctx).unwrap();
+
+        let mt_err = k
+            .lua()
+            .load(
+                r#"
+                return test_ctx:policy_with(
+                    "custom/policy",
+                    setmetatable({}, { __index = { require_explicit_approval = true } }),
+                    {}
+                )
+                "#,
+            )
+            .eval_async::<Table>()
+            .await
+            .unwrap_err();
+        assert!(mt_err.to_string().contains("metatable"), "{mt_err}");
+
+        let explicit_no_listeners: String = k
+            .lua()
+            .load(
+                r#"
+                local v = test_ctx:policy_with("custom/policy", { require_explicit_approval = true }, {})
+                return v.decision
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(explicit_no_listeners, "deny");
+
+        let default_no_listeners: String = k
+            .lua()
+            .load(
+                r#"
+                local v = test_ctx:policy_with("custom/policy", { require_explicit_approval = false }, {})
+                return v.decision
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(default_no_listeners, "allow");
+    }
 }

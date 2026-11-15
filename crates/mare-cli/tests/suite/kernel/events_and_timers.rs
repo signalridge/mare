@@ -399,3 +399,33 @@ async fn ordinary_tap_reports_conversion_error_instead_of_emitting_null() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn ordinary_tap_rejects_function_userdata_and_cyclic_tables() {
+    crate::common::local(async {
+        let lua = mlua::Lua::new();
+        let k = Kernel::new(lua, serde_json::json!({})).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        k.add_tap(tx);
+
+        for (event, expr) in [
+            ("test/fn-tap", "return { f = function() end }"),
+            ("test/ud-tap", "return { tok = mare_test_ctx }"),
+            ("test/cycle-tap", "local t = {}; t.self = t; return t"),
+        ] {
+            k.lua().globals().set("mare_test_ctx", mare_kernel::root_ctx(&k).unwrap()).unwrap();
+            let v: mlua::Value = k.lua().load(expr).eval().unwrap();
+            let mut args = mlua::MultiValue::new();
+            args.push_back(v);
+            k.emit(event, args).await;
+            assert!(rx.try_recv().is_err(), "{event} must not emit degraded payload");
+            let expected = format!("event tap for `{event}`");
+            let problems = k.problems();
+            assert!(
+                problems.iter().any(|p| p.contains(&expected)),
+                "expected `{expected}` in problems for {event}: {problems:?}"
+            );
+        }
+    })
+    .await;
+}
