@@ -43,7 +43,7 @@ pub use query::{Kinds, Query, scan_list, scan_list_with_unsupported};
 #[cfg(test)]
 use reconcile::OPEN;
 pub use reconcile::{Reconciled, Shared, close_idle, must_report_error, ready, reconcile, shared};
-pub use scan::{Row, git_branch, norm, project_root, session_files};
+pub use scan::{Row, git_branch, norm, one_line as normalize_title, project_root, session_files};
 pub use schema::Status;
 use schema::{
     COLS, OpenError, by_path, connect, kv_get, kv_set, next_seq, now_ms, remove_index, row_of, set_aside, write_row,

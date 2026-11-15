@@ -1,0 +1,14 @@
+# Test seams inventory (SPEC §3.7.1 item 5).
+# Every test-only hook in production source must be gated to test/debug builds and listed here.
+
+[[seam]]
+name = "TEST_INDEX_HOOK"
+location = "crates/mare-cli/src/rpc/dispatch.rs"
+condition = "cfg(test)"
+purpose = "Synchronization point inside load_index_for_query to pause RPC session.resume index work on spawn_blocking while verifying concurrent RPC responsiveness."
+
+[[seam]]
+name = "TEST_SESSIONS_ROOT"
+location = "crates/mare-cli/src/rpc/dispatch.rs"
+condition = "cfg(test)"
+purpose = "Explicitly binds resolve_session to the isolated temporary sessions root in unit/RPC concurrency tests."

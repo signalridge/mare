@@ -141,7 +141,7 @@ pub fn git_branch(root: &str) -> Option<String> {
     head.trim().strip_prefix("ref: refs/heads/").map(str::to_string)
 }
 
-fn one_line(s: &str) -> String {
+pub fn one_line(s: &str) -> String {
     let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.chars().count() <= MAX_FIELD {
         return s;
