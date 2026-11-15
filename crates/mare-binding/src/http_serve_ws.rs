@@ -42,6 +42,7 @@ pub(super) struct ServeTestHooks {
     pub(super) on_inbound_full: Notify,
     pub(super) on_inbound_push: Notify,
     pub(super) on_inbound_terminal: Notify,
+    pub(super) on_inbound_backpressure: Notify,
     pub(super) block_ws_writes: AtomicBool,
     pub(super) fail_ws_writes: AtomicBool,
     pub(super) on_ws_write_pending: Notify,
@@ -107,36 +108,54 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for TestWriteHalf<W> {
     }
 }
 
+/// Shared "peer finished sending" signal set by the connection read pump on TCP EOF/error.
+pub(super) type PeerEof = Arc<(AtomicBool, Notify)>;
+
+/// Queue one inbound data frame, applying backpressure when the queue is full: the read task
+/// waits for the consumer to make room and stops reading the socket meanwhile (TCP
+/// backpressure). Once the peer has finished sending (`peer_eof`), the remaining input is bounded
+/// by the connection's 64 KiB duplex buffer, so frames are queued past the capacity to let the
+/// read task observe EOF/Close and report the disconnect. Returns false when cancelled.
 async fn push_inbound_data(
     inbound: &AsyncMutex<InboundState>,
     in_notify: &Notify,
-    overflow_close: &std::sync::Mutex<Option<CloseFrame>>,
+    space_notify: &Notify,
+    peer_eof: &(AtomicBool, Notify),
+    cancel: &CancellationToken,
     #[cfg(test)] test_hooks: Option<&ServeTestHooks>,
     msg: Message,
 ) -> bool {
-    let mut st = inbound.lock().await;
-    if st.queue.len() < WS_QUEUE_CAPACITY {
-        st.queue.push_back(msg);
-        #[cfg(test)]
-        if let Some(hooks) = test_hooks {
-            hooks.on_inbound_push.notify_waiters();
-            if st.queue.len() == WS_QUEUE_CAPACITY {
-                hooks.on_inbound_full.notify_waiters();
+    loop {
+        let mut space = std::pin::pin!(space_notify.notified());
+        space.as_mut().enable();
+        let mut eof = std::pin::pin!(peer_eof.1.notified());
+        eof.as_mut().enable();
+        {
+            let mut st = inbound.lock().await;
+            if st.queue.len() < WS_QUEUE_CAPACITY || peer_eof.0.load(Ordering::Acquire) {
+                st.queue.push_back(msg);
+                #[cfg(test)]
+                if let Some(hooks) = test_hooks {
+                    hooks.on_inbound_push.notify_waiters();
+                    if st.queue.len() == WS_QUEUE_CAPACITY {
+                        hooks.on_inbound_full.notify_waiters();
+                    }
+                }
+                in_notify.notify_one();
+                return true;
             }
         }
-        in_notify.notify_one();
-        return true;
+        #[cfg(test)]
+        if let Some(hooks) = test_hooks {
+            hooks.on_inbound_backpressure.notify_waiters();
+        }
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return false,
+            _ = space => {}
+            _ = eof => {}
+        }
     }
-    st.terminal.get_or_insert_with(|| InboundTerminal::Error("inbound queue overflow".to_string()));
-    in_notify.notify_waiters();
-    #[cfg(test)]
-    if let Some(hooks) = test_hooks {
-        hooks.on_inbound_terminal.notify_waiters();
-    }
-    if let Ok(mut g) = overflow_close.lock() {
-        *g = Some(CloseFrame { code: CloseCode::Policy, reason: "inbound queue overflow".into() });
-    }
-    false
 }
 
 async fn set_inbound_terminal(
@@ -159,25 +178,36 @@ pub struct ServerWs {
     out_tx: Arc<AsyncMutex<Option<mpsc::Sender<Message>>>>,
     inbound: Arc<AsyncMutex<InboundState>>,
     in_notify: Arc<Notify>,
+    space_notify: Arc<Notify>,
     recv_lock: Arc<AsyncMutex<()>>,
     closed: Arc<AtomicBool>,
     cancel: CancellationToken,
     drained: Arc<(AtomicBool, Notify)>,
 }
 
+/// Connection-scoped resources a WebSocket inherits from its upgraded HTTP connection.
+pub(super) struct WsConn {
+    /// Cancels the connection token once both WS tasks are gone.
+    pub(super) cancel_guard: Arc<CancelOnDrop>,
+    /// Connection permit held until both WS tasks finish.
+    pub(super) permit: Arc<tokio::sync::OwnedSemaphorePermit>,
+    /// Set by the connection read pump on peer EOF/error.
+    pub(super) peer_eof: PeerEof,
+}
+
 impl ServerWs {
     pub(super) fn from_stream<S>(
         ws: WebSocketStream<S>,
         cancel: CancellationToken,
-        conn_cancel_guard: Arc<CancelOnDrop>,
+        conn: WsConn,
         tasks: &ActiveTasks,
-        conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>,
         drained: Arc<(AtomicBool, Notify)>,
         #[cfg(test)] test_hooks: Option<Arc<ServeTestHooks>>,
     ) -> Self
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
     {
+        let WsConn { cancel_guard: conn_cancel_guard, permit: conn_permit, peer_eof } = conn;
         let (mut sink, mut stream) = ws.split();
         let (out_tx, mut out_rx) = mpsc::channel::<Message>(WS_QUEUE_CAPACITY);
         let inbound = Arc::new(AsyncMutex::new(InboundState {
@@ -188,12 +218,11 @@ impl ServerWs {
         let in_notify = Arc::new(Notify::new());
         let closed = Arc::new(AtomicBool::new(false));
         let peer_closed_cleanly = Arc::new(AtomicBool::new(false));
-        let overflow_close = Arc::new(std::sync::Mutex::new(None::<CloseFrame>));
+        let space_notify = Arc::new(Notify::new());
 
         let closed_w = closed.clone();
         let cancel_w = cancel.clone();
         let peer_closed_w = peer_closed_cleanly.clone();
-        let overflow_close_w = overflow_close.clone();
         let conn_permit_w = conn_permit.clone();
         let conn_cancel_w = conn_cancel_guard.clone();
 
@@ -242,10 +271,6 @@ impl ServerWs {
             }
             closed_w.store(true, Ordering::SeqCst);
             cancel_w.cancel();
-            if let Some(frame) = overflow_close_w.lock().ok().and_then(|mut g| g.take()) {
-                let _ = tokio::time::timeout(Duration::from_millis(100), sink.send(Message::Close(Some(frame)))).await;
-                close_cleanly = true;
-            }
             if close_cleanly {
                 let _ = tokio::time::timeout(Duration::from_millis(100), sink.close()).await;
             }
@@ -260,6 +285,7 @@ impl ServerWs {
         // user handle leaves the write task parked on `out_rx.recv()` and both tasks wait forever.
         let pong_tx = out_tx.downgrade();
         let drained_r = drained.clone();
+        let space_notify_r = space_notify.clone();
 
         let r_handle = mare_shared::authority::spawn_local(async move {
             let _conn_permit = conn_permit;
@@ -295,7 +321,9 @@ impl ServerWs {
                         if !push_inbound_data(
                             &inbound_r,
                             &in_notify_r,
-                            &overflow_close,
+                            &space_notify_r,
+                            &peer_eof,
+                            &cancel_r,
                             #[cfg(test)]
                             hooks_ref,
                             msg,
@@ -345,6 +373,7 @@ impl ServerWs {
             out_tx: Arc::new(AsyncMutex::new(Some(out_tx))),
             inbound,
             in_notify,
+            space_notify,
             recv_lock: Arc::new(AsyncMutex::new(())),
             closed,
             cancel,
@@ -391,6 +420,7 @@ impl UserData for ServerWs {
                         // Do not mark `drained` when popping the last queued frame; only mark
                         // drained once the consumer observes closure on the subsequent `recv()`.
                         st.needs_close_recv = true;
+                        this.space_notify.notify_one();
                         return match msg {
                             Message::Text(t) => Ok((Some(lua.create_string(t.as_bytes())?), None, Some(false))),
                             Message::Binary(b) => Ok((Some(lua.create_string(&b)?), None, Some(true))),

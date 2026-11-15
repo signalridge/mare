@@ -52,6 +52,7 @@ pub(super) struct UpgradeState {
     pub(super) upgrade_phase: Arc<AtomicU8>,
     pub(super) conn_cancel: CancellationToken,
     pub(super) ws_drained: Arc<(AtomicBool, tokio::sync::Notify)>,
+    pub(super) peer_eof: super::ws::PeerEof,
     #[cfg(test)]
     pub(super) test_hooks: Option<Arc<super::ws::ServeTestHooks>>,
 }
@@ -183,7 +184,7 @@ impl UserData for HttpRequest {
         });
 
         m.add_async_method("upgrade", |lua, this, ()| async move {
-            let (on_upgrade, ws_key, resp_tx, conn_permit, upgrade_phase, conn_cancel, ws_drained) = {
+            let (on_upgrade, ws_key, resp_tx, conn_permit, upgrade_phase, conn_cancel, ws_drained, peer_eof) = {
                 let mut g = this.upgrade.lock().await;
                 let Some(on_upgrade) = g.on_upgrade.take() else {
                     return nil_err(&lua, "not a websocket upgrade request (or already upgraded)");
@@ -206,6 +207,7 @@ impl UserData for HttpRequest {
                     g.upgrade_phase.clone(),
                     g.conn_cancel.clone(),
                     g.ws_drained.clone(),
+                    g.peer_eof.clone(),
                 )
             };
             #[cfg(test)]
@@ -238,9 +240,12 @@ impl UserData for HttpRequest {
             let ud = lua.create_userdata(ServerWs::from_stream(
                 ws,
                 this.cancel.clone(),
-                Arc::new(CancelOnDrop::new(conn_cancel)),
+                super::ws::WsConn {
+                    cancel_guard: Arc::new(CancelOnDrop::new(conn_cancel)),
+                    permit: conn_permit,
+                    peer_eof,
+                },
                 &this.tasks,
-                conn_permit,
                 ws_drained,
                 #[cfg(test)]
                 test_hooks,

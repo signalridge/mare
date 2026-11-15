@@ -258,6 +258,7 @@ struct ConnCtx {
     permit: Arc<tokio::sync::OwnedSemaphorePermit>,
     conn_cancel: CancellationToken,
     upgrade_phase: Arc<AtomicU8>,
+    peer_eof: ws::PeerEof,
 }
 
 struct PumpIo<R, W> {
@@ -418,6 +419,7 @@ async fn handle_http_request(
         upgrade_phase: upgrade_phase.clone(),
         conn_cancel: conn_ctx.conn_cancel.clone(),
         ws_drained: ws_drained.clone(),
+        peer_eof: conn_ctx.peer_eof,
         #[cfg(test)]
         test_hooks: ctx.test_hooks.clone(),
     }));
@@ -504,8 +506,10 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     let (mut read_half, write_half) = stream.into_split();
     let (mut duplex_tx, duplex_rx) = tokio::io::duplex(64 * 1024);
 
+    let peer_eof: ws::PeerEof = Arc::new((AtomicBool::new(false), tokio::sync::Notify::new()));
     let conn_cancel_pump = conn_cancel.clone();
     let upgrade_phase_pump = upgrade_phase.clone();
+    let peer_eof_pump = peer_eof.clone();
     #[cfg(test)]
     let test_hooks_pump = ctx.test_hooks.clone();
     let mut pump_guard = AbortOnDrop::new(mare_shared::authority::spawn_local(async move {
@@ -519,6 +523,10 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
                         if upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
                             conn_cancel_pump.cancel();
                         }
+                        // Lets a backpressured WebSocket reader drain the bounded remainder and
+                        // observe the disconnect.
+                        peer_eof_pump.0.store(true, Ordering::Release);
+                        peer_eof_pump.1.notify_waiters();
                         break;
                     }
                     Ok(n) => n,
@@ -562,8 +570,12 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     }));
 
     let tasks_c = ctx.tasks.clone();
-    let conn_ctx =
-        ConnCtx { permit: conn_permit, conn_cancel: conn_cancel.clone(), upgrade_phase: upgrade_phase.clone() };
+    let conn_ctx = ConnCtx {
+        permit: conn_permit,
+        conn_cancel: conn_cancel.clone(),
+        upgrade_phase: upgrade_phase.clone(),
+        peer_eof,
+    };
     #[cfg(test)]
     let write_half = ws::TestWriteHalf {
         inner: write_half,

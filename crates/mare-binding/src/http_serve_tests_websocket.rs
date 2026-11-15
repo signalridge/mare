@@ -98,7 +98,7 @@ async fn websocket_binary_frames_preserve_arbitrary_bytes() {
 }
 
 #[tokio::test]
-async fn ws_slow_consumer_up_to_limit_delivers_all() {
+async fn ws_backpressure_beyond_queue_capacity_delivers_all_in_order() {
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
@@ -156,7 +156,7 @@ async fn ws_slow_consumer_up_to_limit_delivers_all() {
                 )
                 .unwrap();
 
-            let total = super::WS_QUEUE_CAPACITY;
+            let total = super::WS_QUEUE_CAPACITY + 11; // 75 frames: more than the inbound queue holds
             let (srv, hooks) = start_serve_with_hooks(
                 &lua,
                 &format!(
@@ -178,6 +178,7 @@ async fn ws_slow_consumer_up_to_limit_delivers_all() {
                                 msgs[i] = data
                             end
                             report_msgs(msgs)
+                            ws:send("all-received")
                             req.cancel:wait()
                             return nil
                         end
@@ -191,15 +192,16 @@ async fn ws_slow_consumer_up_to_limit_delivers_all() {
             let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
             assert_eq!(resp.status(), 101);
 
-            let mut full_notified = std::pin::pin!(hooks.on_inbound_full.notified());
-            full_notified.as_mut().enable();
+            // Barrier: the read task holds a frame it cannot queue and stops reading the socket.
+            let mut backpressured = std::pin::pin!(hooks.on_inbound_backpressure.notified());
+            backpressured.as_mut().enable();
             for i in 0..total {
                 ws.send(ClientWsMsg::Text(format!("msg-{i}").into())).await.unwrap();
             }
-            tokio::time::timeout(Duration::from_secs(3), full_notified)
+            tokio::time::timeout(Duration::from_secs(3), backpressured)
                 .await
-                .expect("server should reach bounded inbound queue capacity");
-            assert!(cancelled_rx.try_recv().is_err(), "WS must stay open up to bounded inbound limit");
+                .expect("server read task should apply backpressure once the inbound queue is full");
+            assert!(cancelled_rx.try_recv().is_err(), "WS must stay open under inbound backpressure");
 
             // Resume consumption and verify all messages are delivered intact.
             let _ = resume_tx.send(());
@@ -211,6 +213,14 @@ async fn ws_slow_consumer_up_to_limit_delivers_all() {
             for (i, m) in msgs.iter().enumerate() {
                 assert_eq!(m, &format!("msg-{i}"));
             }
+            // Connection is still open after the backlog drained: the server can still send.
+            let ack = tokio::time::timeout(Duration::from_secs(3), ws.next())
+                .await
+                .expect("server ack after draining backlog")
+                .unwrap()
+                .unwrap();
+            assert_eq!(ack, ClientWsMsg::Text("all-received".into()));
+            assert!(cancelled_rx.try_recv().is_err(), "WS must stay open after the backlog drains");
 
             // Direct TCP drop (no Close frame) releases both req.cancel and conn_sem permit.
             drop(ws);
@@ -567,58 +577,6 @@ async fn ws_client_close_flushes_close_reply() {
                 .expect("stream should yield Close reply")
                 .expect("Close reply should not be a protocol error");
             assert!(matches!(reply, ClientWsMsg::Close(_)), "expected Close reply, got {reply:?}");
-
-            srv.call_async_method::<()>("close", ()).await.unwrap();
-        })
-        .await;
-}
-
-#[tokio::test]
-async fn ws_inbound_overflow_delivers_policy_close_frame() {
-    let local = tokio::task::LocalSet::new();
-    local
-        .run_until(async {
-            let lua = setup_lua();
-            let (srv, hooks) = start_serve_with_hooks(
-                &lua,
-                r#"
-                    return {
-                        handler = function(req)
-                            local ws, err = req:upgrade()
-                            assert(ws, err)
-                            req.cancel:wait()
-                            return nil
-                        end
-                    }
-                "#,
-            )
-            .await;
-
-            let addr: String = srv.call_method("addr", ()).unwrap();
-            let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
-            assert_eq!(resp.status(), 101);
-
-            let mut full_notified = std::pin::pin!(hooks.on_inbound_full.notified());
-            full_notified.as_mut().enable();
-            for i in 0..super::WS_QUEUE_CAPACITY {
-                ws.send(ClientWsMsg::Text(format!("msg-{i}").into())).await.unwrap();
-            }
-            tokio::time::timeout(Duration::from_secs(3), full_notified).await.unwrap();
-            ws.send(ClientWsMsg::Text("overflow".into())).await.unwrap();
-
-            let mut got_policy_close = false;
-            let deadline = tokio::time::timeout(Duration::from_secs(3), async {
-                while let Some(item) = ws.next().await {
-                    if let Ok(ClientWsMsg::Close(Some(frame))) = item {
-                        if frame.code == tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Policy {
-                            got_policy_close = true;
-                        }
-                        break;
-                    }
-                }
-            });
-            deadline.await.unwrap();
-            assert!(got_policy_close, "client must receive Policy(1008) Close frame on inbound overflow");
 
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
