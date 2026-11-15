@@ -2,6 +2,67 @@
 -- part of the `compact` plugin (plugins/compact.lua).
 local M = {}
 
+local function make_register_stage(stages, SUMMARY_STAGES)
+	local base_stages = {
+		prune = stages.prune,
+		offload = stages.offload,
+		remote = stages.remote,
+		["local"] = stages["local"],
+	}
+	local base_summary = {
+		remote = true,
+		["local"] = true,
+	}
+	local stage_stacks = {}
+	local function sync_stage(name)
+		local stack = stage_stacks[name]
+		local top = stack and stack[#stack]
+		if top then
+			stages[name] = top.fn
+			SUMMARY_STAGES[name] = top.summary
+		else
+			stages[name] = base_stages[name]
+			SUMMARY_STAGES[name] = base_summary[name]
+		end
+	end
+
+	return function(_, caller, name, fn, opts)
+		local stack = stage_stacks[name]
+		if not stack then
+			stack = {}
+			stage_stacks[name] = stack
+		end
+		local entry = {
+			fn = fn,
+			summary = (opts and opts.summary) and true or nil,
+			disposed = false,
+		}
+		stack[#stack + 1] = entry
+		sync_stage(name)
+		if caller and caller.on_dispose then
+			caller:on_dispose(function()
+				if entry.disposed then
+					return
+				end
+				entry.disposed = true
+				local current = stage_stacks[name]
+				if current then
+					for i = #current, 1, -1 do
+						if current[i] == entry then
+							table.remove(current, i)
+							break
+						end
+					end
+					if #current == 0 then
+						stage_stacks[name] = nil
+					end
+				end
+				sync_stage(name)
+			end)
+		end
+	end
+end
+
 function M.create(ctx, cfg, S, metrics)
 	-- registry: name → fn(state) -> changed, reason (plugins add or replace stages); the
 	-- built-in stages load lua/compact/stages.lua when they first run
@@ -59,18 +120,7 @@ function M.create(ctx, cfg, S, metrics)
 
 	--- register_stage(name, fn, opts?) → plugins add a stage or replace a built-in one;
 	--- opts.summary = true makes it count as a summary stage. Order comes from cfg.stages.
-	function compact.register_stage(_, caller, name, fn, opts)
-		local prevfn = stages[name]
-		stages[name] = fn
-		if opts and opts.summary then
-			SUMMARY_STAGES[name] = true
-		end
-		if caller and caller.on_dispose then
-			caller:on_dispose(function()
-				stages[name] = prevfn
-			end)
-		end
-	end
+	compact.register_stage = make_register_stage(stages, SUMMARY_STAGES)
 
 	--- measure(opts?) -> tokens the current context uses (provider-reported or estimated);
 	--- measure({ by_source = true }) -> the per-source breakdown {system, instructions, skills,

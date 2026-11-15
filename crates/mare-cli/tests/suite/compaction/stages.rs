@@ -874,3 +874,78 @@ async fn a_later_custom_stage_can_recover_after_local_candidates_fail() {
     })
     .await
 }
+
+#[tokio::test]
+async fn register_stage_out_of_order_disposal_does_not_resurrect_or_leak_summary() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "stages": ["custom", "tail"] } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        let (r1, r2, r3, r4, r5): (String, String, String, String, String) = eval(
+            &h,
+            r#"
+            local calls = {}
+            local function make_caller()
+                local cbs = {}
+                return {
+                    on_dispose = function(_, fn) cbs[#cbs + 1] = fn end,
+                    dispose = function()
+                        for i = #cbs, 1, -1 do cbs[i]() end
+                    end,
+                }
+            end
+            K:register_stage(nil, "tail", function()
+                calls[#calls + 1] = "tail"
+                return true
+            end)
+            local function run_once()
+                calls = {}
+                K:run(nil)
+                return table.concat(calls, ",")
+            end
+
+            -- Case 1: out-of-order disposal (register A, register B, dispose A, dispose B)
+            local callerA, callerB = make_caller(), make_caller()
+            K:register_stage(callerA, "custom", function()
+                calls[#calls + 1] = "A"
+                return true
+            end, { summary = true })
+            K:register_stage(callerB, "custom", function()
+                calls[#calls + 1] = "B"
+                return true
+            end, { summary = false })
+            local r1 = run_once() -- B active (not summary) -> B,tail
+            callerA.dispose()
+            local r2 = run_once() -- A disposed, B still active -> B,tail
+            callerB.dispose()
+            local r3 = run_once() -- B disposed, A must NOT resurrect -> tail
+
+            -- Case 2: in-order disposal restores A and its SUMMARY_STAGES flag, then clears both
+            local callerA2, callerB2 = make_caller(), make_caller()
+            K:register_stage(callerA2, "custom", function()
+                calls[#calls + 1] = "A2"
+                return true
+            end, { summary = true })
+            K:register_stage(callerB2, "custom", function()
+                calls[#calls + 1] = "B2"
+                return true
+            end, { summary = false })
+            callerB2.dispose()
+            local r4 = run_once() -- A2 restored with summary=true -> stops before tail -> A2
+            callerA2.dispose()
+            local r5 = run_once() -- both disposed -> tail
+
+            return r1, r2, r3, r4, r5"#,
+        )
+        .await;
+        assert_eq!(r1, "B,tail", "B should override A and not be a summary stage");
+        assert_eq!(r2, "B,tail", "disposing A out of order must not clobber B");
+        assert_eq!(r3, "tail", "disposing B must not resurrect already-disposed A");
+        assert_eq!(r4, "A2", "disposing B2 must restore A2 and its summary=true flag");
+        assert_eq!(r5, "tail", "disposing A2 must clean up custom stage and summary flag");
+        h.shutdown().await;
+    })
+    .await
+}
