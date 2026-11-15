@@ -16,6 +16,7 @@ import argparse
 import json
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -361,9 +362,91 @@ def is_test_path(rel_path: str) -> bool:
     return name == "tests.rs" or name.endswith("_test.rs")
 
 
-def check_repo(root: Path, baseline: dict) -> list[str]:
+def check_baseline_monotonicity(baseline: dict, base_baseline: dict) -> list[str]:
+    """Ensure baseline lists and counts only shrink or stay equal vs `base_baseline`."""
+    violations: list[str] = []
+    list_fields = (
+        ("rust_only_widgets", "view_files"),
+        ("rust_only_widgets", "modal_variants"),
+        ("rust_only_widgets", "render_fns"),
+        ("hardcoded_keys", "exempt_files"),
+    )
+    for section, key in list_fields:
+        added = sorted(set(baseline[section][key]) - set(base_baseline[section][key]))
+        for item in added:
+            violations.append(
+                f"[baseline-growth] `{section}.{key}` added `{item}` compared to base baseline"
+            )
+
+    count_fields = (
+        ("hardcoded_keys", "max_keycode_by_file"),
+        ("hardcoded_keys", "max_ui_key_literals_by_file"),
+    )
+    for section, key in count_fields:
+        base_counts = base_baseline[section][key]
+        for rel, count in sorted(baseline[section][key].items()):
+            if rel not in base_counts:
+                violations.append(
+                    f"[baseline-growth] `{section}.{key}` added `{rel}` ({count}) compared to base baseline"
+                )
+            elif count > base_counts[rel]:
+                violations.append(
+                    f"[baseline-growth] `{section}.{key}` for `{rel}` grew from {base_counts[rel]} to {count}"
+                )
+    return violations
+
+
+def load_base_baseline(root: Path, baseline_path: Path, base_ref: str | None = None) -> dict | None:
+    """Load baseline JSON from git merge-base with `base_ref` (or `main`), if available."""
+    try:
+        rel_path = baseline_path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
+        if base_ref is not None:
+            raise ValueError(f"baseline path `{baseline_path}` is outside repo root `{root}`")
+        return None
+
+    candidates = (base_ref,) if base_ref is not None else ("main", "origin/main")
+    merge_base: str | None = None
+    last_err = ""
+    for ref in candidates:
+        try:
+            res = subprocess.run(
+                ["git", "-C", str(root), "merge-base", "HEAD", ref],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError:
+            if base_ref is not None:
+                raise RuntimeError("git executable not found")
+            return None
+        if res.returncode == 0 and res.stdout.strip():
+            merge_base = res.stdout.strip()
+            break
+        last_err = res.stderr.strip()
+
+    if merge_base is None:
+        if base_ref is not None:
+            detail = f": {last_err}" if last_err else ""
+            raise RuntimeError(f"failed to resolve merge-base for `--base {base_ref}`{detail}")
+        return None
+
+    show_res = subprocess.run(
+        ["git", "-C", str(root), "show", f"{merge_base}:{rel_path}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if show_res.returncode != 0:
+        return None
+    return json.loads(show_res.stdout)
+
+
+def check_repo(root: Path, baseline: dict, base_baseline: dict | None = None) -> list[str]:
     """Run both UI ratchets against `root` and return a list of violation messages."""
     violations: list[str] = []
+    if base_baseline is not None:
+        violations.extend(check_baseline_monotonicity(baseline, base_baseline))
     widgets_cfg = baseline["rust_only_widgets"]
     known_view_files = set(widgets_cfg["view_files"])
     known_modal_variants = set(widgets_cfg["modal_variants"])
@@ -769,7 +852,94 @@ class UiRatchetSelfTests(unittest.TestCase):
 
     def test_live_repo_baseline_passes(self):
         baseline = json.loads(DEFAULT_BASELINE.read_text(encoding="utf-8"))
-        self.assertEqual(check_repo(ROOT, baseline), [])
+        base_baseline = load_base_baseline(ROOT, DEFAULT_BASELINE)
+        self.assertEqual(check_repo(ROOT, baseline, base_baseline=base_baseline), [])
+
+    def test_inflated_baseline_with_new_ui_code_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            base = self._mini_baseline()
+
+            # Inflate hardcoded_keys count alongside adding a new KeyCode::
+            keys_rs = repo / "crates/mare-cli/src/app/input/keys.rs"
+            keys_rs.write_text(
+                keys_rs.read_text() + "\nfn extra(k: KeyEvent) { let _ = k.code == KeyCode::F(12); }\n",
+                encoding="utf-8",
+            )
+            inflated = json.loads(json.dumps(base))
+            inflated["hardcoded_keys"]["max_keycode_by_file"]["crates/mare-cli/src/app/input/keys.rs"] = 2
+
+            errs = check_repo(repo, inflated, base_baseline=base)
+            self.assertTrue(any("baseline-growth" in e and "keys.rs" in e for e in errs), errs)
+
+            # Inflate rust_only_widgets alongside adding a new Modal variant
+            modal_rs = repo / "crates/mare-cli/src/app/view/modal.rs"
+            modal_rs.write_text(
+                "pub enum Modal {\n    Select { title: String },\n    Help { filter: String },\n    Toast { msg: String },\n}\n"
+                "impl App {\n    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> { vec![] }\n}\n",
+                encoding="utf-8",
+            )
+            inflated_modal = json.loads(json.dumps(base))
+            inflated_modal["rust_only_widgets"]["modal_variants"].append("Toast")
+            errs_modal = check_repo(repo, inflated_modal, base_baseline=base)
+            self.assertTrue(
+                any("baseline-growth" in e and "Toast" in e for e in errs_modal), errs_modal
+            )
+
+    def test_git_merge_base_rejects_inflated_baseline_and_allows_shrinking(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            baseline_path = repo / ".config/ui_ratchet.json"
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            base = self._mini_baseline()
+            baseline_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
+
+            # Without git history, load_base_baseline falls back cleanly to None.
+            self.assertIsNone(load_base_baseline(repo, baseline_path))
+
+            def git(*args: str) -> None:
+                subprocess.run(
+                    ["git", "-C", str(repo), *args],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            git("init")
+            git("checkout", "-B", "main")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            git("add", ".")
+            git("commit", "-m", "base")
+
+            git("checkout", "-b", "feat/inflate")
+            keys_rs = repo / "crates/mare-cli/src/app/input/keys.rs"
+            keys_rs.write_text(
+                keys_rs.read_text() + "\nfn extra(k: KeyEvent) { let _ = k.code == KeyCode::F(12); }\n",
+                encoding="utf-8",
+            )
+            inflated = json.loads(json.dumps(base))
+            inflated["hardcoded_keys"]["max_keycode_by_file"]["crates/mare-cli/src/app/input/keys.rs"] = 2
+            baseline_path.write_text(json.dumps(inflated, indent=2), encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "inflate baseline and add keycode")
+
+            loaded_base = load_base_baseline(repo, baseline_path)
+            self.assertEqual(loaded_base, base)
+            errs = check_repo(repo, inflated, base_baseline=loaded_base)
+            self.assertTrue(any("baseline-growth" in e and "keys.rs" in e for e in errs), errs)
+
+            # Explicit --base ref works and shrinking baseline is allowed.
+            keys_rs.write_text("fn handle(k: KeyEvent) {}\n", encoding="utf-8")
+            shrunk = json.loads(json.dumps(base))
+            shrunk["hardcoded_keys"]["max_keycode_by_file"]["crates/mare-cli/src/app/input/keys.rs"] = 0
+            baseline_path.write_text(json.dumps(shrunk, indent=2), encoding="utf-8")
+            explicit_base = load_base_baseline(repo, baseline_path, base_ref="main")
+            self.assertEqual(check_repo(repo, shrunk, base_baseline=explicit_base), [])
+
+            # Invalid explicit --base ref raises RuntimeError rather than silently passing.
+            with self.assertRaises(RuntimeError):
+                load_base_baseline(repo, baseline_path, base_ref="nonexistent-ref")
 
 
 def main() -> int:
@@ -781,6 +951,11 @@ def main() -> int:
         default=DEFAULT_BASELINE,
         help="Path to UI ratchet baseline JSON",
     )
+    parser.add_argument(
+        "--base",
+        default=None,
+        help="Base git ref for merge-base baseline comparison (default: auto-detect main/origin/main)",
+    )
     args = parser.parse_args()
 
     if args.self_test:
@@ -789,7 +964,12 @@ def main() -> int:
         return 0 if result.wasSuccessful() else 1
 
     baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
-    violations = check_repo(ROOT, baseline)
+    try:
+        base_baseline = load_base_baseline(ROOT, args.baseline, args.base)
+    except (RuntimeError, ValueError, json.JSONDecodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    violations = check_repo(ROOT, baseline, base_baseline=base_baseline)
     if violations:
         for v in violations:
             print(f"ERROR: {v}", file=sys.stderr)
