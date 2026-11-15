@@ -14,6 +14,34 @@ fn rpc_err(code: i64, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError { code, message: message.into(), data: None }
 }
 
+struct AbortLink(Option<tokio::task::AbortHandle>);
+
+impl Drop for AbortLink {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+fn link_cancel(
+    primary: &tokio_util::sync::CancellationToken,
+    secondary: &tokio_util::sync::CancellationToken,
+) -> (tokio_util::sync::CancellationToken, AbortLink) {
+    let combined = primary.child_token();
+    if secondary.is_cancelled() {
+        combined.cancel();
+        return (combined, AbortLink(None));
+    }
+    let c = combined.clone();
+    let s = secondary.clone();
+    let handle = tokio::task::spawn_local(async move {
+        s.cancelled().await;
+        c.cancel();
+    });
+    (combined, AbortLink(Some(handle.abort_handle())))
+}
+
 fn unsupported(capability: &str, message: impl Into<String>) -> proto::RpcError {
     proto::RpcError::coded("unsupported", message).with_data(json!({ "capability": capability }))
 }
@@ -1328,14 +1356,32 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::STEER => {
             let tp: proto::TextParams = params_req(p).map_err(invalid)?;
             let source = if conn.primary { "rpc" } else { "peer" };
-            host.steer_with(&tp.text, json!({ "source": source })).await.map_err(internal)?;
-            Ok(ok())
+            let cancel = super::request_cancel();
+            let session_cancel = host.session_cancel_token();
+            let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
+            if op_cancel.is_cancelled() {
+                return Err(rpc_err(codes::SERVICE_CANCELLED, "cancelled"));
+            }
+            match host.steer_with_cancel(&tp.text, json!({ "source": source }), op_cancel.clone()).await {
+                Ok(()) => Ok(ok()),
+                Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::SERVICE_CANCELLED, "cancelled")),
+                Err(e) => Err(internal(e)),
+            }
         }
         methods::FOLLOW_UP => {
             let tp: proto::TextParams = params_req(p).map_err(invalid)?;
             let source = if conn.primary { "rpc" } else { "peer" };
-            host.follow_up_with(&tp.text, json!({ "source": source })).await.map_err(internal)?;
-            Ok(ok())
+            let cancel = super::request_cancel();
+            let session_cancel = host.session_cancel_token();
+            let (op_cancel, _cancel_guard) = link_cancel(&cancel, &session_cancel);
+            if op_cancel.is_cancelled() {
+                return Err(rpc_err(codes::SERVICE_CANCELLED, "cancelled"));
+            }
+            match host.follow_up_with_cancel(&tp.text, json!({ "source": source }), op_cancel.clone()).await {
+                Ok(()) => Ok(ok()),
+                Err(_) if op_cancel.is_cancelled() => Err(rpc_err(codes::SERVICE_CANCELLED, "cancelled")),
+                Err(e) => Err(internal(e)),
+            }
         }
         methods::ABORT => {
             let ap: proto::AbortParams = params(p).map_err(invalid)?;

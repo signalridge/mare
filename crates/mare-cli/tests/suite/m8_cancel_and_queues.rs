@@ -16,7 +16,8 @@ async fn shutdown_grace_ms_does_not_truncate_process_tree_termination() {
             &h,
             r#"
             C:on("app/shutdown", function()
-                mare.task.sleep(500)
+                local _, never_rx = mare.task.channel()
+                never_rx:recv()
             end)
             P = mare.proc.spawn({ cmd = FAKE, args = { "tree", DIR .. "/tree.pid" } })
             "#,
@@ -78,7 +79,8 @@ async fn close_unlock_and_cleanup_deliver_when_cancelled() {
                         assert(lock_tx:send(true))
                     end,
                 })
-                mare.task.sleep(5000)
+                local _, never_rx = mare.task.channel()
+                never_rx:recv()
             end)
             assert(timed_out, "expected inner task to be cancelled by timeout")
 
@@ -122,17 +124,87 @@ async fn bounded_task_channel_enforces_capacity_and_rejects_invalid() {
             assert(tx:try_send("first") == true)
             assert(tx:try_send("second") == false, "bounded channel must reject try_send when full")
 
+            local started_tx, started_rx = mare.task.channel()
             local sent_after_drain = false
             local waiter = C:spawn(function()
+                started_tx:send(true)
                 assert(tx:send("third") == true)
                 sent_after_drain = true
             end)
-            mare.task.sleep(20)
+            assert(started_rx:recv() == true)
+            mare.task.yield()
             assert(not sent_after_drain, "bounded send must wait while full")
             assert(rx:recv() == "first")
             assert(rx:recv() == "third")
             waiter:wait()
             return sent_after_drain
+            "#,
+        )
+        .await;
+        assert!(ok);
+        h.shutdown().await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn task_channel_close_wakes_concurrent_waiting_recv_for_unbounded_and_bounded() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+
+        let ok: bool = eval(
+            &h,
+            r#"
+            for _, cap in ipairs({ false, 2 }) do
+                local tx, rx = mare.task.channel(cap or nil)
+                local entered_tx, entered_rx = mare.task.channel()
+                local recv_done = false
+                local recv_val = "sentinel"
+                local waiter = mare.task.spawn(function()
+                    entered_tx:send(true)
+                    recv_val = rx:recv()
+                    recv_done = true
+                end)
+
+                assert(entered_rx:recv() == true)
+                -- Yield so waiter advances into rx:recv() and holds the receiver lock.
+                mare.task.yield()
+                assert(not recv_done)
+
+                rx:close()
+                assert(tx:is_closed() == true, "is_closed must become true immediately on close()")
+                assert(tx:send("after-close") == false, "send after close must return false")
+                if cap then
+                    assert(tx:try_send("after-close") == false, "try_send after close must return false")
+                end
+
+                local finished = mare.task.timeout(1000, function()
+                    waiter:wait()
+                end)
+                assert(finished, "close() must wake waiting recv() even while recv holds lock")
+                assert(recv_done and recv_val == nil)
+            end
+
+            -- Bounded full send() must also wake and return false when rx:close() is called.
+            local btx, brx = mare.task.channel(1)
+            assert(btx:try_send("one") == true)
+            local send_entered_tx, send_entered_rx = mare.task.channel()
+            local send_res = nil
+            local sender_task = mare.task.spawn(function()
+                send_entered_tx:send(true)
+                send_res = btx:send("two")
+            end)
+            assert(send_entered_rx:recv() == true)
+            mare.task.yield()
+            brx:close()
+            local send_finished = mare.task.timeout(1000, function()
+                sender_task:wait()
+            end)
+            assert(send_finished, "close() must wake blocked bounded send()")
+            assert(send_res == false)
+            return true
             "#,
         )
         .await;

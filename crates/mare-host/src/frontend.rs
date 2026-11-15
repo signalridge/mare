@@ -48,6 +48,15 @@ impl Host {
     // whichever plugin implements the contract (the builtin `agent`) answers them.
 
     async fn frontend(&self, event: &str, payload: serde_json::Value) -> Result<serde_json::Value> {
+        self.frontend_with_cancel(event, payload, None).await
+    }
+
+    async fn frontend_with_cancel(
+        &self,
+        event: &str,
+        payload: serde_json::Value,
+        cancel: Option<tokio_util::sync::CancellationToken>,
+    ) -> Result<serde_json::Value> {
         if matches!(event, "frontend/prompt" | "frontend/continue" | "frontend/steer" | "frontend/follow-up") {
             mare_binding::exec_gate::check_unpoisoned(self.lua())?;
         }
@@ -60,6 +69,17 @@ impl Host {
             && let Ok(Value::Table(opts_t)) = t.get::<Value>("opts")
         {
             opts_t.raw_set("output_schema", mare_shared::lua::json_to_lua_lossless(self.lua(), schema)?)?;
+        }
+        if let (Some(token), Value::Table(tbl)) = (cancel, &v) {
+            let opts = match tbl.get::<Value>("opts")? {
+                Value::Table(t) => t,
+                _ => {
+                    let t = self.lua().create_table()?;
+                    tbl.set("opts", t.clone())?;
+                    t
+                }
+            };
+            opts.set("cancel", self.lua().create_userdata(mare_binding::task::Token(token))?)?;
         }
         let r = self.kernel.bail(event, MultiValue::from_vec(vec![v])).await;
         Ok(mare_shared::lua::lua_to_json(self.lua(), r)?)
@@ -86,7 +106,21 @@ impl Host {
 
     /// Queue a steering message with explicit options (e.g. `source`).
     pub async fn steer_with(&self, text: &str, opts: serde_json::Value) -> Result<()> {
-        self.frontend_ack("frontend/steer", serde_json::json!({ "text": text, "opts": opts })).await.map(|_| ())
+        self.frontend_ack_with_cancel("frontend/steer", serde_json::json!({ "text": text, "opts": opts }), None)
+            .await
+            .map(|_| ())
+    }
+
+    /// `steer_with`, abandoned when `cancel` fires.
+    pub async fn steer_with_cancel(
+        &self,
+        text: &str,
+        opts: serde_json::Value,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        self.frontend_ack_with_cancel("frontend/steer", serde_json::json!({ "text": text, "opts": opts }), Some(cancel))
+            .await
+            .map(|_| ())
     }
 
     pub async fn follow_up(&self, text: &str) -> Result<()> {
@@ -95,11 +129,33 @@ impl Host {
 
     /// Queue a complete follow-up, including image blocks in `opts.images`.
     pub async fn follow_up_with(&self, text: &str, opts: serde_json::Value) -> Result<()> {
-        self.frontend_ack("frontend/follow-up", serde_json::json!({ "text": text, "opts": opts })).await.map(|_| ())
+        self.frontend_ack_with_cancel("frontend/follow-up", serde_json::json!({ "text": text, "opts": opts }), None)
+            .await
+            .map(|_| ())
     }
 
-    async fn frontend_ack(&self, event: &str, payload: serde_json::Value) -> Result<serde_json::Value> {
-        let reply = self.frontend(event, payload).await?;
+    pub async fn follow_up_with_cancel(
+        &self,
+        text: &str,
+        opts: serde_json::Value,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<()> {
+        self.frontend_ack_with_cancel(
+            "frontend/follow-up",
+            serde_json::json!({ "text": text, "opts": opts }),
+            Some(cancel),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn frontend_ack_with_cancel(
+        &self,
+        event: &str,
+        payload: serde_json::Value,
+        cancel: Option<tokio_util::sync::CancellationToken>,
+    ) -> Result<serde_json::Value> {
+        let reply = self.frontend_with_cancel(event, payload, cancel).await?;
         if let Some(error) = reply.get("error") {
             anyhow::bail!("{event}: {error}");
         }

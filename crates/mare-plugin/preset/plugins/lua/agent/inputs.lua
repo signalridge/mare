@@ -47,8 +47,24 @@ return function(D)
 			end
 		end
 	end
-	local function lock()
-		rx:recv()
+	local function lock(cancel)
+		if cancel then
+			if cancel:is_cancelled() then
+				error("cancelled", 0)
+			end
+			local winner = mare.task.select(function()
+				rx:recv()
+				return true
+			end, function()
+				cancel:wait()
+				return false
+			end)
+			if winner == 2 then
+				error("cancelled", 0)
+			end
+		else
+			rx:recv()
+		end
 		A.persist_inflight = A.persist_inflight + 1
 		return setmetatable({}, {
 			__close = function()
@@ -126,11 +142,17 @@ return function(D)
 			end
 		end
 	end
-	local function mutate(change, turn_id, on_commit)
+	local function mutate(change, turn_id, on_commit, cancel)
+		if cancel and cancel:is_cancelled() then
+			error("cancelled", 0)
+		end
 		local expected = owner(turn_id)
 		local result, did_commit = nil, false
 		do
-			local held <close> = lock()
+			local held <close> = lock(cancel)
+			if cancel and cancel:is_cancelled() then
+				error("cancelled", 0)
+			end
 			local current = owner()
 			if current.session_id ~= expected.session_id or current.generation ~= expected.generation then
 				error("input owner changed before queue admission", 0)
@@ -139,7 +161,7 @@ return function(D)
 			local changed, operation
 			result, changed, operation = change(q)
 			if changed ~= false or operation ~= nil then
-				commit(q, {}, nil, expected, operation)
+				commit(q, {}, cancel, expected, operation)
 				did_commit = true
 			end
 			enqueue_pub(snapshot())

@@ -73,7 +73,7 @@ pub(super) struct ChildRuntimeArgs {
     pub(super) shares_rules: bool,
     pub(super) cancel: CancellationToken,
     pub(super) ev_tx: mpsc::Sender<TapEvent>,
-    pub(super) steer_rx: mpsc::UnboundedReceiver<(String, Option<String>)>,
+    pub(super) steer_rx: mpsc::Receiver<(String, Option<String>)>,
     pub(super) res_tx: watch::Sender<Option<Result<serde_json::Value, super::ChildError>>>,
     pub(super) lifecycle: Option<mpsc::UnboundedSender<ChildEvent>>,
     pub(super) registry: AgentRegistry,
@@ -221,7 +221,7 @@ struct ChildHostArgs {
     shares_rules: bool,
     cancel: CancellationToken,
     ev_tx: mpsc::Sender<TapEvent>,
-    steer_rx: mpsc::UnboundedReceiver<(String, Option<String>)>,
+    steer_rx: mpsc::Receiver<(String, Option<String>)>,
     approvals: Option<mpsc::UnboundedSender<ChildEvent>>,
     child_id: u64,
 }

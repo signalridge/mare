@@ -46,6 +46,18 @@ function Sender:send(v) end
 ---@return boolean
 function Sender:is_closed() end
 
+---@class mare.BoundedSender
+local BoundedSender = {}
+---@async
+---@param v any
+---@return boolean
+function BoundedSender:send(v) end
+---@param v any
+---@return boolean
+function BoundedSender:try_send(v) end
+---@return boolean
+function BoundedSender:is_closed() end
+
 ---@class mare.Receiver
 local Receiver = {}
 ---@async
@@ -55,8 +67,9 @@ function Receiver:recv() end
 function Receiver:try_recv() end
 function Receiver:close() end
 
----@param capacity? integer optional positive capacity for a bounded channel
----@return mare.Sender, mare.Receiver
+---@overload fun(): mare.Sender, mare.Receiver
+---@param capacity integer positive capacity for a bounded channel
+---@return mare.BoundedSender, mare.Receiver
 function mare.task.channel(capacity) end
 ---@return mare.Token
 function mare.task.token() end

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+pub const STEER_QUEUE_CAPACITY: usize = 64;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentStatus {
@@ -77,7 +79,7 @@ pub(crate) struct AgentEntry {
     pub info: AgentInfo,
     pub result_rx: watch::Receiver<Option<Result<serde_json::Value, crate::agent::ChildError>>>,
     pub cancel: CancellationToken,
-    pub steer: mpsc::UnboundedSender<(String, Option<String>)>,
+    pub steer: mpsc::Sender<(String, Option<String>)>,
     pub collected: bool,
 }
 
@@ -229,7 +231,13 @@ impl AgentRegistry {
             }
             entry.steer.clone()
         };
-        Ok(sender.send((text, source)).is_ok())
+        match sender.try_send((text, source)) {
+            Ok(()) => Ok(true),
+            Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                Err(format!("steer queue is full (capacity {STEER_QUEUE_CAPACITY})"))
+            }
+        }
     }
 
     pub fn cancel(&self, id_or_name: &str) -> Result<bool, String> {
@@ -363,12 +371,12 @@ mod tests {
     type DummyEntry = (
         AgentEntry,
         watch::Sender<Option<Result<serde_json::Value, crate::agent::ChildError>>>,
-        mpsc::UnboundedReceiver<(String, Option<String>)>,
+        mpsc::Receiver<(String, Option<String>)>,
     );
 
     fn dummy_entry(id_num: u64, name: Option<&str>) -> DummyEntry {
         let (res_tx, res_rx) = watch::channel(None);
-        let (steer_tx, steer_rx) = mpsc::unbounded_channel();
+        let (steer_tx, steer_rx) = mpsc::channel(STEER_QUEUE_CAPACITY);
         let id = format!("agent-{id_num}");
         let entry = AgentEntry {
             info: AgentInfo {
@@ -505,5 +513,27 @@ mod tests {
         assert!(!waited_last.timed_out);
         assert_eq!(waited_last.status, AgentStatus::Completed);
         assert_eq!(waited_last.text.as_deref(), Some("done-65"));
+    }
+
+    #[tokio::test]
+    async fn steer_queue_enforces_capacity_rejects_full_recovers_on_drain_and_stops_on_cancel() {
+        let reg = AgentRegistry::default();
+        let res = reg.reserve_name(Some("worker")).unwrap();
+        let (entry, _res_tx, mut steer_rx) = dummy_entry(10, Some("worker"));
+        reg.insert(res, entry);
+
+        for i in 0..64 {
+            assert!(reg.steer("worker", format!("msg-{i}")).unwrap(), "expected steer {i} to succeed");
+        }
+        let full_err = reg.steer("worker", "overflow".into()).unwrap_err();
+        assert!(full_err.contains("full"), "expected full-queue error, got: {full_err}");
+
+        // Draining one message frees capacity for a subsequent steer.
+        assert_eq!(steer_rx.recv().await.as_deref(), Some("msg-0"));
+        assert!(reg.steer("worker", "recovered".into()).unwrap());
+
+        // Dropping receiver (or cancelling/finishing) stops delivery without panicking or blocking.
+        drop(steer_rx);
+        assert!(!reg.steer("worker", "after-close".into()).unwrap());
     }
 }

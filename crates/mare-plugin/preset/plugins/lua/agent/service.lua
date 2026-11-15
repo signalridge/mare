@@ -17,7 +17,8 @@ local function enqueue(s, queue, text, opts)
 			if opts and opts.turn_id then
 				s.ctx:emit_local("agent/commit", { turn_id = opts.turn_id, kind = "queued" })
 			end
-		end
+		end,
+		opts and opts.cancel
 	)
 	if not ok then
 		return nil, tostring(err)

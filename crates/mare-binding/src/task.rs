@@ -93,27 +93,59 @@ pub fn checked_token(opts: &Table) -> mlua::Result<Option<CancellationToken>> {
     opts.get::<Option<AnyUserData>>("cancel")?.map(|ud| Ok(ud.borrow::<Token>()?.0.clone())).transpose()
 }
 
-pub struct Sender(mpsc::UnboundedSender<Value>);
-pub struct Receiver(AsyncMutex<mpsc::UnboundedReceiver<Value>>);
-pub struct BoundedSender(mpsc::Sender<Value>);
-pub struct BoundedReceiver(AsyncMutex<mpsc::Receiver<Value>>);
+pub struct Sender {
+    tx: mpsc::UnboundedSender<Value>,
+    closed: CancellationToken,
+}
+pub struct Receiver {
+    rx: AsyncMutex<mpsc::UnboundedReceiver<Value>>,
+    closed: CancellationToken,
+}
+pub struct BoundedSender {
+    tx: mpsc::Sender<Value>,
+    closed: CancellationToken,
+}
+pub struct BoundedReceiver {
+    rx: AsyncMutex<mpsc::Receiver<Value>>,
+    closed: CancellationToken,
+}
 
 impl UserData for Sender {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("send", |_, this, v: Value| Ok(this.0.send(v).is_ok()));
-        m.add_method("is_closed", |_, this, ()| Ok(this.0.is_closed()));
+        m.add_method("send", |_, this, v: Value| {
+            if this.closed.is_cancelled() {
+                return Ok(false);
+            }
+            Ok(this.tx.send(v).is_ok())
+        });
+        m.add_method("is_closed", |_, this, ()| Ok(this.closed.is_cancelled() || this.tx.is_closed()));
     }
 }
 
 impl UserData for Receiver {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_method("recv", |_, this, ()| async move { Ok(this.0.lock().await.recv().await) });
-        m.add_method("try_recv", |_, this, ()| match this.0.try_lock() {
+        m.add_async_method("recv", |_, this, ()| async move {
+            let mut rx = this.rx.lock().await;
+            if this.closed.is_cancelled() {
+                rx.close();
+                return Ok(rx.try_recv().ok());
+            }
+            tokio::select! {
+                biased;
+                msg = rx.recv() => Ok(msg),
+                _ = this.closed.cancelled() => {
+                    rx.close();
+                    Ok(rx.try_recv().ok())
+                }
+            }
+        });
+        m.add_method("try_recv", |_, this, ()| match this.rx.try_lock() {
             Ok(mut rx) => Ok(rx.try_recv().ok()),
             Err(_) => Ok(None),
         });
         m.add_method("close", |_, this, ()| {
-            if let Ok(mut rx) = this.0.try_lock() {
+            this.closed.cancel();
+            if let Ok(mut rx) = this.rx.try_lock() {
                 rx.close();
             }
             Ok(())
@@ -124,23 +156,53 @@ impl UserData for Receiver {
 impl UserData for BoundedSender {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_async_method("send", |_, this, v: Value| {
-            let tx = this.0.clone();
-            async move { Ok(tx.send(v).await.is_ok()) }
+            let tx = this.tx.clone();
+            let closed = this.closed.clone();
+            async move {
+                if closed.is_cancelled() {
+                    return Ok(false);
+                }
+                tokio::select! {
+                    biased;
+                    _ = closed.cancelled() => Ok(false),
+                    res = tx.send(v) => Ok(res.is_ok()),
+                }
+            }
         });
-        m.add_method("try_send", |_, this, v: Value| Ok(this.0.try_send(v).is_ok()));
-        m.add_method("is_closed", |_, this, ()| Ok(this.0.is_closed()));
+        m.add_method("try_send", |_, this, v: Value| {
+            if this.closed.is_cancelled() {
+                return Ok(false);
+            }
+            Ok(this.tx.try_send(v).is_ok())
+        });
+        m.add_method("is_closed", |_, this, ()| Ok(this.closed.is_cancelled() || this.tx.is_closed()));
     }
 }
 
 impl UserData for BoundedReceiver {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_method("recv", |_, this, ()| async move { Ok(this.0.lock().await.recv().await) });
-        m.add_method("try_recv", |_, this, ()| match this.0.try_lock() {
+        m.add_async_method("recv", |_, this, ()| async move {
+            let mut rx = this.rx.lock().await;
+            if this.closed.is_cancelled() {
+                rx.close();
+                return Ok(rx.try_recv().ok());
+            }
+            tokio::select! {
+                biased;
+                msg = rx.recv() => Ok(msg),
+                _ = this.closed.cancelled() => {
+                    rx.close();
+                    Ok(rx.try_recv().ok())
+                }
+            }
+        });
+        m.add_method("try_recv", |_, this, ()| match this.rx.try_lock() {
             Ok(mut rx) => Ok(rx.try_recv().ok()),
             Err(_) => Ok(None),
         });
         m.add_method("close", |_, this, ()| {
-            if let Ok(mut rx) = this.0.try_lock() {
+            this.closed.cancel();
+            if let Ok(mut rx) = this.rx.try_lock() {
                 rx.close();
             }
             Ok(())
@@ -238,13 +300,18 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         lua.create_function(|lua, cap: Option<i64>| match cap {
             None => {
                 let (tx, rx) = mpsc::unbounded_channel();
-                Ok((lua.create_userdata(Sender(tx))?, lua.create_userdata(Receiver(AsyncMutex::new(rx)))?))
+                let closed = CancellationToken::new();
+                Ok((
+                    lua.create_userdata(Sender { tx, closed: closed.clone() })?,
+                    lua.create_userdata(Receiver { rx: AsyncMutex::new(rx), closed })?,
+                ))
             }
             Some(c) if c > 0 => {
                 let (tx, rx) = mpsc::channel(c as usize);
+                let closed = CancellationToken::new();
                 Ok((
-                    lua.create_userdata(BoundedSender(tx))?,
-                    lua.create_userdata(BoundedReceiver(AsyncMutex::new(rx)))?,
+                    lua.create_userdata(BoundedSender { tx, closed: closed.clone() })?,
+                    lua.create_userdata(BoundedReceiver { rx: AsyncMutex::new(rx), closed })?,
                 ))
             }
             Some(_) => Err(mlua::Error::runtime("mare.task.channel: capacity must be a positive integer")),
@@ -364,5 +431,55 @@ mod tests {
             assert!(blocked.is_err());
             assert!(lua.globals().get::<mlua::Value>("ran_after_poison").unwrap().is_nil());
         }
+    }
+
+    #[tokio::test]
+    async fn channel_close_wakes_concurrent_waiting_recv() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let lua = mlua::Lua::new();
+                let mare = lua.create_table().unwrap();
+                super::install(&lua, &mare).unwrap();
+                lua.globals().set("mare", mare).unwrap();
+
+                let ok: bool = lua
+                    .load(
+                        r#"
+                        for _, cap in ipairs({ false, 2 }) do
+                            local tx, rx = mare.task.channel(cap or nil)
+                            local entered_tx, entered_rx = mare.task.channel()
+                            local recv_done = false
+                            local recv_val = "sentinel"
+                            local waiter = mare.task.spawn(function()
+                                entered_tx:send(true)
+                                recv_val = rx:recv()
+                                recv_done = true
+                            end)
+
+                            assert(entered_rx:recv() == true)
+                            for _ = 1, 10 do
+                                mare.task.yield()
+                            end
+                            assert(not recv_done)
+
+                            rx:close()
+                            assert(tx:is_closed() == true, "is_closed must be true after close()")
+                            assert(tx:send("after") == false, "send after close must return false")
+
+                            local finished = mare.task.timeout(200, function()
+                                waiter:wait()
+                            end)
+                            assert(finished, "close() must wake waiting recv()")
+                            assert(recv_done and recv_val == nil)
+                        end
+                        return true
+                        "#,
+                    )
+                    .eval_async()
+                    .await
+                    .unwrap();
+                assert!(ok);
+            })
+            .await;
     }
 }

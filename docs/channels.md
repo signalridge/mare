@@ -26,6 +26,7 @@ subprocess/PTY output, tap event streams) MUST be bounded.
 | RPC provider stream | `crates/mare-cli/src/rpc/providers.rs` | External provider RPC response | `stream` consumer | 1024 | `block` (async send) | Provider call |
 | RPC host tool partials | `crates/mare-cli/src/rpc/host_tools.rs` | Host tool execution | RPC tool partial forwarder | 1024 | `block` (async send) | Tool call |
 | Headless output writer | `crates/mare-cli/src/headless_output.rs` | `headless::run` | Dedicated stdout writer thread | 1 | `block` (synchronous backpressure) | `Output` |
+| Subagent steer queue | `crates/mare-host/src/agent/mod.rs`, `agent_registry.rs` | `subagent_steer` tool / `mare.agent.steer` / RPC `agent.steer` | Child agent `steer_task` | `STEER_QUEUE_CAPACITY` (64) | `reject` (`try_send` error when full, `false` when closed) | `AgentRegistry` / `ChildRuntime` |
 
 ## 2. Internal, UI, & Lifecycle Channels (Registered Unbounded)
 
@@ -35,7 +36,6 @@ explicit structural upper bound and/or must remain non-yielding for `__close` / 
 | Class | Location | Producer | Consumer | Capacity | Full-queue behavior | Ownership & Upper-bound justification |
 |---|---|---|---|---|---|---|
 | `mare.task.channel()` (default) | `crates/mare-binding/src/task.rs` | Lua coroutines & `__close` finalizers | Lua coroutines | Unbounded (optional `capacity` for bounded) | N/A (sync `send`) | Owned by Lua caller. Used for 1-slot mutexes (`agent/inputs.lua:50`), per-request oneshots (`session/store.lua:494`), and `__close` cleanup (`session/store.lua:504`) which must never yield or drop. Bounded `mare.task.channel(capacity)` is available for yielding producers. |
-| Agent steer queue | `crates/mare-host/src/agent/mod.rs`, `agent_registry.rs` | User / RPC `steer` | Agent loop | Unbounded | N/A | Bounded by active human/RPC turn-steering commands per turn; drained every turn step. |
 | Child agent approvals | `crates/mare-host/src/approvals/child.rs` (`atx`) | Child agent hosts | Parent `answer_child_approval` | Unbounded | N/A | Bounded by `agent_tree::Scope::max_active` (default 16): each child blocks on a single oneshot approval at a time. |
 | TUI / Plain UI commands | `crates/mare-cli/src/app/event_loop.rs`, `plain.rs` | `UiShared` (`Host` / `mare.ui`) | TUI / Plain event loop | Unbounded | N/A | Bounded by active modal dialogs (1 at a time via `UiWaits`) and human-rate UI updates; drained on every event loop tick. |
 | TUI `AppMsg` | `crates/mare-cli/src/app/event_loop.rs` | Background TUI workers (image decode, etc.) | TUI event loop | Unbounded | N/A | Bounded by active terminal frame / viewport work; drained on every event loop tick. |

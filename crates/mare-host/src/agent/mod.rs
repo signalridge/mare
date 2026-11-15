@@ -48,7 +48,7 @@ pub struct AgentHandle {
     events: AsyncMutex<mpsc::Receiver<TapEvent>>,
     result: watch::Receiver<Option<Result<serde_json::Value, ChildError>>>,
     cancel: CancellationToken,
-    steer: mpsc::UnboundedSender<(String, Option<String>)>,
+    steer: mpsc::Sender<(String, Option<String>)>,
 }
 
 impl UserData for AgentHandle {
@@ -86,7 +86,13 @@ impl UserData for AgentHandle {
             this.cancel.cancel();
             Ok(())
         });
-        m.add_method("steer", |_, this, text: String| Ok(this.steer.send((text, None)).is_ok()));
+        m.add_method("steer", |_, this, text: String| match this.steer.try_send((text, None)) {
+            Ok(()) => Ok(true),
+            Err(mpsc::error::TrySendError::Closed(_)) => Ok(false),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                Err(rt_err(format!("steer queue is full (capacity {})", crate::agent_registry::STEER_QUEUE_CAPACITY)))
+            }
+        });
     }
 }
 
@@ -187,7 +193,7 @@ fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(Agen
         spec["agent_label"] = l;
     }
 
-    let (steer_tx, steer_rx) = mpsc::unbounded_channel::<(String, Option<String>)>();
+    let (steer_tx, steer_rx) = mpsc::channel::<(String, Option<String>)>(crate::agent_registry::STEER_QUEUE_CAPACITY);
     let cancel = scope.cancel.clone();
     let entry_info = AgentInfo {
         id: agent_id.clone(),
@@ -391,7 +397,7 @@ mod tests {
         let lua = Lua::new();
         let (tx, rx) = watch::channel(None);
         let (_events_tx, events) = mpsc::channel(1);
-        let (steer, _steer_rx) = mpsc::unbounded_channel();
+        let (steer, _steer_rx) = mpsc::channel(crate::agent_registry::STEER_QUEUE_CAPACITY);
         let cancel = CancellationToken::new();
         let handle = lua
             .create_userdata(AgentHandle {
