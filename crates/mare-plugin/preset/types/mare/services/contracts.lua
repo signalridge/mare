@@ -313,10 +313,13 @@ return {
 				result = list_of(model),
 			},
 			get_model = {
-				doc = "The session's current model.",
+				doc = "The session's current model, or with ref any model the providers resolve (hidden "
+					.. "ones and ids a provider serves without listing them included); never changes the selection.",
 				expose = "both",
 				access = "peer",
 				scope = "session",
+				params = object({ ref = string }),
+				order = { "ref" },
 				result = model,
 			},
 			set_model = {

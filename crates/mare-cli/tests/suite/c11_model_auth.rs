@@ -67,6 +67,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
                         name = "Down Model",
                         unavailable = "maintenance window",
                     },
+                    { id = "secret-model", name = "Secret Model", hidden = true, reasoning = true },
                 },
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
@@ -80,7 +81,15 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
                         },
                         only = { "low", "custom_max" },
                         default = "custom_max",
+                        cycleable = true,
                         wire = { chat = function() end },
+                    },
+                    verbosity = {
+                        type = "enum",
+                        options = { "terse", "full" },
+                        default = "full",
+                        cycleable = false,
+                        wire = { chat = { verbosity = "$value" } },
                     },
                 },
             })
@@ -88,11 +97,9 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         )
         .await;
 
-        let cap_json: String = eval(
-            &host,
-            r#"for _, m in ipairs(C:call_service("llm", "list_models", {}).data) do if m.ref == "probe/ready-model" then return mare.json.encode(m) end end"#,
-        )
-        .await;
+        // by ref through the contract's JSON adapter (the RPC path), with no change of selection
+        let by_ref = |r: &str| format!(r#"return mare.json.encode(C:call_service("llm", "get_model", {{ ref = "{r}" }}))"#);
+        let cap_json: String = eval(&host, &by_ref("probe/ready-model")).await;
         let cap: Value = serde_json::from_str(&cap_json).unwrap();
         assert_eq!(cap["ref"], "probe/ready-model");
         assert_eq!(cap["available"], true);
@@ -106,16 +113,43 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         let params = cap["parameters"].as_array().unwrap();
         assert_eq!(params[0]["id"], "effort");
         assert_eq!(params[0]["values"], json!(["low", "custom_max"]));
-
-        let down_json: String = eval(
+        let param = |id: &str| params.iter().find(|p| p["id"] == id).unwrap().clone();
+        // false is a value, not "unset": both values survive, on the RPC path and in Lua
+        assert_eq!(param("effort")["cycleable"], true, "{cap}");
+        assert_eq!(param("verbosity")["cycleable"], false, "{cap}");
+        let lua_cycleable: (bool, bool) = eval(
             &host,
-            r#"for _, m in ipairs(C:call_service("llm", "list_models", {}).data) do if m.ref == "probe/down-model" then return mare.json.encode(m) end end"#,
+            r#"local d = LLM:capabilities(nil, "probe/ready-model")
+               local by = {}
+               for _, p in ipairs(d.parameters) do by[p.id] = p end
+               return by.effort.cycleable, by.verbosity.cycleable"#,
         )
         .await;
+        assert_eq!(lua_cycleable, (true, false));
+
+        let down_json: String = eval(&host, &by_ref("probe/down-model")).await;
         let down: Value = serde_json::from_str(&down_json).unwrap();
         assert_eq!(down["available"], false);
         assert_eq!(down["unavailable_reason"], "maintenance window");
         assert_eq!(down["ready"], false);
+
+        // a hidden model is not listed but can be described; so can an id the provider serves
+        // without listing it
+        let listed: String = eval(
+            &host,
+            r#"local refs = {} for _, m in ipairs(C:call_service("llm", "list_models", {}).data) do refs[#refs + 1] = m.ref end return table.concat(refs, ",")"#,
+        )
+        .await;
+        assert!(!listed.contains("probe/secret-model") && !listed.contains("probe/unlisted"), "{listed}");
+        let hidden: Value = serde_json::from_str(&eval::<String>(&host, &by_ref("probe/secret-model")).await).unwrap();
+        assert_eq!((hidden["ref"].clone(), hidden["reasoning"].clone()), (json!("probe/secret-model"), json!(true)), "{hidden}");
+        let unlisted: Value = serde_json::from_str(&eval::<String>(&host, &by_ref("probe/unlisted-1")).await).unwrap();
+        assert_eq!((unlisted["ref"].clone(), unlisted["provider"].clone()), (json!("probe/unlisted-1"), json!("probe")), "{unlisted}");
+        let unknown_described: bool =
+            eval(&host, r#"return pcall(C.call_service, C, "llm", "get_model", { ref = "nonexistent/missing" })"#).await;
+        assert!(!unknown_described, "a ref no provider resolves is an error");
+        let current: String = eval(&host, r#"return C:call_service("llm", "get_model", {}).ref"#).await;
+        assert_eq!(current, "probe/ready-model", "describing models never changes the selection");
 
         let unknown_ok: bool =
             eval(&host, r#"return pcall(C.call_service, C, "llm", "set_model", { ref = "nonexistent/missing" })"#)

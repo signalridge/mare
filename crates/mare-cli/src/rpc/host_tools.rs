@@ -306,6 +306,10 @@ pub(super) fn subscribe_hooks_batch(
         if conn.host.kernel.is_local_event(&h.event) {
             return Err((codes::INVALID_PARAMS, format!("private process-local hook: {}", h.event)));
         }
+        // A peer hooks only public events, the same set its event stream may carry.
+        if !conn.primary && !proto::headless::is_public_with(&h.event, &crate::headless::public_extra(&conn.host)) {
+            return Err((codes::INVALID_PARAMS, format!("not a public event for a peer hook: {}", h.event)));
+        }
     }
     let mut subscribed: Vec<(String, u64)> = Vec::with_capacity(hooks.len());
     for h in hooks {

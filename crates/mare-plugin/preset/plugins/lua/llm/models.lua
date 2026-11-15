@@ -639,7 +639,10 @@ return function(D)
 		return type(v) == "string" and v or nil
 	end
 	local function flag(v)
-		return type(v) == "boolean" and v or nil
+		if type(v) == "boolean" then
+			return v -- false is a value too (cycleable = false), not "unset"
+		end
+		return nil
 	end
 	local function whole(v)
 		return math.type(v) == "integer" and v or nil
@@ -752,9 +755,10 @@ return function(D)
 		return { data = mare.json.array(data) }
 	end
 
-	--- get_model() -> the descriptor of the session's current model
-	function llm.get_model(self, caller)
-		local descriptor, err = self:capabilities(caller)
+	--- get_model(ref?) -> the descriptor of the session's current model, or of the model `ref`
+	--- resolves to (hidden and unlisted ones included); the selection never changes
+	function llm.get_model(self, caller, ref)
+		local descriptor, err = self:capabilities(caller, ref)
 		if not descriptor then
 			error(err, 0)
 		end

@@ -192,9 +192,12 @@ function LlmService:set_model(ref, opts) end
 --- Every visible model's descriptor, sorted by ref. RPC `llm.list_models`.
 ---@return {data: table[]}
 function LlmService:list_models() end
---- The descriptor of the session's current model; raises when none is selected. RPC `llm.get_model`.
+--- The descriptor of the session's current model, or with `ref` of any model the providers
+--- resolve (hidden ones and ids a provider serves without listing them); never changes the
+--- selection. Raises when none is selected or `ref` resolves to nothing. RPC `llm.get_model`.
+---@param ref? string
 ---@return table
-function LlmService:get_model() end
+function LlmService:get_model(ref) end
 --- Providers and their masked login state. RPC `llm.list_providers`.
 ---@return {data: table[]}
 function LlmService:list_providers() end

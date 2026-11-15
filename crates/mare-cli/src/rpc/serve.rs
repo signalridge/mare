@@ -211,8 +211,12 @@ async fn serve_inner<R, W>(
                         None => pat == method,
                     })
                 });
+            let extra = crate::headless::public_extra(&tap_host);
+            // A peer's `include` narrows, never widens: it only ever selects public events (the
+            // built-in set plus configured `public_events`, until the event registry decides it).
             let selected = allowed
-                && filter.read().expect("event filter poisoned").wants(name, &crate::headless::public_extra(&tap_host));
+                && (primary || proto::headless::is_public_with(name, &extra))
+                && filter.read().expect("event filter poisoned").wants(name, &extra);
             let tracking = matches!(
                 name,
                 "status/changed" | "app/shutdown" | "session/changed" | "session/start" | "agent/start" | "agent/end"

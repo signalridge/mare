@@ -706,13 +706,13 @@ fn primary_output_loss_aborts_a_peer_started_turn() {
 
 #[test]
 fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
-    // Built-in events encode; an internal event a plugin emits with a function value does not.
+    // A public event (one a peer may receive) whose payload cannot be encoded.
     let unencodable = r#"
         return {
             name = "unencodable",
             apply = function(ctx)
                 ctx:on("agent/start", function()
-                    ctx:emit("internal/unencodable", { bad = function() end })
+                    ctx:emit("agent/notice", { level = "info", text = "x", bad = function() end })
                 end)
             end,
         }
@@ -725,6 +725,8 @@ fn peer_event_encoding_failure_does_not_abort_the_primary_turn() {
         &[("unencodable.lua", unencodable)],
     );
     let _wd = watchdog(s.child.id(), 45);
+    // the primary does not select the broken event; only the peer's stream meets it
+    s.primary.call("events.subscribe", json!({ "include": ["agent/end"] }), |_| json!(null));
     let mut peer = s.peer();
     peer.call("events.subscribe", json!({"include":["*"]}), |_| json!(null));
     let id = s.primary.request("prompt", json!({"text":"go", "wait":true}));
@@ -852,3 +854,146 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
 }
 
 mod client;
+
+/// rev-base p1 must-fix 2: a peer's `include` narrows its stream and never widens it. A peer
+/// allowed `events.subscribe` that names a non-public event (`context/transform` carries the
+/// whole history) receives only the public ones it named; `hooks.subscribe` refuses a
+/// non-public event for a peer and accepts a public one.
+#[test]
+fn a_peer_include_or_hook_never_reaches_non_public_events() {
+    let mut s = session(json!([{ "text": "primary done" }]), "allow = { 'events.subscribe', 'hooks.subscribe' }");
+    let _wd = watchdog(s.child.id(), 45);
+    let mut peer = s.peer_with(json!({ "hooks": true }));
+    let sub =
+        peer.call("events.subscribe", json!({ "include": ["context/transform", "agent/start", "agent/end"] }), |_| {
+            json!(null)
+        });
+    assert!(sub["error"].is_null(), "{sub}");
+    let refused =
+        peer.call("hooks.subscribe", json!({ "hooks": [{ "event": "request/build", "mode": "waterfall" }] }), |_| {
+            json!(null)
+        });
+    assert_eq!(err_code(&refused), -32602, "{refused}");
+    let accepted =
+        peer.call("hooks.subscribe", json!({ "hooks": [{ "event": "agent/turn-end", "mode": "emit" }] }), |_| {
+            json!(null)
+        });
+    assert!(accepted["error"].is_null(), "{accepted}");
+
+    let id = s.primary.request("prompt", json!({ "text": "go", "wait": true }));
+    let mut seen = Vec::new();
+    let mut hooked = 0;
+    let mut barrier = None;
+    loop {
+        let m = peer.read();
+        if m["method"] == "hook.call" {
+            hooked += 1;
+            peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": {} }));
+        } else if m["method"] == "event" {
+            let kind = m["params"]["type"].as_str().unwrap().to_string();
+            if kind == "agent/end" && barrier.is_none() {
+                // every reply waits for the events queued before it: nothing is still in flight
+                barrier = Some(peer.request("status.get", json!({})));
+            }
+            seen.push(kind);
+        } else if barrier.is_some() && m.get("id") == barrier.map(|b| json!(b)).as_ref() {
+            break;
+        }
+        assert_ne!(m["method"], "stream.failed", "{m}");
+    }
+    let result = s.primary.wait(id, |_| json!(null));
+    assert_eq!(result["result"]["result"]["text"], "primary done", "{result}");
+    assert!(seen.contains(&"agent/start".to_string()) && seen.contains(&"agent/end".to_string()), "{seen:?}");
+    assert!(!seen.iter().any(|k| k == "context/transform"), "a non-public event reached the peer: {seen:?}");
+    assert!(hooked > 0, "the public hook was called");
+    drop(peer);
+    s.shutdown();
+}
+
+/// A service a peer may call that performs another operation for it, directly or from a task
+/// branch it starts (`ctx:spawn`, a timer, `mare.task.select`).
+const RELAY_PLUGIN: &str = r#"
+return { name = "relay", inject = { "llm" }, provide = { "relay" }, contracts = { relay = { methods = {
+    run = { doc = "perform op for the caller, through via", expose = "both", access = "peer",
+        params = { type = "object", properties = { op = { type = "string" }, via = { type = "string" },
+            effort = { type = "string" } }, required = { "op", "via" }, additionalProperties = false },
+        order = { "op", "via", "effort" }, result = { type = "object" } },
+} } }, apply = function(ctx)
+    local ops = {
+        effort = function(effort) ctx.llm:set_effort(effort, { save = false }) end,
+        model = function() ctx.llm:set_model("faux/echo2", { save = false }) end,
+        logout = function() ctx.llm:logout("openai") end,
+    }
+    local function settle(start, f)
+        local tx, rx = mare.task.channel()
+        start(function() tx:send({ pcall(f) }) end)
+        return rx:recv()
+    end
+    local via = {
+        direct = function(f) return { pcall(f) } end,
+        spawn = function(f) return settle(function(g) ctx:spawn(g) end, f) end,
+        timer = function(f) return settle(function(g) ctx:after(1, g) end, f) end,
+        select = function(f) local _, ok, err = mare.task.select(function() return pcall(f) end) return { ok, err } end,
+    }
+    ctx:provide("relay", { run = function(_, _, op, how, effort)
+        local r = via[how](function() return ops[op](effort) end)
+        if not r[1] then error(r[2], 0) end
+        return {}
+    end })
+end }
+"#;
+
+/// rev-base p1 should-fix 3: authority follows a real peer through one relay service on every
+/// task path. A granted `access = peer` operation succeeds and takes effect; an ungranted
+/// `access = peer` operation and a granted-by-name `access = primary` one are refused, with no
+/// effect, directly and through spawn, timer and select.
+#[test]
+fn a_peer_relay_keeps_its_authority_on_every_task_path() {
+    let mut s = session_env(
+        json!([]),
+        r#"allow = { "relay.*", "llm.set_effort", "llm.logout" }"#,
+        false,
+        &[],
+        &[("relay.lua", RELAY_PLUGIN)],
+    );
+    let _wd = watchdog(s.child.id(), 90);
+    let p = &mut s.primary;
+    let login =
+        p.call("llm.login", json!({ "provider": "openai", "method": "api_key", "key": "sk-relay" }), |_| json!(null));
+    assert!(login["error"].is_null(), "{login}");
+    let sub = p.call("events.subscribe", json!({ "include": ["model/changed"] }), |_| json!(null));
+    assert!(sub["error"].is_null(), "{sub}");
+    let mut peer = s.peer();
+    for (i, how) in ["direct", "spawn", "timer", "select"].into_iter().enumerate() {
+        let effort = ["low", "medium", "high", "low"][i];
+        let ok = peer.call("relay.run", json!({ "op": "effort", "via": how, "effort": effort }), |_| json!(null));
+        assert_eq!(ok["result"], json!({}), "{how}: {ok}");
+        for op in ["model", "logout"] {
+            let denied = peer.call("relay.run", json!({ "op": op, "via": how }), |_| json!(null));
+            assert!(
+                denied["error"].is_object() && denied["error"].to_string().contains("denied"),
+                "{how}/{op} must be refused: {denied}"
+            );
+        }
+        // read through a reply barrier (a reply waits for the events queued before it): the
+        // granted effort took effect, the refused model switch never happened
+        let id = s.primary.request("options.get", json!({ "keys": ["effort", "model"] }));
+        let mut switches = Vec::new();
+        let options = loop {
+            let m = s.primary.read();
+            if m["method"] == "event" {
+                switches.push(m["params"].clone());
+            } else if m["id"] == json!(id) {
+                break m;
+            }
+        };
+        assert!(switches.is_empty(), "{how}: a refused set_model switched the model: {switches:?}");
+        assert_eq!(options["result"]["effort"], effort, "{how}: {options}");
+        assert_eq!(options["result"]["model"], "faux/echo", "{how}: {options}");
+    }
+    let providers = s.primary.call("llm.list_providers", json!({}), |_| json!(null));
+    let openai = providers["result"]["data"].as_array().unwrap().iter().find(|p| p["provider"] == "openai").unwrap();
+    assert_eq!(openai["logged_in"], true, "a refused logout removed the credential: {openai}");
+    drop(peer);
+    s.shutdown();
+}

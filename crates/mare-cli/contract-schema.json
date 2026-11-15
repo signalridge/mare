@@ -1,14 +1,17 @@
 {
   "llm.get_model": {
-    "description": "The session's current model.",
+    "description": "The session's current model, or with ref any model the providers resolve (hidden ones and ids a provider serves without listing them included); never changes the selection.",
     "params": {
-      "type": "object",
       "additionalProperties": false,
       "properties": {
+        "ref": {
+          "type": "string"
+        },
         "session_id": {
           "type": "string"
         }
       },
+      "type": "object",
       "required": [
         "session_id"
       ]
