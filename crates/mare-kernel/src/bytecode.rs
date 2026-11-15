@@ -8,7 +8,7 @@ use mlua::Lua;
 /// Compile a Lua file through the bytecode cache (Neovim `vim.loader` style): entries live in
 /// ~/.cache/mare/luac keyed by path and are valid for the same mtime + size + mare version.
 pub fn compile_cached(lua: &Lua, path: &std::path::Path, chunk_name: &str) -> anyhow::Result<Vec<u8>> {
-    mare_binding::exec_ctx::check_process_path(lua, "read", &path.to_string_lossy())?;
+    mare_shared::exec_ctx::check_process_path(lua, "read", &path.to_string_lossy())?;
     if mare_shared::exec_ctx::current(lua).is_some() {
         // The cache is host-owned and may be outside the tool's policy. Do not inspect or
         // modify it on a tool's behalf; compile the already-checked source directly.

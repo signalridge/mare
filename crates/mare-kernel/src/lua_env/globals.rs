@@ -57,14 +57,14 @@ return setmetatable({}, {
         loader.set(
             "reset",
             lua.create_function(|lua, path: Option<String>| {
-                mare_binding::exec_ctx::refuse_deny_read(lua, "loader.reset")?;
+                mare_shared::exec_ctx::refuse_deny_read(lua, "loader.reset")?;
                 Ok(loader_reset(path.as_deref().map(std::path::Path::new)))
             })?,
         )?;
         loader.set(
             "prune",
             lua.create_function(|lua, ()| {
-                mare_binding::exec_ctx::refuse_deny_read(lua, "loader.prune")?;
+                mare_shared::exec_ctx::refuse_deny_read(lua, "loader.prune")?;
                 Ok(loader_prune())
             })?,
         )?;

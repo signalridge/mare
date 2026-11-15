@@ -466,12 +466,29 @@ pub fn refuse_deny_read(lua: &Lua, what: &str) -> mlua::Result<()> {
     Ok(())
 }
 
+struct BindingEnforcer;
+
+impl exec_ctx::Enforcer for BindingEnforcer {
+    fn is_active(&self, lua: &Lua) -> mlua::Result<bool> {
+        Ok(active(lua)?.is_some())
+    }
+
+    fn check_process_path(&self, lua: &Lua, op: &str, target: &str) -> mlua::Result<()> {
+        check_process_path(lua, op, target)
+    }
+
+    fn refuse_deny_read(&self, lua: &Lua, what: &str) -> mlua::Result<()> {
+        refuse_deny_read(lua, what)
+    }
+}
+
 /// `mare.exec`: `run(ctx, fn, ...)` runs `fn` in a fresh thread tagged with `ctx` (used by the
 /// tools service for every tool call), `current()`, `check(op, target)`; plus context
 /// inheritance for `coroutine.create/wrap` and checks on the raw stdlib escape hatches
 /// (`io.open`, `io.lines`, `io.output`, `os.remove`, `os.rename`; `io.popen` and
 /// `os.execute` are refused while a policy is active — they can't be confined).
 pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    exec_ctx::install_enforcer(lua, std::rc::Rc::new(BindingEnforcer));
     let t = lua.create_table()?;
     t.set(
         "run",

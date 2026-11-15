@@ -100,7 +100,7 @@ impl Kernel {
                 for cand in [dir.join(format!("{rel}.lua")), dir.join(&rel).join("init.lua")] {
                     // Candidate metadata and the source/bytecode cache both derive from this
                     // path. A tool must not use the module loader to read around its policy.
-                    mare_binding::exec_ctx::check_process_path(lua, "read", &cand.to_string_lossy())?;
+                    mare_shared::exec_ctx::check_process_path(lua, "read", &cand.to_string_lossy())?;
                     if cand.is_file() {
                         let code = compile_cached(lua, &cand, &format!("@{}", cand.display()))
                             .map_err(|e| mlua::Error::runtime(format!("loading module {name}: {e}")))?;

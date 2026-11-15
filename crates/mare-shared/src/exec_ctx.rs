@@ -205,3 +205,48 @@ pub fn check_mutation(lua: &Lua, operation: &str) -> mlua::Result<()> {
     }
     Ok(())
 }
+
+/// Policy-enforcement hook registered by higher-level bindings (`mare-binding::exec_ctx::install`).
+pub trait Enforcer: 'static {
+    fn is_active(&self, lua: &Lua) -> mlua::Result<bool>;
+    fn check_process_path(&self, lua: &Lua, op: &str, target: &str) -> mlua::Result<()>;
+    fn refuse_deny_read(&self, lua: &Lua, what: &str) -> mlua::Result<()>;
+}
+
+/// Register the VM-local execution-context policy enforcer.
+pub fn install_enforcer(lua: &Lua, enforcer: std::rc::Rc<dyn Enforcer>) {
+    lua.set_app_data(enforcer);
+}
+
+fn enforcer(lua: &Lua) -> mlua::Result<std::rc::Rc<dyn Enforcer>> {
+    lua.app_data_ref::<std::rc::Rc<dyn Enforcer>>()
+        .map(|e| e.clone())
+        .ok_or_else(|| crate::lua::rt_err("exec_ctx enforcer not installed"))
+}
+
+/// Whether the calling thread has an active sandbox policy.
+pub fn is_active(lua: &Lua) -> mlua::Result<bool> {
+    if current(lua).is_none() {
+        return Ok(false);
+    }
+    enforcer(lua)?.is_active(lua)
+}
+
+/// Check a path opened by a native Lua file API, which uses the process cwd.
+pub fn check_process_path(lua: &Lua, op: &str, target: &str) -> mlua::Result<()> {
+    if target.contains('\0') {
+        return Err(crate::lua::rt_err("file path contains NUL"));
+    }
+    if current(lua).is_none() {
+        return Ok(());
+    }
+    enforcer(lua)?.check_process_path(lua, op, target)
+}
+
+/// Refuse a tool operation whose implicit file accesses cannot be checked per path yet.
+pub fn refuse_deny_read(lua: &Lua, what: &str) -> mlua::Result<()> {
+    if current(lua).is_none() {
+        return Ok(());
+    }
+    enforcer(lua)?.refuse_deny_read(lua, what)
+}

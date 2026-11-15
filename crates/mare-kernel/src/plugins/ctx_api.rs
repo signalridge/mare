@@ -135,7 +135,7 @@ impl UserData for Ctx {
                 }
             }
             let cancel = match options.and_then(|options| options.get::<Option<AnyUserData>>("cancel").transpose()).transpose()? {
-                Some(token) => token.borrow::<mare_binding::task::Token>()?.0.clone(),
+                Some(token) => token.borrow::<mare_shared::lua::Token>()?.0.clone(),
                 None => tokio_util::sync::CancellationToken::new(),
             };
             let arguments = if arguments.is_nil() { serde_json::json!({}) } else { mare_shared::lua::strict_lua_to_json(&lua, arguments)? };

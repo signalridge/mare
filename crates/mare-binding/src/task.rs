@@ -13,7 +13,7 @@ use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::{AbortHandle, JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-pub use mare_shared::lua::TaskHandle;
+pub use mare_shared::lua::{TaskHandle, Token};
 
 /// A dropped select must not detach any of the tasks it created.
 struct AbortBranches(Vec<AbortHandle>);
@@ -77,24 +77,6 @@ async fn run_scoped_call(lua: &Lua, context: Option<Table>, f: Function, args: M
     owner.resume::<()>(())?;
     let future = slot.borrow_mut().take().expect("starter installed the call");
     ScopedFuture { future: Some(Box::pin(future)), context: Some(cleanup) }.await
-}
-
-#[derive(Clone)]
-pub struct Token(pub CancellationToken);
-
-impl UserData for Token {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_method("cancel", |_, this, ()| {
-            this.0.cancel();
-            Ok(())
-        });
-        m.add_method("is_cancelled", |_, this, ()| Ok(this.0.is_cancelled()));
-        m.add_method("child", |_, this, ()| Ok(Self(this.0.child_token())));
-        m.add_async_method("wait", |_, this, ()| async move {
-            this.0.cancelled().await;
-            Ok(())
-        });
-    }
 }
 
 /// Extract an optional cancellation token from an options table field `cancel`.

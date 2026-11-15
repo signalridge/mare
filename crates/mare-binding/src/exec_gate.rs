@@ -105,9 +105,7 @@ pub(crate) fn take_completion_failure(lua: &Lua) -> bool {
     std::mem::take(&mut gate(lua).state.borrow_mut().fail_next_completion)
 }
 
-pub fn check_unpoisoned(lua: &Lua) -> mlua::Result<()> {
-    mare_shared::session_barrier::barrier(lua).check()
-}
+pub use mare_shared::session_barrier::check_unpoisoned;
 
 /// One open journal, or an auxiliary file which must not arm the execution gate.
 pub struct JournalHold {

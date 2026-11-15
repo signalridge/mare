@@ -40,3 +40,8 @@ impl SessionBarrier {
         }
     }
 }
+
+/// Fail if this VM's session barrier has been poisoned.
+pub fn check_unpoisoned(lua: &Lua) -> mlua::Result<()> {
+    barrier(lua).check()
+}

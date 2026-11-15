@@ -763,6 +763,25 @@ impl UserData for TaskHandle {
     }
 }
 
+/// Lua-exposed wrapper around a `tokio_util::sync::CancellationToken`.
+#[derive(Clone)]
+pub struct Token(pub tokio_util::sync::CancellationToken);
+
+impl UserData for Token {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("cancel", |_, this, ()| {
+            this.0.cancel();
+            Ok(())
+        });
+        m.add_method("is_cancelled", |_, this, ()| Ok(this.0.is_cancelled()));
+        m.add_method("child", |_, this, ()| Ok(Self(this.0.child_token())));
+        m.add_async_method("wait", |_, this, ()| async move {
+            this.0.cancelled().await;
+            Ok(())
+        });
+    }
+}
+
 pub fn copy_json_metadata(lua: &Lua, source: &Value, target: &Value) -> mlua::Result<()> {
     fn walk(lua: &Lua, source: &Value, target: &Value) -> mlua::Result<()> {
         let (Value::Table(source), Value::Table(target)) = (source, target) else { return Ok(()) };

@@ -170,7 +170,7 @@ impl ServiceExports {
 impl Kernel {
     /// Remote code is never relabeled confined by a local wrapper or a JSON flag.
     pub fn check_service_scope(&self, unconfined: bool) -> Result<(), ServiceCallError> {
-        if unconfined && mare_binding::exec_ctx::active(self.lua())?.is_some() {
+        if unconfined && mare_shared::exec_ctx::is_active(self.lua())? {
             return Err(ServiceCallError::Unconfined);
         }
         Ok(())
@@ -222,7 +222,7 @@ impl Kernel {
         arguments: Json,
         cancel: CancellationToken,
     ) -> Result<Json, ServiceCallError> {
-        mare_binding::exec_gate::check_unpoisoned(self.lua())?;
+        mare_shared::session_barrier::check_unpoisoned(self.lua())?;
         let (_, caller_cancel) = self.service_caller(&caller)?;
         let (implementation, definition, provider_cancel) = {
             let state = self.st();
