@@ -238,8 +238,18 @@ fn json_estimated_bytes(v: &J) -> usize {
     }
 }
 
+/// Fixed per-entry container overhead on top of `size_of::<PromptRequestEntry>()`: the two
+/// `String` headers for the request id (one as the `entries` map key, one in the `order` queue)
+/// plus 16 bytes for the hash map's control byte and load-factor slack per slot.
+const PROMPT_REQUEST_ENTRY_OVERHEAD: usize = 2 * std::mem::size_of::<String>() + 16;
+
+/// Estimated bytes one cached entry holds: the entry itself, container overhead, the request id
+/// stored twice (map key + order queue), and the cached answer.
 fn prompt_entry_bytes(rid: &str, answer: &J) -> usize {
-    std::mem::size_of::<PromptRequestEntry>() + rid.len() + json_estimated_bytes(answer)
+    std::mem::size_of::<PromptRequestEntry>()
+        + PROMPT_REQUEST_ENTRY_OVERHEAD
+        + 2 * rid.len()
+        + json_estimated_bytes(answer)
 }
 
 impl PromptRequestCache {
@@ -402,6 +412,10 @@ const PROMPT_REQUESTS_MAX: usize = 4096;
 const PROMPT_REQUEST_SESSIONS_MAX: usize = 64;
 const PROMPT_REQUESTS_TOTAL_MAX: usize = 16_384;
 const PROMPT_REQUESTS_TOTAL_BYTES_MAX: usize = 16 * 1024 * 1024;
+/// Longest accepted `prompt` `requestId`. Checked before the prompt runs so every accepted id
+/// fits the cache byte budget (an uncacheable id would run without being retry-safe).
+const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
+const _: () = assert!(2 * PROMPT_REQUEST_ID_MAX_BYTES + 4096 < PROMPT_REQUESTS_TOTAL_BYTES_MAX);
 
 pub(super) fn remove_prompt_requests_session(sid: &str) {
     let _ = PROMPT_REQUESTS.try_with(|m| {
@@ -427,24 +441,15 @@ fn track_active_session(conn: &Conn, info: &J) {
     }
 }
 
-fn clear_deleted_session_prompt_requests(
-    active_session: &RefCell<Option<String>>,
-    delete_current: bool,
-    target: Option<&str>,
-    res: &J,
-) {
-    if let Some(deleted_id) = res.get("deleted_id").and_then(J::as_str) {
-        remove_prompt_requests_session(deleted_id);
-        if active_session.borrow().as_deref() == Some(deleted_id) {
-            *active_session.borrow_mut() = None;
-        }
-    } else if delete_current && let Some(sid) = active_session.borrow_mut().take() {
-        remove_prompt_requests_session(&sid);
-    } else if let Some(sid) = target {
-        remove_prompt_requests_session(sid);
-        if active_session.borrow().as_deref() == Some(sid) {
-            *active_session.borrow_mut() = None;
-        }
+fn clear_deleted_session_prompt_requests(active_session: &RefCell<Option<String>>, res: &J) {
+    // only a real delete clears receipts, keyed by the id the service reports as deleted; a
+    // failed delete (`nil, err` -> null) keeps them so a retried prompt stays idempotent
+    let Some(deleted_id) = res.get("deleted_id").and_then(J::as_str) else {
+        return;
+    };
+    remove_prompt_requests_session(deleted_id);
+    if active_session.borrow().as_deref() == Some(deleted_id) {
+        *active_session.borrow_mut() = None;
     }
     if let Some(new_id) = res.get("id").and_then(J::as_str) {
         *active_session.borrow_mut() = Some(new_id.to_string());
@@ -646,11 +651,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::SESSION_DELETE => {
             let dp: proto::SessionDeleteParams = params(p).map_err(invalid)?;
-            let delete_current = dp.session.is_none();
-            let target = dp.session.clone();
             let arg = dp.session.map(J::String).unwrap_or(J::Null);
             let res = call_service(host, "session", "delete", vec![arg]).await.map_err(internal)?;
-            clear_deleted_session_prompt_requests(&conn.session_id, delete_current, target.as_deref(), &res);
+            clear_deleted_session_prompt_requests(&conn.session_id, &res);
             Ok(res)
         }
         methods::SESSION_REWIND => {
@@ -668,6 +671,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::PROMPT => {
             let cancel = super::request_cancel();
             let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
+            if let Some(rid) = &pp.request_id
+                && rid.len() > PROMPT_REQUEST_ID_MAX_BYTES
+            {
+                return Err(invalid(format!(
+                    "requestId is {} bytes; at most {PROMPT_REQUEST_ID_MAX_BYTES} are allowed",
+                    rid.len()
+                )));
+            }
             let check_open = || {
                 if conn.closed.get() || cancel.is_cancelled() {
                     Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"))
@@ -1474,20 +1485,40 @@ mod tests {
         insert_prompt_request_for_test(s_other, "r1", "c2", json!({"turn": 2}));
 
         let active = RefCell::new(Some(s_del.to_string()));
-        clear_deleted_session_prompt_requests(&active, true, None, &json!({"deleted_id": s_del, "id": s_next}));
+        clear_deleted_session_prompt_requests(&active, &json!({"deleted_id": s_del, "id": s_next}));
 
         assert_eq!(active.borrow().as_deref(), Some(s_next));
         assert!(get_prompt_request_for_test(s_del, "r1").is_none(), "deleted session cache must be cleared");
         assert!(get_prompt_request_for_test(s_other, "r1").is_some(), "other session cache must remain intact");
 
         // Deleting a non-current session by path/target also resolves via `deleted_id` without disturbing active.
-        clear_deleted_session_prompt_requests(
-            &active,
-            false,
-            Some("/tmp/nonexistent.jsonl"),
-            &json!({"deleted_id": s_other, "id": s_next}),
-        );
+        clear_deleted_session_prompt_requests(&active, &json!({"deleted_id": s_other, "id": s_next}));
         assert_eq!(active.borrow().as_deref(), Some(s_next));
         assert!(get_prompt_request_for_test(s_other, "r1").is_none());
+
+        // A failed delete (`nil, err` reaches here as null) clears nothing and keeps the active id.
+        insert_prompt_request_for_test(s_next, "r1", "c3", json!({"turn": 3}));
+        clear_deleted_session_prompt_requests(&active, &J::Null);
+        assert_eq!(active.borrow().as_deref(), Some(s_next));
+        assert!(get_prompt_request_for_test(s_next, "r1").is_some(), "failed delete must keep receipts");
+        PROMPT_REQUESTS.with(|m| m.borrow_mut().remove_session(s_next));
+    }
+
+    #[test]
+    fn prompt_entry_bytes_counts_both_key_copies_and_container_overhead() {
+        let answer = json!({"turnId": "t1"});
+        let base = prompt_entry_bytes("", &answer);
+        assert_eq!(
+            base,
+            std::mem::size_of::<PromptRequestEntry>() + PROMPT_REQUEST_ENTRY_OVERHEAD + json_estimated_bytes(&answer)
+        );
+        // the id is held twice: as the `entries` map key and in the `order` queue
+        assert_eq!(prompt_entry_bytes("abcd", &answer) - base, 8);
+        // the longest accepted requestId always fits the global budget, so it is always cached
+        let longest = "r".repeat(PROMPT_REQUEST_ID_MAX_BYTES);
+        let mut cache = PromptRequestCache::new(16, 16, 1024, PROMPT_REQUESTS_TOTAL_BYTES_MAX);
+        cache.insert("s1".into(), longest.clone(), fp("c1"), answer.clone());
+        assert_eq!(cache.get("s1", &longest).unwrap().1, answer);
+        assert_eq!(cache.total_bytes, prompt_entry_bytes(&longest, &answer));
     }
 }
