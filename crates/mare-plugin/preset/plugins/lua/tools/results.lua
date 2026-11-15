@@ -141,12 +141,21 @@ return function(D)
 		end
 		assert(type(display) == "table", "tool/after must return a ToolResult")
 		display.sandbox_denials = evidence()
-		display = truncate_result(display)
 		local retention = table.copy(operation)
 		retention.audience = opts.audience or "model"
 		retention.max_bytes = math.min(cfg.max_bytes, operation.max_bytes or cfg.max_bytes)
 		retention.max_lines = cfg.max_lines
-		display = ctx:waterfall("tool/result", display, clone_json(call), retention) or display
+		local wf_ok, wf_res = pcall(ctx.waterfall_checked, ctx, "tool/result", display, clone_json(call), retention)
+		if not wf_ok then
+			display = {
+				content = ("Tool result post-processing failed: %s"):format(tostring(wf_res)),
+				is_error = true,
+				error_code = "tool_result_failed",
+			}
+		else
+			display = wf_res or display
+		end
+		display = truncate_result(display)
 		display.conclude_turn = program.conclude_turn
 		return display, program
 	end
