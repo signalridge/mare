@@ -160,4 +160,15 @@ function M.quarantine_records(path, entries, reason, root_dir) end
 ---@return string
 function M.format_save_error(err, quarantine_path, quarantine_error) end
 
+--- True when a provider/endpoint targets OpenRouter.
+---@param provider string|nil
+---@param url string|nil
+---@return boolean
+function M.is_openrouter(provider, url) end
+
+--- Provider-reported billed cost from OpenRouter `usage` accounting, or nil when incomplete.
+---@param usage table
+---@return number|nil
+function M.openrouter_cost(usage) end
+
 return M

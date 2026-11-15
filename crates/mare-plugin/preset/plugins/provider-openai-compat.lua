@@ -163,7 +163,7 @@ end
 --- prompt_cache_hit_tokens (DeepSeek) or top-level cached_tokens (Kimi); cache writes from
 --- prompt_tokens_details.cache_write_tokens (OpenRouter), never subtracted from the reads; input
 --- clamped at 0; completion_tokens already includes the reasoning tokens.
-function M.parse_usage(u)
+function M.parse_usage(u, opts)
 	local details = type(u.prompt_tokens_details) == "table" and u.prompt_tokens_details or {}
 	local cached = tonumber(details.cached_tokens)
 		or tonumber(u.prompt_cache_hit_tokens)
@@ -171,18 +171,25 @@ function M.parse_usage(u)
 		or 0
 	local written = tonumber(details.cache_write_tokens) or 0
 	local cdetails = type(u.completion_tokens_details) == "table" and u.completion_tokens_details or {}
-	return {
+	local out = {
 		input = math.max(0, (tonumber(u.prompt_tokens) or 0) - cached - written),
 		output = tonumber(u.completion_tokens) or 0,
 		cache_read = cached,
 		cache_write = written,
 		reasoning = tonumber(cdetails.reasoning_tokens) or 0,
 	}
+	if opts and opts.is_openrouter then
+		local reported = require("mare_lib").openrouter_cost(u)
+		if reported ~= nil then
+			out.cost = reported
+		end
+	end
+	return out
 end
 
---- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into the
+--- new_parser(sink, on_error?, opts?) — `on_error(api_err)` turns a mid-stream `{"error": …}` into the
 --- error raised at the end (the provider passes llm:stream_error so code / type / status count).
-function M.new_parser(sink, on_error)
+function M.new_parser(sink, on_error, opts)
 	local stream = require("mare_lib")
 	local P = stream.stream_record(
 		{ text = "", thinking = "", calls = {}, by_index = {}, by_id = {}, usage = nil, finish = nil },
@@ -237,7 +244,7 @@ function M.new_parser(sink, on_error)
 			return
 		end
 		if type(d.usage) == "table" then
-			P.usage = M.parse_usage(d.usage)
+			P.usage = M.parse_usage(d.usage, opts)
 		end
 		local c = d.choices and d.choices[1]
 		if not c then
@@ -607,7 +614,7 @@ return {
 				end
 				local P = M.new_parser(sink, function(e)
 					return llm:stream_error(name, e, err_opts)
-				end)
+				end, { is_openrouter = require("mare_lib").is_openrouter(name, wire.url) })
 				-- raw stream events for observers, only dispatched when someone listens (per chunk)
 				local hook_events = ctx:has_local_listeners("provider/event")
 				-- closed on every exit (end, error, cancel): the connection is released now, not at GC

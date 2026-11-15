@@ -160,7 +160,7 @@ return function(D)
 		end
 		local P = M.new_parser(sink, function(e)
 			return llm:stream_error(endpoint.label, e, err_opts)
-		end)
+		end, { is_openrouter = require("mare_lib").is_openrouter(endpoint.name or endpoint.label, wire.url) })
 		-- raw stream events for observers, only dispatched when someone listens (per chunk)
 		local hook_events = ctx:has_local_listeners("provider/event")
 		-- closed on every exit (end, error, cancel): the connection is released now, not at GC

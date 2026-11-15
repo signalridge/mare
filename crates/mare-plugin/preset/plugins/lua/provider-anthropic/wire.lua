@@ -300,9 +300,9 @@ local ERROR_KINDS = {
 	invalid_request_error = "invalid",
 }
 
---- new_parser(sink, on_error?) — `on_error(api_err)` turns a mid-stream `error` event into the
+--- new_parser(sink, on_error?, opts?) — `on_error(api_err)` turns a mid-stream `error` event into the
 --- error raised (the provider passes llm:stream_error, the same mapping as HTTP errors).
-function M.new_parser(sink, on_error)
+function M.new_parser(sink, on_error, opts)
 	local stream = require("mare_lib")
 	local P = {
 		blocks = {},
@@ -323,6 +323,10 @@ function M.new_parser(sink, on_error)
 			P.usage.input = u.input_tokens or 0
 			P.usage.cache_read = u.cache_read_input_tokens or 0
 			P.usage.cache_write = u.cache_creation_input_tokens or 0
+			local cc = type(u.cache_creation) == "table" and u.cache_creation or nil
+			if cc and type(cc.ephemeral_1h_input_tokens) == "number" then
+				P.usage.cache_write_1h = cc.ephemeral_1h_input_tokens
+			end
 			P.usage.output = u.output_tokens or 0
 		elseif t == "content_block_start" then
 			local cb = d.content_block or {}
@@ -409,8 +413,18 @@ function M.new_parser(sink, on_error)
 			P.usage.output = num(u.output_tokens) or P.usage.output
 			P.usage.cache_read = num(u.cache_read_input_tokens) or P.usage.cache_read
 			P.usage.cache_write = num(u.cache_creation_input_tokens) or P.usage.cache_write
+			local cc = type(u.cache_creation) == "table" and u.cache_creation or nil
+			if cc and type(cc.ephemeral_1h_input_tokens) == "number" then
+				P.usage.cache_write_1h = cc.ephemeral_1h_input_tokens
+			end
 			local details = type(u.output_tokens_details) == "table" and u.output_tokens_details or {}
 			P.usage.reasoning = num(details.thinking_tokens) or P.usage.reasoning
+			if opts and opts.is_openrouter then
+				local reported = stream.openrouter_cost(u)
+				if reported ~= nil then
+					P.usage.cost = reported
+				end
+			end
 		elseif t == "message_stop" then
 			P.done = true -- Anthropic's end signal
 		elseif t == "error" then

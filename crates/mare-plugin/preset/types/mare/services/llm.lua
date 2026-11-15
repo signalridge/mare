@@ -37,7 +37,7 @@
 ---@class mare.Message
 ---@field role "user"|"assistant"|"tool_result"
 ---@field content table[]
----@field usage? {input?: integer, output?: integer, cache_read?: integer, cache_write?: integer}
+---@field usage? {input?: integer, output?: integer, cache_read?: integer, cache_write?: integer, cache_write_1h?: integer, reasoning?: integer, cost?: number}
 --- `paused`: Anthropic pause_turn (the turn is sent back as it is, no user message); `filtered`:
 --- refusal / content filter (never retried); `other`: a stop reason mare doesn't know (`raw_stop_reason`)
 ---@field stop_reason? "stop"|"tool_use"|"length"|"error"|"aborted"|"paused"|"filtered"|"other"

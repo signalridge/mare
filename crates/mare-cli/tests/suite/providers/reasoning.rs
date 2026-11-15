@@ -65,6 +65,179 @@ async fn usage_reports_cache_writes_reasoning_and_never_negative_input() {
     .await
 }
 
+/// Anthropic 1h cache writes (`cache_creation.ephemeral_1h_input_tokens`) are recorded in
+/// `usage.cache_write_1h` (subset of `cache_write`) and priced at 2x base input while the
+/// remaining 5m writes use `cost.cache_write` (pi `test/anthropic-cache-write-1h-cost.test.ts:61-124`).
+#[tokio::test]
+async fn anthropic_1h_cache_write_usage_and_cost() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sse = |start_usage: Value, delta_usage: Value| {
+            format!(
+                "event: message_start\ndata: {}\n\n\
+                 event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n\
+                 event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"ok\"}}}}\n\n\
+                 event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
+                 event: message_delta\ndata: {}\n\n\
+                 event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n",
+                json!({"type": "message_start", "message": {"id": "msg_1", "usage": start_usage}}),
+                json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": delta_usage}),
+            )
+        };
+        server.route(
+            "/anthropic",
+            vec![
+                // Case 1: breakdown in message_start (600k 5m + 400k 1h = 1M cache_write).
+                Resp::sse(sse(
+                    json!({
+                        "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                        "cache_creation_input_tokens": 1_000_000,
+                        "cache_creation": { "ephemeral_5m_input_tokens": 600_000, "ephemeral_1h_input_tokens": 400_000 }
+                    }),
+                    json!({
+                        "input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
+                        "cache_creation_input_tokens": 1_000_000
+                    }),
+                )),
+                // Case 2: breakdown only in message_delta (proxy/gateway style).
+                Resp::sse(sse(
+                    json!({ "input_tokens": 0, "output_tokens": 0 }),
+                    json!({
+                        "input_tokens": 0, "output_tokens": 0,
+                        "cache_creation_input_tokens": 500_000,
+                        "cache_creation": { "ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 500_000 }
+                    }),
+                )),
+                // Case 3: no breakdown -> all 1M priced at 5m rate.
+                Resp::sse(sse(
+                    json!({ "input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 1_000_000 }),
+                    json!({ "input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 1_000_000 }),
+                )),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({})).await;
+        expose(&h);
+        global(&h, "USAGE", h.service_table("usage").unwrap());
+
+        let m1 = ask(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(m1["usage"]["cache_write"].as_i64(), Some(1_000_000), "{m1}");
+        assert_eq!(m1["usage"]["cache_write_1h"].as_i64(), Some(400_000), "{m1}");
+
+        let m2 = ask(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(m2["usage"]["cache_write"].as_i64(), Some(500_000), "{m2}");
+        assert_eq!(m2["usage"]["cache_write_1h"].as_i64(), Some(500_000), "{m2}");
+
+        let m3 = ask(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(m3["usage"]["cache_write"].as_i64(), Some(1_000_000), "{m3}");
+        assert_eq!(m3["usage"]["cache_write_1h"].as_i64().unwrap_or(0), 0, "{m3}");
+
+        // `ask` calls `LLM:stream`, which emits `llm/usage` into the `usage` service:
+        // claude-sonnet-5-5: input=3, cache_write(5m)=3.75, 1h=2*3=6.
+        // m1: 600k*3.75 + 400k*6 = 2.25 + 2.40 = 4.65
+        // m2: 500k*6 = 3.00
+        // m3: 1M*3.75 = 3.75
+        // total = 11.40
+        let (total_cost, total_1h): (f64, i64) =
+            eval(&h, "local t = USAGE:totals(nil); return t.cost, t.cache_write_1h or 0").await;
+        assert!((total_cost - 11.40).abs() < 1e-6, "expected 11.40, got {total_cost}");
+        assert_eq!(total_1h, 900_000);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// OpenRouter `usage.cost` (including BYOK `cost_details`) populates `usage.cost` on the parsed
+/// assistant message and overrides catalog estimation in the `usage` service
+/// (pi `test/openrouter-cost.test.ts:24-78`, `openai-completions-provider-stream-event.test.ts:126,153`).
+#[tokio::test]
+async fn openrouter_reported_cost_overrides_catalog_estimate() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENROUTER_API_KEY", "test-openrouter");
+        let server = MockServer::start().await;
+        let with_usage = |u: Value| compat_events(&[compat_text("ok"), compat_stop(), json!({"choices":[],"usage":u})]);
+        server.route(
+            "/openrouter",
+            vec![
+                // Non-BYOK with zero cost (e.g. free model; catalog would be > 0).
+                Resp::sse(with_usage(json!({
+                    "prompt_tokens": 1_000_000, "completion_tokens": 0,
+                    "cost": 0, "is_byok": false,
+                    "cost_details": { "upstream_inference_cost": 0, "upstream_inference_prompt_cost": 0, "upstream_inference_completions_cost": 0 }
+                }))),
+                // Non-BYOK with actual billed cost.
+                Resp::sse(with_usage(json!({
+                    "prompt_tokens": 100, "completion_tokens": 50,
+                    "cost": 0.0123, "is_byok": false
+                }))),
+                // BYOK with explicit upstream_inference_cost.
+                Resp::sse(with_usage(json!({
+                    "prompt_tokens": 100, "completion_tokens": 50,
+                    "cost": 0.1, "is_byok": true,
+                    "cost_details": { "upstream_inference_cost": 0.9, "upstream_inference_prompt_cost": 0.6, "upstream_inference_completions_cost": 0.3 }
+                }))),
+                // BYOK with upstream_inference_cost: null -> sum prompt + completions.
+                Resp::sse(with_usage(json!({
+                    "prompt_tokens": 100, "completion_tokens": 50,
+                    "cost": 0.1, "is_byok": true,
+                    "cost_details": { "upstream_inference_cost": null, "upstream_inference_prompt_cost": 0.6, "upstream_inference_completions_cost": 0.3 }
+                }))),
+                // Incomplete accounting -> fall back to catalog estimate (1M input * $3/M = $3.0).
+                Resp::sse(with_usage(json!({
+                    "prompt_tokens": 1_000_000, "completion_tokens": 0,
+                    "cost": null, "is_byok": false, "cost_details": null
+                }))),
+            ],
+        );
+        // Non-OpenRouter endpoint should NOT treat arbitrary `usage.cost` as OpenRouter accounting.
+        server.route(
+            "/compat",
+            vec![Resp::sse(with_usage(json!({
+                "prompt_tokens": 1_000_000, "completion_tokens": 0,
+                "cost": 0.0001, "is_byok": false
+            })))],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai-compat": { "endpoints": {
+                "openrouter": { "base_url": format!("{}/openrouter", server.base) }
+            } } } }),
+        )
+        .await;
+        expose(&h);
+        global(&h, "USAGE", h.service_table("usage").unwrap());
+
+        let m1 = ask(&h, "openrouter/anthropic/claude-sonnet-5-5").await;
+        assert_eq!(m1["usage"]["cost"].as_f64(), Some(0.0), "free model: {m1}");
+
+        let m2 = ask(&h, "openrouter/anthropic/claude-sonnet-5-5").await;
+        assert!((m2["usage"]["cost"].as_f64().unwrap() - 0.0123).abs() < 1e-9, "{m2}");
+
+        let m3 = ask(&h, "openrouter/anthropic/claude-sonnet-5-5").await;
+        assert!((m3["usage"]["cost"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{m3}");
+
+        let m4 = ask(&h, "openrouter/anthropic/claude-sonnet-5-5").await;
+        assert!((m4["usage"]["cost"].as_f64().unwrap() - 1.0).abs() < 1e-9, "{m4}");
+
+        let m5 = ask(&h, "openrouter/anthropic/claude-sonnet-5-5").await;
+        assert!(m5["usage"]["cost"].is_null(), "incomplete accounting leaves cost unset: {m5}");
+
+        // 0 + 0.0123 + 1.0 + 1.0 + 3.0 (catalog fallback for m5) = 5.0123
+        let or_cost: f64 = eval(&h, "return USAGE:totals(nil).cost").await;
+        assert!((or_cost - 5.0123).abs() < 1e-6, "expected 5.0123, got {or_cost}");
+
+        let m_ds = ask(&h, "deepseek/deepseek-chat").await;
+        assert!(m_ds["usage"]["cost"].is_null(), "non-OpenRouter ignores OpenRouter accounting: {m_ds}");
+        // DeepSeek falls back to catalog pricing (1M * $0.28/M = $0.28).
+        let total_cost: f64 = eval(&h, "return USAGE:totals(nil).cost").await;
+        assert!((total_cost - 5.2923).abs() < 1e-6, "expected 5.2923, got {total_cost}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// One `llm:stream` call at a given effort; the message as JSON.
 async fn stream_effort(h: &Host, model: &str, effort: &str) -> Value {
     let f = h

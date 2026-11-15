@@ -28,6 +28,7 @@ local usage_totals = object({
 	output = integer,
 	cache_read = integer,
 	cache_write = integer,
+	cache_write_1h = integer,
 	cost = number,
 	requests = integer,
 	subscription_requests = integer,

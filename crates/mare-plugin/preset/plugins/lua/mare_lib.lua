@@ -716,4 +716,45 @@ function M.format_save_error(err, quarantine_path, quarantine_error)
 	return base
 end
 
+local function valid_cost(v)
+	return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge and v >= 0
+end
+
+--- True when a provider/endpoint targets OpenRouter (pi `utils/openrouter-cost.ts:24-26`).
+function M.is_openrouter(provider, url)
+	return provider == "openrouter" or (type(url) == "string" and url:find("openrouter.ai", 1, true) ~= nil)
+end
+
+--- Provider-reported billed cost from OpenRouter `usage` accounting (`pi/utils/openrouter-cost.ts:29-55`).
+--- Returns nil when accounting is absent or incomplete so callers fall back to catalog pricing.
+function M.openrouter_cost(u)
+	if type(u) ~= "table" or not valid_cost(u.cost) then
+		return nil
+	end
+	if u.is_byok == false then
+		return u.cost
+	end
+	if u.is_byok == true then
+		local d = u.cost_details
+		if type(d) ~= "table" then
+			return nil
+		end
+		local upstream = d.upstream_inference_cost
+		if upstream == nil or upstream == mare.json.null then
+			if
+				not valid_cost(d.upstream_inference_prompt_cost)
+				or not valid_cost(d.upstream_inference_completions_cost)
+			then
+				return nil
+			end
+			upstream = d.upstream_inference_prompt_cost + d.upstream_inference_completions_cost
+		end
+		if not valid_cost(upstream) then
+			return nil
+		end
+		return u.cost + upstream
+	end
+	return nil
+end
+
 return M

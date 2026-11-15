@@ -17,6 +17,7 @@ return {
 			output = 0,
 			cache_read = 0,
 			cache_write = 0,
+			cache_write_1h = 0,
 			cost = 0,
 			requests = 0,
 			-- requests billed to a subscription (ChatGPT plan): no per-token cost
@@ -42,11 +43,15 @@ return {
 			if not c then
 				return 0
 			end
+			-- Anthropic charges 2x base input for 1h cache writes (pi models.ts:1290-1296).
+			local long_write = math.min(u.cache_write or 0, math.max(0, u.cache_write_1h or 0))
+			local short_write = (u.cache_write or 0) - long_write
 			return (
 				(u.input or 0) * (c.input or 0)
 				+ (u.output or 0) * (c.output or 0)
 				+ (u.cache_read or 0) * (c.cache_read or (c.input or 0) * 0.1)
-				+ (u.cache_write or 0) * (c.cache_write or (c.input or 0) * 1.25)
+				+ short_write * (c.cache_write or (c.input or 0) * 1.25)
+				+ long_write * (c.cache_write_1h or (c.input or 0) * 2)
 			) / 1e6
 		end
 
@@ -62,9 +67,12 @@ return {
 			U.output = U.output + (u.output or 0)
 			U.cache_read = U.cache_read + (u.cache_read or 0)
 			U.cache_write = U.cache_write + (u.cache_write or 0)
+			U.cache_write_1h = U.cache_write_1h + (u.cache_write_1h or 0)
 			U.requests = U.requests + 1
 			if subscription then
 				U.subscription_requests = U.subscription_requests + 1
+			elseif type(u.cost) == "number" and u.cost == u.cost and u.cost >= 0 then
+				U.cost = U.cost + u.cost
 			else
 				U.cost = U.cost + cost_of(model, u)
 			end
@@ -350,7 +358,11 @@ return {
 						row("input", k(U.input)),
 						row("output", k(U.output)),
 						row("cache read", k(U.cache_read)),
-						row("cache write", k(U.cache_write)),
+						row(
+							"cache write",
+							k(U.cache_write)
+								.. (U.cache_write_1h > 0 and (" (%s 1h)"):format(k(U.cache_write_1h)) or "")
+						),
 						row("cost", usage.cost_text(usage, ctx)),
 					}
 					local q = usage.quota_lines(usage, ctx)
