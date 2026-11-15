@@ -12,12 +12,17 @@ cd "$(dirname "$0")/.." || exit 2
 REQUIRED_TOOLS_COMMON="cargo-nextest cargo-deny stylua python3"
 REQUIRED_TOOLS_UNIX="lua-language-server ast-grep lua"
 
+accept_mode="standard"
 steps_filter=""
 no_git=0
 allow_no_git=0
 sleep_base_arg=${MARE_SLEEP_BASE:-}
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+		--release)
+			accept_mode="release"
+			shift
+			;;
 		--steps)
 			[ "$#" -ge 2 ] || { echo "accept: --steps requires an argument" >&2; exit 2; }
 			steps_filter=$2
@@ -47,6 +52,7 @@ while [ "$#" -gt 0 ]; do
 			;;
 		-h|--help)
 			echo "usage: $0 [--steps STEP1,STEP2,...] [--sleep-base REV] [--no-git] [--allow-no-git]"
+			echo "usage: $0 [--release] [--steps STEP1,STEP2,...]"
 			exit 0
 			;;
 		*)
@@ -305,6 +311,32 @@ resolve_evidence_range() {
 	printf '%s..HEAD\n' "$merge_base"
 }
 
+case "$(uname -s)" in
+	MINGW*|MSYS*|CYGWIN*|Windows_NT)
+		spec_platform="windows"
+		mare_bin_name="mare.exe"
+		;;
+	Darwin)
+		spec_platform="macos"
+		mare_bin_name="mare"
+		;;
+	*)
+		spec_platform="linux"
+		mare_bin_name="mare"
+		;;
+esac
+
+case "$spec_platform" in
+	linux|macos)
+		step "seam inventory" sh -c 'python3 scripts/check_seams.py --self-test && python3 scripts/check_seams.py'
+		step "file size" sh -c 'python3 scripts/check_file_size.py --self-test && python3 scripts/check_file_size.py'
+		;;
+	*)
+		na "seam inventory" "linux/macos only"
+		na "file size" "linux/macos only"
+		;;
+esac
+
 step "acceptance selftests" python3 scripts/test_accept.py
 step "gen_docs selftests" python3 scripts/test_gen_docs.py
 step "commit evidence selftest" python3 scripts/check_commit_evidence.py --self-test
@@ -417,6 +449,38 @@ if should_run "new sleeps"; then
 		fi
 	fi
 fi
+run_release_tests_compile() {
+	cargo check --release --workspace --all-targets || return 1
+	echo "Test modules excluded under not(debug_assertions) (compiled only in debug):"
+	python3 scripts/check_seams.py --list-excluded-test-modules
+}
+
+run_release_seams_inert() {
+	cargo build --release --locked -p mare-cli --bin mare || return 1
+	python3 scripts/check_seams.py --verify-release "$target_dir/release/$mare_bin_name"
+}
+
+run_release_faux_absent() {
+	python3 scripts/check_seams.py --verify-faux-absent "$target_dir/release/$mare_bin_name" || return 1
+	cargo build --release --locked -p mare-cli --bin mare --features faux || return 1
+	python3 scripts/check_seams.py --verify-faux-present "$target_dir/release/$mare_bin_name"
+}
+
+if [ "$accept_mode" = "release" ]; then
+	step "release tests compile" run_release_tests_compile
+	step "release seams inert" run_release_seams_inert
+	step "release faux absent" run_release_faux_absent
+fi
+
+case "$spec_platform" in
+	linux|macos)
+		step "spec rules" sh -c 'python3 scripts/check_spec_rules.py --self-test && python3 scripts/check_spec_rules.py --table "'"$table"'" --platform "'"$spec_platform"'" --mode "'"$accept_mode"'"'
+		;;
+	*)
+		na "spec rules" "linux/macos only"
+		;;
+esac
+
 step "temporary-file cleanup" check_tmp_leaks
 
 if [ -n "$steps_filter" ] && [ ! -s "$table" ]; then
@@ -434,7 +498,7 @@ else
 fi
 {
 	echo "<!-- accept-section-begin -->"
-	echo "## $platform @ $host: $verdict"
+	echo "## $platform @ $host ($accept_mode): $verdict"
 	echo
 	echo "- git: \`$sha\`$dirty"
 	echo "- started: $started, total ${total}s"

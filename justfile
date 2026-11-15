@@ -44,9 +44,9 @@ deny:
 # local final acceptance on this platform (CI is off while the repo is private): fmt, stylua,
 # test flags, clippy, nextest, doctests, cargo-deny; never runs live tests (`just live`).
 # Appends a per-platform section to ~/.cache/mare-dev/acceptance/<YYYY-MM-DD>.md
-accept:
+accept *args:
     #!/usr/bin/env sh
-    exec sh scripts/accept.sh
+    exec sh scripts/accept.sh {{args}}
 
 # run `just accept` on a remote over ssh (host = ssh alias, dir = its mare checkout) and copy the
 # remote's section into the local acceptance file; e.g. `just accept-remote win 'C:/src/mare'`

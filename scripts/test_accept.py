@@ -49,6 +49,12 @@ class AcceptanceTempTests(unittest.TestCase):
                         scripts / "check_new_sleeps.py",
                     )
                     (scripts / "check_test_flags.sh").write_text("exit 0\n")
+                    for py_stub in (
+                        "check_seams.py",
+                        "check_file_size.py",
+                        "check_spec_rules.py",
+                    ):
+                        (scripts / py_stub).write_text("import sys; sys.exit(0)\n")
                     commands = root / "bin"
                     commands.mkdir()
                     for name in (
@@ -150,6 +156,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertIn("ui ratchet selftest", result.stdout)
                         self.assertIn("ui ratchet lint", result.stdout)
                         self.assertIn("PTY cleanup selftests", result.stdout)
+                        self.assertIn("(standard):", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
                         self.assertIn("scripts/test_accept.py", invocations)
                         # the docs check runs with the binary cargo built, never a stale guess
@@ -953,6 +960,61 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 self.assertEqual(allowed.returncode, 0, out_allowed)
                 self.assertIn(": PARTIAL", out_allowed)
                 self.assertNotIn(": PASS", out_allowed)
+    def test_release_mode_runs_three_steps_and_labels_report(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(Path(__file__).with_name("accept.sh"), scripts / "accept.sh")
+            (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            for py_stub in (
+                "check_seams.py",
+                "check_file_size.py",
+                "check_spec_rules.py",
+            ):
+                (scripts / py_stub).write_text("import sys; sys.exit(0)\n")
+            commands = root / "bin"
+            commands.mkdir()
+            for name in ("cargo", "cargo-nextest", "cargo-deny", "stylua", "python3"):
+                command = commands / name
+                command.write_text(
+                    "#!/bin/sh\n"
+                    'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+                )
+                command.chmod(0o755)
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                CARGO_TARGET_DIR=shell_path(root / "target"),
+                MBX_DISABLE="1",
+                MARE_ACCEPT_MIN_FREE_GB="0",
+                COMMAND_LOG=shell_path(root / "commands"),
+            )
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh", "--release"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("(release): PASS", result.stdout)
+            for step_name in (
+                "release tests compile",
+                "release seams inert",
+                "release faux absent",
+            ):
+                self.assertIn(f"| {step_name} | pass |", result.stdout)
+            invocations = (root / "commands").read_text().splitlines()
+            self.assertIn("check --release --workspace --all-targets", invocations)
+            self.assertIn("build --release --locked -p mare-cli --bin mare", invocations)
+            self.assertIn(
+                "build --release --locked -p mare-cli --bin mare --features faux",
+                invocations,
+            )
 
 
 if __name__ == "__main__":

@@ -6,12 +6,26 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  gate:
+    name: verify ci.yml succeeded on tag commit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check CI gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/check_release_gate.py --self-test
+          python3 scripts/check_release_gate.py --commit "${{ github.sha }}" --repo "${{ github.repository }}"
+
   build:
+    needs: gate
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -33,6 +47,19 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - run: cargo build --release --locked -p mare-cli --target ${{ matrix.target }}
+      - name: Verify release binary seams inert and faux absent
+        if: runner.os != 'Windows'
+        run: |
+          python3 scripts/check_seams.py \
+            --verify-release "target/${{ matrix.target }}/release/mare" \
+            --verify-faux-absent "target/${{ matrix.target }}/release/mare"
+      - name: Verify release binary seams inert and faux absent (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python3 scripts/check_seams.py `
+            --verify-release "target/${{ matrix.target }}/release/mare.exe" `
+            --verify-faux-absent "target/${{ matrix.target }}/release/mare.exe"
       - name: package
         if: runner.os != 'Windows'
         run: |

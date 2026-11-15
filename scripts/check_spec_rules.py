@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+"""Verify SPEC.md §3.7.1 M11 rules match scripts/accept.sh steps and the current run table."""
+
+import argparse
+import pathlib
+import re
+import sys
+import tempfile
+import unittest
+
+STEP_CALL_RE = re.compile(r'\bstep\s+"([^"]+)"')
+BACKTICK_RE = re.compile(r"`([^`]+)`")
+
+
+def strip_cn_parens(text: str) -> str:
+    return re.sub(r"（[^）]*）", "", text)
+
+
+def parse_markdown_row(line: str) -> list[str]:
+    stripped = line.strip()
+    if not (stripped.startswith("|") and stripped.endswith("|")):
+        return []
+    return [cell.strip() for cell in stripped[1:-1].split("|")]
+
+
+def parse_m11_status(spec_text: str) -> str:
+    for line in spec_text.splitlines():
+        cols = parse_markdown_row(line)
+        if len(cols) >= 5 and cols[0] == "M11":
+            return cols[4]
+    return ""
+
+
+def parse_371_rows(spec_text: str) -> list[dict]:
+    rows: list[dict] = []
+    in_section = False
+    in_table = False
+    for line in spec_text.splitlines():
+        if line.startswith("### 3.7.1 "):
+            in_section = True
+            continue
+        if in_section and line.startswith("##"):
+            break
+        if not in_section:
+            continue
+        cols = parse_markdown_row(line)
+        if len(cols) == 5:
+            if cols[0] == "#" or set(cols[0]) <= {"-"}:
+                in_table = True
+                continue
+            if in_table and cols[0].isdigit():
+                rows.append(
+                    {
+                        "id": cols[0],
+                        "rule": cols[1],
+                        "means": cols[2],
+                        "platform": cols[3],
+                        "status": cols[4],
+                    }
+                )
+        elif in_table and line.strip() == "":
+            break
+    return rows
+
+
+def parse_accept_steps(accept_text: str) -> set[str]:
+    return set(STEP_CALL_RE.findall(accept_text))
+
+
+def parse_run_table(table_text: str) -> dict[str, str]:
+    results: dict[str, str] = {}
+    for line in table_text.splitlines():
+        cols = parse_markdown_row(line)
+        if len(cols) >= 2:
+            results[cols[0]] = cols[1]
+    return results
+
+
+def platform_applies(rule_platform: str, current_platform: str) -> bool:
+    if rule_platform == "全部":
+        return True
+    if rule_platform == "—":
+        return False
+    parts = [p.strip().lower() for p in re.split(r"[、,]", rule_platform) if p.strip()]
+    return current_platform.lower() in parts
+
+
+def check_spec_rules(
+    root: pathlib.Path,
+    spec_rel: str = "SPEC.md",
+    accept_rel: str = "scripts/accept.sh",
+    table_path: pathlib.Path | None = None,
+    platform: str = "linux",
+    mode: str = "standard",
+) -> list[str]:
+    errors: list[str] = []
+    spec_file = root / spec_rel
+    accept_file = root / accept_rel
+    if not spec_file.is_file():
+        return [f"missing spec file: {spec_rel}"]
+    if not accept_file.is_file():
+        return [f"missing accept script: {accept_rel}"]
+
+    spec_text = spec_file.read_text(encoding="utf-8")
+    accept_steps = parse_accept_steps(accept_file.read_text(encoding="utf-8"))
+    rows = parse_371_rows(spec_text)
+    if not rows:
+        return ["failed to parse §3.7.1 rule table in SPEC.md"]
+
+    m11_status = parse_m11_status(spec_text)
+    pending_rows = [r["id"] for r in rows if "执行待落地" in r["status"]]
+    if "已定稿" in m11_status and pending_rows:
+        errors.append(
+            f"§3.7 M11 is marked '已定稿' while §3.7.1 still has pending rows: {', '.join(pending_rows)}"
+        )
+
+    table_results: dict[str, str] | None = None
+    if table_path is not None:
+        if not table_path.is_file():
+            return [f"missing run table: {table_path}"]
+        table_results = parse_run_table(table_path.read_text(encoding="utf-8"))
+
+    for row in rows:
+        if "已落地" not in row["status"]:
+            continue
+        rid = row["id"]
+        means = row["means"]
+        if row["platform"] == "—":
+            if "release.yml" in means:
+                rel_wf = root / ".github" / "workflows" / "release.yml"
+                if not rel_wf.is_file() or "gate:" not in rel_wf.read_text(encoding="utf-8"):
+                    errors.append(
+                        f"§3.7.1 #{rid}: marked 已落地 but .github/workflows/release.yml has no gate job"
+                    )
+            continue
+
+        is_release_only = "just accept --release" in means
+        step_names = BACKTICK_RE.findall(strip_cn_parens(means))
+        if not step_names:
+            errors.append(f"§3.7.1 #{rid}: marked 已落地 but has no backticked step name")
+            continue
+
+        for step_name in step_names:
+            if step_name not in accept_steps:
+                errors.append(
+                    f"§3.7.1 #{rid}: step {step_name!r} not found as `step \"{step_name}\"` in {accept_rel}"
+                )
+                continue
+            if table_results is not None and platform_applies(row["platform"], platform):
+                if is_release_only and mode != "release":
+                    continue
+                res = table_results.get(step_name)
+                if res != "pass":
+                    errors.append(
+                        f"§3.7.1 #{rid}: step {step_name!r} on {platform} has result {res!r} (expected 'pass')"
+                    )
+
+    return errors
+
+
+class SpecRulesSelfTests(unittest.TestCase):
+    def _make_tree(
+        self, tmp: str, m11_status: str, row_spec: str, accept_body: str, table_body: str
+    ) -> tuple[pathlib.Path, pathlib.Path]:
+        root = pathlib.Path(tmp)
+        (root / "scripts").mkdir(parents=True, exist_ok=True)
+        (root / "scripts" / "accept.sh").write_text(accept_body, encoding="utf-8")
+        spec = (
+            "### 3.7 机制\n\n"
+            "| ID | 机制 | 唯一真相 | 执行手段 | 审查 |\n"
+            "|---|---|---|---|---|\n"
+            f"| M11 | 质量 | 3.7.1 | 见下 | {m11_status} |\n\n"
+            "### 3.7.1 质量基础设施（M11）\n\n"
+            "| # | 规则 | 执行手段 | 平台 | 状态 |\n"
+            "|---|---|---|---|---|\n"
+            f"{row_spec}\n"
+        )
+        (root / "SPEC.md").write_text(spec, encoding="utf-8")
+        table = root / "table"
+        table.write_text(table_body, encoding="utf-8")
+        return root, table
+
+    def test_valid_landed_rule_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 8 | 行数 | `file size` | linux、macos | 已落地 |\n| 9 | sleep | `new sleeps` | linux | 执行待落地 |",
+                'step "file size" python3 scripts/check_file_size.py\n',
+                "| file size | pass | 0s |\n",
+            )
+            self.assertEqual(
+                check_spec_rules(root, table_path=table, platform="linux"), []
+            )
+
+    def test_nonexistent_accept_step_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 8 | 行数 | `missing step` | linux | 已落地 |",
+                'step "file size" true\n',
+                "| file size | pass | 0s |\n",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("not found as" in e for e in errs), errs)
+
+    def test_landed_rule_missing_from_run_table_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 8 | 行数 | `file size` | linux | 已落地 |",
+                'step "file size" true\n',
+                "| other step | pass | 0s |\n",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("has result None" in e for e in errs), errs)
+
+    def test_finalized_m11_with_pending_row_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "已定稿",
+                "| 8 | 行数 | `file size` | linux | 执行待落地 |",
+                'step "file size" true\n',
+                "",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("已定稿" in e for e in errs), errs)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", default=".", help="Repository root")
+    parser.add_argument("--spec", default="SPEC.md", help="SPEC.md path relative to root")
+    parser.add_argument("--accept", default="scripts/accept.sh", help="accept.sh path relative to root")
+    parser.add_argument("--table", type=pathlib.Path, help="Current run table file ($work/table)")
+    parser.add_argument("--platform", default="linux", help="Current platform (linux|macos|windows)")
+    parser.add_argument("--mode", default="standard", choices=("standard", "release"))
+    parser.add_argument("--self-test", action="store_true", help="Run internal unit tests")
+    args = parser.parse_args()
+
+    if args.self_test:
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(SpecRulesSelfTests)
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        return 0 if result.wasSuccessful() else 1
+
+    root = pathlib.Path(args.root).resolve()
+    errors = check_spec_rules(
+        root,
+        spec_rel=args.spec,
+        accept_rel=args.accept,
+        table_path=args.table,
+        platform=args.platform,
+        mode=args.mode,
+    )
+    if errors:
+        for err in errors:
+            print(f"spec rules check failed: {err}", file=sys.stderr)
+        return 1
+    print("spec rules check passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

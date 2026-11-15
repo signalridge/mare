@@ -1,13 +1,47 @@
-# Test seams inventory (SPEC §3.7.1 item 5).
-# Every test-only hook in production source must be gated to test/debug builds and listed here.
+# Registered test seams in product code (SPEC §3.7.1 #5).
+# Every MARE_TEST_* literal in non-test Rust source under crates/ must be listed here,
+# and its read site must be gated by debug_assertions.
+# Note: this inventory covers registered seams and MARE_TEST_* literals; it does not
+# claim to discover arbitrary future non-MARE_TEST_ hooks.
 
 [[seam]]
+env_var = "MARE_TEST_CLIPBOARD"
+file = "crates/mare-binding/src/clipboard.rs"
+symbol = "forced_terminal_only"
+condition = "cfg!(debug_assertions)"
+
+[[seam]]
+env_var = "MARE_TEST_FS_FAULT"
+file = "crates/mare-binding/src/fs/write.rs"
+symbol = "write_file_impl"
+condition = "#[cfg(debug_assertions)]"
+
+[[seam]]
+env_var = "MARE_TEST_PIPE_FIRST_NAME"
+file = "crates/mare-binding/src/platform/pipe.rs"
+symbol = "random_name"
+condition = "#[cfg(debug_assertions)]"
+
+[[seam]]
+env_var = "MARE_TEST_UNSTABLE_READ"
+file = "crates/mare-store/src/stable.rs"
+symbol = "forced_unstable"
+condition = "#[cfg(debug_assertions)]"
+
+[faux]
+file = "crates/mare-plugin/src/loader.rs"
+symbol = "FAUX"
+condition = "debug_assertions or feature = \"faux\""
+
+# Test-only (cfg(test)) hooks (not MARE_TEST_* runtime seams):
+
+[[cfg_test_seam]]
 name = "TEST_INDEX_HOOK"
 location = "crates/mare-cli/src/rpc/dispatch.rs"
 condition = "cfg(test)"
 purpose = "Synchronization point inside load_index_for_query to pause RPC session.resume index work on spawn_blocking while verifying concurrent RPC responsiveness."
 
-[[seam]]
+[[cfg_test_seam]]
 name = "TEST_SESSIONS_ROOT"
 location = "crates/mare-cli/src/rpc/dispatch.rs"
 condition = "cfg(test)"
