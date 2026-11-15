@@ -412,9 +412,10 @@ const PROMPT_REQUESTS_MAX: usize = 4096;
 const PROMPT_REQUEST_SESSIONS_MAX: usize = 64;
 const PROMPT_REQUESTS_TOTAL_MAX: usize = 16_384;
 const PROMPT_REQUESTS_TOTAL_BYTES_MAX: usize = 16 * 1024 * 1024;
-/// Longest accepted `prompt` `requestId`. Checked before the prompt runs so every accepted id
-/// fits the cache byte budget (an uncacheable id would run without being retry-safe).
-const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
+/// Longest accepted `prompt` `requestId` (protocol constant). Checked before the prompt runs so
+/// every accepted id fits the cache byte budget (an uncacheable id would run without being
+/// retry-safe).
+use mare_protocol::PROMPT_REQUEST_ID_MAX_BYTES;
 const _: () = assert!(2 * PROMPT_REQUEST_ID_MAX_BYTES + 4096 < PROMPT_REQUESTS_TOTAL_BYTES_MAX);
 
 pub(super) fn remove_prompt_requests_session(sid: &str) {

@@ -3166,11 +3166,12 @@
             "default": false
           },
           "requestId": {
-            "description": "Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns\nthe original `turnId` instead of starting another turn; the same id with different\ncontent is an error (`REQUEST_ID_CONFLICT`)",
+            "description": "Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns\nthe original `turnId` instead of starting another turn; the same id with different\ncontent is an error (`REQUEST_ID_CONFLICT`). At most `PROMPT_REQUEST_ID_MAX_BYTES` (1024)\nUTF-8 bytes; a longer id is rejected with `INVALID_PARAMS` before anything runs",
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "maxLength": 1024
           },
           "outputSchema": {
             "description": "Optional JSON Schema that the final assistant output must conform to"

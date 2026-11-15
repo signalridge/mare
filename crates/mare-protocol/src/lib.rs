@@ -118,6 +118,9 @@ pub mod mutation;
 
 /// Current protocol version (`major.minor`).
 pub const PROTOCOL_VERSION: &str = "2.2";
+/// Longest accepted `prompt` `requestId`, in UTF-8 bytes (the schema states it as `maxLength`,
+/// which counts characters, so for non-ASCII ids the byte limit is the binding one).
+pub const PROMPT_REQUEST_ID_MAX_BYTES: usize = 1024;
 
 /// Default timeout for callbacks into the host.
 pub const DEFAULT_CALLBACK_TIMEOUT_MS: u64 = 30_000;
@@ -743,8 +746,10 @@ pub struct PromptParams {
     pub wait: bool,
     /// Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns
     /// the original `turnId` instead of starting another turn; the same id with different
-    /// content is an error (`REQUEST_ID_CONFLICT`)
+    /// content is an error (`REQUEST_ID_CONFLICT`). At most `PROMPT_REQUEST_ID_MAX_BYTES` (1024)
+    /// UTF-8 bytes; a longer id is rejected with `INVALID_PARAMS` before anything runs
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = PROMPT_REQUEST_ID_MAX_BYTES))]
     pub request_id: Option<String>,
     /// Optional JSON Schema that the final assistant output must conform to
     #[serde(default, skip_serializing_if = "Option::is_none")]
