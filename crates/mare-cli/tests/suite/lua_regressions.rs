@@ -1,12 +1,56 @@
 //! Process-level Lua plugin regression tests migrated from `scripts/test_lua_regressions.py`.
 //! Each test drives a real `mare --rpc` child process through `initialize` and `shutdown`.
 
-use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::io::{BufReader, Read};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::common::{LineRpc, mare_bin};
+
+struct ChildGuard(Option<Child>);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn spawn_drain<R: Read + Send + 'static>(mut reader: R) -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = reader.read_to_end(&mut buf);
+        let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+    });
+    rx
+}
+
+fn wait_child_with_timeout(child: &mut Child, timeout: Duration) -> Result<ExitStatus, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("try_wait failed: {e}"));
+            }
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("child process did not exit within {timeout:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
 
 fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
     let tmp = tempfile::tempdir().unwrap();
@@ -34,8 +78,10 @@ fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
         cmd.env("MARE_FAUX_SCRIPT", &script_path);
     }
 
-    let mut child = cmd.spawn().unwrap();
-    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut child = ChildGuard(Some(cmd.spawn().unwrap()));
+    let inner = child.0.as_mut().unwrap();
+    let stderr_rx = spawn_drain(inner.stderr.take().unwrap());
+    let mut rpc = LineRpc::new(BufReader::new(inner.stdout.take().unwrap()), inner.stdin.take().unwrap());
 
     let init = rpc.call("initialize", json!({}), |_| json!(null));
     assert!(init.get("result").is_some(), "initialize failed: {init}");
@@ -43,14 +89,34 @@ fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
     let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(shutdown.get("error").is_none(), "shutdown failed: {shutdown}");
 
-    drop(rpc.w);
-    let out = child.wait_with_output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "mare --rpc exited with {:?}; stderr={stderr}", out.status.code());
+    let LineRpc { r: stdout_reader, w: stdin_writer, .. } = rpc;
+    drop(stdin_writer);
+    let _stdout_rx = spawn_drain(stdout_reader);
+
+    let status = wait_child_with_timeout(child.0.as_mut().unwrap(), Duration::from_secs(15));
+    let stderr = stderr_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+    let status = match status {
+        Ok(status) => {
+            child.0.take();
+            status
+        }
+        Err(err) => panic!("mare --rpc {err}; stderr={stderr}"),
+    };
+    assert!(status.success(), "mare --rpc exited with {:?}; stderr={stderr}", status.code());
     assert!(out_path.exists(), "missing output file {}; stderr={stderr}", out_path.display());
 
     let raw = std::fs::read_to_string(&out_path).unwrap();
     serde_json::from_str(&raw).unwrap()
+}
+
+#[test]
+fn wait_child_timeout_kills_and_reaps_hanging_process() {
+    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    let start = Instant::now();
+    let err = wait_child_with_timeout(&mut child, Duration::from_millis(100)).unwrap_err();
+    assert!(err.contains("did not exit within"), "unexpected error: {err}");
+    assert!(start.elapsed() < Duration::from_secs(2), "timeout took too long: {:?}", start.elapsed());
+    assert!(child.try_wait().unwrap().is_some(), "child should be reaped after timeout");
 }
 
 #[test]
@@ -109,18 +175,37 @@ return {
 	inject = { "session", "agent" },
 	apply = function(ctx)
 		ctx:on("app/ready", function()
-			local p = ctx.agent:prompt("hello before archive", {})
-			assert(not p.error, tostring(p.error))
-			local before = ctx.session:info()
 			local orig_open = mare.store.open
 			mare.store.open = function(path, opts)
-				if type(opts) == "table" and opts.auxiliary then
-					error("injected archive write failure", 0)
+				local f = orig_open(path, opts)
+				if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
+					return setmetatable({}, {
+						__index = function(_, k)
+							if k == "append" then
+								return function(_, entry, append_opts)
+									if type(entry) == "table" and entry.type == "archive" then
+										return nil, "injected archive write failure"
+									end
+									return f:append(entry, append_opts)
+								end
+							end
+							local v = f[k]
+							if type(v) == "function" then
+								return function(_, ...)
+									return v(f, ...)
+								end
+							end
+							return v
+						end,
+					})
 				end
-				return orig_open(path, opts)
+				return f
 			end
-			local res, err = ctx.session:archive()
+			local p = ctx.agent:prompt("hello before archive", {})
 			mare.store.open = orig_open
+			assert(not p.error, tostring(p.error))
+			local before = ctx.session:info()
+			local res, err = ctx.session:archive()
 			local after = ctx.session:info()
 			mare.fs.write("__OUT_PATH__", mare.json.encode({
 				res_nil = res == nil,
@@ -146,7 +231,34 @@ return {
 	inject = { "session", "agent" },
 	apply = function(ctx)
 		ctx:on("app/ready", function()
+			local orig_open = mare.store.open
+			mare.store.open = function(path, opts)
+				local f = orig_open(path, opts)
+				if not opts or (not opts.auxiliary and not opts.create_new and not opts.existing) then
+					return setmetatable({}, {
+						__index = function(_, k)
+							if k == "append" then
+								return function(_, entry, append_opts)
+									if type(entry) == "table" and entry.type == "archive" then
+										return nil, "injected archive write failure"
+									end
+									return f:append(entry, append_opts)
+								end
+							end
+							local v = f[k]
+							if type(v) == "function" then
+								return function(_, ...)
+									return v(f, ...)
+								end
+							end
+							return v
+						end,
+					})
+				end
+				return f
+			end
 			local p = ctx.agent:prompt("hello before archive", {})
+			mare.store.open = orig_open
 			assert(not p.error, tostring(p.error))
 			local before = ctx.session:info()
 			ctx:on("session/before-switch", function(ev)
@@ -155,15 +267,7 @@ return {
 				end
 				return { decision = "allow" }
 			end)
-			local orig_open = mare.store.open
-			mare.store.open = function(path, opts)
-				if type(opts) == "table" and opts.auxiliary then
-					error("injected archive write failure", 0)
-				end
-				return orig_open(path, opts)
-			end
 			local res, err = ctx.session:archive()
-			mare.store.open = orig_open
 			local after = ctx.session:info()
 			mare.fs.write("__OUT_PATH__", mare.json.encode({
 				res_nil = res == nil,

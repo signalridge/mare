@@ -46,12 +46,22 @@ local function format_value(v, depth, seen)
 	return "{ " .. table.concat(parts, ", ") .. " }"
 end
 
+local function is_json_array(t)
+	return mare ~= nil
+		and type(mare.json) == "table"
+		and type(mare.json.is_array) == "function"
+		and mare.json.is_array(t)
+end
+
 local function deep_eq(a, b, seen)
-	if a == b then
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return a == b
+	end
+	if rawequal(a, b) then
 		return true
 	end
-	if type(a) ~= "table" or type(b) ~= "table" then
-		return false
+	if next(a) == nil and next(b) == nil then
+		return is_json_array(a) == is_json_array(b)
 	end
 	seen = seen or {}
 	local pair = seen[a]
@@ -60,14 +70,14 @@ local function deep_eq(a, b, seen)
 	end
 	seen[a] = seen[a] or {}
 	seen[a][b] = true
-	for k, va in pairs(a) do
-		local vb = b[k]
+	for k, va in next, a do
+		local vb = rawget(b, k)
 		if vb == nil or not deep_eq(va, vb, seen) then
 			return false
 		end
 	end
-	for k in pairs(b) do
-		if a[k] == nil then
+	for k in next, b do
+		if rawget(a, k) == nil then
 			return false
 		end
 	end

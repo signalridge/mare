@@ -7,7 +7,21 @@ use std::path::{Path, PathBuf};
 
 use crate::common::{TestEnv, local};
 
-const REGISTERED_DIRS: &[&str] = &["lib", "test_harness", "text"];
+macro_rules! register_spec_dirs {
+    ($($dir:ident),* $(,)?) => {
+        const REGISTERED_DIRS: &[&str] = &[$(stringify!($dir)),*];
+        const EXECUTABLE_ENTRIES: &[&str] = &[$(stringify!($dir)),*];
+
+        $(
+            #[tokio::test]
+            async fn $dir() {
+                local(run_spec_dir(stringify!($dir))).await;
+            }
+        )*
+    };
+}
+
+register_spec_dirs!(lib, test_harness, text);
 
 fn preset_tests_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mare-plugin/preset/tests")
@@ -77,44 +91,61 @@ async fn run_spec_dir(name: &str) {
     }
 }
 
-#[test]
-fn lua_spec_inventory() {
-    let root = preset_tests_dir();
-    assert!(root.is_dir(), "missing preset/tests directory: {}", root.display());
+fn verify_spec_inventory(root: &Path, registered_dirs: &[&str], executable_entries: &[&str]) -> Result<(), String> {
+    if !root.is_dir() {
+        return Err(format!("missing preset/tests directory: {}", root.display()));
+    }
 
     let mut actual_dirs = Vec::new();
-    for entry in std::fs::read_dir(&root).unwrap().filter_map(Result::ok) {
+    for entry in std::fs::read_dir(root).map_err(|e| e.to_string())?.filter_map(Result::ok) {
         let path = entry.path();
-        assert!(path.is_dir(), "unexpected non-directory entry in preset/tests: {}", path.display());
+        if !path.is_dir() {
+            return Err(format!("unexpected non-directory entry in preset/tests: {}", path.display()));
+        }
         let name = path.file_name().unwrap().to_str().unwrap().to_string();
-        let has_spec = std::fs::read_dir(&path).unwrap().filter_map(Result::ok).any(|e| {
+        let has_spec = std::fs::read_dir(&path).map_err(|e| e.to_string())?.filter_map(Result::ok).any(|e| {
             e.path().is_file()
                 && e.path().file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with("_spec.lua"))
         });
-        assert!(has_spec, "empty spec directory in preset/tests: {}", path.display());
+        if !has_spec {
+            return Err(format!("empty spec directory in preset/tests: {}", path.display()));
+        }
         actual_dirs.push(name);
     }
     actual_dirs.sort();
 
-    let mut expected: Vec<String> = REGISTERED_DIRS.iter().map(|s| (*s).to_string()).collect();
+    let mut expected: Vec<String> = registered_dirs.iter().map(|s| (*s).to_string()).collect();
     expected.sort();
 
-    assert_eq!(actual_dirs, expected, "preset/tests directories and REGISTERED_DIRS in lua_specs.rs must match");
+    if actual_dirs != expected {
+        return Err(format!(
+            "preset/tests directories ({actual_dirs:?}) and REGISTERED_DIRS ({expected:?}) in lua_specs.rs must match"
+        ));
+    }
+    for dir in registered_dirs {
+        if !executable_entries.contains(dir) {
+            return Err(format!(
+                "spec directory {dir:?} is listed in REGISTERED_DIRS without an executable test entry"
+            ));
+        }
+    }
+    Ok(())
 }
 
-#[tokio::test]
-async fn test_harness() {
-    local(run_spec_dir("test_harness")).await;
+#[test]
+fn lua_spec_inventory() {
+    verify_spec_inventory(&preset_tests_dir(), REGISTERED_DIRS, EXECUTABLE_ENTRIES).unwrap();
 }
 
-#[tokio::test]
-async fn lib() {
-    local(run_spec_dir("lib")).await;
-}
+#[test]
+fn inventory_rejects_registered_dir_without_executable_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("foo");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("foo_spec.lua"), "mare.test.it('ok', function() end)\n").unwrap();
 
-#[tokio::test]
-async fn text() {
-    local(run_spec_dir("text")).await;
+    let err = verify_spec_inventory(tmp.path(), &["foo"], &[]).unwrap_err();
+    assert!(err.contains("foo") && err.contains("executable"), "unexpected error: {err}");
 }
 
 #[tokio::test]
@@ -148,8 +179,12 @@ async fn spec_failures_continue_across_cases_and_files_with_file_and_line() {
         )
         .unwrap();
         std::fs::write(
-            tmp.path().join("c_pass_spec.lua"),
-            "mare.test.it('passes', function() mare.test.expect.eq(2 + 2, 4) end)\n",
+            tmp.path().join("c_later_fail_spec.lua"),
+            concat!(
+                "mare.test.it('later failure', function()\n",
+                "  mare.test.expect.eq('after-b', 'expected')\n",
+                "end)\n",
+            ),
         )
         .unwrap();
 
@@ -157,7 +192,7 @@ async fn spec_failures_continue_across_cases_and_files_with_file_and_line() {
         assert!(err.contains("a_empty_spec.lua: spec file defined 0 test cases"), "{err}");
         assert!(err.contains("b_fail_spec.lua:4:"), "missing line 4 in:\n{err}");
         assert!(err.contains("b_fail_spec.lua:7:"), "missing line 7 in:\n{err}");
-        assert!(!err.contains("c_pass_spec.lua"), "passing file should not be in failures:\n{err}");
+        assert!(err.contains("c_later_fail_spec.lua:2:"), "missing line 2 of 3rd file in:\n{err}");
     })
     .await;
 }

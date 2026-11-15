@@ -16,6 +16,35 @@ describe("mare.test", function()
 		expect.ne({ a = 1 }, { a = 1, b = 2 })
 	end)
 
+	it("ignores __eq, __pairs, and __index metamethods in deep_eq", function()
+		local mt = {
+			__eq = function()
+				return true
+			end,
+			__pairs = function()
+				return function()
+					return nil
+				end
+			end,
+			__index = { hidden = 99 },
+		}
+		local a = setmetatable({ value = 1 }, mt)
+		local b = setmetatable({ value = 2 }, mt)
+		expect.ne(a, b)
+
+		local c = setmetatable({ value = 1 }, {
+			__index = { extra = 42 },
+		})
+		expect.eq(c, { value = 1 })
+	end)
+
+	it("distinguishes mare.json.array({}) from {} in deep_eq", function()
+		expect.ne(mare.json.array({}), {})
+		expect.eq(mare.json.array({}), mare.json.array({}))
+		expect.eq(mare.json.array({ 1, 2 }), mare.json.array({ 1, 2 }))
+		expect.eq(mare.json.array({ 1, 2 }), { 1, 2 })
+	end)
+
 	it("checks truthy, falsy, match, and error", function()
 		expect.truthy(true)
 		expect.truthy(1)
