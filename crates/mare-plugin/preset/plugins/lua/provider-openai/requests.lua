@@ -264,12 +264,21 @@ return function(D)
 		local tools = M.convert_tools(req.tools, function(name)
 			return ctx.tools and ctx.tools:get(name)
 		end, { custom = prov.custom_tools ~= false })
-		local ws_mode = req.web_search
-		if ws_mode == nil then
-			ws_mode = prov.web_search
+		local supports_ws
+		if prov.supports_web_search ~= nil then
+			supports_ws = prov.supports_web_search == true
+		else
+			supports_ws = prov.name == "openai" or (prov.web_search ~= nil and prov.web_search ~= "disabled")
 		end
-		if ws_mode == nil and prov.name == "openai" then
-			ws_mode = cfg.web_search
+		local ws_mode = nil
+		if supports_ws then
+			ws_mode = req.web_search
+			if ws_mode == nil then
+				ws_mode = prov.web_search
+			end
+			if ws_mode == nil and prov.name == "openai" then
+				ws_mode = cfg.web_search
+			end
 		end
 		if req.tool_choice ~= "none" and ws_mode ~= nil and ws_mode ~= "disabled" then
 			local has_ws = false
@@ -734,6 +743,9 @@ return function(D)
 				name = name,
 				label = pc.label or name,
 				custom_tools = pc.custom_tools == true,
+				supports_web_search = pc.supports_web_search,
+				web_search = pc.web_search,
+				web_search_config = pc.web_search_config,
 				endpoint = function()
 					local key = llm:api_key(name, envs)
 					local h = { ["accept"] = "text/event-stream" }

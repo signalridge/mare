@@ -62,7 +62,7 @@ mare.options = mare.options
 		providers = {
 			type = "table",
 			luals_type = "table<string, mare.ProviderOpts>",
-			desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy }",
+			desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config }",
 		},
 		fallback_models = {
 			type = "table",

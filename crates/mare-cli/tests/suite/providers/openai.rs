@@ -90,7 +90,8 @@ async fn openai_hosted_web_search_is_opt_in_and_passes_policy_without_affecting_
         env.set_var("MYRESP_KEY", "test-myresp");
         let server = MockServer::start().await;
         server.route("/openai", vec![Resp::sse(responses_text("ok")); 4]);
-        server.route("/myresp", vec![Resp::sse(responses_text("ok"))]);
+        server.route("/myresp", vec![Resp::sse(responses_text("ok")); 2]);
+        server.route("/myresp-ws", vec![Resp::sse(responses_text("ok"))]);
 
         // 1. Default: hosted web_search is disabled when not explicitly configured.
         let h_default = provider_host(
@@ -129,7 +130,9 @@ async fn openai_hosted_web_search_is_opt_in_and_passes_policy_without_affecting_
             &server,
             json!({
                 "providers": {
-                    "myresp": { "wire_api": "responses", "base_url": format!("{}/myresp", server.base), "api_key_env": "MYRESP_KEY" }
+                    "myresp": { "wire_api": "responses", "base_url": format!("{}/myresp", server.base), "api_key_env": "MYRESP_KEY" },
+                    "myresp-ws": { "wire_api": "responses", "base_url": format!("{}/myresp-ws", server.base), "api_key_env": "MYRESP_KEY", "supports_web_search": true },
+                    "myresp-no-ws": { "wire_api": "responses", "base_url": format!("{}/myresp-no-ws", server.base), "api_key_env": "MYRESP_KEY", "supports_web_search": false, "web_search": "live" }
                 },
                 "plugins": {
                     "provider-openai": {
@@ -150,6 +153,8 @@ async fn openai_hosted_web_search_is_opt_in_and_passes_policy_without_affecting_
             r#"
             local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
             local other = assert(LLM:resolve(nil, "myresp/some-model"))
+            local other_ws = assert(LLM:resolve(nil, "myresp-ws/some-model"))
+            local other_no_ws = assert(LLM:resolve(nil, "myresp-no-ws/some-model"))
             local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
             local fn_tools = { { name = "read", description = "Read", parameters = { type = "object", properties = {} } } }
             -- (a) OpenAI with configured live + policy
@@ -160,12 +165,18 @@ async fn openai_hosted_web_search_is_opt_in_and_passes_policy_without_affecting_
             LLM:stream(nil, { model = oa, system = "S", messages = msgs, tools = fn_tools, web_search = "disabled" }, function() end)
             -- (d) Non-OpenAI Responses provider must not receive provider-openai's web_search
             LLM:stream(nil, { model = other, system = "S", messages = msgs, tools = fn_tools }, function() end)
+            -- (e) Non-OpenAI Responses provider without supports_web_search must ignore per-request web_search
+            LLM:stream(nil, { model = other, system = "S", messages = msgs, tools = fn_tools, web_search = "live" }, function() end)
+            -- (f) Custom Responses provider with supports_web_search = true accepts per-request web_search
+            LLM:stream(nil, { model = other_ws, system = "S", messages = msgs, tools = fn_tools, web_search = "live" }, function() end)
+            -- (g) Custom Responses provider with explicit supports_web_search = false rejects both provider.web_search and per-request web_search
+            LLM:stream(nil, { model = other_no_ws, system = "S", messages = msgs, tools = fn_tools, web_search = "live" }, function() end)
             "#,
         )
         .await;
 
         let all_reqs = server.requests();
-        assert_eq!(all_reqs.len(), 5, "1 default + 4 enabled requests");
+        assert_eq!(all_reqs.len(), 8, "1 default + 7 enabled requests");
 
         let oa_live_tools = all_reqs[1].json()["tools"].as_array().unwrap().clone();
         assert_eq!(oa_live_tools.len(), 2, "{oa_live_tools:?}");
@@ -194,6 +205,21 @@ async fn openai_hosted_web_search_is_opt_in_and_passes_policy_without_affecting_
         assert_eq!(other_tools.len(), 1);
         assert_eq!(other_tools[0]["type"], "function");
         assert_eq!(other_tools[0]["name"], "read");
+
+        let other_req_ws_tools = all_reqs[5].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(other_req_ws_tools.len(), 1);
+        assert_eq!(other_req_ws_tools[0]["type"], "function");
+
+        let other_ws_tools = all_reqs[6].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(other_ws_tools.len(), 2);
+        assert_eq!(other_ws_tools[0]["type"], "function");
+        assert_eq!(other_ws_tools[1]["type"], "web_search");
+        assert_eq!(other_ws_tools[1]["external_web_access"], true);
+
+        let other_no_ws_tools = all_reqs[7].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(other_no_ws_tools.len(), 1);
+        assert_eq!(other_no_ws_tools[0]["type"], "function");
+        assert_eq!(other_no_ws_tools[0]["name"], "read");
 
         h_enabled.shutdown().await;
     })

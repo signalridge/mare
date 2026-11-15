@@ -38,7 +38,7 @@
 ---@field pkg? table packages (SPEC §3.3): { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { "owner/repo", … } (more extras catalogs) }
 ---@field policy_timeout_ms? integer default timeout for policy/rewrite listeners without explicit timeout_ms (ms)
 ---@field prompt? string input prompt symbol
----@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy }
+---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config }
 ---@field public_events? table extra event names (or prefix*) added to the public headless/RPC event stream
 ---@field reduce_motion? boolean no spinner animation or other motion: static status text instead (SPEC §6.5)
 ---@field scroll_lines? integer unused (deprecated)
@@ -265,6 +265,9 @@ function mare.params(rule) end
 --- {key|token, expires_at}); run one at a time, cached until `refresh_interval_ms` / `expires_at`,
 --- and run again after a 401
 ---@field api_key? string|{cmd: string[], refresh_interval_ms?: integer}
+---@field supports_web_search? boolean whether this custom Responses provider supports OpenAI-style hosted web_search
+---@field web_search? "disabled"|"cached"|"indexed"|"live" hosted web_search mode for this provider
+---@field web_search_config? table optional hosted web_search policy/config passthrough (filters, user_location, search_context_size, search_content_types)
 --- Configure a provider (endpoint / credentials).
 ---@param name string
 ---@param opts mare.ProviderOpts
