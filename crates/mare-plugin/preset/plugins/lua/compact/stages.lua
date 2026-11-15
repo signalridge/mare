@@ -211,7 +211,7 @@ return function(D)
 					elseif why then
 						errs[#errs + 1] = name .. ": " .. tostring(why)
 					end
-					if S.token:is_cancelled() then
+					if my_token:is_cancelled() then
 						errs[#errs + 1] = "cancelled"
 						break
 					end

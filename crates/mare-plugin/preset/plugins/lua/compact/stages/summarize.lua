@@ -187,7 +187,7 @@ return function(D)
 	local function summarize_with_model(model, prefix, units_in, instruction, allow_fallback)
 		local b, berr = budgets(model)
 		if not b then
-			return nil, berr
+			return nil, berr, "context_overflow"
 		end
 		local units = {}
 		for i, u in ipairs(units_in) do

@@ -1054,3 +1054,54 @@ async fn measure_propagates_error_instead_of_returning_zero() {
     })
     .await
 }
+
+#[tokio::test]
+async fn compaction_clears_busy_when_post_stage_measure_throws_and_allows_retry() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "text": "a1" }, { "text": "a2" }, { "text": "## Summary\nRETRY-AFTER-MEASURE-FAIL" }]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(json!({ "plugins": { "compact": { "keep_recent_tokens": 1, "recent_user_tokens": 0 } } }))
+            .no_session()
+            .build()
+            .await;
+        h.prompt(&"one detailed request ".repeat(200), json!({})).await.unwrap();
+        h.prompt("two", json!({})).await.unwrap();
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "CTX", h.service_table("context").unwrap());
+        let (ok1, err1, ok2, err2, text): (bool, String, bool, String, String) = eval(
+            &h,
+            r#"local orig_sp = CTX.system_prompt
+               local fail_once, fail_measure = true, false
+               CTX.system_prompt = function(self, caller, model)
+                   if fail_measure then
+                       error("post-stage-measure-boom")
+                   end
+                   return orig_sp(self, caller, model)
+               end
+               K:register_stage(nil, "prune", function()
+                   if fail_once then
+                       fail_once = false
+                       fail_measure = true
+                   end
+                   return false
+               end)
+               local ok1, err1 = pcall(K.run, K, nil)
+               fail_measure = false
+               local ok2, err2 = K:run(nil)
+               return ok1, tostring(err1), ok2 == true, tostring(err2), mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(
+            !ok1 && err1.contains("post-stage-measure-boom"),
+            "first run should surface measure error: ok={ok1} err={err1}"
+        );
+        assert!(ok2, "second run after measure failure must not be stuck busy: {err2}");
+        assert!(text.contains("RETRY-AFTER-MEASURE-FAIL"), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}

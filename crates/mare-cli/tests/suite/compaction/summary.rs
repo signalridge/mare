@@ -546,3 +546,52 @@ async fn summary_model_policy_refusal_and_cancellation_do_not_fall_back() {
     })
     .await
 }
+
+/// Budget/window failure on the configured summary model must also return an error kind and fall
+/// back once to the current model (Codex `codex-rs/core/src/compact_model_fallback.rs:9-22`).
+#[tokio::test]
+async fn summary_model_budget_failure_falls_back_to_current_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": {
+            "auto": false,
+            "keep_recent_tokens": 1,
+            "recent_user_tokens": 0,
+            "summary_model": "faux/echo2",
+            "model_thresholds": { "faux/echo2": { "headroom_tokens": 9_999_999 } },
+            "stages": ["local"]
+        } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, &long_history(3)).await;
+        exec(
+            &h,
+            r##"local m = A:messages(nil)
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+               A:set_messages(nil, m)
+               MODELS = {}
+               L.complete = function(self, caller, req)
+                   MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
+                   return {
+                       role = "assistant",
+                       stop_reason = "stop",
+                       content = { { type = "text", text = '## Summary\nBUDGET-FALLBACK-OK' } },
+                   }
+               end"##,
+        )
+        .await;
+        let (ok, err, models, text): (bool, String, Vec<String>, String) = eval(
+            &h,
+            r#"local ok, err = K:run(nil)
+               return ok == true, tostring(err), MODELS, mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(ok, "budget failure on summary_model must fall back to current model: {err}");
+        assert_eq!(models, vec!["faux/echo"]);
+        assert!(text.contains("BUDGET-FALLBACK-OK"), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}
