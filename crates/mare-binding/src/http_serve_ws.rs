@@ -192,6 +192,8 @@ pub struct ServerWs {
     inbound: Arc<AsyncMutex<InboundState>>,
     in_notify: Arc<Notify>,
     space_notify: Arc<Notify>,
+    /// Cancelled when the user-side handle is dropped, so a blocked write can be interrupted.
+    handle_dropped: CancellationToken,
     recv_lock: Arc<AsyncMutex<()>>,
     closed: Arc<AtomicBool>,
     cancel: CancellationToken,
@@ -223,6 +225,8 @@ impl ServerWs {
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
     {
         let WsConn { cancel_guard: conn_cancel_guard, permit: conn_permit, peer_eof, stall_limit } = conn;
+        let handle_dropped = CancellationToken::new();
+        let handle_dropped_w = handle_dropped.clone();
         let (mut sink, mut stream) = ws.split();
         let (out_tx, mut out_rx) = mpsc::channel::<Message>(WS_QUEUE_CAPACITY);
         let inbound = Arc::new(AsyncMutex::new(InboundState {
@@ -263,6 +267,7 @@ impl ServerWs {
                     }
                 };
                 let is_close = matches!(msg, Message::Close(_));
+                let mut send = sink.send(msg);
                 let send_ok = tokio::select! {
                     biased;
                     _ = cancel_w.cancelled() => {
@@ -271,7 +276,12 @@ impl ServerWs {
                         }
                         false
                     }
-                    res = sink.send(msg) => res.is_ok(),
+                    res = &mut send => res.is_ok(),
+                    _ = handle_dropped_w.cancelled() => {
+                        // Every user handle is gone: give an in-flight write a short bounded
+                        // window, then stop instead of waiting forever on a non-reading peer.
+                        matches!(tokio::time::timeout(Duration::from_millis(100), &mut send).await, Ok(Ok(())))
+                    }
                 };
                 if !send_ok {
                     if peer_closed_w.load(Ordering::Acquire) {
@@ -388,11 +398,20 @@ impl ServerWs {
             inbound,
             in_notify,
             space_notify,
+            handle_dropped,
             recv_lock: Arc::new(AsyncMutex::new(())),
             closed,
             cancel,
             drained,
         }
+    }
+}
+
+impl Drop for ServerWs {
+    fn drop(&mut self) {
+        // The userdata is the only user-side handle; signal the write task so a `sink.send`
+        // blocked on a non-reading peer does not keep the tasks and permits alive.
+        self.handle_dropped.cancel();
     }
 }
 

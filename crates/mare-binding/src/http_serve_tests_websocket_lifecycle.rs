@@ -649,3 +649,81 @@ async fn ws_dropping_all_handles_lets_read_and_write_tasks_finish() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn ws_dropping_handles_interrupts_blocked_send_and_tasks_finish() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let hooks = Arc::new(super::ws::ServeTestHooks::default());
+            let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+            let (server_r, server_w) = tokio::io::split(server_io);
+            let io = PumpIo {
+                reader: server_r,
+                writer: super::ws::TestWriteHalf {
+                    inner: server_w,
+                    hooks: Some(hooks.clone()),
+                    upgrade_phase: Arc::new(AtomicU8::new(UPGRADE_SUCCEEDED)),
+                    upgraded_phase_val: UPGRADE_SUCCEEDED,
+                },
+            };
+            let server_stream = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                io,
+                tokio_tungstenite::tungstenite::protocol::Role::Server,
+                None,
+            )
+            .await;
+            // Idle client: never reads, so the read task stays parked on `stream.next()`.
+            let _client = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                client_io,
+                tokio_tungstenite::tungstenite::protocol::Role::Client,
+                None,
+            )
+            .await;
+
+            let sem = Arc::new(Semaphore::new(1));
+            let conn_permit = Arc::new(sem.clone().acquire_owned().await.unwrap());
+            let conn_cancel = CancellationToken::new();
+            let req_cancel = CancellationToken::new();
+            let tasks = ActiveTasks::default();
+            let ws = ServerWs::from_stream(
+                server_stream,
+                req_cancel.clone(),
+                super::ws::WsConn {
+                    cancel_guard: Arc::new(CancelOnDrop::new(conn_cancel.clone())),
+                    permit: conn_permit,
+                    peer_eof: Arc::new((AtomicBool::new(false), tokio::sync::Notify::new())),
+                    stall_limit: Duration::from_secs(60),
+                },
+                &tasks,
+                Arc::new((AtomicBool::new(false), tokio::sync::Notify::new())),
+                None,
+            );
+            let handles = tasks.drain();
+            assert_eq!(handles.len(), 2, "expected read + write tasks");
+            let ud = lua.create_userdata(ws).unwrap();
+
+            // Barrier: the write task is inside `sink.send` and the write returned Pending.
+            hooks.block_ws_writes.store(true, std::sync::atomic::Ordering::Release);
+            let mut pending = std::pin::pin!(hooks.on_ws_write_pending.notified());
+            pending.as_mut().enable();
+            ud.call_async_method::<()>("send", "blocked").await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), pending).await.expect("ws write must be Pending");
+
+            // Drop the only user-side handle.
+            ud.destroy().unwrap();
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                for h in handles {
+                    h.await.unwrap();
+                }
+            })
+            .await
+            .expect("blocked send must be interrupted and both tasks finish after the handle drops");
+            assert!(req_cancel.is_cancelled());
+            assert!(conn_cancel.is_cancelled());
+            assert_eq!(sem.available_permits(), 1, "connection permit must be released");
+        })
+        .await;
+}
