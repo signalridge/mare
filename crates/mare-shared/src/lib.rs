@@ -1,6 +1,7 @@
 //! Shared building blocks for mare crates: paths, styled text, the UI protocol, Lua helpers.
 
 pub mod ansi;
+pub mod authority;
 pub mod bindings;
 pub mod carry;
 pub mod exec_ctx;

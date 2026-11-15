@@ -305,6 +305,70 @@
 
 結果: `JobsReadResult`
 
+### llm
+
+#### `llm.get_model`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `llm.list_models`
+
+パラメーターなし。
+
+結果: `object`
+
+#### `llm.list_providers`
+
+パラメーターなし。
+
+結果: `object`
+
+#### `llm.login`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `key` | `string` |  |  |
+| `method` | `"chatgpt" \| "device" \| "api_key" \| "auto"` |  |  |
+| `provider` | `string` | はい |  |
+
+結果: `object`
+
+#### `llm.logout`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `provider` | `string` | はい |  |
+
+結果: `object`
+
+#### `llm.set_effort`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `also_global` | `boolean` |  |  |
+| `effort` | `string` | はい |  |
+| `persistence` | `"session" \| "global"` |  |  |
+| `save` | `boolean` |  |  |
+| `scope` | `string` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
+#### `llm.set_model`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `ref` | `string` | はい |  |
+| `save` | `boolean` |  |  |
+| `scope` | `"session" \| "global"` |  |  |
+| `session_id` | `string` | はい |  |
+
+結果: `object`
+
 ### markdown
 
 #### `markdown.register_transform`
@@ -842,6 +906,18 @@ Generic query operation selected from a lifecycle-owned provider registry.
 
 結果: `RealtimeStopResult`
 
+### registrations
+
+#### `registrations.release`
+
+Release one registration this connection holds (`{}` also for an unknown id).
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `registration_id` | `string` | はい |  |
+
+結果: `EmptyParams`
+
 ### sandbox
 
 #### `sandbox.cancel`
@@ -1283,79 +1359,53 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 
 パラメーターなし。
 
-結果: `ThemeSnapshot`
+結果: `object`
 
 #### `theme.get`
 
 パラメーターなし。
 
-結果: `ThemeSnapshot`
-
-#### `theme.inspect`
-
-パラメーターなし。
-
-結果: `object[]`
+結果: `object`
 
 #### `theme.list`
 
 パラメーターなし。
 
-結果: `Array_of_ThemeDescriptor`
+結果: `object`
 
 #### `theme.override`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `id` | `string` | はい |  |
-| `styles` | `map&lt;string, ThemeStyle&gt;` | はい |  |
+| `styles` | `map&lt;string, object&gt;` | はい |  |
 
-結果: `ThemeSnapshot`
+結果: `object`
 
 #### `theme.preview`
-
-A registered declarative theme. Colors and style values are validated by the provider.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `name` | `string` | はい |  |
 
-結果: `ThemeSnapshot`
+結果: `object`
 
 #### `theme.register`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `definition` | `ThemeDefinition` | はい |  |
+| `definition` | `object` | はい |  |
 
-結果: `ThemeSnapshot`
-
-#### `theme.reset`
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `id` | `string` | はい |  |
-
-結果: `boolean`
+結果: `object`
 
 #### `theme.select`
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
 | `name` | `string` | はい |  |
-| `save` | `boolean` |  | (default `false`) |
+| `save` | `boolean` |  |  |
 
-結果: `ThemeSnapshot`
-
-#### `theme.unregister`
-
-A registered declarative theme. Colors and style values are validated by the provider.
-
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `name` | `string` | はい |  |
-
-結果: `boolean`
+結果: `object`
 
 ### tools
 
@@ -1429,6 +1479,16 @@ A registered declarative theme. Colors and style values are validated by the pro
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
 
 結果: `UiSelectHighlightResult`
+
+### usage
+
+#### `usage.get`
+
+| フィールド | 型 | 必須 | 説明 |
+|---|---|---|---|
+| `session_id` | `string` | はい |  |
+
+結果: `object`
 
 ### web
 
@@ -1800,11 +1860,12 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `registrationId` | `string` | はい |  |
+| `registration_id` | `string` | はい |  |
 | `service` | `string` | はい |  |
 | `method` | `string` | はい |  |
 | `arguments` | `any` | はい |  |
-| `callerId` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
+| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
+| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
 
 結果: `any`
 

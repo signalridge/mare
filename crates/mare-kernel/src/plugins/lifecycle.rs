@@ -136,7 +136,7 @@ impl Kernel {
     }
 
     async fn dispose_ctx_inner(&self, id: u64) {
-        let (disposers, tasks, plugin) = {
+        let (disposers, registrations, tasks, plugin) = {
             let mut st = self.st();
             let Some(c) = st.ctxs.get_mut(&id) else { return };
             if c.disposed {
@@ -145,13 +145,16 @@ impl Kernel {
             c.disposed = true;
             c.cancel.cancel();
             let d = std::mem::take(&mut c.disposers);
+            let r: Vec<_> = std::mem::take(&mut c.registrations).into_values().collect();
             let t = std::mem::take(&mut c.tasks);
-            (d, t, c.plugin.clone())
+            (d, r, t, c.plugin.clone())
         };
         for entry in self.st().services.values().flatten().filter(|entry| entry.ctx == id) {
             entry.lifetime.cancel();
         }
         self.watchers_before_dispose(id).await;
+        // registrations held for JSON callers go with their owner, before its own hooks
+        self.release_all(&plugin, registrations).await;
         for f in disposers.into_iter().rev() {
             if let Err(e) = f.call_async::<()>(()).await {
                 self.notify_error(&plugin, "dispose hook", &e.to_string());

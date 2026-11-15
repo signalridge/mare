@@ -305,6 +305,70 @@
 
 结果: `JobsReadResult`
 
+### llm
+
+#### `llm.get_model`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `llm.list_models`
+
+无参数。
+
+结果: `object`
+
+#### `llm.list_providers`
+
+无参数。
+
+结果: `object`
+
+#### `llm.login`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `key` | `string` |  |  |
+| `method` | `"chatgpt" \| "device" \| "api_key" \| "auto"` |  |  |
+| `provider` | `string` | 是 |  |
+
+结果: `object`
+
+#### `llm.logout`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `provider` | `string` | 是 |  |
+
+结果: `object`
+
+#### `llm.set_effort`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `also_global` | `boolean` |  |  |
+| `effort` | `string` | 是 |  |
+| `persistence` | `"session" \| "global"` |  |  |
+| `save` | `boolean` |  |  |
+| `scope` | `string` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
+#### `llm.set_model`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `ref` | `string` | 是 |  |
+| `save` | `boolean` |  |  |
+| `scope` | `"session" \| "global"` |  |  |
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
+
 ### markdown
 
 #### `markdown.register_transform`
@@ -842,6 +906,18 @@ Generic query operation selected from a lifecycle-owned provider registry.
 
 结果: `RealtimeStopResult`
 
+### registrations
+
+#### `registrations.release`
+
+Release one registration this connection holds (`{}` also for an unknown id).
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `registration_id` | `string` | 是 |  |
+
+结果: `EmptyParams`
+
 ### sandbox
 
 #### `sandbox.cancel`
@@ -1283,79 +1359,53 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 
 无参数。
 
-结果: `ThemeSnapshot`
+结果: `object`
 
 #### `theme.get`
 
 无参数。
 
-结果: `ThemeSnapshot`
-
-#### `theme.inspect`
-
-无参数。
-
-结果: `object[]`
+结果: `object`
 
 #### `theme.list`
 
 无参数。
 
-结果: `Array_of_ThemeDescriptor`
+结果: `object`
 
 #### `theme.override`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `id` | `string` | 是 |  |
-| `styles` | `map&lt;string, ThemeStyle&gt;` | 是 |  |
+| `styles` | `map&lt;string, object&gt;` | 是 |  |
 
-结果: `ThemeSnapshot`
+结果: `object`
 
 #### `theme.preview`
-
-A registered declarative theme. Colors and style values are validated by the provider.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `name` | `string` | 是 |  |
 
-结果: `ThemeSnapshot`
+结果: `object`
 
 #### `theme.register`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `definition` | `ThemeDefinition` | 是 |  |
+| `definition` | `object` | 是 |  |
 
-结果: `ThemeSnapshot`
-
-#### `theme.reset`
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `id` | `string` | 是 |  |
-
-结果: `boolean`
+结果: `object`
 
 #### `theme.select`
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `name` | `string` | 是 |  |
-| `save` | `boolean` |  | (default `false`) |
+| `save` | `boolean` |  |  |
 
-结果: `ThemeSnapshot`
-
-#### `theme.unregister`
-
-A registered declarative theme. Colors and style values are validated by the provider.
-
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `name` | `string` | 是 |  |
-
-结果: `boolean`
+结果: `object`
 
 ### tools
 
@@ -1429,6 +1479,16 @@ A registered declarative theme. Colors and style values are validated by the pro
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
 
 结果: `UiSelectHighlightResult`
+
+### usage
+
+#### `usage.get`
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `session_id` | `string` | 是 |  |
+
+结果: `object`
 
 ### web
 
@@ -1800,11 +1860,12 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `registrationId` | `string` | 是 |  |
+| `registration_id` | `string` | 是 |  |
 | `service` | `string` | 是 |  |
 | `method` | `string` | 是 |  |
 | `arguments` | `any` | 是 |  |
-| `callerId` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
+| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
+| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
 
 结果: `any`
 

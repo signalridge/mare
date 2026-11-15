@@ -212,7 +212,10 @@ fn add_service_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
         })
     });
     // Provider-specific service (no caller binding); agent methods retain the host barrier.
-    m.add_method("service", |_, this, name: String| this.k()?.service_view(&name));
+    m.add_function("service", |_, (ud, name): (AnyUserData, String)| {
+        let kernel = ud.borrow::<Ctx>()?.k()?;
+        kernel.service_view(&name, Some(ud))
+    });
 }
 
 fn add_introspection_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
@@ -308,7 +311,9 @@ fn spawn_task(lua: &Lua, this: &Ctx, f: Function, args: MultiValue) -> mlua::Res
     };
     let w = k.weak();
     let task_lua = lua.clone();
-    let h = tokio::task::spawn_local(async move {
+    // work spawned for a peer's request still acts for that peer
+    let authority = mare_shared::authority::current();
+    let h = tokio::task::spawn_local(mare_shared::authority::inherit(authority, async move {
         let r = match inherited {
             Some(th) => match mare_shared::exec_ctx::ThreadGuard::new(&task_lua, th.clone()) {
                 Ok(_guard) => match th.into_async::<()>(args) {
@@ -325,7 +330,7 @@ fn spawn_task(lua: &Lua, this: &Ctx, f: Function, args: MultiValue) -> mlua::Res
                 k.notify_error(&plugin, "task", &e.to_string());
             }
         }
-    });
+    }));
     k.add_task(this.id, h.abort_handle())?;
     mare_shared::lua::TaskHandle::wrap(lua, h)
 }

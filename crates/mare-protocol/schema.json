@@ -214,11 +214,12 @@
         ],
         "$defs": {
           "MethodSpec": {
+            "description": "A method of a registered service. For a service that already has a contract, omit\nparameters, result and param_order: the remote implements the declared interface.",
             "type": "object",
             "properties": {
               "parameters": true,
               "result": true,
-              "paramOrder": {
+              "param_order": {
                 "description": "Positional Lua arguments, in order, mapped to keys of the JSON parameters object.",
                 "type": "array",
                 "items": {
@@ -235,11 +236,7 @@
                 "default": ""
               }
             },
-            "additionalProperties": false,
-            "required": [
-              "parameters",
-              "result"
-            ]
+            "additionalProperties": false
           }
         }
       },
@@ -781,6 +778,13 @@
           },
           "capabilities": {
             "$ref": "#/methods/initialize/result/$defs/ServerCapabilities"
+          },
+          "session_id": {
+            "description": "The session this process opened at start, if any: session-scoped contract methods take\nit as `session_id` (there is no implicit current session on the wire).",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -13820,7 +13824,7 @@
         "title": "CallbackParams",
         "type": "object",
         "properties": {
-          "registrationId": {
+          "registration_id": {
             "type": "string"
           },
           "service": {
@@ -13830,8 +13834,15 @@
             "type": "string"
           },
           "arguments": true,
-          "callerId": {
+          "caller_id": {
             "description": "Server-derived correlation only; not a permission grant or a client-supplied id.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "The session a session-scoped call is bound to.",
             "type": [
               "string",
               "null"
@@ -13840,7 +13851,7 @@
         },
         "additionalProperties": false,
         "required": [
-          "registrationId",
+          "registration_id",
           "service",
           "method",
           "arguments"

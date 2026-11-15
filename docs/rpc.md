@@ -287,7 +287,10 @@ workspace or session). The kernel derives the JSON adapter from the contract; pr
 no per-method handlers. Every both/remote method is an RPC method named service.method
 (theme.select, llm.set_model, usage.get) and is listed in mare rpc schema and
 initialize.capabilities.methods. Session-scoped methods take a required session_id naming an
-open session; there is no implicit current session on the wire.
+open session; there is no implicit current session on the wire. initialize returns the session
+the process opened at start as session_id. The call stays bound to that session: a reverse
+service.call made for it carries session_id, and if the process switches sessions while it runs
+the caller gets error.data.code stale_session instead of the other session's data.
 
 Results follow the contract: lists are {data, next_cursor?}, a mutation returns the resource
 or {}, and a Lua `nil, message` is an error. A registering method (theme.register,
@@ -295,23 +298,42 @@ theme.override) returns a disposer in Lua and {registration_id} to JSON callers;
 registrations.release {registration_id} releases it, and closing the connection releases all
 of them. Values that cannot be encoded fail the call.
 
+Lua callers go through the same contract: the ctx:inject proxy (and ctx:service for a plugin
+that does not provide the service) checks typed methods against their schemas, resolves the
+check with the provider it calls, refuses remote-only methods, and raises errors as values
+{code, message} that print as "code: message". spi methods are provider plumbing, not shipped
+with the public types. Service errors carry the JSON-RPC class code plus error.data.code from
+one vocabulary (invalid_arguments, invalid_result, method_not_found, unavailable, cancelled,
+timeout, disconnected, rejected, denied, failed, unknown_session, stale_session).
+
 services.list returns each visible service's remote methods with their contract entries.
 services.call {service, method, arguments} reaches the same method through the same access,
 addressing and validation. Lua uses ctx:provide(name, impl, {contract?}) and
 ctx:call_service(name, method, arguments, {cancel?}).
 
 A host declares capabilities.services=true, then services.register {name, methods, replace?}.
-Service names are lowercase letters, digits, `_` and `-`. Each method declares parameters,
-result, paramOrder?, optional? and doc?. paramOrder names declared properties in positional
-Lua order; properties it leaves out travel in a trailing opts table. Replacement is explicit
-and retains the declared interface. Registration returns {id,name}; services.unregister {id}
-returns {removed} for that connection only. Reverse service.call carries registrationId,
-service, method, arguments and optional server-derived callerId. This ID is correlation, never
+Service names are lowercase letters, digits, `_` and `-`, and never a protocol root (services,
+service, registrations, initialize, shutdown, events, event, callback, peer). For a service that
+already has a contract (built in, declared by a plugin, or registered earlier) the remote
+implements that contract, and only when every method can cross the wire (no spi methods, no
+registering methods, every method typed; so theme and llm cannot be provided remotely yet): omit parameters, result and param_order (or repeat them exactly); its
+scope and access come from the contract. For a new service each method declares parameters,
+result, param_order?, optional? and doc?; param_order names declared properties in positional
+Lua order and properties it leaves out travel in a trailing opts table (never overriding a
+positional one). A remote backend is unconfined: that is a property of the provider, not of the
+contract. Replacement is explicit. Registration returns {id,name}; services.unregister {id}
+returns {removed} for that connection only. Reverse service.call carries registration_id,
+service, method, arguments and optional server-derived caller_id. This ID is correlation, never
 a permission grant. Reply with the declared JSON result or a JSON-RPC error. A reply requires
 exactly one result/error; explicit result:null differs from a missing member.
 
 Peers: an access = primary method is never callable by a peer, whatever peer.allow says. An
-access = peer method is callable when peer.allow grants its name (theme.select, theme.*).
+access = peer method is callable when peer.allow grants its name (theme.select, theme.*); the
+protocol's default peer methods never grant a service method. Everything a peer's request
+reaches — nested service calls, plumbing that performs a public operation (session restoration
+switching the model needs llm.set_model), tasks it spawns — runs for that peer and is authorized
+by the same rule; options.set model/effort need llm.set_model/llm.set_effort. command.run is
+never granted to a peer: a slash command can do anything the user can.
 Registering a service also requires service-register:<name> and the callback capability.
 Remote code is unconfined and cannot bypass a local sandbox through a wrapper.
 Provider/caller disposal, capability withdrawal and disconnect cancel pending calls; late

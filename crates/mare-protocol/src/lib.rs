@@ -536,6 +536,10 @@ pub struct InitializeResult {
     pub protocol_version: String,
     pub server: ServerInfo,
     pub capabilities: ServerCapabilities,
+    /// The session this process opened at start, if any: session-scoped contract methods take
+    /// it as `session_id` (there is no implicit current session on the wire).
+    #[serde(rename = "session_id", default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

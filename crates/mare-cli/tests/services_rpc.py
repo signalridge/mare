@@ -17,7 +17,7 @@ class ServicesClient(Client):
     def __init__(self, *args):
         super().__init__(*args)
         self.callbacks = []
-        self.handler = lambda message: message["params"]["registrationId"] + ":" + message["params"]["arguments"]["text"]
+        self.handler = lambda message: message["params"]["registration_id"] + ":" + message["params"]["arguments"]["text"]
 
     def dispatch(self, message):
         if message.get("method") == "service.call":
@@ -66,8 +66,8 @@ end}
     faux.write_text("[]")
     env = dict(os.environ, MARE_HOME=str(home), MARE_FAUX_SCRIPT=str(faux))
     client = ServicesClient([sys.argv[1], "--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"], env, root)
-    echo = {"parameters": schema({"text": {"type": "string"}}, ["text"]), "result": {"type": "string"}, "paramOrder": ["text"]}
-    roundtrip = {"parameters": schema({"value": {}}, ["value"]), "result": {}, "paramOrder": ["value"]}
+    echo = {"parameters": schema({"text": {"type": "string"}}, ["text"]), "result": {"type": "string"}, "param_order": ["text"]}
+    roundtrip = {"parameters": schema({"value": {}}, ["value"]), "result": {}, "param_order": ["value"]}
     definition = {"name": "rpc-demo", "methods": {"echo": echo, "roundtrip": roundtrip}}
     def invoke(method, arguments):
         return client.call("services.call", {"service": "rpc-demo", "method": method, "arguments": arguments})
@@ -77,9 +77,9 @@ end}
             assert method in initialized["capabilities"]["methods"], initialized
         first = client.call("services.register", definition)
         assert invoke("echo", {"text": "hello"}) == first["id"] + ":hello"
-        rpc_caller = client.callbacks[-1]["params"]["callerId"]
+        rpc_caller = client.callbacks[-1]["params"]["caller_id"]
         assert client.call("services.call", {"service": "lua-probe", "method": "run", "arguments": {"text": "Lua"}}) == first["id"] + ":Lua"
-        assert client.callbacks[-1]["params"]["callerId"] != rpc_caller, "native Lua caller identity was replaced by the RPC caller"
+        assert client.callbacks[-1]["params"]["caller_id"] != rpc_caller, "native Lua caller identity was replaced by the RPC caller"
         count = len(client.callbacks)
         refused(lambda: client.call("services.call", {"service":"lua-probe","method":"run","arguments":{"text":"must stay confined","confined":True}}), "unconfined")
         assert len(client.callbacks) == count, "a local wrapper bypassed remote-backend confinement"
@@ -93,11 +93,45 @@ end}
         assert client.call("services.unregister", {"id": replacement["id"]})["removed"] is True
         assert invoke("echo", {"text": "fallback"}) == first["id"] + ":fallback"
         assert client.call("services.unregister", {"id": replacement["id"]})["removed"] is False
+        # a remote backend implements an existing contract (here the built-in, session-scoped
+        # usage service): it omits the schemas and inherits scope, access and every method
+        usage_methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits"]
+        refused(lambda: client.call("services.register", {"name": "usage", "replace": True, "methods": {"get": {}}}))
+        refused(lambda: client.call("services.register", {"name": "usage", "replace": True,
+            "methods": {m: ({"result": {"type": "string"}} if m == "get" else {}) for m in usage_methods}}), "differs")
+        remote_usage = client.call("services.register", {"name": "usage", "replace": True, "methods": {m: {} for m in usage_methods}})
+        listed = next(row for row in client.call("services.list") if row["name"] == "usage")["methods"]["get"]
+        assert listed["scope"] == "session" and listed["unconfined"] is True, listed
+        session = initialized["session_id"]
+        client.handler = lambda message: {"totals": {k: 0 for k in ["input", "output", "cache_read", "cache_write", "cost", "requests", "subscription_requests", "side_requests", "last_context", "last_cache_read"]}, "context_tokens": 7, "rate_limits": {}}
+        assert client.call("usage.get", {"session_id": session})["context_tokens"] == 7
+        client.handler = lambda message: message["params"]["registration_id"] + ":" + message["params"]["arguments"]["text"]
+        # the call is bound to its session: a switch while the backend answers makes it stale
+        totals = {k: 0 for k in ["input", "output", "cache_read", "cache_write", "cost", "requests", "subscription_requests", "side_requests", "last_context", "last_cache_read"]}
+        others = {"totals": totals, "context_tokens": 0, "set_context": {}, "cost_text": "$0", "rate_limits": {}}
+        def switch_then_answer(message):
+            if message["params"]["method"] != "get":
+                return others[message["params"]["method"]]  # other plugins reacting to the switch
+            assert message["params"].get("session_id") == session, "the callback names the bound session"
+            switched = client.request("session.new", {})
+            while True:
+                reply = client.read()
+                if reply.get("id") == switched:
+                    break
+                client.dispatch(reply)
+            return {"totals": totals, "context_tokens": 7, "rate_limits": {}}
+        client.handler = switch_then_answer
+        refused(lambda: client.call("usage.get", {"session_id": session}), "switched away")
+        client.handler = lambda message: message["params"]["registration_id"] + ":" + message["params"]["arguments"]["text"]
+        assert client.call("services.unregister", {"id": remote_usage["id"]})["removed"] is True
+        # only contracts that can cross the wire whole are remotely replaceable (API2)
+        refused(lambda: client.call("services.register", {"name": "theme", "replace": True, "methods": {"get": {}}}), "registration")
+        refused(lambda: client.call("services.register", {"name": "llm", "replace": True, "methods": {"get_model": {}}}), "spi")
         for bad in [
             {"name": "_private", "methods": {"echo": echo}},
             {"name": "allowed.private", "methods": {"echo": echo}},
             {"name": "bad-schema", "methods": {"echo": dict(echo, parameters={"type": "object", "bogus": True})}},
-            {"name": "bad-order", "methods": {"echo": dict(echo, paramOrder=["missing"])}}]:
+            {"name": "bad-order", "methods": {"echo": dict(echo, param_order=["missing"])}}]:
             refused(lambda bad=bad: client.call("services.register", bad))
         before = len(client.callbacks)
         client.handler = lambda message: message["params"]["arguments"]["value"]
@@ -131,7 +165,7 @@ end}
             client.dispatch(reply)
         assert cancelled, "request cancellation did not cancel its reverse callback"
         client.send({"id": callback["id"], "result": "late"})
-        client.handler = lambda message: message["params"]["registrationId"] + ":" + message["params"]["arguments"]["text"]
+        client.handler = lambda message: message["params"]["registration_id"] + ":" + message["params"]["arguments"]["text"]
         assert invoke("echo", {"text": "after cancel"}) == first["id"] + ":after cancel"
         peer = socket.socket(socket.AF_UNIX)
         peer.settimeout(5)

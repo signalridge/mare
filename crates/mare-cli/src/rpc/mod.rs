@@ -67,13 +67,18 @@ pub use serve::{run, serve_peer};
 
 /// `mare rpc schema`: the protocol layer (Rust types) plus every remote method derived from the
 /// built-in service contracts (SPEC §5.8.1). No provider runs; the contracts are data.
-pub fn schema_text() -> Result<String> {
+/// The RPC methods derived from the built-in service contracts.
+fn contract_methods() -> Result<std::collections::BTreeMap<String, J>> {
     let lua = mlua::Lua::new();
     let contracts: Value =
         lua.load(mare_plugin::service_contracts_lua().as_ref()).set_name("@builtin/service-contracts").eval()?;
+    Ok(mare_kernel::contracts::rpc_methods(&lua, contracts)?)
+}
+
+pub fn schema_text() -> Result<String> {
     let mut catalog = proto::schema();
     let methods = catalog["methods"].as_object_mut().ok_or_else(|| anyhow::anyhow!("schema has no methods"))?;
-    for (name, entry) in mare_kernel::contracts::rpc_methods(&lua, contracts)? {
+    for (name, entry) in contract_methods()? {
         anyhow::ensure!(!methods.contains_key(&name), "contract method `{name}` collides with a protocol method");
         methods.insert(name, entry);
     }
@@ -454,5 +459,25 @@ mod callback_tests {
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_millis(11)).await;
         assert!(task.await.unwrap().is_none(), "an explicit deadline must still expire");
+    }
+}
+
+#[cfg(test)]
+mod contract_schema_tests {
+    /// Snapshot of the contract-derived half of `mare rpc schema` (the protocol half is
+    /// mare-protocol's `schema.json`). After an intentional contract change:
+    /// `UPDATE_SCHEMA=1 cargo test -p mare-cli contract_schema`.
+    #[test]
+    fn contract_schema_snapshot() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("contract-schema.json");
+        let now = serde_json::to_value(super::contract_methods().unwrap()).unwrap();
+        if std::env::var_os("UPDATE_SCHEMA").is_some() {
+            std::fs::write(&path, serde_json::to_string_pretty(&now).unwrap() + "\n").unwrap();
+        }
+        let snap: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default()).unwrap_or_default();
+        assert!(snap == now, "contract RPC schema changed — review, then UPDATE_SCHEMA=1");
+        // the full catalog builds: no contract method collides with a protocol method
+        super::schema_text().unwrap();
     }
 }

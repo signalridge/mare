@@ -13,6 +13,7 @@ pub(crate) const PRELUDE: &str = r#"
 -- (caller, name); bound methods are memoized per method name.
 local check = ... -- host-owned poisoned-session admission barrier
 local resolve -- set by the kernel: name -> current implementation (or nil)
+local guard -- set by the kernel: (name, method) -> nil | {remote_only, args, result}
 local cache = setmetatable({}, { __mode = "k" })
 local NOCALLER = {}
 -- `ctx:service("agent")` retains a particular provider and does not bind a caller.
@@ -50,6 +51,57 @@ local function agent_view(impl)
   agent_views[impl] = p
   return p
 end
+-- Call `fn` under the contract guard of the provider it belongs to (`pinned` for a view
+-- that holds one provider). Guard errors are raised as `{code, message}` values.
+local function guarded(name, k, pinned, fn, cur, caller, ...)
+  local g = guard(name, k, pinned)
+  if g == nil then return fn(cur, caller, ...) end
+  local err = g.enter(...)
+  if err ~= nil then error(err, 3) end
+  if not g.typed then return fn(cur, caller, ...) end
+  local value, failure = g.leave(table.pack(fn(cur, caller, ...)))
+  if failure ~= nil then error(failure, 3) end
+  return value
+end
+-- `ctx:service(name)` from a plugin that does not provide it: the selected provider, pinned
+-- (identity is stable per provider), with every method under its contract guard. Cached per
+-- (provider, caller).
+local pinned_views = setmetatable({}, { __mode = "k" })
+local function pinned_view(name, impl, caller)
+  local per = pinned_views[impl]
+  if not per then
+    per = setmetatable({}, { __mode = "k" })
+    pinned_views[impl] = per
+  end
+  local key = caller == nil and NOCALLER or caller
+  local p = per[key]
+  if p then return p end
+  local bound = {}
+  p = setmetatable({}, {
+    __index = function(_, k)
+      if type(k) == "string" then check(name, k) end
+      local v = impl[k]
+      if type(v) ~= "function" then return v end
+      local b = bound[k]
+      if not b then
+        b = function(_, ...)
+          check(name, k)
+          local fn = impl[k]
+          if type(fn) ~= "function" then
+            error(("service `%s` has no method `%s`"):format(name, tostring(k)), 2)
+          end
+          return guarded(name, k, impl, fn, impl, caller, ...)
+        end
+        bound[k] = b
+      end
+      return b
+    end,
+    __newindex = function() error(("service view `%s` is read-only"):format(name), 2) end,
+    __tostring = function() return "service view: " .. name end,
+  })
+  per[key] = p
+  return p
+end
 local function current(name)
   local impl = resolve(name)
   if impl == nil then error(("service `%s` is no longer available"):format(name), 3) end
@@ -77,7 +129,8 @@ local function make_proxy(name, caller)
       local b = bound[k]
       if not b then
         -- resolved again at call time: a method reference kept across a provider change
-        -- still reaches the live implementation
+        -- still reaches the live implementation, under that provider's contract guard
+        -- (SPEC 5.8.1: one semantics for Lua and JSON callers)
         b = function(_, ...)
           check(name, k)
           local cur = current(name)
@@ -85,7 +138,7 @@ local function make_proxy(name, caller)
           if type(fn) ~= "function" then
             error(("service `%s` has no method `%s`"):format(name, tostring(k)), 2)
           end
-          return fn(cur, caller, ...)
+          return guarded(name, k, nil, fn, cur, caller, ...)
         end
         bound[k] = b
       end
@@ -97,7 +150,7 @@ local function make_proxy(name, caller)
   by_caller[name] = p
   return p
 end
-return make_proxy, function(f) resolve = f end, agent_view
+return make_proxy, function(f, g) resolve, guard = f, g end, agent_view, pinned_view
 "#;
 
 pub(crate) use super::contracts::parse_contracts;
@@ -128,6 +181,18 @@ impl Kernel {
         }
         st.contracts = contracts;
         Ok(())
+    }
+
+    /// The contract a new provider of `name` must implement: built in, declared by a plugin, or
+    /// the one the current runtime provider registered. None when the name is new.
+    pub fn declared_contract(&self, name: &str) -> Option<ServiceContract> {
+        let st = self.st();
+        st.contracts.get(name).or_else(|| st.defs.iter().find_map(|d| d.contracts.get(name))).cloned().or_else(|| {
+            st.services
+                .get(name)
+                .and_then(|entries| entries.iter().rev().find(|entry| !entry.lifetime.is_cancelled()))
+                .map(|entry| entry.contract.clone())
+        })
     }
 
     pub fn provide(&self, ctx: u64, name: &str, value: Value) -> mlua::Result<()> {
@@ -200,7 +265,7 @@ impl Kernel {
                 return Err(mlua::Error::runtime(message));
             }
         };
-        let exports = super::service_rpc::ServiceExports::derive(self.lua(), &contract)?;
+        let exports = super::service_rpc::ServiceExports::derive(self.lua(), name, &contract)?;
         // Table::get performs Lua indexing, including __index. Do not hold the kernel lock:
         // an __index function may call back into the kernel.
         let validate = || -> mlua::Result<()> {
@@ -246,6 +311,7 @@ impl Kernel {
                 contract,
                 lifetime: tokio_util::sync::CancellationToken::new(),
                 exports,
+                unconfined: options.unconfined,
             },
         );
         drop(st);
@@ -289,11 +355,26 @@ impl Kernel {
 
     /// A provider-specific, unbound service view. Agent methods retain the VM barrier even
     /// when callers cache the view or a method across a later transaction failure.
-    pub fn service_view(&self, name: &str) -> mlua::Result<Value> {
-        match self.service(name) {
-            Some(Value::Table(table)) if name == "agent" => self.0.agent_view.call(table),
-            Some(value) => Ok(value),
-            None => Ok(Value::Nil),
+    /// The selected provider's own code sees its implementation; any other plugin of a service
+    /// with a full contract gets a pinned view whose methods run under the contract guard, so
+    /// `ctx:service` is no way around the contract (SPEC 5.8.1).
+    pub fn service_view(&self, name: &str, caller: Option<mlua::AnyUserData>) -> mlua::Result<Value> {
+        let (value, owner, guarded) = {
+            let state = self.st();
+            let Some(entry) =
+                state.services.get(name).and_then(|v| v.iter().rev().find(|e| !e.lifetime.is_cancelled()))
+            else {
+                return Ok(Value::Nil);
+            };
+            (entry.value.clone(), entry.ctx, entry.exports.is_some())
+        };
+        let caller_id = caller.as_ref().and_then(|ud| ud.borrow::<crate::Ctx>().ok().map(|ctx| ctx.id));
+        match value {
+            Value::Table(table) if name == "agent" => self.0.agent_view.call(table),
+            Value::Table(table) if guarded && caller_id != Some(owner) => {
+                self.0.pinned_view.call((name, table, caller.map(Value::UserData).unwrap_or(Value::Nil)))
+            }
+            value => Ok(value),
         }
     }
 }

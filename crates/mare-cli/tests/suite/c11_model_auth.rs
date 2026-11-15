@@ -147,14 +147,18 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
                 },
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
-            LLM:set_model(nil, "probe/m1", { scope = "global" })
-            LLM:set_effort(nil, "high", { persistence = "global" })
+            -- through the Lua proxy, as plugins call it (the contract checks the options)
+            local P = C:inject("llm")
+            P:set_model("probe/m1", { scope = "global" })
+            P:set_effort("high", { persistence = "global" })
 
             -- Invalid scopes / conflicting flags must fail.
-            assert(not pcall(LLM.set_model, LLM, nil, "probe/m2", { scope = "invalid" }))
-            assert(not pcall(LLM.set_model, LLM, nil, "probe/m2", { scope = "session", save = true }))
-            assert(not pcall(LLM.set_effort, LLM, nil, "low", { persistence = "invalid" }))
-            assert(not pcall(LLM.set_effort, LLM, nil, "low", { persistence = "session", save = true }))
+            local ok, err = pcall(P.set_model, P, "probe/m2", { scope = "invalid" })
+            assert(not ok and err.code == "invalid_arguments", tostring(err))
+            assert(not pcall(P.set_model, P, "probe/m2", { scope = "session", save = true }))
+            assert(not pcall(P.set_effort, P, "low", { persistence = "invalid" }))
+            assert(not pcall(P.set_effort, P, "low", { persistence = "session", save = true }))
+            assert(not pcall(P.set_model, P, "probe/m2", { restoring = true }), "restoration flags are spi only")
 
             -- Session-scoped model & effort through the contract do not overwrite state.json defaults.
             local m_res = C:call_service("llm", "set_model", { ref = "probe/m2", scope = "session" })

@@ -7,9 +7,10 @@
 -- collects the remaining parameters into the final opts table), `result` (JSON Schema),
 -- `expose` = lua (default) | spi | both | remote, `access` = primary (default) | peer,
 -- `scope` = host (default) | workspace | session, `registration` (Lua returns a disposer,
--- JSON callers get {registration_id}), `optional`, `unconfined`. The kernel derives the Lua
--- and RPC adapters from it. Name-only `{ required, optional }` lists are the form of domains
--- that have not migrated yet.
+-- JSON callers get {registration_id}), `optional`, and for a lua/spi method that performs a
+-- public operation `authorizes` (the remote method whose authorization it needs). The kernel
+-- derives the Lua proxy guard and the RPC adapter from it. Name-only `{ required, optional }`
+-- lists are the form of domains that have not migrated yet.
 local function object(properties, required, open)
 	return {
 		type = "object",
@@ -93,7 +94,76 @@ local theme_descriptor = object({
 	origin = string,
 }, { "name", "label", "variants", "origin" })
 -- A model descriptor (llm:capabilities): identity, abilities, route and parameters.
-local model = object({ ref = string, id = string, provider = string }, { "ref", "id", "provider" }, true)
+local cost = object({ input = number, output = number, cache_read = number, cache_write = number })
+local model_parameter = object({
+	id = string,
+	name = string,
+	type = string,
+	default = {},
+	tooltip = string,
+	cycleable = boolean,
+	statusline = {},
+	visible = {},
+	values = { type = "array" },
+	options = {
+		type = "array",
+		items = object(
+			{ value = {}, name = string, tooltip = string, cost = { type = { "number", "object" } } },
+			{ "value" }
+		),
+	},
+}, { "id", "values", "options" })
+local model = object({
+	ref = string,
+	id = string,
+	provider = string,
+	name = string,
+	context_window = integer,
+	max_output = integer,
+	reasoning = boolean,
+	defer_loading = boolean,
+	images = boolean,
+	video = boolean,
+	realtime = boolean,
+	edit_tool = { type = "string", enum = { "apply_patch", "replace" } },
+	cost = cost,
+	route = string,
+	wire_route = string,
+	route_error = string,
+	available = boolean,
+	unavailable_reason = string,
+	ready = boolean,
+	ready_reason = string,
+	efforts = { type = "array", items = string },
+	default_effort = string,
+	parameters = { type = "array", items = model_parameter },
+}, {
+	"ref",
+	"id",
+	"provider",
+	"reasoning",
+	"defer_loading",
+	"images",
+	"video",
+	"realtime",
+	"available",
+	"ready",
+	"efforts",
+	"parameters",
+})
+-- A provider's masked login state (llm:auth_status rows); never a secret value.
+local provider_status = object({
+	provider = string,
+	label = string,
+	logged_in = boolean,
+	no_key = boolean,
+	method = string,
+	account = string,
+	expires = number,
+	source = string,
+	overridden = { type = "array", items = string },
+	hint = string,
+}, { "provider", "logged_in", "overridden" })
 -- Provider snapshot from the llm/rate-limits event (primary?, secondary?, credits?, reached?, …)
 -- plus the time it arrived; the provider decides the other fields.
 local rate_limit = object({ at = number }, { "at" }, true)
@@ -256,7 +326,7 @@ return {
 				access = "peer",
 				scope = "session",
 				params = object(
-					{ ref = string, scope = { type = "string", enum = { "session", "global" } } },
+					{ ref = string, scope = { type = "string", enum = { "session", "global" } }, save = boolean },
 					{ "ref" }
 				),
 				order = { "ref", "..." },
@@ -274,6 +344,7 @@ return {
 					persistence = { type = "string", enum = { "session", "global" } },
 					scope = string,
 					also_global = boolean,
+					save = boolean,
 				}, { "effort" }),
 				order = { "effort", "..." },
 				result = object({}),
@@ -282,7 +353,7 @@ return {
 				doc = "Providers and their masked login state; never a secret value.",
 				expose = "both",
 				access = "peer",
-				result = list_of(object({}, nil, true)),
+				result = list_of(provider_status),
 			},
 			login = {
 				doc = "Run a provider's login. Without key the flow is interactive and needs a connected UI.",
@@ -316,6 +387,16 @@ return {
 			ready = {},
 			prepare = {},
 			restore_snapshot = { doc = "Session state for resume fallbacks (provider plumbing).", expose = "spi" },
+			select_model = {
+				doc = "set_model with history restoration flags (provider plumbing).",
+				expose = "spi",
+				authorizes = "set_model",
+			},
+			select_effort = {
+				doc = "set_effort with history restoration flags (provider plumbing).",
+				expose = "spi",
+				authorizes = "set_effort",
+			},
 			reset_session_model = {},
 			reset_session_effort = {},
 			effort = {},
@@ -520,11 +601,27 @@ return {
 					rate_limits = { type = "object", additionalProperties = rate_limit },
 				}, { "totals", "context_tokens", "rate_limits" }),
 			},
-			totals = { doc = "The session's totals: reset by a new session, recounted on resume." },
-			context_tokens = { doc = "Tokens occupying the context window after the last request." },
-			set_context = { doc = "Update the context token estimate and emit usage/changed." },
-			cost_text = { doc = 'Cost as text: "$0.1234", "subscription, not billed", or both.' },
-			rate_limits = { doc = "Latest subscription quota per provider (the llm/rate-limits event)." },
+			-- Lua-only, with wire schemas so a remote provider can implement the whole contract.
+			totals = {
+				doc = "The session's totals: reset by a new session, recounted on resume.",
+				result = usage_totals,
+			},
+			context_tokens = { doc = "Tokens occupying the context window after the last request.", result = integer },
+			set_context = {
+				doc = "Update the context token estimate and emit usage/changed; notify = false is silent.",
+				params = object({ tokens = integer, notify = boolean }, { "tokens" }),
+				order = { "tokens", "..." },
+			},
+			cost_text = {
+				doc = 'Cost as text: "$0.1234", "subscription, not billed", or both.',
+				params = object({ format = string }),
+				order = { "format" },
+				result = string,
+			},
+			rate_limits = {
+				doc = "Latest subscription quota per provider (the llm/rate-limits event).",
+				result = { type = "object", additionalProperties = rate_limit },
+			},
 		},
 	},
 }

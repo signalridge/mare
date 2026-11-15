@@ -1,0 +1,36 @@
+//! Who a piece of host work acts for (SPEC 5.8.1 part two, access). Work a peer connection
+//! starts indirectly — `command.run` running a slash command — runs inside a scope holding that
+//! connection's grant, so a contract operation reached through it is authorized exactly as if
+//! the peer had called it. Tasks spawned from the scope (`ctx:spawn`, `mare.task.spawn`) keep
+//! it. Work outside any scope acts for the host and is not restricted here.
+use std::{future::Future, rc::Rc};
+
+/// `grant(service, method, access)`: may the scope's caller perform this contract operation?
+pub type Grant = Rc<dyn Fn(&str, &str, &str) -> bool>;
+
+tokio::task_local! {
+    static GRANT: Grant;
+}
+
+/// Run `f` acting for the caller described by `grant`.
+pub async fn scope<F: Future>(grant: Grant, f: F) -> F::Output {
+    GRANT.scope(grant, f).await
+}
+
+/// The grant of the current scope, to carry into work spawned from it.
+pub fn current() -> Option<Grant> {
+    GRANT.try_with(Rc::clone).ok()
+}
+
+/// Run a spawned future with the grant captured where it was spawned.
+pub async fn inherit<F: Future>(grant: Option<Grant>, f: F) -> F::Output {
+    match grant {
+        Some(grant) => GRANT.scope(grant, f).await,
+        None => f.await,
+    }
+}
+
+/// May the current scope's caller perform `service.method` (declared with `access`)?
+pub fn permits(service: &str, method: &str, access: &str) -> bool {
+    GRANT.try_with(|grant| grant(service, method, access)).unwrap_or(true)
+}

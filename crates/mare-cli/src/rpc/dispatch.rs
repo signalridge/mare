@@ -471,9 +471,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             return Err(rpc_err(codes::INVALID_REQUEST, "connection not initialized; call `initialize` first"));
         }
         let arguments = p.clone().unwrap_or_else(|| json!({}));
-        return super::services::call(conn, service, operation, arguments)
-            .await
-            .map_err(|(code, message)| rpc_err(code, message));
+        return super::services::call(conn, service, operation, arguments).await;
     }
     // peer socket (SPEC §5.11): only the default methods unless the session allows more
     if !conn.allowed(method) {
@@ -495,9 +493,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         | methods::SERVICES_CALL
         | methods::SERVICES_REGISTER
         | methods::SERVICES_UNREGISTER
-        | methods::REGISTRATIONS_RELEASE => {
-            super::services::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
-        }
+        | methods::REGISTRATIONS_RELEASE => super::services::handle(conn, method, p).await,
         methods::COMMANDS_REGISTER | methods::COMMANDS_LIST | methods::COMMANDS_UNREGISTER => {
             super::commands::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
         }
@@ -570,6 +566,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     realtime,
                     media: proto::MediaCapabilities { video, realtime_audio: realtime, voices: vec![] },
                 },
+                session_id: conn.session_id.borrow().clone(),
             };
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }
@@ -869,7 +866,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::OPTIONS_SET => {
             let sp: proto::OptionsSetParams = params_req(p).map_err(invalid)?;
-            options_set(host, conn.primary, sp.values).await.map_err(|(c, m)| rpc_err(c, m))?;
+            options_set(conn, sp.values).await.map_err(|(c, m)| rpc_err(c, m))?;
             Ok(ok())
         }
         methods::CONFIG_DESCRIBE => {

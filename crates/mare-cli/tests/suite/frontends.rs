@@ -26,6 +26,12 @@ fn generic_service_rpc_registration_callbacks_and_owned_lifecycle() {
 
 #[cfg(unix)]
 #[test]
+fn contract_methods_session_addressing_and_indirect_peer_authorization() {
+    python_helper("contracts_rpc.py");
+}
+
+#[cfg(unix)]
+#[test]
 fn theme_rpc_lifecycle_and_faux_continuity() {
     python_helper("themes_rpc.py");
 }

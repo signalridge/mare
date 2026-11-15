@@ -43,14 +43,15 @@ async fn model_setter_failures_warn_and_keep_the_session_usable() {
                 C:on('agent/messages-replaced', function() EVENTS[#EVENTS + 1] = 'messages' end)
                 C:on('session/changed', function(e) if e.reason == 'resume' then EVENTS[#EVENTS + 1] = 'changed' end end)
                 C:on('session/loaded', function() EVENTS[#EVENTS + 1] = 'loaded' end)
-                local original = L.set_model
-                L.set_model = function()
+                -- resume restores through the provider plumbing (spi), not the public setter
+                local original = L.select_model
+                L.select_model = function()
                     if FAIL_MODE == 'nil' then return nil, 'injected model failure' end
                     if FAIL_MODE == 'false' then return false, 'injected model failure' end
                     error('injected model failure')
                 end
                 local ok, err = pcall(S.load, S, nil, TARGET)
-                L.set_model = original
+                L.select_model = original
                 return ok, tostring(err), S:switching(nil), table.concat(EVENTS, ',')
             "#).await;
             assert!(ok && !switching, "{mode}: {err}");
@@ -86,14 +87,14 @@ async fn effort_setter_failures_warn_and_restore_the_model_default() {
             let (ok, err, switching, model): (bool, String, bool, String) = eval(
                 &h,
                 r#"
-                local setter = L.set_effort
-                L.set_effort = function(_, effort)
+                local setter = L.select_effort
+                L.select_effort = function(_, effort)
                     if FAIL_MODE == 'nil' then return nil, 'injected effort failure' end
                     if FAIL_MODE == 'false' then return false, 'injected effort failure' end
                     error('injected effort failure')
                 end
                 local ok, err = pcall(S.load, S, nil, TARGET)
-                L.set_effort = setter
+                L.select_effort = setter
                 return ok, tostring(err), S:switching(nil), L:current(nil).ref
             "#,
             )
@@ -390,13 +391,13 @@ async fn resume_setter_failure_after_mutation_must_poison() {
         let (ok, err, switching): (bool, String, bool) = eval(
             &h,
             r#"
-            local setter = L.set_model
-            L.set_model = function(...)
+            local setter = L.select_model
+            L.select_model = function(...)
                 setter(...)
                 error('setter failed after mutation')
             end
             local ok, err = pcall(S.load, S, nil, TARGET)
-            L.set_model = setter
+            L.select_model = setter
             return ok, tostring(err), S:switching(nil)
         "#,
         )

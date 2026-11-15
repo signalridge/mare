@@ -9,11 +9,15 @@ fn object() -> Value {
     serde_json::json!({})
 }
 
+/// A method of a registered service. For a service that already has a contract, omit
+/// parameters, result and param_order: the remote implements the declared interface.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct MethodSpec {
-    pub parameters: Value,
-    pub result: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parameters: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
     /// Positional Lua arguments, in order, mapped to keys of the JSON parameters object.
     #[serde(default)]
     pub param_order: Vec<String>,
@@ -98,7 +102,7 @@ pub struct UnregisterResult {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct CallbackParams {
     pub registration_id: String,
     pub service: String,
@@ -107,4 +111,7 @@ pub struct CallbackParams {
     /// Server-derived correlation only; not a permission grant or a client-supplied id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub caller_id: Option<String>,
+    /// The session a session-scoped call is bound to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
 }

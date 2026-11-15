@@ -9,6 +9,10 @@ return function(D)
 	local restore_sandbox_base = mare.proc.sandbox.restore_snapshot
 	local restoring_model = false -- resume sets the model: not a new model record
 	local warn = D.store.warn
+	-- the llm provider's plumbing (spi): restoration setters and state snapshots
+	local function llm_spi()
+		return ctx.llm --[[@as mare.LlmSpi]]
+	end
 	-- nil alone is a legitimate success for setters; false or nil accompanied by
 	-- an error is a reported failure and must not be mistaken for restoration.
 	local function critical_call(fn, ...)
@@ -40,7 +44,8 @@ return function(D)
 	-- A setter error is recoverable only when the setter left its own observable state unchanged.
 	-- Its checked events happen after mutation, so a listener error must retain the poison barrier.
 	local function recoverable_llm_call(fn, ...)
-		local before = ctx.llm:restore_snapshot()
+		local spi = llm_spi()
+		local before = spi:restore_snapshot()
 		local result = table.pack(pcall(fn, ...))
 		local failure
 		if not result[1] then
@@ -52,7 +57,7 @@ return function(D)
 		else
 			return true, table.unpack(result, 2, result.n)
 		end
-		if not same_state(before, ctx.llm:restore_snapshot()) then
+		if not same_state(before, spi:restore_snapshot()) then
 			error(tostring(failure), 0)
 		end
 		return false, failure
@@ -265,8 +270,8 @@ return function(D)
 				end
 				if source_model then
 					local restored, err = recoverable_llm_call(
-						ctx.llm.set_model,
-						ctx.llm,
+						llm_spi().select_model,
+						llm_spi(),
 						source_model,
 						{ save = false, checked = true, restoring = true }
 					)
@@ -285,8 +290,12 @@ return function(D)
 					restore_default_effort("branch has no effort record")
 				end
 				if rec and rec.effort then
-					local restored, err =
-						recoverable_llm_call(ctx.llm.set_effort, ctx.llm, rec.effort, { save = false, checked = true })
+					local restored, err = recoverable_llm_call(
+						llm_spi().select_effort,
+						llm_spi(),
+						rec.effort,
+						{ save = false, checked = true }
+					)
 					if not restored then
 						restore_default_effort("session effort not restored: " .. tostring(err))
 					end
@@ -296,7 +305,7 @@ return function(D)
 				-- CLI/child overrides must pass the same budget gate as Lua and RPC.
 				-- Failure leaves the restored model in place and blocks startup requests.
 				restoring_model = false
-				critical_call(ctx.llm.set_model, ctx.llm, requested, { save = false, checked = true })
+				critical_call(llm_spi().select_model, llm_spi(), requested, { save = false, checked = true })
 			end
 		end
 	end

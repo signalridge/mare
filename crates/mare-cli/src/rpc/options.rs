@@ -88,11 +88,17 @@ pub(super) async fn config_describe(host: &Host, keys: Option<Vec<String>>) -> R
 }
 
 pub(super) async fn options_set(
-    host: &Host,
-    primary: bool,
+    conn: &Conn,
     values: serde_json::Map<String, J>,
 ) -> std::result::Result<(), (i64, String)> {
-    if !primary {
+    let host = &conn.host;
+    // An option backed by a contract operation is that operation: the same authorization.
+    for (key, operation) in [("model", "set_model"), ("effort", "set_effort")] {
+        if values.contains_key(key) && !super::services::permits(conn, "llm", operation) {
+            return Err((codes::INVALID_PARAMS, format!("option `{key}` needs `llm.{operation}` on this connection")));
+        }
+    }
+    if !conn.primary {
         for k in values.keys() {
             if super::access::is_owner_only_option(k) {
                 return Err((

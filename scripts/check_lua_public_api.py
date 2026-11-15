@@ -64,7 +64,7 @@ def diagnose(workspace: Path) -> dict:
     config = {
         "runtime.version": "Lua 5.5",
         "runtime.path": ["lua/?.lua", "lua/?/init.lua"],
-        "workspace.library": ["types"],
+        "workspace.library": ["types", "types-internal"],
         "workspace.checkThirdParty": False,
         "diagnostics.globals": ["mare", "ui"],
     }
@@ -92,6 +92,8 @@ def diagnose(workspace: Path) -> dict:
 def workspace_at(path: Path) -> None:
     path.mkdir(parents=True)
     shutil.copytree(PRESET / "types", path / "types")
+    # built-in providers' plumbing (spi): visible to built-ins, never shipped to plugins
+    shutil.copytree(PRESET / "types-internal", path / "types-internal")
 
 
 def module_violations(workspace: Path, owner: str) -> list[dict]:
@@ -466,7 +468,7 @@ def audit(name: str) -> int:
             )
         for uri, diagnostics in sorted(reports.items()):
             relative = Path(unquote(urlparse(uri).path)).relative_to(workspace)
-            if relative.parts[0] == "types":
+            if relative.parts[0] in ("types", "types-internal"):
                 # Types are also checked; report against their actual owning source.
                 source = PRESET / relative
             else:

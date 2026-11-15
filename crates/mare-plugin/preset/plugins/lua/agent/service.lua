@@ -176,8 +176,9 @@ local function agent_prompt(s, _, _, text, opts)
 		local target = s.ctx.llm:current()
 		if opts.history_model and target and opts.history_model ~= target.ref then
 			local ok, err = pcall(function()
-				s.ctx.llm:set_model(opts.history_model, { save = false, restoring = true, checked = true })
-				s.ctx.llm:set_model(target.ref, { save = false, checked = true })
+				local spi = s.ctx.llm --[[@as mare.LlmSpi]]
+				spi:select_model(opts.history_model, { save = false, restoring = true, checked = true })
+				spi:select_model(target.ref, { save = false, checked = true })
 			end)
 			if not ok then
 				return outcome.failure(err, s.A.messages)

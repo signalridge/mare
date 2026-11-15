@@ -305,6 +305,70 @@ Result: `JobsListResult`
 
 Result: `JobsReadResult`
 
+### llm
+
+#### `llm.get_model`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `llm.list_models`
+
+No parameters.
+
+Result: `object`
+
+#### `llm.list_providers`
+
+No parameters.
+
+Result: `object`
+
+#### `llm.login`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `key` | `string` |  |  |
+| `method` | `"chatgpt" \| "device" \| "api_key" \| "auto"` |  |  |
+| `provider` | `string` | yes |  |
+
+Result: `object`
+
+#### `llm.logout`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `provider` | `string` | yes |  |
+
+Result: `object`
+
+#### `llm.set_effort`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `also_global` | `boolean` |  |  |
+| `effort` | `string` | yes |  |
+| `persistence` | `"session" \| "global"` |  |  |
+| `save` | `boolean` |  |  |
+| `scope` | `string` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
+#### `llm.set_model`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `ref` | `string` | yes |  |
+| `save` | `boolean` |  |  |
+| `scope` | `"session" \| "global"` |  |  |
+| `session_id` | `string` | yes |  |
+
+Result: `object`
+
 ### markdown
 
 #### `markdown.register_transform`
@@ -842,6 +906,18 @@ Result: `RealtimeStartResult`
 
 Result: `RealtimeStopResult`
 
+### registrations
+
+#### `registrations.release`
+
+Release one registration this connection holds (`{}` also for an unknown id).
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `registration_id` | `string` | yes |  |
+
+Result: `EmptyParams`
+
 ### sandbox
 
 #### `sandbox.cancel`
@@ -1283,79 +1359,53 @@ Result: `TerminalSignalResult`
 
 No parameters.
 
-Result: `ThemeSnapshot`
+Result: `object`
 
 #### `theme.get`
 
 No parameters.
 
-Result: `ThemeSnapshot`
-
-#### `theme.inspect`
-
-No parameters.
-
-Result: `object[]`
+Result: `object`
 
 #### `theme.list`
 
 No parameters.
 
-Result: `Array_of_ThemeDescriptor`
+Result: `object`
 
 #### `theme.override`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `id` | `string` | yes |  |
-| `styles` | `map&lt;string, ThemeStyle&gt;` | yes |  |
+| `styles` | `map&lt;string, object&gt;` | yes |  |
 
-Result: `ThemeSnapshot`
+Result: `object`
 
 #### `theme.preview`
-
-A registered declarative theme. Colors and style values are validated by the provider.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `name` | `string` | yes |  |
 
-Result: `ThemeSnapshot`
+Result: `object`
 
 #### `theme.register`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `definition` | `ThemeDefinition` | yes |  |
+| `definition` | `object` | yes |  |
 
-Result: `ThemeSnapshot`
-
-#### `theme.reset`
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string` | yes |  |
-
-Result: `boolean`
+Result: `object`
 
 #### `theme.select`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `name` | `string` | yes |  |
-| `save` | `boolean` |  | (default `false`) |
+| `save` | `boolean` |  |  |
 
-Result: `ThemeSnapshot`
-
-#### `theme.unregister`
-
-A registered declarative theme. Colors and style values are validated by the provider.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `name` | `string` | yes |  |
-
-Result: `boolean`
+Result: `object`
 
 ### tools
 
@@ -1429,6 +1479,16 @@ Result: `Nullable_MarkdownPresentation`
 | `tab` | `integer ≥ 0` |  | 0-based tab index (default `0`) |
 
 Result: `UiSelectHighlightResult`
+
+### usage
+
+#### `usage.get`
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `session_id` | `string` | yes |  |
+
+Result: `object`
 
 ### web
 
@@ -1800,11 +1860,12 @@ Result: `object`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `registrationId` | `string` | yes |  |
+| `registration_id` | `string` | yes |  |
 | `service` | `string` | yes |  |
 | `method` | `string` | yes |  |
 | `arguments` | `any` | yes |  |
-| `callerId` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
+| `caller_id` | `string \| null` |  | Server-derived correlation only; not a permission grant or a client-supplied id. |
+| `session_id` | `string \| null` |  | The session a session-scoped call is bound to. |
 
 Result: `any`
 

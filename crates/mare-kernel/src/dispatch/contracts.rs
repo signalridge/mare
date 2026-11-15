@@ -58,8 +58,23 @@ pub struct MethodSpec {
     /// Lua returns a disposer; JSON callers get `{registration_id}`.
     pub registration: bool,
     pub optional: bool,
-    /// The backend executes outside local confinement; active sandboxes refuse it.
-    pub unconfined: bool,
+    /// The method declares its wire form (params/result, or it is remote): Lua callers are
+    /// checked against it too. Doc-only Lua methods are not.
+    pub typed: bool,
+    /// A lua/spi method that performs a public operation of the same service (`select_model`
+    /// performs `set_model`): calling it needs that operation's authorization.
+    pub authorizes: Option<String>,
+}
+
+/// What calling a method requires of the caller the work runs for: an operation name and its
+/// access. Remote methods require themselves; `authorizes` names the public operation.
+pub fn requirement<'a>(contract: &'a ServiceContract, method: &'a str) -> Option<(&'a str, &'a MethodSpec)> {
+    let spec = contract.methods.get(method)?;
+    if spec.remote() {
+        return Some((method, spec));
+    }
+    let target = spec.authorizes.as_deref()?;
+    contract.methods.get(target).map(|public| (target, public))
 }
 
 impl MethodSpec {
@@ -112,16 +127,55 @@ impl MethodSpec {
             "doc": self.doc, "expose": self.expose_name(), "access": self.access_name(),
             "scope": self.scope_name(), "parameters": self.wire_params(), "order": order,
             "result": self.result, "registration": self.registration, "optional": self.optional,
-            "unconfined": self.unconfined,
         })
     }
 }
+
+/// Roots of protocol-layer methods that no built-in contract owns (SPEC 5.8.1 part one). A
+/// service of the same name would let a grant or a method name mean two things (`command.run`
+/// the protocol method vs a service `command`), so these are never service names. A test in
+/// mare-cli keeps this list complete against the protocol's method table.
+pub const PROTOCOL_ROOTS: &[&str] = &[
+    "abort",
+    "approval",
+    "callback",
+    "command",
+    "config",
+    "entry",
+    "event",
+    "events",
+    "flags",
+    "follow_up",
+    "fs",
+    "hook",
+    "hooks",
+    "initialize",
+    "markdown",
+    "models",
+    "options",
+    "packages",
+    "peer",
+    "process",
+    "prompt",
+    "provider",
+    "providers",
+    "realtime",
+    "registrations",
+    "service",
+    "services",
+    "shutdown",
+    "state",
+    "steer",
+    "stream",
+    "tool",
+];
 
 /// Lowercase service names never contain the `.` separating service and method, so the
 /// operation name `service.method` (and a grant pattern over it) is unambiguous.
 pub fn service_name(value: &str) -> bool {
     let bytes = value.as_bytes();
-    !bytes.is_empty()
+    !PROTOCOL_ROOTS.contains(&value)
+        && !bytes.is_empty()
         && bytes.len() <= 64
         && bytes[0].is_ascii_lowercase()
         && bytes.iter().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(b))
@@ -184,7 +238,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
                 | "result"
                 | "registration"
                 | "optional"
-                | "unconfined"
+                | "authorizes"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
@@ -231,11 +285,11 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     )?;
     let registration = table.get::<Option<bool>>("registration")?.unwrap_or(false);
     let optional = table.get::<Option<bool>>("optional")?.unwrap_or(false);
-    let unconfined = table.get::<Option<bool>>("unconfined")?.unwrap_or(false);
     let params = match table.get::<Value>("params")? {
         Value::Nil => json!({"type":"object","additionalProperties":false}),
         value => mare_shared::lua::strict_lua_to_json(lua, value)?,
     };
+    let typed = table.contains_key("params")? || table.contains_key("result")? || registration;
     let declared_result = match table.get::<Value>("result")? {
         Value::Nil => None,
         value => Some(mare_shared::lua::strict_lua_to_json(lua, value)?),
@@ -297,7 +351,25 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     compile(service, &format!("`{method}` params"), &params)?;
     // a result may be any JSON value; validation wraps it the way calls do
     compile(service, &format!("`{method}` result"), &result_wrapper(&result))?;
-    Ok(MethodSpec { doc, expose, access, scope, params, order, rest, result, registration, optional, unconfined })
+    let typed = typed || remote;
+    let authorizes = table.get::<Option<String>>("authorizes")?;
+    if remote && authorizes.is_some() {
+        return Err(error(service, format!("remote method `{method}` is its own operation; drop authorizes")));
+    }
+    Ok(MethodSpec {
+        doc,
+        expose,
+        access,
+        scope,
+        params,
+        order,
+        rest,
+        result,
+        registration,
+        optional,
+        typed,
+        authorizes,
+    })
 }
 
 fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceContract> {
@@ -319,6 +391,13 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             }
             let spec = parse_method(lua, name, &method, table)?;
             methods.insert(method, spec);
+        }
+        for (method, spec) in &methods {
+            if let Some(target) = &spec.authorizes
+                && !methods.get(target).is_some_and(MethodSpec::remote)
+            {
+                return Err(error(name, format!("`{method}` authorizes `{target}`, which is not a remote method")));
+            }
         }
         let (optional, required): (Vec<_>, Vec<_>) = methods.iter().partition(|(_, spec)| spec.optional);
         return Ok(ServiceContract {
@@ -389,11 +468,57 @@ pub fn rpc_methods(lua: &Lua, contracts: Value) -> mlua::Result<BTreeMap<String,
     Ok(out)
 }
 
+/// Positional Lua arguments → the arguments object, the inverse of [`ADAPTER`]. Each parameter
+/// maps once: an opts field never overrides a positional parameter.
+pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -> mlua::Result<Json> {
+    let limit = spec.order.len() + usize::from(spec.rest);
+    if args.len() > limit {
+        return Err(mlua::Error::runtime(format!("too many arguments (at most {limit})")));
+    }
+    let mut object = serde_json::Map::new();
+    for (index, value) in args.into_iter().enumerate() {
+        if value.is_nil() {
+            continue;
+        }
+        let value = mare_shared::lua::strict_lua_to_json(lua, value)?;
+        match spec.order.get(index) {
+            Some(key) => {
+                object.insert(key.clone(), value);
+            }
+            None => {
+                let Json::Object(options) = value else {
+                    return Err(mlua::Error::runtime("options must be a table"));
+                };
+                for (key, value) in options {
+                    if object.contains_key(&key) || spec.order.contains(&key) {
+                        return Err(mlua::Error::runtime(format!("option `{key}` is also a positional parameter")));
+                    }
+                    object.insert(key, value);
+                }
+            }
+        }
+    }
+    Ok(Json::Object(object))
+}
+
+/// How a contract method's Lua results become its one result, shared by the JSON adapter and
+/// the Lua proxy: `nil, message` raises the message; an explicit `nil` without a message is an
+/// error (a missing result is never success); no value at all is a mutation's `{}`.
+pub(crate) const SETTLE: &str = r#"
+local name, r = ...
+if r.n == 0 then return {} end
+if r[1] == nil then
+  if r[2] ~= nil then error(r[2], 0) end
+  error(("service method `%s` returned nil"):format(name), 0)
+end
+return r[1]
+"#;
+
 /// One generic Lua adapter per method: JSON arguments → the provider's positional call.
-/// `nil, message` from a method becomes a raised error (contract methods have one result);
-/// no value becomes `{}` (a mutation returns the resource or `{}`).
+/// Parameters named by `order` are positional; with `...` the remaining ones form the opts
+/// table. The provider's results are settled by [`SETTLE`].
 pub(crate) const ADAPTER: &str = r#"
-local name, order, rest = ...
+local name, order, rest, settle = ...
 local n, member = #order, {}
 for i = 1, n do member[order[i]] = true end
 return function(impl, caller, args)
@@ -410,9 +535,6 @@ return function(impl, caller, args)
   while count > 0 and values[count] == nil do count = count - 1 end
   local f = impl[name]
   if type(f) ~= "function" then error(("service method `%s` is not implemented"):format(name), 0) end
-  local result = table.pack(f(impl, caller, table.unpack(values, 1, count)))
-  if result[1] == nil and result[2] ~= nil then error(result[2], 0) end
-  if result[1] == nil then return {} end
-  return result[1]
+  return settle(name, table.pack(f(impl, caller, table.unpack(values, 1, count))))
 end
 "#;

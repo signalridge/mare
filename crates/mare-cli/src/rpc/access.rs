@@ -16,6 +16,10 @@ const PEER_DEFAULT: &[&str] = &[
     methods::SHUTDOWN,
 ];
 
+/// Protocol methods never granted to a peer: a slash command can do anything the user can
+/// (SPEC 5.8.1 part six, D16), so running one is the primary's.
+const PRIMARY_ONLY: &[&str] = &[methods::COMMAND_RUN];
+
 /// Every method this server implements (advertised to the primary frontend).
 pub(super) const ALL_METHODS: &[&str] = &[
     methods::OUTPUT_BACKENDS,
@@ -209,15 +213,20 @@ pub(super) fn is_owner_only_option(key: &str) -> bool {
 }
 
 impl Conn {
-    /// May this connection call `method`? The primary frontend may call everything.
+    /// May this connection call protocol method `method`? The primary frontend may call
+    /// everything; a peer the protocol defaults plus what the session grants.
     pub(super) fn allowed(&self, method: &str) -> bool {
-        if self.primary || PEER_DEFAULT.contains(&method) {
-            return true;
-        }
-        peer_allow(&self.host).iter().any(|pat| match pat.strip_suffix('*') {
-            Some(prefix) => method.starts_with(prefix),
-            None => pat == method,
-        })
+        self.primary || PEER_DEFAULT.contains(&method) || (!PRIMARY_ONLY.contains(&method) && self.granted(method))
+    }
+
+    /// Has the session granted `name` to this connection (`peer.allow`)? Only this decides
+    /// a peer's access to a contract operation: protocol defaults never grant a service.
+    pub(super) fn granted(&self, name: &str) -> bool {
+        self.primary
+            || peer_allow(&self.host).iter().any(|pat| match pat.strip_suffix('*') {
+                Some(prefix) => name.starts_with(prefix),
+                None => pat == name,
+            })
     }
 }
 
@@ -286,6 +295,21 @@ mod tests {
         }
         for k in ["effort", "model", "reduce_motion", "theme", "flavor"] {
             assert!(!is_owner_only_option(k), "{k} should not be owner-only");
+        }
+    }
+
+    /// Every protocol method root is either reserved (never a service name) or a built-in
+    /// service whose contract owns the operation, so a grant names one thing.
+    #[test]
+    fn protocol_roots_are_reserved_or_owned_by_a_builtin_contract() {
+        let lua = mlua::Lua::new();
+        let contracts: mlua::Table = lua.load(mare_plugin::service_contracts_lua().as_ref()).eval().unwrap();
+        for method in ALL_METHODS {
+            let root = method.split('.').next().unwrap();
+            assert!(
+                mare_kernel::contracts::PROTOCOL_ROOTS.contains(&root) || contracts.contains_key(root).unwrap(),
+                "protocol root `{root}` ({method}) is neither reserved nor a built-in service"
+            );
         }
     }
 }

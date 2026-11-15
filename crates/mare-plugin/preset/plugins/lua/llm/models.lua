@@ -289,9 +289,10 @@ return function(D)
 		return not (opts and opts.save == false)
 	end
 
-	--- set_model(ref, opts?) — opts.save = false (or scope = "session"): this session only
-	--- (restored on resume), the default in state.json stays as it is
-	function llm.set_model(self, caller, ref, opts)
+	--- select_model(ref, opts?) -> model: provider plumbing (spi) behind set_model; also takes
+	--- `restoring` / `checked` for history restoration. opts.save = false (or scope = "session"):
+	--- this session only (restored on resume), the default in state.json stays as it is
+	function llm.select_model(self, caller, ref, opts)
 		local save = resolve_save(opts, "scope", "model scope")
 		local failure = mare.task.session_error()
 		if failure then
@@ -345,8 +346,22 @@ return function(D)
 		-- Public consumers get only the JSON model identity. Local listeners needing the executable
 		-- model data use the process-only `llm/model-changed` event above.
 		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
-		-- the resource itself: the detached descriptor, never the executable model table
-		return self:capabilities(caller, m.ref)
+		return m
+	end
+
+	--- set_model(ref, opts?) -> the detached descriptor of the selected model. The descriptor is
+	--- built before anything changes, so a failure leaves the selection as it was.
+	function llm.set_model(self, caller, ref, opts)
+		local m = self:resolve(caller, ref)
+		if not m then
+			error("unknown model: " .. tostring(ref), 0)
+		end
+		local descriptor, err = self:capabilities(caller, m)
+		if not descriptor then
+			error(err, 0)
+		end
+		self:select_model(caller, ref, opts and { scope = opts.scope, save = opts.save })
+		return descriptor
 	end
 
 	--- recent() -> refs of recently chosen models, most recent first
@@ -466,10 +481,26 @@ return function(D)
 		-- Session restoration uses checked emission because this follows mutation in a committed
 		-- switch. A failing listener keeps the host's poison barrier intact.
 		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
-		-- the resource itself: the detached descriptor, never the executable model table
-		return self:capabilities(caller, m.ref)
+		return m
 	end
-	function llm.set_effort(self, caller, e, opts)
+
+	--- set_model(ref, opts?) -> the detached descriptor of the selected model. The descriptor is
+	--- built before anything changes, so a failure leaves the selection as it was.
+	function llm.set_model(self, caller, ref, opts)
+		local m = self:resolve(caller, ref)
+		if not m then
+			error("unknown model: " .. tostring(ref), 0)
+		end
+		local descriptor, err = self:capabilities(caller, m)
+		if not descriptor then
+			error(err, 0)
+		end
+		self:select_model(caller, ref, opts and { scope = opts.scope, save = opts.save })
+		return descriptor
+	end
+	--- select_effort(effort, opts?): provider plumbing (spi) behind set_effort; also takes
+	--- `checked` for history restoration
+	function llm.select_effort(self, caller, e, opts)
 		local save = resolve_save(opts, "persistence", "effort persistence")
 		local m = self:current(caller)
 		if not m then
@@ -507,6 +538,16 @@ return function(D)
 			end
 		end
 		emit_model_changed(self, caller, m, opts, not updates_global)
+	end
+
+	--- set_effort(effort, opts?): the public setter (RPC `llm.set_effort`)
+	function llm.set_effort(self, caller, e, opts)
+		self:select_effort(caller, e, opts and {
+			persistence = opts.persistence,
+			scope = opts.scope,
+			also_global = opts.also_global,
+			save = opts.save,
+		})
 	end
 
 	function llm.scoped_effort(self, caller, scope, model)
@@ -605,6 +646,25 @@ return function(D)
 		return mare.json.array(out)
 	end
 
+	local function text(v)
+		return type(v) == "string" and v or nil
+	end
+	local function flag(v)
+		return type(v) == "boolean" and v or nil
+	end
+	local function whole(v)
+		return math.type(v) == "integer" and v or nil
+	end
+	local function strings(list)
+		local out = {}
+		for _, v in ipairs(list) do
+			if type(v) == "string" then
+				out[#out + 1] = v
+			end
+		end
+		return out
+	end
+
 	--- capabilities(ref?) -> detached JSON-safe model and parameter capability descriptor
 	function llm.capabilities(self, caller, ref)
 		local m
@@ -652,12 +712,12 @@ return function(D)
 				values[#values + 1] = v
 			end
 			parameters[#parameters + 1] = {
-				id = d.id,
-				name = d.name,
-				type = d.type,
+				id = tostring(d.id),
+				name = text(d.name),
+				type = text(d.type),
 				default = d.default,
-				tooltip = d.tooltip,
-				cycleable = d.cycleable,
+				tooltip = text(d.tooltip),
+				cycleable = flag(d.cycleable),
 				statusline = d.statusline,
 				visible = d.visible,
 				values = mare.json.array(values),
@@ -665,29 +725,31 @@ return function(D)
 			}
 		end
 
+		-- The public descriptor (contract `llm` model): provider data enters only with the
+		-- declared type, so a result built here always matches the contract.
 		return {
-			ref = m.ref,
-			id = m.id,
-			provider = m.provider,
-			name = m.name,
-			context_window = m.context_window,
-			max_output = m.max_output,
+			ref = tostring(m.ref),
+			id = tostring(m.id),
+			provider = tostring(m.provider),
+			name = text(m.name),
+			context_window = whole(m.context_window),
+			max_output = whole(m.max_output),
 			reasoning = m.reasoning == true,
 			defer_loading = m.defer_loading == true,
 			images = m.images ~= false,
 			video = m.video == true,
 			realtime = m.realtime == true,
-			edit_tool = m.edit_tool,
+			edit_tool = (m.edit_tool == "apply_patch" or m.edit_tool == "replace") and m.edit_tool or nil,
 			cost = copy_cost(m.cost),
-			route = route,
-			wire_route = wire_route,
-			route_error = route_err,
+			route = text(route),
+			wire_route = text(wire_route),
+			route_error = text(route_err),
 			available = unavailable_reason == nil,
-			unavailable_reason = unavailable_reason,
+			unavailable_reason = text(unavailable_reason),
 			ready = ready == true,
-			ready_reason = ready_reason,
-			efforts = mare.json.array({ table.unpack(efforts) }),
-			default_effort = default_effort,
+			ready_reason = text(ready_reason),
+			efforts = mare.json.array(strings(efforts)),
+			default_effort = text(default_effort),
 			parameters = mare.json.array(parameters),
 		}
 	end

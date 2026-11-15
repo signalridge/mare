@@ -404,7 +404,15 @@ async fn serve_inner<R, W>(
                 tokio::task::spawn_local(async move {
                     let guard = RequestGuard { connection: c.clone(), id: id.clone() };
                     let is_shutdown = method == methods::SHUTDOWN;
-                    let reply = match REQUEST_CANCEL.scope(cancel, handle(&c, &method, &params)).await {
+                    // A peer's request runs, with everything it reaches (nested services, spawned
+                    // tasks), for that peer: contract guards authorize against its grant.
+                    let request = REQUEST_CANCEL.scope(cancel, handle(&c, &method, &params));
+                    let outcome = if c.primary {
+                        request.await
+                    } else {
+                        mare_shared::authority::scope(super::services::grant(&c), request).await
+                    };
+                    let reply = match outcome {
                         Ok(v) => Message::response(id.clone(), v),
                         Err(e) => Message::rpc_error(Some(id.clone()), e),
                     };

@@ -673,14 +673,14 @@ async fn leaf_navigation_failure_after_model_mutation_blocks_future_requests() {
         let (ok, error, blocked): (bool, String, bool) = eval(
             &h,
             r#"
-            local setter = L.set_effort
-            L.set_effort = function(...)
+            local setter = L.select_effort
+            L.select_effort = function(...)
                 local result = table.pack(setter(...))
                 error('injected error after effort changed')
                 return table.unpack(result, 1, result.n)
             end
             local ok, err = pcall(S.set_leaf, S, nil, TARGET)
-            L.set_effort = setter
+            L.select_effort = setter
             return ok, tostring(err), S:switching(nil)
         "#,
         )

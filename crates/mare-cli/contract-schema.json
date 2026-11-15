@@ -1,0 +1,1453 @@
+{
+  "llm.get_model": {
+    "description": "The session's current model.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "context_window": {
+          "type": "integer"
+        },
+        "cost": {
+          "additionalProperties": false,
+          "properties": {
+            "cache_read": {
+              "type": "number"
+            },
+            "cache_write": {
+              "type": "number"
+            },
+            "input": {
+              "type": "number"
+            },
+            "output": {
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "default_effort": {
+          "type": "string"
+        },
+        "defer_loading": {
+          "type": "boolean"
+        },
+        "edit_tool": {
+          "enum": [
+            "apply_patch",
+            "replace"
+          ],
+          "type": "string"
+        },
+        "efforts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "images": {
+          "type": "boolean"
+        },
+        "max_output": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parameters": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "cycleable": {
+                "type": "boolean"
+              },
+              "default": {},
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cost": {
+                      "type": [
+                        "number",
+                        "object"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "tooltip": {
+                      "type": "string"
+                    },
+                    "value": {}
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "statusline": {},
+              "tooltip": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "values": {
+                "type": "array"
+              },
+              "visible": {}
+            },
+            "required": [
+              "id",
+              "values",
+              "options"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "ready_reason": {
+          "type": "string"
+        },
+        "realtime": {
+          "type": "boolean"
+        },
+        "reasoning": {
+          "type": "boolean"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "route": {
+          "type": "string"
+        },
+        "route_error": {
+          "type": "string"
+        },
+        "unavailable_reason": {
+          "type": "string"
+        },
+        "video": {
+          "type": "boolean"
+        },
+        "wire_route": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "id",
+        "provider",
+        "reasoning",
+        "defer_loading",
+        "images",
+        "video",
+        "realtime",
+        "available",
+        "ready",
+        "efforts",
+        "parameters"
+      ],
+      "type": "object"
+    }
+  },
+  "llm.list_models": {
+    "description": "Every visible model with its abilities, sorted by ref.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "available": {
+                "type": "boolean"
+              },
+              "context_window": {
+                "type": "integer"
+              },
+              "cost": {
+                "additionalProperties": false,
+                "properties": {
+                  "cache_read": {
+                    "type": "number"
+                  },
+                  "cache_write": {
+                    "type": "number"
+                  },
+                  "input": {
+                    "type": "number"
+                  },
+                  "output": {
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "default_effort": {
+                "type": "string"
+              },
+              "defer_loading": {
+                "type": "boolean"
+              },
+              "edit_tool": {
+                "enum": [
+                  "apply_patch",
+                  "replace"
+                ],
+                "type": "string"
+              },
+              "efforts": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "images": {
+                "type": "boolean"
+              },
+              "max_output": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "parameters": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cycleable": {
+                      "type": "boolean"
+                    },
+                    "default": {},
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "options": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "cost": {
+                            "type": [
+                              "number",
+                              "object"
+                            ]
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "tooltip": {
+                            "type": "string"
+                          },
+                          "value": {}
+                        },
+                        "required": [
+                          "value"
+                        ],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "statusline": {},
+                    "tooltip": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "values": {
+                      "type": "array"
+                    },
+                    "visible": {}
+                  },
+                  "required": [
+                    "id",
+                    "values",
+                    "options"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "ready": {
+                "type": "boolean"
+              },
+              "ready_reason": {
+                "type": "string"
+              },
+              "realtime": {
+                "type": "boolean"
+              },
+              "reasoning": {
+                "type": "boolean"
+              },
+              "ref": {
+                "type": "string"
+              },
+              "route": {
+                "type": "string"
+              },
+              "route_error": {
+                "type": "string"
+              },
+              "unavailable_reason": {
+                "type": "string"
+              },
+              "video": {
+                "type": "boolean"
+              },
+              "wire_route": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ref",
+              "id",
+              "provider",
+              "reasoning",
+              "defer_loading",
+              "images",
+              "video",
+              "realtime",
+              "available",
+              "ready",
+              "efforts",
+              "parameters"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "llm.list_providers": {
+    "description": "Providers and their masked login state; never a secret value.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "expires": {
+                "type": "number"
+              },
+              "hint": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "logged_in": {
+                "type": "boolean"
+              },
+              "method": {
+                "type": "string"
+              },
+              "no_key": {
+                "type": "boolean"
+              },
+              "overridden": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "source": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "provider",
+              "logged_in",
+              "overridden"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "llm.login": {
+    "description": "Run a provider's login. Without key the flow is interactive and needs a connected UI.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "method": {
+          "enum": [
+            "chatgpt",
+            "device",
+            "api_key",
+            "auto"
+          ],
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "llm.logout": {
+    "description": "Remove every stored credential of a provider (revoked first where possible); kept lists the environment and config sources that cannot be removed here.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "kept": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "removed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "warnings": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "removed",
+        "warnings",
+        "kept"
+      ],
+      "type": "object"
+    }
+  },
+  "llm.set_effort": {
+    "description": "Set the reasoning effort of the current model. persistence session|global (default global) decides whether it is remembered; scope names an override scope; also_global updates the unscoped value as well.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "also_global": {
+          "type": "boolean"
+        },
+        "effort": {
+          "type": "string"
+        },
+        "persistence": {
+          "enum": [
+            "session",
+            "global"
+          ],
+          "type": "string"
+        },
+        "save": {
+          "type": "boolean"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "effort",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    }
+  },
+  "llm.set_model": {
+    "description": "Select a model after admitting its context budget; scope session keeps the default, global (the default) also saves it. A compaction error keeps the old selection.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "save": {
+          "type": "boolean"
+        },
+        "scope": {
+          "enum": [
+            "session",
+            "global"
+          ],
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "context_window": {
+          "type": "integer"
+        },
+        "cost": {
+          "additionalProperties": false,
+          "properties": {
+            "cache_read": {
+              "type": "number"
+            },
+            "cache_write": {
+              "type": "number"
+            },
+            "input": {
+              "type": "number"
+            },
+            "output": {
+              "type": "number"
+            }
+          },
+          "type": "object"
+        },
+        "default_effort": {
+          "type": "string"
+        },
+        "defer_loading": {
+          "type": "boolean"
+        },
+        "edit_tool": {
+          "enum": [
+            "apply_patch",
+            "replace"
+          ],
+          "type": "string"
+        },
+        "efforts": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "images": {
+          "type": "boolean"
+        },
+        "max_output": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parameters": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "cycleable": {
+                "type": "boolean"
+              },
+              "default": {},
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cost": {
+                      "type": [
+                        "number",
+                        "object"
+                      ]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "tooltip": {
+                      "type": "string"
+                    },
+                    "value": {}
+                  },
+                  "required": [
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "statusline": {},
+              "tooltip": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              },
+              "values": {
+                "type": "array"
+              },
+              "visible": {}
+            },
+            "required": [
+              "id",
+              "values",
+              "options"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "ready": {
+          "type": "boolean"
+        },
+        "ready_reason": {
+          "type": "string"
+        },
+        "realtime": {
+          "type": "boolean"
+        },
+        "reasoning": {
+          "type": "boolean"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "route": {
+          "type": "string"
+        },
+        "route_error": {
+          "type": "string"
+        },
+        "unavailable_reason": {
+          "type": "string"
+        },
+        "video": {
+          "type": "boolean"
+        },
+        "wire_route": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref",
+        "id",
+        "provider",
+        "reasoning",
+        "defer_loading",
+        "images",
+        "video",
+        "realtime",
+        "available",
+        "ready",
+        "efforts",
+        "parameters"
+      ],
+      "type": "object"
+    }
+  },
+  "theme.cancel_preview": {
+    "description": "End the current preview.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "string"
+        },
+        "appearance": {
+          "enum": [
+            "dark",
+            "light"
+          ],
+          "type": "string"
+        },
+        "component": {},
+        "dark": {
+          "type": "string"
+        },
+        "icons": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "light": {
+          "type": "string"
+        },
+        "preference": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "styles": {
+          "additionalProperties": {
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "syntax": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "preference",
+        "active",
+        "appearance",
+        "dark",
+        "light",
+        "revision",
+        "styles",
+        "component",
+        "icons"
+      ],
+      "type": "object"
+    }
+  },
+  "theme.get": {
+    "description": "The active theme snapshot.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "string"
+        },
+        "appearance": {
+          "enum": [
+            "dark",
+            "light"
+          ],
+          "type": "string"
+        },
+        "component": {},
+        "dark": {
+          "type": "string"
+        },
+        "icons": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "light": {
+          "type": "string"
+        },
+        "preference": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "styles": {
+          "additionalProperties": {
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "syntax": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "preference",
+        "active",
+        "appearance",
+        "dark",
+        "light",
+        "revision",
+        "styles",
+        "component",
+        "icons"
+      ],
+      "type": "object"
+    }
+  },
+  "theme.list": {
+    "description": "Installed and registered themes, sorted by name.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "variants": {
+                "items": {
+                  "enum": [
+                    "dark",
+                    "light"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "name",
+              "label",
+              "variants",
+              "origin"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "next_cursor": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "data"
+      ],
+      "type": "object"
+    }
+  },
+  "theme.override": {
+    "description": "An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "styles": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "properties": {
+              "bg": {
+                "type": "string"
+              },
+              "bold": {
+                "type": "boolean"
+              },
+              "dim": {
+                "type": "boolean"
+              },
+              "fg": {
+                "type": "string"
+              },
+              "italic": {
+                "type": "boolean"
+              },
+              "reverse": {
+                "type": "boolean"
+              },
+              "strike": {
+                "type": "boolean"
+              },
+              "underline": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "id",
+        "styles"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "theme.preview": {
+    "description": "Preview a theme. Affects rendering only, never the preference; ends with its caller.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "string"
+        },
+        "appearance": {
+          "enum": [
+            "dark",
+            "light"
+          ],
+          "type": "string"
+        },
+        "component": {},
+        "dark": {
+          "type": "string"
+        },
+        "icons": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "light": {
+          "type": "string"
+        },
+        "preference": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "styles": {
+          "additionalProperties": {
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "syntax": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "preference",
+        "active",
+        "appearance",
+        "dark",
+        "light",
+        "revision",
+        "styles",
+        "component",
+        "icons"
+      ],
+      "type": "object"
+    }
+  },
+  "theme.register": {
+    "description": "Register a theme owned by the caller. Duplicate or invalid definitions fail without changing state; releasing the registration removes only it, and releasing the selected theme restores auto.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "definition": {
+          "additionalProperties": false,
+          "properties": {
+            "base": {
+              "enum": [
+                "dark",
+                "light"
+              ],
+              "type": "string"
+            },
+            "icons": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "label": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "palette": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "styles": {
+              "additionalProperties": {
+                "additionalProperties": false,
+                "properties": {
+                  "bg": {
+                    "type": "string"
+                  },
+                  "bold": {
+                    "type": "boolean"
+                  },
+                  "dim": {
+                    "type": "boolean"
+                  },
+                  "fg": {
+                    "type": "string"
+                  },
+                  "italic": {
+                    "type": "boolean"
+                  },
+                  "reverse": {
+                    "type": "boolean"
+                  },
+                  "strike": {
+                    "type": "boolean"
+                  },
+                  "underline": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "type": "object"
+            },
+            "syntax": {
+              "type": "string"
+            },
+            "variants": {
+              "additionalProperties": false,
+              "properties": {
+                "dark": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "base": {
+                      "enum": [
+                        "dark",
+                        "light"
+                      ],
+                      "type": "string"
+                    },
+                    "palette": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "styles": {
+                      "additionalProperties": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "bg": {
+                            "type": "string"
+                          },
+                          "bold": {
+                            "type": "boolean"
+                          },
+                          "dim": {
+                            "type": "boolean"
+                          },
+                          "fg": {
+                            "type": "string"
+                          },
+                          "italic": {
+                            "type": "boolean"
+                          },
+                          "reverse": {
+                            "type": "boolean"
+                          },
+                          "strike": {
+                            "type": "boolean"
+                          },
+                          "underline": {
+                            "type": "boolean"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "object"
+                    },
+                    "syntax": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "light": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "base": {
+                      "enum": [
+                        "dark",
+                        "light"
+                      ],
+                      "type": "string"
+                    },
+                    "palette": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "styles": {
+                      "additionalProperties": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "bg": {
+                            "type": "string"
+                          },
+                          "bold": {
+                            "type": "boolean"
+                          },
+                          "dim": {
+                            "type": "boolean"
+                          },
+                          "fg": {
+                            "type": "string"
+                          },
+                          "italic": {
+                            "type": "boolean"
+                          },
+                          "reverse": {
+                            "type": "boolean"
+                          },
+                          "strike": {
+                            "type": "boolean"
+                          },
+                          "underline": {
+                            "type": "boolean"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "object"
+                    },
+                    "syntax": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                }
+              },
+              "required": [
+                "dark",
+                "light"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "definition"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "registration_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "registration_id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "theme.select": {
+    "description": "Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start.",
+    "params": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "save": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "active": {
+          "type": "string"
+        },
+        "appearance": {
+          "enum": [
+            "dark",
+            "light"
+          ],
+          "type": "string"
+        },
+        "component": {},
+        "dark": {
+          "type": "string"
+        },
+        "icons": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "light": {
+          "type": "string"
+        },
+        "preference": {
+          "type": "string"
+        },
+        "preview": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "styles": {
+          "additionalProperties": {
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "syntax": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "preference",
+        "active",
+        "appearance",
+        "dark",
+        "light",
+        "revision",
+        "styles",
+        "component",
+        "icons"
+      ],
+      "type": "object"
+    }
+  },
+  "usage.get": {
+    "description": "Totals, context tokens and rate limits of the session in one object.",
+    "params": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id"
+      ]
+    },
+    "result": {
+      "additionalProperties": false,
+      "properties": {
+        "context_tokens": {
+          "type": "integer"
+        },
+        "rate_limits": {
+          "additionalProperties": {
+            "additionalProperties": true,
+            "properties": {
+              "at": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "at"
+            ],
+            "type": "object"
+          },
+          "type": "object"
+        },
+        "totals": {
+          "additionalProperties": false,
+          "properties": {
+            "cache_read": {
+              "type": "integer"
+            },
+            "cache_write": {
+              "type": "integer"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "input": {
+              "type": "integer"
+            },
+            "last_cache_read": {
+              "type": "integer"
+            },
+            "last_context": {
+              "type": "integer"
+            },
+            "output": {
+              "type": "integer"
+            },
+            "requests": {
+              "type": "integer"
+            },
+            "side_requests": {
+              "type": "integer"
+            },
+            "subscription_requests": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "input",
+            "output",
+            "cache_read",
+            "cache_write",
+            "cost",
+            "requests",
+            "subscription_requests",
+            "side_requests",
+            "last_context",
+            "last_cache_read"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "totals",
+        "context_tokens",
+        "rate_limits"
+      ],
+      "type": "object"
+    }
+  }
+}

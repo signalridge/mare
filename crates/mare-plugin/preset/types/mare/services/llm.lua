@@ -130,11 +130,6 @@
 ---@class mare.LlmService
 ---@field EFFORTS string[]
 local LlmService = {}
---- Required lifecycle contract: snapshot and restore the observable model/effort state around
---- recoverable session-resume setters. These methods are called by the session plugin after
---- publication; implementations must not mutate state while taking a snapshot.
----@return table
-function LlmService:restore_snapshot() end
 --- Required lifecycle fallback for a session model that cannot be restored.
 ---@return mare.Model|nil
 function LlmService:reset_session_model() end
@@ -186,12 +181,23 @@ function LlmService:ready(model) end
 ---@return string? reason
 function LlmService:prepare(model, opts) end
 
---- Admit the target budget before changing model/defaults; a compaction error preserves the old selection.
+--- Admit the target budget before changing model/defaults; a compaction error preserves the old
+--- selection. Returns the selected model's descriptor (as `capabilities`), built before anything
+--- changes. RPC `llm.set_model`.
 ---@async
 ---@param ref string
----@param opts? {save?: boolean, scope?: "session"|"global", restoring?: boolean}
----@return mare.Model
+---@param opts? {save?: boolean, scope?: "session"|"global"}
+---@return table descriptor
 function LlmService:set_model(ref, opts) end
+--- Every visible model's descriptor, sorted by ref. RPC `llm.list_models`.
+---@return {data: table[]}
+function LlmService:list_models() end
+--- The descriptor of the session's current model; raises when none is selected. RPC `llm.get_model`.
+---@return table
+function LlmService:get_model() end
+--- Providers and their masked login state. RPC `llm.list_providers`.
+---@return {data: table[]}
+function LlmService:list_providers() end
 ---@return string|nil effort clamped to the current model (including active_scope override if set)
 function LlmService:effort() end
 ---@param model? mare.Model|string

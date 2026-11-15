@@ -70,6 +70,8 @@ struct ServiceEntry {
     contract: ServiceContract,
     lifetime: tokio_util::sync::CancellationToken,
     exports: Option<dispatch::service_rpc::ServiceExports>,
+    /// backend runs outside local confinement (a remote provider)
+    unconfined: bool,
 }
 
 /// `ctx:with_service(name, fn)`: `fn` ran for the provider entry `entry` inside the child ctx
@@ -89,6 +91,9 @@ struct Watcher {
     stopped: bool,
 }
 
+/// A held disposer; `None` once released.
+type Registration = std::rc::Rc<tokio::sync::Mutex<Option<Function>>>;
+
 struct CtxState {
     plugin: String,
     rank: (u8, usize),
@@ -97,8 +102,9 @@ struct CtxState {
     disposed: bool,
     cancel: tokio_util::sync::CancellationToken,
     config: Option<Table>,
-    /// disposers kept for JSON callers of registering service methods, by registration id
-    registrations: std::collections::BTreeMap<String, Function>,
+    /// disposers kept for JSON callers of registering service methods, by registration id; the
+    /// lock serializes releases of one registration (release, retry, ctx disposal)
+    registrations: std::collections::BTreeMap<String, Registration>,
 }
 
 #[derive(Default)]
@@ -142,6 +148,7 @@ pub struct KernelInner {
     config: Mutex<serde_json::Value>,
     make_proxy: Function,
     agent_view: Function,
+    pinned_view: Function,
     /// number of reloads in progress: tool calls wait until it drops to 0 (SPEC §3.6)
     reloading: tokio::sync::watch::Sender<u32>,
     reload_gate: Arc<tokio::sync::Mutex<()>>,
@@ -194,7 +201,7 @@ impl Kernel {
             }
             Ok(())
         })?;
-        let (make_proxy, set_resolver, agent_view): (Function, Function, Function) =
+        let (make_proxy, set_resolver, agent_view, pinned_view): (Function, Function, Function, Function) =
             lua.load(PRELUDE).set_name("@kernel/prelude").call(check)?;
         // !Send by design (actor model: one thread owns the VM); Arc for Weak back-references.
         #[allow(clippy::arc_with_non_send_sync)]
@@ -205,6 +212,7 @@ impl Kernel {
             config: Mutex::new(config),
             make_proxy,
             agent_view,
+            pinned_view,
             reloading: tokio::sync::watch::channel(0).0,
             reload_gate: Arc::new(tokio::sync::Mutex::new(())),
             reload_generation: AtomicU64::new(0),
@@ -215,9 +223,20 @@ impl Kernel {
         k.install_globals()?;
         // proxies look up the current provider through this on every access (SPEC §3.2)
         let w = k.weak();
-        set_resolver.call::<()>(k.lua().create_function(move |_, name: String| {
-            Ok(Self::from_weak(&w).and_then(|k| k.service(&name)).unwrap_or(Value::Nil))
-        })?)?;
+        let wg = k.weak();
+        set_resolver.call::<()>((
+            k.lua().create_function(move |_, name: String| {
+                Ok(Self::from_weak(&w).and_then(|k| k.service(&name)).unwrap_or(Value::Nil))
+            })?,
+            k.lua().create_function(move |_, (name, method, pinned): (String, Value, Value)| {
+                Ok(match (Self::from_weak(&wg), method) {
+                    (Some(kernel), Value::String(method)) => {
+                        kernel.contract_guard(&name, &method.to_str()?, (!pinned.is_nil()).then_some(pinned))
+                    }
+                    _ => Value::Nil,
+                })
+            })?,
+        ))?;
         Ok(k)
     }
 
