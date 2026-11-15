@@ -54,7 +54,83 @@ impl App {
         let frame = self.anim_frame();
 
         // 0. captured external output: at most 8 lines a frame, above everything else
-        let mut commit: Vec<Line> = vec![];
+        let mut commit = self.take_external_output(&theme);
+
+        // 1. commit finished leading blocks & streaming answer into scrollback
+        self.commit_finished_blocks(&mut commit, w, &theme, frame);
+        let stream_rows = self.commit_streaming_block(&mut commit, w, &theme, frame);
+
+        // 1c. `ui/commit:before` may rewrite or append to the lines (held until it answers;
+        //     they stay visible in the live area meanwhile, and commits keep their order)
+        let commit = self.route_commit(commit);
+
+        // 2. live area
+        let mut live: Vec<Line> = vec![];
+        let stream_end = self.append_live_blocks(&mut live, stream_rows, w, &theme, frame);
+        let working_row = self.append_working_indicator(&mut live, w, &theme, frame);
+        for ((slot, _, _), n) in &self.widgets {
+            if slot == "above-editor" {
+                live.extend(render_node(n, w, &theme, frame));
+            }
+        }
+        // notifications: expire old cards (drawn later, over the right of the live area)
+        self.notices.expire();
+        // the interrupted work has stopped: the next Ctrl+C is a normal one again
+        if self.interrupted.is_some() && !self.stopping() {
+            self.interrupted = None;
+        }
+        self.append_completion_popup(&mut live, w, &theme);
+
+        // Popups (select / confirm / help / input / info) are rounded panels composited over the
+        // live area just above the editor (SPEC §6.1, §6.3.1); the area grows if needed.
+        let set = frame::BorderSet::named(&theme.border);
+        let (mut boxed, pop_cursor, mut pop_w) = self.modal_box(w, &theme, frame);
+        if let Some((wk_box, wk_w)) = self.which_key_box(w, &theme, set) {
+            boxed = wk_box;
+            pop_w = wk_w;
+        }
+
+        // editor (always drawn; popups sit above it)
+        let (mut editor_top, mut cursor) = self.append_editor(&mut live, w, &theme);
+        let pop_top = overlay_popup(&mut live, &boxed, pop_w, pop_cursor, w, &mut editor_top, &mut cursor);
+
+        for ((slot, _, _), n) in &self.widgets {
+            if slot == "below-editor" {
+                live.extend(render_node(n, w, &theme, frame));
+            }
+        }
+        live.push(self.status_line(w, &theme, frame));
+        let max_h = self.height.saturating_sub(1).max(4);
+
+        let layout = NoticeLayout { stream_end, pop_top, working_row, editor_top, max_h };
+        self.overlay_notices(&mut live, layout, w, &theme, set, &mut cursor);
+
+        // cap to the terminal height (keep the bottom: editor + status)
+        if live.len() > max_h {
+            let cut = live.len() - max_h;
+            live.drain(..cut);
+            cursor = cursor.map(|(r, c)| (r.saturating_sub(cut), c));
+        }
+        // select mode: keep what's drawn (the text to copy) and where it sits on screen; the
+        // selection shows in reverse video
+        let drawn = self.select.sel.map(|sel| {
+            let drawn = live.clone();
+            if let Some((a, b)) = sel.range() {
+                highlight_selection(&mut live, a, b, w);
+            }
+            drawn
+        });
+        self.renderer.draw(&commit, &live, cursor);
+        if let Some(drawn) = drawn {
+            // the live area's top row: known from the startup probe; else it sits at the bottom
+            // of a filled screen
+            let top = self.renderer.top().unwrap_or_else(|| self.height.saturating_sub(live.len()) + 1);
+            self.select.record(drawn, top);
+        }
+    }
+
+    fn take_external_output(&mut self, theme: &Theme) -> Vec<Line> {
+        let mut commit = vec![];
         let ext = mare_tui::capture::take_frame();
         if !ext.is_empty() {
             let base = theme.fg("dim");
@@ -62,8 +138,10 @@ impl App {
             let plain: Vec<String> = ext.iter().map(|t| mare_shared::ansi::sanitize(t, false)).collect();
             self.emit("ui/external_output", serde_json::json!({ "lines": plain }));
         }
+        commit
+    }
 
-        // 1. commit finished leading blocks into scrollback
+    fn commit_finished_blocks(&mut self, commit: &mut Vec<Line>, w: usize, theme: &Theme, frame: usize) {
         while self.committed < self.blocks.len() && self.blocks[self.committed].finished {
             let idx = self.committed;
             let partial = self.blocks[idx].partial;
@@ -72,7 +150,7 @@ impl App {
             let (block, expand_all) = (&mut self.blocks[idx], self.expand_all);
             let (lines, settled) = self
                 .image_hold
-                .draw(block.id, Instant::now(), || block.render_tail(w, &theme, frame, expand_all, self.height));
+                .draw(block.id, Instant::now(), || block.render_tail(w, theme, frame, expand_all, self.height));
             if !settled {
                 break;
             }
@@ -87,43 +165,53 @@ impl App {
             }
             self.committed += 1;
         }
+    }
 
-        // 1b. a streaming answer: its finished top-level blocks move into scrollback while it
-        //     streams (the last block stays live — the next line may still change it); rows are
-        //     paced by Codex's adaptive chunking: one per frame, or the whole backlog under a
-        //     burst (SPEC §6.4.1 流式 Markdown)
-        // the streaming block's rows from its committed part on, built once per frame and
-        // reused for the live area below
-        let mut stream_rows: Option<(usize, usize, Vec<Line>)> = None;
-        if self.committed < self.blocks.len() {
-            let idx = self.committed;
-            let now = Instant::now();
-            let b = &mut self.blocks[idx];
-            if !b.finished && b.node.is_none() && b.expanded.is_none() && b.kind == "assistant" && b.md.is_some() {
-                let skip = b.partial;
-                let waited = mare_tui::image::waited();
-                let lines = b.render_from(w, &theme, frame, skip);
-                let (stable, src) = b.md.as_ref().map(|m| (m.stable_lines(), m.stable_src())).unwrap_or((0, 0));
-                b.sc.sync_from(&lines, skip, stable, src, now);
-                // nothing moves to the scrollback while a picture in it is being prepared
-                let rows = if mare_tui::image::waited() == waited { b.sc.tick(now) } else { vec![] };
-                if !rows.is_empty() {
-                    if b.partial == 0 && (idx > 0 || !commit.is_empty()) {
-                        commit.push(Line::empty());
-                    }
-                    commit.extend(rows);
-                    b.partial = b.sc.drained;
-                }
-                stream_rows = Some((idx, skip, lines));
-            }
+    /// A streaming answer: its finished top-level blocks move into scrollback while it streams
+    /// (the last block stays live — the next line may still change it); rows are paced by Codex's
+    /// adaptive chunking: one per frame, or the whole backlog under a burst (SPEC §6.4.1 流式 Markdown).
+    /// Returns the streaming block's rows from its committed part on, reused for the live area.
+    fn commit_streaming_block(
+        &mut self,
+        commit: &mut Vec<Line>,
+        w: usize,
+        theme: &Theme,
+        frame: usize,
+    ) -> Option<(usize, usize, Vec<Line>)> {
+        if self.committed >= self.blocks.len() {
+            return None;
         }
+        let idx = self.committed;
+        let now = Instant::now();
+        let b = &mut self.blocks[idx];
+        if b.finished || b.node.is_some() || b.expanded.is_some() || b.kind != "assistant" || b.md.is_none() {
+            return None;
+        }
+        let skip = b.partial;
+        let waited = mare_tui::image::waited();
+        let lines = b.render_from(w, theme, frame, skip);
+        let (stable, src) = b.md.as_ref().map(|m| (m.stable_lines(), m.stable_src())).unwrap_or((0, 0));
+        b.sc.sync_from(&lines, skip, stable, src, now);
+        // nothing moves to the scrollback while a picture in it is being prepared
+        let rows = if mare_tui::image::waited() == waited { b.sc.tick(now) } else { vec![] };
+        if !rows.is_empty() {
+            if b.partial == 0 && (idx > 0 || !commit.is_empty()) {
+                commit.push(Line::empty());
+            }
+            commit.extend(rows);
+            b.partial = b.sc.drained;
+        }
+        Some((idx, skip, lines))
+    }
 
-        // 1c. `ui/commit:before` may rewrite or append to the lines (held until it answers;
-        //     they stay visible in the live area meanwhile, and commits keep their order)
-        let commit = self.route_commit(commit);
-
-        // 2. live area
-        let mut live: Vec<Line> = vec![];
+    fn append_live_blocks(
+        &mut self,
+        live: &mut Vec<Line>,
+        mut stream_rows: Option<(usize, usize, Vec<Line>)>,
+        w: usize,
+        theme: &Theme,
+        frame: usize,
+    ) -> usize {
         for h in &self.held {
             live.extend(h.lines.iter().cloned());
         }
@@ -135,26 +223,26 @@ impl App {
             match stream_rows.take_if(|(si, _, _)| *si == i) {
                 Some((_, skip, rows)) => live.extend(rows.into_iter().skip(partial.saturating_sub(skip))),
                 None => live.extend(
-                    self.blocks[i]
-                        .render_tail(w, &theme, frame, self.expand_all, self.height)
-                        .into_iter()
-                        .skip(partial),
+                    self.blocks[i].render_tail(w, theme, frame, self.expand_all, self.height).into_iter().skip(partial),
                 ),
             }
         }
         // the rows above hold the live stream (held commits, the answer and tools still running): a
-        // card covering most of a row never overlays them (see the cards below)
+        // card covering most of a row never overlays them
         let stream_end = live.len();
         if !live.is_empty() || self.committed > 0 {
             live.push(Line::empty());
         }
-        // working indicator: "esc to interrupt"; once interrupted and until it has stopped, how
-        // to force the stop instead (SPEC §6.8.1). Its row is remembered: notification cards
-        // never cover it (they push the live area up instead)
+        stream_end
+    }
+
+    /// Working indicator: "esc to interrupt"; once interrupted and until it has stopped, how to
+    /// force the stop instead (SPEC §6.8.1). Returns its row so notification cards never cover it.
+    fn append_working_indicator(&self, live: &mut Vec<Line>, w: usize, theme: &Theme, frame: usize) -> Option<usize> {
         let working_row = (self.stopping() || self.working.is_some()).then_some(live.len());
         if self.stopping() {
             live.push(Line::new(vec![
-                Span::styled(format!("{} ", spinner_glyph(&theme, frame)), theme.fg("MareSpinner")),
+                Span::styled(format!("{} ", spinner_glyph(theme, frame)), theme.fg("MareSpinner")),
                 Span::styled(STOP_HINT, theme.fg("dim")),
             ]));
         } else if let Some((label, detail, started, background)) = &self.working {
@@ -163,11 +251,11 @@ impl App {
             // a plugin's `mare.ui.Working:render` draws it (animated by the core); without one,
             // the built-in line
             let still = frame == STATIC_FRAME;
-            if let Some(n) = self.working_node(label, detail.as_deref(), secs, bg.as_slice(), still, &theme) {
-                live.extend(render_node(&n, w, &theme, frame).into_iter().take(1));
+            if let Some(n) = self.working_node(label, detail.as_deref(), secs, bg.as_slice(), still, theme) {
+                live.extend(render_node(&n, w, theme, frame).into_iter().take(1));
             } else {
                 let mut l = Line::new(vec![
-                    Span::styled(format!("{} ", spinner_glyph(&theme, frame)), theme.fg("MareSpinner")),
+                    Span::styled(format!("{} ", spinner_glyph(theme, frame)), theme.fg("MareSpinner")),
                     Span::styled(format!("{label}…"), theme.fg("MareSpinner")),
                 ]);
                 let mut extra = vec![format!("{secs}s")];
@@ -182,91 +270,84 @@ impl App {
                 live.push(l);
             }
         }
-        for ((slot, _, _), n) in &self.widgets {
-            if slot == "above-editor" {
-                live.extend(render_node(n, w, &theme, frame));
-            }
-        }
-        // notifications: expire old cards (drawn later, over the right of the live area)
-        self.notices.expire();
-        // the interrupted work has stopped: the next Ctrl+C is a normal one again
-        if self.interrupted.is_some() && !self.stopping() {
-            self.interrupted = None;
-        }
+        working_row
+    }
 
-        // completion popup: a rounded list with icons, file-type colors (Yazi cmp)
-        if let Some(c) = &self.completion.popup
-            && !c.items.is_empty()
-        {
-            let cw = w.min(72);
-            let rows: Vec<Line> = c
-                .items
-                .iter()
-                .map(|it| {
-                    let mut l = Line::new(vec![]);
-                    if let Some(ic) = &it.icon {
-                        l.push(Span::styled(
-                            format!("{ic} "),
-                            it.style.as_deref().map(|s| theme.style(s)).unwrap_or_default(),
-                        ));
-                    }
-                    let st = it.style.as_deref().map(|s| theme.style(s)).unwrap_or_default();
-                    l.push(Span::styled(it.label.clone(), st));
-                    if let Some(h) = &it.hint {
-                        l.push(Span::styled(format!(" {h}"), theme.fg("MareHint")));
-                    }
-                    if let Some(d) = &it.detail {
-                        // item descriptions are muted (dim is for hints, placeholders, versions)
-                        l.push(Span::styled(format!("  {d}"), theme.fg("muted")));
-                    }
-                    l
-                })
-                .collect();
-            let height = rows.len().min(10);
-            let (list, scroll) = frame::list_rows(&rows, Some(c.selected), true, height, cw - 4, &theme);
-            let mut o = frame::BoxOpts::new(frame::BorderSet::named(&theme.border), theme.style("MareBorder"));
-            let commands = c.items.first().is_some_and(|i| i.insert.starts_with('/'));
-            o.title = vec![Span::styled(if commands { "Commands" } else { "Files" }, theme.style("MareTitle"))];
-            o.footer = Some(format!("{} of {}", c.selected + 1, c.items.len()));
-            o.scroll = Some(scroll);
-            o.scrollbar_style = theme.style("MareScrollbar");
-            live.extend(frame::boxed(&list, cw, &o));
+    /// Completion popup: a rounded list with icons, file-type colors (Yazi cmp).
+    fn append_completion_popup(&self, live: &mut Vec<Line>, w: usize, theme: &Theme) {
+        let Some(c) = &self.completion.popup else {
+            return;
+        };
+        if c.items.is_empty() {
+            return;
         }
+        let cw = w.min(72);
+        let rows: Vec<Line> = c
+            .items
+            .iter()
+            .map(|it| {
+                let mut l = Line::new(vec![]);
+                if let Some(ic) = &it.icon {
+                    l.push(Span::styled(
+                        format!("{ic} "),
+                        it.style.as_deref().map(|s| theme.style(s)).unwrap_or_default(),
+                    ));
+                }
+                let st = it.style.as_deref().map(|s| theme.style(s)).unwrap_or_default();
+                l.push(Span::styled(it.label.clone(), st));
+                if let Some(h) = &it.hint {
+                    l.push(Span::styled(format!(" {h}"), theme.fg("MareHint")));
+                }
+                if let Some(d) = &it.detail {
+                    // item descriptions are muted (dim is for hints, placeholders, versions)
+                    l.push(Span::styled(format!("  {d}"), theme.fg("muted")));
+                }
+                l
+            })
+            .collect();
+        let height = rows.len().min(10);
+        let (list, scroll) = frame::list_rows(&rows, Some(c.selected), true, height, cw - 4, theme);
+        let mut o = frame::BoxOpts::new(frame::BorderSet::named(&theme.border), theme.style("MareBorder"));
+        let commands = c.items.first().is_some_and(|i| i.insert.starts_with('/'));
+        o.title = vec![Span::styled(if commands { "Commands" } else { "Files" }, theme.style("MareTitle"))];
+        o.footer = Some(format!("{} of {}", c.selected + 1, c.items.len()));
+        o.scroll = Some(scroll);
+        o.scrollbar_style = theme.style("MareScrollbar");
+        live.extend(frame::boxed(&list, cw, &o));
+    }
 
-        // Popups (select / confirm / help / input / info) are rounded panels composited over the
-        // live area just above the editor (SPEC §6.1, §6.3.1); the area grows if needed.
-        let set = frame::BorderSet::named(&theme.border);
-        let (mut boxed, pop_cursor, mut pop_w) = self.modal_box(w, &theme, frame);
-        // which-key popup: continuations of the pending prefix (Yazi `which`)
-        if self.modal.is_none()
-            && let Some(p) = &self.pending_prefix
-        {
-            let prefix = format!("{p} ");
-            let next: Vec<(String, String)> = self
-                .keymap
-                .bindings(Layer::Editor)
-                .into_iter()
-                .filter_map(|(k, a)| k.strip_prefix(&prefix).map(|rest| (rest.to_string(), a)))
-                .collect();
-            let rows: Vec<Line> = next
-                .iter()
-                .map(|(k, a)| {
-                    Line::new(vec![
-                        Span::styled(format!("{k:<8}"), theme.style("MareKeyHint")),
-                        Span::styled(
-                            if a.starts_with("fn:") { "(lua function)".to_string() } else { a.clone() },
-                            theme.fg("MareMuted"),
-                        ),
-                    ])
-                })
-                .collect();
-            let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
-            o.title = vec![Span::styled(p.clone(), theme.style("MareTitle"))];
-            pop_w = w.saturating_sub(4).clamp(20, 48);
-            boxed = frame::boxed(&rows, pop_w, &o);
+    /// Which-key popup: continuations of the pending prefix (Yazi `which`).
+    fn which_key_box(&self, w: usize, theme: &Theme, set: frame::BorderSet) -> Option<(Vec<Line>, usize)> {
+        if self.modal.is_some() {
+            return None;
         }
+        let p = self.pending_prefix.as_ref()?;
+        let prefix = format!("{p} ");
+        let next: Vec<(String, String)> = self
+            .keymap
+            .bindings(Layer::Editor)
+            .into_iter()
+            .filter_map(|(k, a)| k.strip_prefix(&prefix).map(|rest| (rest.to_string(), a)))
+            .collect();
+        let rows: Vec<Line> = next
+            .iter()
+            .map(|(k, a)| {
+                Line::new(vec![
+                    Span::styled(format!("{k:<8}"), theme.style("MareKeyHint")),
+                    Span::styled(
+                        if a.starts_with("fn:") { "(lua function)".to_string() } else { a.clone() },
+                        theme.fg("MareMuted"),
+                    ),
+                ])
+            })
+            .collect();
+        let mut o = frame::BoxOpts::new(set, theme.style("MareBorderActive"));
+        o.title = vec![Span::styled(p.clone(), theme.style("MareTitle"))];
+        let pop_w = w.saturating_sub(4).clamp(20, 48);
+        Some((frame::boxed(&rows, pop_w, &o), pop_w))
+    }
 
-        // editor (always drawn; popups sit above it)
+    fn append_editor(&self, live: &mut Vec<Line>, w: usize, theme: &Theme) -> (usize, Option<(usize, usize)>) {
         let placeholder = if self.working.is_some() {
             self.editor_busy_placeholder
                 .clone()
@@ -296,149 +377,69 @@ impl App {
                 None => self.editor_border.clone(),
             },
         };
-        let r = self.editor.render(w, &theme, &opts);
-        let mut editor_top = live.len();
-        let mut cursor: Option<(usize, usize)> =
+        let r = self.editor.render(w, theme, &opts);
+        let editor_top = live.len();
+        let cursor =
             if self.modal.is_none() { Some((live.len() + r.cursor.0 as usize, r.cursor.1 as usize)) } else { None };
         live.extend(r.lines);
+        (editor_top, cursor)
+    }
 
-        // the popup's first row: notification cards stay above it, never over a dialog
-        let mut pop_top: Option<usize> = None;
-        if !boxed.is_empty() {
-            let bw = boxed.iter().map(Line::width).max().unwrap_or(pop_w);
-            // grow the live area if there is not enough room above the editor
-            if editor_top < boxed.len() {
-                let extra = boxed.len() - editor_top;
-                for _ in 0..extra {
-                    live.insert(editor_top, Line::empty());
-                }
-                editor_top += extra;
-                cursor = cursor.map(|(r, c)| (r + extra, c));
-            }
-            let x = (w.saturating_sub(bw)) / 2;
-            let top = editor_top - boxed.len();
-            pop_top = Some(top);
-            for (i, b) in boxed.iter().enumerate() {
-                live[top + i] = overlay_line(&live[top + i], x, b);
-            }
-            if let Some((cr, cc)) = pop_cursor {
-                cursor = Some((top + 1 + cr, x + 2 + cc));
-            }
+    /// Notification cards at the right of the live area, newest at the top (Yazi notify). With
+    /// a popup open a card never covers it and never grows the live area; deferred cards wait
+    /// without expiring until the popup closes.
+    fn overlay_notices(
+        &mut self,
+        live: &mut Vec<Line>,
+        layout: NoticeLayout,
+        w: usize,
+        theme: &Theme,
+        set: frame::BorderSet,
+        cursor: &mut Option<(usize, usize)>,
+    ) {
+        if self.notices.is_empty() {
+            return;
         }
-        for ((slot, _, _), n) in &self.widgets {
-            if slot == "below-editor" {
-                live.extend(render_node(n, w, &theme, frame));
+        // the rows above the popup that stay on screen
+        let budget = layout.pop_top.map(|top| top.saturating_sub(live.len().saturating_sub(layout.max_h)));
+        // a card that covers more than half a row would hide the live stream: such cards sit in
+        // rows added above it, only while the live area still fits on screen, and otherwise wait
+        let covering_budget = (layout.stream_end > 0).then(|| layout.max_h.saturating_sub(live.len()));
+        let mut covering = false;
+        let mut deferred = false;
+        let cw = (w / 2).clamp(24, 44).min(w);
+        let mut cards: Vec<(usize, Line)> = vec![];
+        for (text, level, _) in self.notices.iter().rev() {
+            let is_first = self.notices.is_first_card(text);
+            let (x, card) = build_notice_card(text, level, is_first, w, cw, theme, set);
+            let covers = x < w / 2;
+            if budget.is_some_and(|b| cards.len() + card.len() > b)
+                || covers && covering_budget.is_some_and(|b| cards.len() + card.len() > b)
+            {
+                deferred = true;
+                break;
             }
+            covering |= covers;
+            cards.extend(card.into_iter().map(|l| (x, l)));
         }
-        // status bar
-        live.push(self.status_line(w, &theme, frame));
-        let max_h = self.height.saturating_sub(1).max(4);
-
-        // notification cards at the right of the live area, newest at the top (Yazi notify). With
-        // a popup open (an approval, a select, a picker) a card never covers it and never grows
-        // the live area (that would push the conversation into the scrollback): only the whole
-        // cards that fit in the rows already above the popup show, and the rest wait — they
-        // don't expire until the popup closes and they can be seen
-        if !self.notices.is_empty() {
-            // the rows above the popup that stay on screen
-            let budget = pop_top.map(|top| top.saturating_sub(live.len().saturating_sub(max_h)));
-            // a card that covers more than half a row (a narrow terminal, or the widened first-run
-            // card) would hide the live stream: like the working line, the stream is never
-            // covered — such cards sit in rows added above it, only while the live area still
-            // fits on screen, and otherwise wait (Codex and Claude Code never draw a notice over
-            // the transcript: Codex inserts it as a history cell, Claude Code keeps it in the
-            // footer)
-            let covering_budget = (stream_end > 0).then(|| max_h.saturating_sub(live.len()));
-            let mut covering = false;
-            let mut deferred = false;
-            let cw = (w / 2).clamp(24, 44).min(w);
-            // (x, row): a widened first-run card starts further left
-            let mut cards: Vec<(usize, Line)> = vec![];
-            for (text, level, _) in self.notices.iter().rev() {
-                let (style, name, icon) = match level.as_str() {
-                    "error" => ("MareNotifyError", "Error", icon_for(&theme, "error")),
-                    "warning" | "warn" => ("MareNotifyWarn", "Warning", icon_for(&theme, "warn")),
-                    _ => ("MareNotifyInfo", if level == "success" { "Done" } else { "Info" }, icon_for(&theme, "info")),
-                };
-                let body_at = |cw: usize| {
-                    let mut body = vec![];
-                    for part in text.lines().take(4) {
-                        body.extend(wrap_line(&Line::raw(expand_tabs(part)), cw - 4));
-                    }
-                    body
-                };
-                let mut card_w = cw;
-                let mut body = body_at(cw);
-                let mut max_rows = 5;
-                if self.notices.is_first_card(text) && text.contains('\n') {
-                    // the first-run card with extra lines (the Windows network caveat and terminal
-                    // hint) is never taller than its first line alone: it widens instead, so a
-                    // first launch doesn't push the conversation into the scrollback
-                    let first = text.lines().next().unwrap_or_default();
-                    max_rows = wrap_line(&Line::raw(expand_tabs(first)), cw - 4).len().clamp(1, 5);
-                    while body.len() > max_rows && card_w < w {
-                        card_w = (card_w + 4).min(w);
-                        body = body_at(card_w);
-                    }
-                }
-                body.truncate(max_rows);
-                let mut o = frame::BoxOpts::new(set, theme.style(style));
-                o.title = vec![Span::styled(format!("{icon} {name}"), theme.style(style))];
-                let x = w.saturating_sub(card_w);
-                let card = frame::boxed(&body, card_w, &o);
-                let covers = x < w / 2;
-                if budget.is_some_and(|b| cards.len() + card.len() > b)
-                    || covers && covering_budget.is_some_and(|b| cards.len() + card.len() > b)
-                {
-                    deferred = true;
-                    break;
-                }
-                covering |= covers;
-                cards.extend(card.into_iter().map(|l| (x, l)));
+        let room = if covering && layout.stream_end > 0 {
+            0
+        } else {
+            layout.pop_top.unwrap_or(layout.editor_top).min(layout.working_row.unwrap_or(usize::MAX))
+        };
+        if room < cards.len() {
+            let extra = cards.len() - room;
+            for _ in 0..extra {
+                live.insert(0, Line::empty());
             }
-            let room = if covering && stream_end > 0 {
-                0
-            } else {
-                pop_top.unwrap_or(editor_top).min(working_row.unwrap_or(usize::MAX))
-            };
-            if room < cards.len() {
-                let extra = cards.len() - room;
-                for _ in 0..extra {
-                    live.insert(0, Line::empty());
-                }
-                editor_top += extra;
-                cursor = cursor.map(|(r, c)| (r + extra, c));
-            }
-            for (i, (x, c)) in cards.iter().enumerate() {
-                live[i] = overlay_line(&live[i], *x, c);
-            }
-            let _ = editor_top;
-            if deferred {
-                let now = Instant::now();
-                self.notices.defer(now);
-            }
+            *cursor = cursor.map(|(r, c)| (r + extra, c));
         }
-        // cap to the terminal height (keep the bottom: editor + status)
-        if live.len() > max_h {
-            let cut = live.len() - max_h;
-            live.drain(..cut);
-            cursor = cursor.map(|(r, c)| (r.saturating_sub(cut), c));
+        for (i, (x, c)) in cards.iter().enumerate() {
+            live[i] = overlay_line(&live[i], *x, c);
         }
-        // select mode: keep what's drawn (the text to copy) and where it sits on screen; the
-        // selection shows in reverse video
-        let drawn = self.select.sel.map(|sel| {
-            let drawn = live.clone();
-            if let Some((a, b)) = sel.range() {
-                highlight_selection(&mut live, a, b, w);
-            }
-            drawn
-        });
-        self.renderer.draw(&commit, &live, cursor);
-        if let Some(drawn) = drawn {
-            // the live area's top row: known from the startup probe; else it sits at the bottom
-            // of a filled screen
-            let top = self.renderer.top().unwrap_or_else(|| self.height.saturating_sub(live.len()) + 1);
-            self.select.record(drawn, top);
+        if deferred {
+            let now = Instant::now();
+            self.notices.defer(now);
         }
     }
 
@@ -533,4 +534,87 @@ fn key_name(c: char) -> String {
         c if (c as u32) < 0x20 => format!("^{}", ((c as u8) | 0x40) as char),
         c => c.to_string(),
     }
+}
+
+struct NoticeLayout {
+    stream_end: usize,
+    pop_top: Option<usize>,
+    working_row: Option<usize>,
+    editor_top: usize,
+    max_h: usize,
+}
+
+fn overlay_popup(
+    live: &mut Vec<Line>,
+    boxed: &[Line],
+    pop_w: usize,
+    pop_cursor: Option<(usize, usize)>,
+    w: usize,
+    editor_top: &mut usize,
+    cursor: &mut Option<(usize, usize)>,
+) -> Option<usize> {
+    if boxed.is_empty() {
+        return None;
+    }
+    let bw = boxed.iter().map(Line::width).max().unwrap_or(pop_w);
+    // grow the live area if there is not enough room above the editor
+    if *editor_top < boxed.len() {
+        let extra = boxed.len() - *editor_top;
+        for _ in 0..extra {
+            live.insert(*editor_top, Line::empty());
+        }
+        *editor_top += extra;
+        *cursor = cursor.map(|(r, c)| (r + extra, c));
+    }
+    let x = (w.saturating_sub(bw)) / 2;
+    let top = *editor_top - boxed.len();
+    for (i, b) in boxed.iter().enumerate() {
+        live[top + i] = overlay_line(&live[top + i], x, b);
+    }
+    if let Some((cr, cc)) = pop_cursor {
+        *cursor = Some((top + 1 + cr, x + 2 + cc));
+    }
+    Some(top)
+}
+
+fn build_notice_card(
+    text: &str,
+    level: &str,
+    is_first: bool,
+    w: usize,
+    cw: usize,
+    theme: &Theme,
+    set: frame::BorderSet,
+) -> (usize, Vec<Line>) {
+    let (style, name, icon) = match level {
+        "error" => ("MareNotifyError", "Error", icon_for(theme, "error")),
+        "warning" | "warn" => ("MareNotifyWarn", "Warning", icon_for(theme, "warn")),
+        _ => ("MareNotifyInfo", if level == "success" { "Done" } else { "Info" }, icon_for(theme, "info")),
+    };
+    let body_at = |cw: usize| {
+        let mut body = vec![];
+        for part in text.lines().take(4) {
+            body.extend(wrap_line(&Line::raw(expand_tabs(part)), cw - 4));
+        }
+        body
+    };
+    let mut card_w = cw;
+    let mut body = body_at(cw);
+    let mut max_rows = 5;
+    if is_first && text.contains('\n') {
+        // the first-run card with extra lines (the Windows network caveat and terminal hint) is
+        // never taller than its first line alone: it widens instead, so a first launch doesn't
+        // push the conversation into the scrollback
+        let first = text.lines().next().unwrap_or_default();
+        max_rows = wrap_line(&Line::raw(expand_tabs(first)), cw - 4).len().clamp(1, 5);
+        while body.len() > max_rows && card_w < w {
+            card_w = (card_w + 4).min(w);
+            body = body_at(card_w);
+        }
+    }
+    body.truncate(max_rows);
+    let mut o = frame::BoxOpts::new(set, theme.style(style));
+    o.title = vec![Span::styled(format!("{icon} {name}"), theme.style(style))];
+    let x = w.saturating_sub(card_w);
+    (x, frame::boxed(&body, card_w, &o))
 }

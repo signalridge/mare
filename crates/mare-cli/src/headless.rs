@@ -257,39 +257,96 @@ pub async fn run(
     }
 }
 
-async fn run_inner(
-    host: Arc<Host>,
-    prompt: String,
+struct HeadlessRunState {
     json: bool,
-    stream_deltas: bool,
-    output_schema: Option<serde_json::Value>,
-    output: &crate::headless_output::Output,
-) -> Result<i32> {
+    approval_unavailable: bool,
+    approval_abort: bool,
+    denials: Vec<String>,
+    /// the run's cost so far (the usage plugin's running total): `settled.usage.cost`, like Claude
+    /// Code's `total_cost_usd` — the agent result's usage has tokens only
+    run_cost: Option<serde_json::Value>,
+}
+
+impl HeadlessRunState {
+    fn new(json: bool) -> Self {
+        Self { json, approval_unavailable: false, approval_abort: false, denials: Vec::new(), run_cost: None }
+    }
+
+    async fn handle_record(
+        &mut self,
+        output: &crate::headless_output::Output,
+        record: mare_kernel::HeadlessEvent,
+    ) -> Result<()> {
+        let selected = record.selected;
+        let ev = match record.record {
+            mare_kernel::HeadlessRecord::Lagged { skipped } => {
+                if self.json {
+                    write_line(output, "lagged", serde_json::to_value(headless::Lagged { skipped })?).await;
+                }
+                return Ok(());
+            }
+            mare_kernel::HeadlessRecord::Event(event) => event,
+        };
+        if ev.name == "usage/changed"
+            && let Some(c) = ev.payload.get("cost")
+        {
+            self.run_cost = Some(c.clone());
+        }
+        if ev.name == "tool/approval-result" {
+            match ev.payload.get("decision").and_then(|d| d.as_str()) {
+                Some("unavailable") => {
+                    self.approval_unavailable = true;
+                    self.denials.push(denial_line(&ev.payload));
+                }
+                Some("abort") => self.approval_abort = true,
+                _ => {}
+            }
+        }
+        if self.json && selected {
+            if matches!(ev.name.as_str(), "session" | "turn.failed" | "settled" | "lagged") {
+                anyhow::bail!("plugin event {} conflicts with a headless lifecycle record", ev.name);
+            }
+            mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
+                .map_err(|e| anyhow::anyhow!("invalid built-in event {}: {e}", ev.name))?;
+            write_line(output, &ev.name, ev.payload).await;
+        }
+        Ok(())
+    }
+}
+
+struct TurnLoopResult {
+    res: Result<Value>,
+    forced: Option<Outcome>,
+    event_failed: bool,
+    abort: Option<tokio::sync::oneshot::Receiver<()>>,
+}
+
+async fn handle_resume_error(host: &Host, json: bool, output: &crate::headless_output::Output) -> Result<Option<i32>> {
     // `--resume <unknown>` / `-c` with nothing to continue: an error (exit 1), never a silent
     // new session (SPEC §5.3.2)
-    if let Some(err) = resume_error(&host).await {
-        if json {
-            write_line(output, "session", serde_json::to_value(session_record(&host).await)?).await;
-            let s = headless::Settled {
-                error: Some(err.clone()),
-                exit_code: 1,
-                reason: "error".into(),
-                ..Default::default()
-            };
-            write_line(output, "turn.failed", json!({ "error": err })).await;
-            write_line(output, "settled", serde_json::to_value(&s).unwrap_or_default()).await;
-        }
-        eprintln!("mare: {err}");
-        host.shutdown().await;
-        return Ok(1);
-    }
-    let (tx, mut rx) = tokio::sync::mpsc::channel(mare_kernel::TAP_CAPACITY);
+    let Some(err) = resume_error(host).await else {
+        return Ok(None);
+    };
     if json {
-        write_line(output, "session", serde_json::to_value(session_record(&host).await)?).await;
+        write_line(output, "session", serde_json::to_value(session_record(host).await)?).await;
+        let s =
+            headless::Settled { error: Some(err.clone()), exit_code: 1, reason: "error".into(), ..Default::default() };
+        write_line(output, "turn.failed", json!({ "error": err })).await;
+        write_line(output, "settled", serde_json::to_value(&s).unwrap_or_default()).await;
     }
+    eprintln!("mare: {err}");
+    host.shutdown().await;
+    Ok(Some(1))
+}
+
+fn setup_tap(
+    host: &Host,
+    json: bool,
+    stream_deltas: bool,
+) -> (mare_kernel::HeadlessTapHandle, tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>) {
+    let (tx, rx) = tokio::sync::mpsc::channel(mare_kernel::TAP_CAPACITY);
     // Even text mode observes approvals and usage; JSON mode also selects its public events.
-    let extra = public_extra(&host);
-    let filter_extra = extra.clone();
+    let filter_extra = public_extra(host);
     let tap = host.kernel.add_headless_tap(
         tx,
         Arc::new(move |name| {
@@ -301,190 +358,176 @@ async fn run_inner(
             })
         }),
     );
-    let mut tap_failure = tap.failure.clone();
-    let mut approval_unavailable = false;
-    // an approval answered `abort` (it cancels the turn); the calls denied because nobody could answer
-    let mut approval_abort = false;
-    let mut denials: Vec<String> = Vec::new();
-    // the run's cost so far (the usage plugin's running total): `settled.usage.cost`, like Claude
-    // Code's `total_cost_usd` — the agent result's usage has tokens only
-    let mut run_cost: Option<serde_json::Value> = None;
-    let mut print = async |record: mare_kernel::HeadlessEvent| -> Result<()> {
-        let selected = record.selected;
-        let ev = match record.record {
-            mare_kernel::HeadlessRecord::Lagged { skipped } => {
-                if json {
-                    write_line(output, "lagged", serde_json::to_value(headless::Lagged { skipped })?).await;
-                }
-                return Ok(());
-            }
-            mare_kernel::HeadlessRecord::Event(event) => event,
-        };
-        if ev.name == "usage/changed"
-            && let Some(c) = ev.payload.get("cost")
-        {
-            run_cost = Some(c.clone());
-        }
-        if ev.name == "tool/approval-result" {
-            match ev.payload.get("decision").and_then(|d| d.as_str()) {
-                Some("unavailable") => {
-                    approval_unavailable = true;
-                    denials.push(denial_line(&ev.payload));
-                }
-                Some("abort") => approval_abort = true,
-                _ => {}
-            }
-        }
-        if json && selected {
-            if matches!(ev.name.as_str(), "session" | "turn.failed" | "settled" | "lagged") {
-                anyhow::bail!("plugin event {} conflicts with a headless lifecycle record", ev.name);
-            }
-            mare_protocol::events::validate_builtin(&ev.name, &ev.payload)
-                .map_err(|e| anyhow::anyhow!("invalid built-in event {}: {e}", ev.name))?;
-            write_line(output, &ev.name, ev.payload).await;
-        }
-        Ok(())
-    };
+    (tap, rx)
+}
+
+async fn run_turn_loop(
+    host: &Arc<Host>,
+    prompt: String,
+    output_schema: Option<serde_json::Value>,
+    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
+    state: &mut HeadlessRunState,
+    output: &crate::headless_output::Output,
+) -> TurnLoopResult {
     let mut forced: Option<Outcome> = None;
     let mut event_failed = false;
     let mut abort = None;
-    let res = {
-        // listening before the turn starts, for the whole loop (see `Interrupts`)
-        let mut sigint = crate::signals::Interrupts::new();
-        // empty prompt + -c: continue the interrupted turn instead of starting a new one
-        let mut opts = serde_json::Map::new();
-        if let Some(schema) = output_schema {
-            opts.insert("output_schema".into(), schema);
+    // listening before the turn starts, for the whole loop (see `Interrupts`)
+    let mut sigint = crate::signals::Interrupts::new();
+    // empty prompt + -c: continue the interrupted turn instead of starting a new one
+    let mut opts = serde_json::Map::new();
+    if let Some(schema) = output_schema {
+        opts.insert("output_schema".into(), schema);
+    }
+    let opts = serde_json::Value::Object(opts);
+    let producer_host = host.clone();
+    let mut fut = tokio::task::spawn_local(async move {
+        if prompt.trim().is_empty() {
+            producer_host.continue_turn_with(opts).await
+        } else {
+            producer_host.prompt(&prompt, opts).await
         }
-        let opts = serde_json::Value::Object(opts);
-        let producer_host = host.clone();
-        let mut fut = tokio::task::spawn_local(async move {
-            if prompt.trim().is_empty() {
-                producer_host.continue_turn_with(opts).await
-            } else {
-                producer_host.prompt(&prompt, opts).await
-            }
-        });
-        // The producer keeps polling while the output consumer awaits an I/O acknowledgement.
-        // Cancellation of the enclosing run must not leave that producer running detached.
-        struct StopProducer(tokio::task::AbortHandle);
-        impl Drop for StopProducer {
-            fn drop(&mut self) {
-                self.0.abort();
-            }
+    });
+    // The producer keeps polling while the output consumer awaits an I/O acknowledgement.
+    // Cancellation of the enclosing run must not leave that producer running detached.
+    struct StopProducer(tokio::task::AbortHandle);
+    impl Drop for StopProducer {
+        fn drop(&mut self) {
+            self.0.abort();
         }
-        let _stop_producer = StopProducer(fut.abort_handle());
-        let term = crate::signals::terminate();
-        tokio::pin!(term);
-        // SIGINT (SPEC §8.1 part three): the first cancels the turn (it then ends as aborted),
-        // a second one exits right away
-        let mut interrupts = 0u32;
-        let mut pipe_check = tokio::time::interval(std::time::Duration::from_millis(250));
-        pipe_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            if stdout_closed() {
-                // nobody reads the output any more: stop the turn and leave quietly
+    }
+    let _stop_producer = StopProducer(fut.abort_handle());
+    let term = crate::signals::terminate();
+    tokio::pin!(term);
+    // SIGINT (SPEC §8.1 part three): the first cancels the turn (it then ends as aborted),
+    // a second one exits right away
+    let mut interrupts = 0u32;
+    let mut pipe_check = tokio::time::interval(std::time::Duration::from_millis(250));
+    pipe_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let res = loop {
+        if stdout_closed() {
+            // nobody reads the output any more: stop the turn and leave quietly
+            rx.close();
+            let _ = host.abort().await;
+            break Err(anyhow::anyhow!("stdout closed"));
+        }
+        tokio::select! {
+            biased;
+            _ = tap_failure.changed() => {
                 rx.close();
+                event_failed = true;
                 let _ = host.abort().await;
-                break Err(anyhow::anyhow!("stdout closed"));
+                break Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
             }
-            tokio::select! {
-                biased;
-                _ = tap_failure.changed() => {
+            Some(record) = rx.recv() => {
+                if let Err(error) = state.handle_record(output, record).await {
                     rx.close();
                     event_failed = true;
                     let _ = host.abort().await;
-                    break Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+                    break Err(error);
                 }
-                Some(record) = rx.recv() => {
-                    if let Err(error) = print(record).await {
-                        rx.close();
-                        event_failed = true;
-                        let _ = host.abort().await;
-                        break Err(error);
+            },
+            _ = pipe_check.tick() => {
+                if stdout_reader_gone() {
+                    STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            r = &mut fut => break r.map_err(anyhow::Error::from).and_then(|result| result),
+            _ = sigint.recv() => {
+                interrupts += 1;
+                forced = Some(Outcome::Interrupted);
+                if interrupts == 1 {
+                    crate::signals::begin_forceable_shutdown(130);
+                    eprintln!("mare: interrupted — cancelling the turn (interrupt again to exit)");
+                    if abort.is_none() {
+                        abort = Some(schedule_abort(host.clone()));
                     }
-                },
-                _ = pipe_check.tick() => {
-                    if stdout_reader_gone() {
-                        STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
+                } else {
+                    crate::signals::force_exit_now(130);
                 }
-                r = &mut fut => break r.map_err(anyhow::Error::from).and_then(|result| result),
-                _ = sigint.recv() => {
-                    interrupts += 1;
-                    forced = Some(Outcome::Interrupted);
-                    if interrupts == 1 {
-                        crate::signals::begin_forceable_shutdown(130);
-                        eprintln!("mare: interrupted — cancelling the turn (interrupt again to exit)");
-                        if abort.is_none() {
-                            abort = Some(schedule_abort(host.clone()));
-                        }
-                    } else {
-                        crate::signals::force_exit_now(130);
-                    }
-                }
-                // SIGTERM/SIGHUP: stop the turn, then shut down normally (plugins get app/shutdown)
-                _ = &mut term => {
-                    crate::signals::begin_forceable_shutdown(1);
-                    rx.close();
-                    let _ = host.abort().await;
-                    break Err(anyhow::anyhow!("terminated by signal"));
-                }
+            }
+            // SIGTERM/SIGHUP: stop the turn, then shut down normally (plugins get app/shutdown)
+            _ = &mut term => {
+                crate::signals::begin_forceable_shutdown(1);
+                rx.close();
+                let _ = host.abort().await;
+                break Err(anyhow::anyhow!("terminated by signal"));
             }
         }
     };
-    let mut res = res;
-    if let Some(mut abort_done) = abort.take() {
-        let mut abort_finished = false;
-        loop {
-            tokio::select! {
-                _ = &mut abort_done => {
-                    abort_finished = true;
-                    break;
-                }
-                _ = tap_failure.changed() => {
-                    if tap_failure.borrow().is_some() {
-                        event_failed = true;
-                        rx.close();
-                        break;
-                    }
-                }
-                Some(record) = rx.recv() => {
-                    if let Err(error) = print(record).await {
-                        event_failed = true;
-                        res = Err(error);
-                        rx.close();
-                        break;
-                    }
-                    if stdout_closed() {
-                        rx.close();
-                        break;
-                    }
-                }
-            }
-        }
-        if !abort_finished {
-            let _ = abort_done.await;
-        }
-    }
-    if tap_failure.borrow().is_some() {
-        event_failed = true;
-        res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
-        rx.close();
-        let _ = host.abort().await;
-    } else if !event_failed {
-        while let Ok(record) = rx.try_recv() {
-            if let Err(error) = print(record).await {
-                res = Err(error);
-                rx.close();
+    TurnLoopResult { res, forced, event_failed, abort }
+}
+
+async fn drain_abort(
+    mut abort_done: tokio::sync::oneshot::Receiver<()>,
+    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
+    state: &mut HeadlessRunState,
+    output: &crate::headless_output::Output,
+    event_failed: &mut bool,
+    res: &mut Result<Value>,
+) {
+    let mut abort_finished = false;
+    loop {
+        tokio::select! {
+            _ = &mut abort_done => {
+                abort_finished = true;
                 break;
             }
+            _ = tap_failure.changed() => {
+                if tap_failure.borrow().is_some() {
+                    *event_failed = true;
+                    rx.close();
+                    break;
+                }
+            }
+            Some(record) = rx.recv() => {
+                if let Err(error) = state.handle_record(output, record).await {
+                    *event_failed = true;
+                    *res = Err(error);
+                    rx.close();
+                    break;
+                }
+                if stdout_closed() {
+                    rx.close();
+                    break;
+                }
+            }
         }
     }
-    let shutdown_host = host.clone();
-    let mut shutdown = tokio::task::spawn_local(async move { shutdown_host.shutdown().await });
+    if !abort_finished {
+        let _ = abort_done.await;
+    }
+}
+
+async fn drain_ready(
+    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    state: &mut HeadlessRunState,
+    output: &crate::headless_output::Output,
+    res: &mut Result<Value>,
+) {
+    while let Ok(record) = rx.try_recv() {
+        if let Err(error) = state.handle_record(output, record).await {
+            *res = Err(error);
+            rx.close();
+            break;
+        }
+    }
+}
+
+async fn drain_shutdown(
+    host: Arc<Host>,
+    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
+    state: &mut HeadlessRunState,
+    output: &crate::headless_output::Output,
+    event_failed: &mut bool,
+    res: &mut Result<Value>,
+) {
+    let mut shutdown = tokio::task::spawn_local(async move { host.shutdown().await });
     loop {
-        if event_failed || stdout_closed() {
+        if *event_failed || stdout_closed() {
             rx.close();
             break;
         }
@@ -497,16 +540,16 @@ async fn run_inner(
             }
             _ = tap_failure.changed() => {
                 if tap_failure.borrow().is_some() {
-                    event_failed = true;
-                    res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+                    *event_failed = true;
+                    *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
                     rx.close();
                     break;
                 }
             }
             Some(record) = rx.recv() => {
-                if let Err(error) = print(record).await {
-                    event_failed = true;
-                    res = Err(error);
+                if let Err(error) = state.handle_record(output, record).await {
+                    *event_failed = true;
+                    *res = Err(error);
                     rx.close();
                     break;
                 }
@@ -516,64 +559,57 @@ async fn run_inner(
     if !shutdown.is_finished() {
         let _ = shutdown.await;
     }
-    if tap_failure.borrow().is_some() {
-        event_failed = true;
-        res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
-        rx.close();
-    }
-    if !event_failed && !stdout_closed() {
-        let flush = tap.flush_lagged();
-        tokio::pin!(flush);
-        loop {
-            tokio::select! {
-                result = &mut flush => {
-                    if let Err(error) = result {
-                        event_failed = true;
-                        res = Err(anyhow::anyhow!("event stream incomplete: {error}"));
-                        rx.close();
-                    }
-                    break;
+}
+
+async fn drain_flush_lagged(
+    tap: &mare_kernel::HeadlessTapHandle,
+    rx: &mut tokio::sync::mpsc::Receiver<mare_kernel::HeadlessEvent>,
+    tap_failure: &mut tokio::sync::watch::Receiver<Option<String>>,
+    state: &mut HeadlessRunState,
+    output: &crate::headless_output::Output,
+    event_failed: &mut bool,
+    res: &mut Result<Value>,
+) {
+    let flush = tap.flush_lagged();
+    tokio::pin!(flush);
+    loop {
+        tokio::select! {
+            result = &mut flush => {
+                if let Err(error) = result {
+                    *event_failed = true;
+                    *res = Err(anyhow::anyhow!("event stream incomplete: {error}"));
+                    rx.close();
                 }
-                _ = tap_failure.changed() => {
-                    if tap_failure.borrow().is_some() {
-                        event_failed = true;
-                        res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
-                        rx.close();
-                        break;
-                    }
-                }
-                Some(record) = rx.recv() => {
-                    if let Err(error) = print(record).await {
-                        event_failed = true;
-                        res = Err(error);
-                        rx.close();
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    if tap_failure.borrow().is_some() {
-        event_failed = true;
-        res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
-        rx.close();
-    }
-    if !event_failed && !stdout_closed() {
-        while let Ok(record) = rx.try_recv() {
-            if let Err(error) = print(record).await {
-                res = Err(error);
-                rx.close();
                 break;
             }
+            _ = tap_failure.changed() => {
+                if tap_failure.borrow().is_some() {
+                    *event_failed = true;
+                    *res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+                    rx.close();
+                    break;
+                }
+            }
+            Some(record) = rx.recv() => {
+                if let Err(error) = state.handle_record(output, record).await {
+                    *event_failed = true;
+                    *res = Err(error);
+                    rx.close();
+                    break;
+                }
+            }
         }
     }
-    drop(host);
-    if stdout_closed() {
-        tracing::info!("headless: stdout closed — the turn was stopped");
-        return Ok(STDOUT_CLOSED_CODE);
-    }
+}
+
+fn build_settled(
+    res: &Result<Value>,
+    forced: Option<Outcome>,
+    approval_abort: bool,
+    run_cost: &mut Option<Value>,
+) -> (headless::Settled, bool) {
     let mut invalid_output = false;
-    let (mut settled, outcome) = match &res {
+    let (mut settled, outcome) = match res {
         Ok(v) => {
             let error = v.get("error").and_then(|e| e.as_str()).map(clean_error);
             let kind = v.get("error_kind").and_then(|e| e.as_str());
@@ -619,12 +655,23 @@ async fn run_inner(
     }
     settled.exit_code = outcome.code();
     settled.reason = outcome.reason().into();
+    (settled, invalid_output)
+}
+
+async fn emit_settled_and_denials(
+    output: &crate::headless_output::Output,
+    json: bool,
+    res_ok: bool,
+    invalid_output: bool,
+    settled: &headless::Settled,
+    denials: &[String],
+) -> Result<i32> {
     if json {
         if let Some(e) = &settled.error {
             write_line(output, "turn.failed", serde_json::to_value(headless::TurnFailed { error: e.clone() })?).await;
         }
-        write_line(output, "settled", serde_json::to_value(&settled)?).await;
-    } else if res.is_ok() && !invalid_output {
+        write_line(output, "settled", serde_json::to_value(settled)?).await;
+    } else if res_ok && !invalid_output {
         write_out(output, &settled.text).await;
     }
     if stdout_closed() {
@@ -635,7 +682,7 @@ async fn run_inner(
         let n = denials.len();
         let (s, were) = if n == 1 { ("", "was") } else { ("s", "were") };
         eprintln!("mare: {n} approval{s} {were} needed and nobody could answer (denied)");
-        for d in &denials {
+        for d in denials {
             eprintln!("{d}");
         }
     }
@@ -643,6 +690,63 @@ async fn run_inner(
         eprintln!("mare: {e}");
     }
     Ok(settled.exit_code)
+}
+
+async fn run_inner(
+    host: Arc<Host>,
+    prompt: String,
+    json: bool,
+    stream_deltas: bool,
+    output_schema: Option<serde_json::Value>,
+    output: &crate::headless_output::Output,
+) -> Result<i32> {
+    if let Some(code) = handle_resume_error(&host, json, output).await? {
+        return Ok(code);
+    }
+    let (tap, mut rx) = setup_tap(&host, json, stream_deltas);
+    if json {
+        write_line(output, "session", serde_json::to_value(session_record(&host).await)?).await;
+    }
+    let mut tap_failure = tap.failure.clone();
+    let mut state = HeadlessRunState::new(json);
+    let TurnLoopResult { mut res, forced, mut event_failed, mut abort } =
+        run_turn_loop(&host, prompt, output_schema, &mut rx, &mut tap_failure, &mut state, output).await;
+
+    if let Some(abort_done) = abort.take() {
+        drain_abort(abort_done, &mut rx, &mut tap_failure, &mut state, output, &mut event_failed, &mut res).await;
+    }
+    if tap_failure.borrow().is_some() {
+        event_failed = true;
+        res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+        rx.close();
+        let _ = host.abort().await;
+    } else if !event_failed {
+        drain_ready(&mut rx, &mut state, output, &mut res).await;
+    }
+    drain_shutdown(host.clone(), &mut rx, &mut tap_failure, &mut state, output, &mut event_failed, &mut res).await;
+    if tap_failure.borrow().is_some() {
+        event_failed = true;
+        res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+        rx.close();
+    }
+    if !event_failed && !stdout_closed() {
+        drain_flush_lagged(&tap, &mut rx, &mut tap_failure, &mut state, output, &mut event_failed, &mut res).await;
+    }
+    if tap_failure.borrow().is_some() {
+        event_failed = true;
+        res = Err(anyhow::anyhow!("event stream incomplete: delivery failed"));
+        rx.close();
+    }
+    if !event_failed && !stdout_closed() {
+        drain_ready(&mut rx, &mut state, output, &mut res).await;
+    }
+    drop(host);
+    if stdout_closed() {
+        tracing::info!("headless: stdout closed — the turn was stopped");
+        return Ok(STDOUT_CLOSED_CODE);
+    }
+    let (settled, invalid_output) = build_settled(&res, forced, state.approval_abort, &mut state.run_cost);
+    emit_settled_and_denials(output, json, res.is_ok(), invalid_output, &settled, &state.denials).await
 }
 
 /// Widest a denied call's summary goes on its stderr line.
