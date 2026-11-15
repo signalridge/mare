@@ -122,10 +122,11 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
             r#"local d = LLM:capabilities(nil, "probe/ready-model")
                local by = {}
                for _, p in ipairs(d.parameters) do by[p.id] = p end
-               return by.effort.cycleable, by.verbosity.cycleable"#,
+               -- strict: a missing value (nil) must not pass as false
+               return by.effort.cycleable == true, by.verbosity.cycleable == false"#,
         )
         .await;
-        assert_eq!(lua_cycleable, (true, false));
+        assert_eq!(lua_cycleable, (true, true));
 
         let down_json: String = eval(&host, &by_ref("probe/down-model")).await;
         let down: Value = serde_json::from_str(&down_json).unwrap();
@@ -323,4 +324,78 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
         host.shutdown().await;
     })
     .await
+}
+
+/// The same queries over a real RPC connection (`mare --rpc`): `llm.get_model` with the session's
+/// `session_id` and a `ref` describes hidden and unlisted models without changing the selection,
+/// and `cycleable` arrives as true and as false.
+#[test]
+fn c11_get_model_by_ref_over_real_rpc() {
+    use std::io::BufReader;
+    use std::process::{Command, Stdio};
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+    std::fs::write(
+        home.path().join("config/plugins/probe.lua"),
+        r#"
+        return { name = "probe", inject = { "llm" }, apply = function(ctx)
+            ctx.llm:register_provider({
+                name = "probe", no_key = true,
+                models = {
+                    { id = "ready-model", context_window = 64000, max_output = 4096 },
+                    { id = "secret-model", hidden = true, reasoning = true },
+                },
+                stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
+            })
+            ctx.llm:define_params({ provider = "probe", define = {
+                mode = { type = "enum", options = { "a", "b" }, default = "a", cycleable = true },
+                verbosity = { type = "enum", options = { "terse", "full" }, default = "full", cycleable = false },
+            } })
+        end }
+        "#,
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "probe/ready-model"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    let session = init["result"]["session_id"].clone();
+    assert!(session.is_string(), "{init}");
+    let get = |rpc: &mut LineRpc<_, _>, params: Value| {
+        let r = rpc.call("llm.get_model", params, |_| json!(null));
+        assert!(r["error"].is_null(), "{r}");
+        r["result"].clone()
+    };
+    let ready = get(&mut rpc, json!({ "session_id": session, "ref": "probe/ready-model" }));
+    let param =
+        |d: &Value, id: &str| d["parameters"].as_array().unwrap().iter().find(|p| p["id"] == id).unwrap().clone();
+    assert_eq!(param(&ready, "mode")["cycleable"], true, "{ready}");
+    assert_eq!(param(&ready, "verbosity")["cycleable"], false, "{ready}");
+    let hidden = get(&mut rpc, json!({ "session_id": session, "ref": "probe/secret-model" }));
+    assert_eq!(
+        (hidden["ref"].clone(), hidden["reasoning"].clone()),
+        (json!("probe/secret-model"), json!(true)),
+        "{hidden}"
+    );
+    let unlisted = get(&mut rpc, json!({ "session_id": session, "ref": "probe/unlisted-1" }));
+    assert_eq!(unlisted["ref"], "probe/unlisted-1", "{unlisted}");
+    let listed = rpc.call("llm.list_models", json!({}), |_| json!(null));
+    let refs: Vec<&str> =
+        listed["result"]["data"].as_array().unwrap().iter().filter_map(|m| m["ref"].as_str()).collect();
+    assert!(!refs.contains(&"probe/secret-model") && !refs.contains(&"probe/unlisted-1"), "{refs:?}");
+    let unknown =
+        rpc.call("llm.get_model", json!({ "session_id": session, "ref": "nowhere/missing" }), |_| json!(null));
+    assert!(unknown["error"].is_object(), "{unknown}");
+    assert_eq!(get(&mut rpc, json!({ "session_id": session }))["ref"], "probe/ready-model", "selection unchanged");
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown["error"].is_null(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }

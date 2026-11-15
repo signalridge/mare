@@ -318,7 +318,12 @@ return {
 				expose = "both",
 				access = "peer",
 				scope = "session",
-				params = object({ ref = string }),
+				params = object({
+					ref = {
+						type = "string",
+						description = "describe this model instead (hidden or unlisted ones too); the selection is unchanged",
+					},
+				}),
 				order = { "ref" },
 				result = model,
 			},

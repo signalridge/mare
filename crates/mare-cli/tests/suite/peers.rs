@@ -961,6 +961,26 @@ fn a_peer_relay_keeps_its_authority_on_every_task_path() {
     let login =
         p.call("llm.login", json!({ "provider": "openai", "method": "api_key", "key": "sk-relay" }), |_| json!(null));
     assert!(login["error"].is_null(), "{login}");
+    // the stored credential itself, not `logged_in` (an inherited OPENAI_API_KEY would mask a removal)
+    let home = s._home.path().to_owned();
+    let stored = move || {
+        fn find(dir: &std::path::Path) -> Option<String> {
+            for e in std::fs::read_dir(dir).ok()?.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if let Some(found) = find(&p) {
+                        return Some(found);
+                    }
+                } else if p.file_name().is_some_and(|n| n == "auth.json") {
+                    return std::fs::read_to_string(&p).ok();
+                }
+            }
+            None
+        }
+        find(&home).is_some_and(|auth| auth.contains("sk-relay"))
+    };
+    assert!(stored(), "the login wrote no auth.json credential");
+    let p = &mut s.primary;
     let sub = p.call("events.subscribe", json!({ "include": ["model/changed"] }), |_| json!(null));
     assert!(sub["error"].is_null(), "{sub}");
     let mut peer = s.peer();
@@ -990,10 +1010,62 @@ fn a_peer_relay_keeps_its_authority_on_every_task_path() {
         assert!(switches.is_empty(), "{how}: a refused set_model switched the model: {switches:?}");
         assert_eq!(options["result"]["effort"], effort, "{how}: {options}");
         assert_eq!(options["result"]["model"], "faux/echo", "{how}: {options}");
+        assert!(stored(), "{how}: a refused logout removed the stored credential");
     }
-    let providers = s.primary.call("llm.list_providers", json!({}), |_| json!(null));
-    let openai = providers["result"]["data"].as_array().unwrap().iter().find(|p| p["provider"] == "openai").unwrap();
-    assert_eq!(openai["logged_in"], true, "a refused logout removed the credential: {openai}");
     drop(peer);
     s.shutdown();
+}
+
+/// API2b r1: what the session grants is checked again on every delivery. A peer registers a hook
+/// on an event the owner made public (`context/transform`, the whole history); once the owner
+/// withdraws its publicity, or withdraws `hooks.subscribe`, the still-registered hook receives
+/// nothing; granting again restores it.
+#[test]
+fn a_withdrawn_grant_stops_an_already_registered_peer_hook() {
+    let turns = json!([{ "text": "1" }, { "text": "2" }, { "text": "3" }, { "text": "4" }]);
+    let mut s = session(turns, r#"allow = { "hooks.subscribe" } }, public_events = { "context/transform""#);
+    let _wd = watchdog(s.child.id(), 90);
+    let mut peer = s.peer_with(json!({ "hooks": true }));
+    let sub = peer.call(
+        "hooks.subscribe",
+        json!({ "hooks": [{ "event": "context/transform", "mode": "waterfall" }] }),
+        |_| json!(null),
+    );
+    assert!(sub["error"].is_null(), "{sub}");
+    // the peer answers every hook call on its own thread and counts them
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = calls.clone();
+    let answering = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut line = String::new();
+        while {
+            line.clear();
+            peer.r.read_line(&mut line).map(|n| n > 0).unwrap_or(false)
+        } {
+            let m: Value = serde_json::from_str(&line).unwrap();
+            if m["method"] == "hook.call" {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                peer.send(json!({ "jsonrpc": "2.0", "id": m["id"], "result": {} }));
+            }
+        }
+    });
+    let turn = |s: &mut Session| {
+        let before = calls.load(std::sync::atomic::Ordering::SeqCst);
+        let r = s.primary.call("prompt", json!({ "text": "go", "wait": true }), |_| json!(null));
+        assert!(r["error"].is_null() && r["result"]["result"]["error"].is_null(), "{r}");
+        calls.load(std::sync::atomic::Ordering::SeqCst) - before
+    };
+    let set = |s: &mut Session, values: Value| {
+        let r = s.primary.call("options.set", json!({ "values": values }), |_| json!(null));
+        assert!(r["error"].is_null(), "{r}");
+    };
+    assert!(turn(&mut s) > 0, "the granted hook is called");
+    set(&mut s, json!({ "public_events": [] }));
+    assert_eq!(turn(&mut s), 0, "a hook on an event no longer public");
+    set(&mut s, json!({ "public_events": ["context/transform"] }));
+    assert!(turn(&mut s) > 0, "public again");
+    set(&mut s, json!({ "peer": { "allow": [] } }));
+    assert_eq!(turn(&mut s), 0, "a hook after hooks.subscribe was withdrawn");
+    s.shutdown();
+    answering.join().unwrap();
 }

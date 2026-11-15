@@ -5,6 +5,7 @@
       "additionalProperties": false,
       "properties": {
         "ref": {
+          "description": "describe this model instead (hidden or unlisted ones too); the selection is unchanged",
           "type": "string"
         },
         "session_id": {

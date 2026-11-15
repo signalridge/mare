@@ -345,6 +345,21 @@ pub(super) fn unsubscribe_hooks(conn: &Conn, ids: Vec<String>) -> Vec<String> {
     removed
 }
 
+/// Why a peer may no longer receive `event` through a hook it registered, or None while the
+/// session still grants it: the event must still be public and `hooks.subscribe` still granted.
+fn peer_hook_revoked(conn: &Conn, event: &str) -> Option<&'static str> {
+    if conn.primary {
+        return None;
+    }
+    if !conn.allowed(methods::HOOKS_SUBSCRIBE) {
+        return Some("hooks.subscribe is no longer granted to this peer");
+    }
+    if !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
+        return Some("the event is no longer public");
+    }
+    None
+}
+
 fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategory) -> mlua::Result<Function> {
     let lua = conn.host.lua();
     let weak = Rc::downgrade(conn);
@@ -381,6 +396,11 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategor
                     ))),
                     DispatchCategory::Observer => Ok(Value::Nil),
                 };
+            }
+            // The session may withdraw what it granted while the hook stays registered: a
+            // peer's hook is checked again on every delivery (as its event stream is).
+            if let Some(why) = peer_hook_revoked(&conn, &event) {
+                return if policy { deny(&lua, why) } else { Ok(Value::Nil) };
             }
             let projected = match mare_kernel::project_event_args(&lua, &event, args) {
                 Ok(projected) => projected,
