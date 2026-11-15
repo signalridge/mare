@@ -634,7 +634,7 @@ return function(D)
 		if ctx.session and ctx.session.records then
 			local cards = ctx.session:records("ui/card") or {}
 			if #cards > 0 then
-				local entries = (ctx.session.entries and ctx.session:entries()) or {}
+				local entries = (ctx.session.entries and ctx.session:entries({ expand = false })) or {}
 				local start_idx = 1
 				for i, e in ipairs(entries) do
 					if e.type == "compaction" then
@@ -680,7 +680,7 @@ return function(D)
 		local custom_entries, ce_idx = {}, 1
 		if ctx.session and ctx.session.entries then
 			local min_ts = first > 1 and all_msgs[first] and all_msgs[first].timestamp or nil
-			for _, e in ipairs(ctx.session:entries() or {}) do
+			for _, e in ipairs(ctx.session:entries({ expand = false }) or {}) do
 				if e.type == "custom" and U.get_entry_renderer(e.kind) then
 					if not min_ts or not e.timestamp or e.timestamp >= min_ts then
 						custom_entries[#custom_entries + 1] = e

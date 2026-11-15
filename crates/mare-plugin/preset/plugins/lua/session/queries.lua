@@ -46,8 +46,10 @@ return function(D)
 		end
 		return true
 	end
-	function session.entries(_, _)
-		ensure_full()
+	function session.entries(_, _, opts)
+		if not (type(opts) == "table" and opts.expand == false) then
+			ensure_full()
+		end
 		return S.list
 	end
 	function session.path_to(_, _, leaf)

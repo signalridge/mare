@@ -201,15 +201,16 @@ return function(D)
 	end
 
 	local load_opened -- the rest of load_file, once the open was tried
-	function D.prepare_settings(leaf)
-		D.history.ensure_full()
-		local settings = D.history.settings_for(leaf)
-		if S.restore_cwd ~= false then
-			local cwd = settings.cwd or S.resume_cwd or mare.cwd
+	function D.prepare_settings(leaf, history_mod, snapshot)
+		local target = snapshot or S
+		local hist = history_mod or D.history
+		local settings = hist.settings_for(leaf)
+		if target.restore_cwd ~= false then
+			local cwd = settings.cwd or target.resume_cwd or mare.cwd
 			local st = mare.fs.stat(cwd)
 			if not (st and st.kind == "dir") then
 				settings.cwd_warning = "the selected shell directory no longer exists: " .. tostring(cwd)
-				cwd = S.resume_cwd or mare.cwd
+				cwd = target.resume_cwd or mare.cwd
 			end
 			settings.shell_cwd = cwd
 		end
@@ -569,17 +570,19 @@ return function(D)
 				end
 			end
 		end
+		local precomputed_settings
 		if S.partial then
-			-- Inbox snapshots and message commit identities can precede the compaction
-			-- tail. Replay a detached projection without expanding live message history.
+			-- Inbox snapshots, message commit identities, and branch settings can precede
+			-- the compaction tail. Replay a detached projection without expanding live history.
 			local inbox = D.store.new_snapshot()
+			inbox.restore_cwd, inbox.resume_cwd = S.restore_cwd, S.resume_cwd
 			local all = opened and mare.store.read_snapshot(f, tail.revision) or mare.store.read(path)
-			require("session.history")({ ctx = ctx, S = inbox, disabled = disabled, store = D.store }).apply_entries(
-				all,
-				true
-			)
+			local inbox_history =
+				require("session.history")({ ctx = ctx, S = inbox, disabled = disabled, store = D.store })
+			inbox_history.apply_entries(all, true)
 			S.queue = inbox.queue
 			S.operations = inbox.operations or {}
+			precomputed_settings = D.prepare_settings(S.leaf, inbox_history, inbox)
 		end
 
 		if not opened and not stable then
@@ -636,7 +639,7 @@ return function(D)
 				end
 			end)
 			attempt(function()
-				D.restore_settings(S.leaf)
+				D.restore_settings(S.leaf, precomputed_settings)
 			end, true)
 			attempt(function()
 				-- inputs queued when the process stopped (dsh inbox) run as follow-ups

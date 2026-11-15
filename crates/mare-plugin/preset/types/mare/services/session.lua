@@ -65,8 +65,9 @@ function SessionService:short_id(id) end
 ---@param title? string
 ---@param opts? {keys?: {action: string|string[], label: string}[]} the header's own keys (`ui.transcript`)
 function SessionService:open_transcript(path, title, opts) end
+---@param opts? {expand?: boolean}
 ---@return table[]
-function SessionService:entries() end
+function SessionService:entries(opts) end
 ---@param leaf? string
 ---@return table[]
 function SessionService:path_to(leaf) end
