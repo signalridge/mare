@@ -28,6 +28,8 @@
 //!   file holding a long result; `mare.mcp.log(server, level, msg)`; `mare.mcp.log_path`.
 
 mod conn;
+mod conn_handler;
+mod conn_transport;
 mod oauth;
 
 use std::sync::Arc;

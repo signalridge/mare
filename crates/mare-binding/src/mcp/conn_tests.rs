@@ -1,0 +1,510 @@
+use super::*;
+
+// The backpressure regression runs alone under nextest. Track live bytes rather than RSS so
+// repeated canceled submissions reveal retained SDK allocations without depending on the OS.
+struct CountingAllocator;
+static LIVE_BYTES: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+unsafe impl std::alloc::GlobalAlloc for CountingAllocator {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let ptr = unsafe { std::alloc::System.alloc(layout) };
+        if !ptr.is_null() {
+            LIVE_BYTES.fetch_add(layout.size() as isize, Ordering::Relaxed);
+        }
+        ptr
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        LIVE_BYTES.fetch_sub(layout.size() as isize, Ordering::Relaxed);
+        unsafe { std::alloc::System.dealloc(ptr, layout) };
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        let next = unsafe { std::alloc::System.realloc(ptr, layout, size) };
+        if !next.is_null() {
+            LIVE_BYTES.fetch_add(size as isize - layout.size() as isize, Ordering::Relaxed);
+        }
+        next
+    }
+}
+
+fn progress_test_client() -> (
+    Arc<Inner>,
+    Service,
+    tokio::io::DuplexStream,
+    tokio::io::BufReader<tokio::io::DuplexStream>,
+    mpsc::UnboundedReceiver<ProgressToken>,
+) {
+    use rmcp::service::serve_directly_with_ct;
+    let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+    let inner = Inner::new(spec, None);
+    let (remote_write, client_read) = tokio::io::duplex(65536);
+    let (client_write, remote_read) = tokio::io::duplex(65536);
+    let (seen_tx, seen_rx) = mpsc::unbounded_channel();
+    let mut handler = inner.handler();
+    handler.progress_seen = Some(seen_tx);
+    let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+        handler,
+        (client_read, client_write),
+        None,
+        CancellationToken::new(),
+    );
+    (inner, service, remote_write, tokio::io::BufReader::new(remote_read), seen_rx)
+}
+
+async fn start_progress_test_call(
+    inner: &Arc<Inner>,
+    service: &Service,
+    reader: &mut tokio::io::BufReader<tokio::io::DuplexStream>,
+) -> (tokio::task::JoinHandle<Result<serde_json::Value, String>>, serde_json::Value) {
+    use tokio::io::AsyncBufReadExt;
+    let peer = service.peer().clone();
+    let sender = inner.clone();
+    let task = tokio::spawn(async move {
+        call_tool(peer, "echo".into(), serde_json::Map::new(), Duration::from_millis(100), &sender, Some(0)).await
+    });
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    let request = serde_json::from_str(&line).unwrap();
+    (task, request)
+}
+
+async fn send_test_progress(
+    writer: &mut tokio::io::DuplexStream,
+    seen: &mut mpsc::UnboundedReceiver<ProgressToken>,
+    token: serde_json::Value,
+) {
+    use tokio::io::AsyncWriteExt;
+    let event = serde_json::json!({ "jsonrpc":"2.0", "method":"notifications/progress", "params":{"progressToken":token,"progress":1} });
+    writer.write_all(format!("{event}\n").as_bytes()).await.unwrap();
+    seen.recv().await.unwrap();
+    tokio::task::yield_now().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn matching_progress_resets_only_its_call_idle_timeout() {
+    use tokio::io::AsyncWriteExt;
+    let (inner, service, mut writer, mut reader, mut seen) = progress_test_client();
+    let (task, request) = start_progress_test_call(&inner, &service, &mut reader).await;
+    tokio::time::advance(Duration::from_millis(60)).await;
+    send_test_progress(&mut writer, &mut seen, request["params"]["_meta"]["progressToken"].clone()).await;
+    tokio::time::advance(Duration::from_millis(60)).await;
+    assert!(!task.is_finished(), "matching progress did not extend the idle deadline");
+    let response =
+        serde_json::json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[{"type":"text","text":"ok"}]}});
+    writer.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+    assert!(task.await.unwrap().is_ok());
+    assert_eq!(inner.progress.receiver_count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn human_callback_pauses_idle_and_total_then_restores_remaining_budget() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let (inner, service, mut writer, mut reader, _seen) = progress_test_client();
+    let (task, _request) = start_progress_test_call(&inner, &service, &mut reader).await;
+    tokio::time::advance(Duration::from_millis(40)).await;
+    let request = serde_json::json!({"jsonrpc":"2.0", "id":900, "method":"elicitation/create",
+        "params":{"mode":"form", "message":"name", "requestedSchema":{"type":"object","properties":{}}}});
+    writer.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+    let id = match inner.rx.lock().await.recv().await.unwrap() {
+        Event::Elicit { id, .. } => id,
+        other => panic!("unexpected event: {other:?}"),
+    };
+    // Longer than both the 100ms idle and 1000ms total budgets.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(!task.is_finished());
+    inner.pending.lock().unwrap().remove(&id).unwrap().send(serde_json::json!({"action":"cancel"})).unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(answer["result"]["action"], "cancel");
+    tokio::time::advance(Duration::from_millis(59)).await;
+    tokio::task::yield_now().await;
+    assert!(!task.is_finished(), "remaining idle budget was lost");
+    tokio::time::advance(Duration::from_millis(2)).await;
+    assert!(task.await.unwrap().unwrap_err().contains("timed out after 100ms"));
+    assert_eq!(inner.progress.receiver_count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_elicitation_context_clears_pending_and_resumes_active_time() {
+    use tokio::io::AsyncWriteExt;
+    let (inner, service, mut writer, mut reader, _seen) = progress_test_client();
+    let (task, _request) = start_progress_test_call(&inner, &service, &mut reader).await;
+    let request = serde_json::json!({"jsonrpc":"2.0", "id":900, "method":"elicitation/create",
+        "params":{"mode":"form", "message":"name", "requestedSchema":{"type":"object","properties":{}}}});
+    writer.write_all(format!("{request}\n").as_bytes()).await.unwrap();
+    let (id, cancel) = match inner.rx.lock().await.recv().await.unwrap() {
+        Event::Elicit { id, cancel, .. } => (id, cancel),
+        other => panic!("unexpected event: {other:?}"),
+    };
+    assert!(inner.pending.lock().unwrap().contains_key(&id));
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(!task.is_finished());
+    let notification =
+        serde_json::json!({"jsonrpc":"2.0", "method":"notifications/cancelled", "params":{"requestId":900}});
+    writer.write_all(format!("{notification}\n").as_bytes()).await.unwrap();
+    // rmcp suppresses a response for a cancelled incoming request. Its token still
+    // closes the callback and releases the clock rather than waiting for an answer.
+    let resumed_at = tokio::time::Instant::now();
+    cancel.cancelled().await;
+    tokio::time::advance(Duration::from_millis(101)).await;
+    assert!(task.await.unwrap().unwrap_err().contains("timed out after 100ms"));
+    assert!(resumed_at.elapsed() < Duration::from_secs(1), "cancelled request retained the paused clock");
+    assert!(inner.pending.lock().unwrap().is_empty(), "cancelled context retained its answer sender");
+}
+
+#[tokio::test(start_paused = true)]
+async fn unrelated_progress_does_not_extend_idle_timeout() {
+    use tokio::io::AsyncBufReadExt;
+    let (inner, service, mut writer, mut reader, mut seen) = progress_test_client();
+    let (task, _request) = start_progress_test_call(&inner, &service, &mut reader).await;
+    tokio::time::advance(Duration::from_millis(60)).await;
+    send_test_progress(&mut writer, &mut seen, serde_json::json!("unrelated")).await;
+    tokio::time::advance(Duration::from_millis(41)).await;
+    assert!(task.await.unwrap().unwrap_err().contains("timed out"));
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    let cancel: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(cancel["method"], "notifications/cancelled");
+    assert_eq!(inner.progress.receiver_count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn continuous_progress_cannot_extend_total_timeout() {
+    let (inner, service, mut writer, mut reader, mut seen) = progress_test_client();
+    let (task, request) = start_progress_test_call(&inner, &service, &mut reader).await;
+    let token = request["params"]["_meta"]["progressToken"].clone();
+    for _ in 0..11 {
+        tokio::time::advance(Duration::from_millis(90)).await;
+        send_test_progress(&mut writer, &mut seen, token.clone()).await;
+    }
+    tokio::time::advance(Duration::from_millis(11)).await;
+    assert!(task.await.unwrap().unwrap_err().contains("total timeout"));
+    assert_eq!(inner.progress.receiver_count(), 0);
+}
+
+#[tokio::test]
+async fn canceled_tool_call_releases_progress_receiver_and_notifies_server() {
+    use tokio::io::AsyncBufReadExt;
+    let (inner, service, _writer, mut reader, _seen) = progress_test_client();
+    let (task, _request) = start_progress_test_call(&inner, &service, &mut reader).await;
+    assert_eq!(inner.progress.receiver_count(), 1);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line)).await.unwrap().unwrap();
+    let cancel: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(cancel["method"], "notifications/cancelled");
+    assert_eq!(inner.progress.receiver_count(), 0);
+}
+
+#[tokio::test]
+async fn progress_overrun_fails_and_releases_receiver() {
+    use tokio::io::AsyncBufReadExt;
+    let (inner, service, _writer, mut reader, _seen) = progress_test_client();
+    let peer = service.peer().clone();
+    let sender = inner.clone();
+    let (checked_tx, checked_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        call_tool_with_before_submit(
+            peer,
+            "echo".into(),
+            serde_json::Map::new(),
+            Duration::from_secs(3),
+            &sender,
+            Some(0),
+            async move {
+                let _ = checked_tx.send(());
+                let _ = release_rx.await;
+            },
+        )
+        .await
+    });
+    checked_rx.await.unwrap();
+    for n in 0..=PROGRESS_CAPACITY {
+        let _ = inner.progress.send(ProgressToken(rmcp::model::NumberOrString::Number(n as i64)));
+    }
+    release_tx.send(()).unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    assert!(task.await.unwrap().unwrap_err().contains("overrun"));
+    line.clear();
+    tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line)).await.unwrap().unwrap();
+    let cancel: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(cancel["method"], "notifications/cancelled");
+    assert_eq!(inner.progress.receiver_count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn canceled_backpressured_submissions_do_not_accumulate_progress_watchers() {
+    // Isolate allocation accounting even when `cargo test` runs other tests concurrently.
+    const CHILD: &str = "MARE_TEST_MCP_BACKPRESSURE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mcp::conn::tests::canceled_backpressured_submissions_do_not_accumulate_progress_watchers",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    use rmcp::service::{RxJsonRpcMessage, TxJsonRpcMessage, serve_directly_with_ct};
+    use rmcp::transport::Transport;
+    use std::sync::{Condvar, Mutex as ThreadMutex};
+    struct FrozenTransport {
+        entered: Option<oneshot::Sender<()>>,
+        latch: Arc<(ThreadMutex<bool>, Condvar)>,
+    }
+    impl Transport<RoleClient> for FrozenTransport {
+        type Error = std::io::Error;
+        fn send(
+            &mut self,
+            _: TxJsonRpcMessage<RoleClient>,
+        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send + 'static {
+            std::future::ready(Ok(()))
+        }
+        async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
+            if let Some(entered) = self.entered.take() {
+                let _ = entered.send(());
+            }
+            let (lock, cond) = &*self.latch;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = cond.wait(released).unwrap();
+            }
+            None
+        }
+        async fn close(&mut self) -> Result<(), Self::Error> {
+            Ok(())
+        }
+    }
+    struct Release(Arc<(ThreadMutex<bool>, Condvar)>);
+    impl Drop for Release {
+        fn drop(&mut self) {
+            let (lock, cond) = &*self.0;
+            *lock.lock().unwrap() = true;
+            cond.notify_all();
+        }
+    }
+    let latch = Arc::new((ThreadMutex::new(false), Condvar::new()));
+    let _release = Release(latch.clone());
+    let (entered_tx, entered_rx) = oneshot::channel();
+    let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+    let inner = Inner::new(spec, None);
+    let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+        inner.handler(),
+        FrozenTransport { entered: Some(entered_tx), latch },
+        None,
+        CancellationToken::new(),
+    );
+    entered_rx.await.unwrap();
+    let peer = service.peer().clone();
+    // rmcp's Peer channel holds 1024 messages; its service loop is paused in receive.
+    for _ in 0..1024 {
+        let params = CallToolRequestParams::new("filler").with_arguments(serde_json::Map::new());
+        peer.send_request_with_option(
+            ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+            PeerRequestOptions::no_options(),
+        )
+        .await
+        .unwrap();
+    }
+    let before = LIVE_BYTES.load(Ordering::SeqCst);
+    for _ in 0..4000 {
+        let pending = tokio::task::unconstrained(call_tool(
+            peer.clone(),
+            "echo".into(),
+            serde_json::Map::new(),
+            Duration::from_secs(30),
+            &inner,
+            Some(0),
+        ));
+        tokio::pin!(pending);
+        assert!(futures_util::poll!(pending.as_mut()).is_pending(), "submission did not experience queue backpressure");
+    }
+    assert_eq!(inner.progress.receiver_count(), 0, "canceled submissions retained subscribers");
+    let result =
+        call_tool(peer.clone(), "timeout".into(), serde_json::Map::new(), Duration::from_millis(1), &inner, Some(0))
+            .await;
+    assert!(result.unwrap_err().contains("could not be submitted"));
+    assert!(inner.dispatch_gate.try_lock().is_ok(), "submission timeout retained the gate");
+    assert_eq!(inner.progress.receiver_count(), 0, "timed-out submission retained its subscriber");
+    let after = LIVE_BYTES.load(Ordering::SeqCst);
+    let growth = after - before;
+    eprintln!("retained bytes after canceled submissions: {growth}");
+    assert!(growth < 64 * 1024, "canceled submissions retained {growth} bytes");
+}
+
+#[tokio::test]
+async fn notification_between_final_check_and_send_never_enqueues_stale_call() {
+    use rmcp::service::serve_directly_with_ct;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+    let inner = Inner::new(spec, None);
+    let (mut remote_write, client_read) = tokio::io::duplex(4096);
+    let (client_write, remote_read) = tokio::io::duplex(4096);
+    let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+        inner.handler(),
+        (client_read, client_write),
+        None,
+        CancellationToken::new(),
+    );
+    let peer = service.peer().clone();
+    let expected = inner.tools_generation();
+    // The outer MCP binding has checked `expected` and is paused immediately before
+    // submitting the real rmcp request. A notification wins during that pause.
+    remote_write.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while inner.tools_generation() == expected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let sender = inner.clone();
+    let task = tokio::spawn(async move {
+        call_tool(peer, "echo".into(), serde_json::Map::new(), Duration::from_secs(3), &sender, Some(expected)).await
+    });
+    let mut line = String::new();
+    let read = tokio::time::timeout(Duration::from_millis(200), BufReader::new(remote_read).read_line(&mut line)).await;
+    assert!(read.is_err(), "stale call was enqueued after notification: {line}");
+    assert!(task.await.unwrap().unwrap_err().contains("definition changed"));
+}
+
+#[tokio::test]
+async fn notification_overlapping_a_paused_submission_is_ordered_after_enqueue() {
+    use rmcp::service::serve_directly_with_ct;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+    let inner = Inner::new(spec, None);
+    let (mut remote_write, client_read) = tokio::io::duplex(4096);
+    let (client_write, remote_read) = tokio::io::duplex(4096);
+    let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
+    let mut handler = inner.handler();
+    handler.notification_seen = Some(seen_tx);
+    let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+        handler,
+        (client_read, client_write),
+        None,
+        CancellationToken::new(),
+    );
+    let peer = service.peer().clone();
+    let sender = inner.clone();
+    let (checked_tx, checked_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    let task = tokio::spawn(async move {
+        call_tool_with_before_submit(
+            peer,
+            "echo".into(),
+            serde_json::Map::new(),
+            Duration::from_secs(3),
+            &sender,
+            Some(0),
+            async move {
+                let _ = checked_tx.send(());
+                let _ = release_rx.await;
+            },
+        )
+        .await
+    });
+    checked_rx.await.unwrap();
+    remote_write.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), seen_rx.recv()).await.unwrap().unwrap();
+    assert_eq!(inner.tools_generation(), 0, "notification must wait for the checked submission");
+    release_tx.send(()).unwrap();
+    let mut reader = BufReader::new(remote_read);
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line)).await.unwrap().unwrap();
+    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["method"], "tools/call");
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while inner.tools_generation() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("notification did not proceed after enqueue");
+    assert!(!task.is_finished(), "the remote tool has not replied yet");
+    let response =
+        serde_json::json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[{"type":"text","text":"ok"}]}});
+    remote_write.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+    assert!(task.await.unwrap().is_ok());
+}
+
+#[tokio::test]
+async fn tool_submission_releases_gate_before_waiting_for_remote_response() {
+    use rmcp::service::serve_directly_with_ct;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let spec = Spec::parse(serde_json::json!({ "command": "unused" })).unwrap();
+    let inner = Inner::new(spec, None);
+    let (mut remote_write, client_read) = tokio::io::duplex(4096);
+    let (client_write, remote_read) = tokio::io::duplex(4096);
+    let service = serve_directly_with_ct::<RoleClient, _, _, _, _>(
+        inner.handler(),
+        (client_read, client_write),
+        None,
+        CancellationToken::new(),
+    );
+    let peer = service.peer().clone();
+    let sender = inner.clone();
+    let task = tokio::spawn(async move {
+        call_tool(peer, "echo".into(), serde_json::Map::new(), Duration::from_secs(3), &sender, Some(0)).await
+    });
+    let mut line = String::new();
+    let mut reader = BufReader::new(remote_read);
+    tokio::time::timeout(Duration::from_secs(2), reader.read_line(&mut line)).await.unwrap().unwrap();
+    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["method"], "tools/call");
+    remote_write.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while inner.tools_generation() == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("notification blocked while waiting for the tool response");
+    assert!(!task.is_finished(), "the remote tool has not replied yet");
+    let response =
+        serde_json::json!({"jsonrpc":"2.0", "id":request["id"], "result":{"content":[{"type":"text","text":"ok"}]}});
+    remote_write.write_all(format!("{response}\n").as_bytes()).await.unwrap();
+    assert!(task.await.unwrap().is_ok());
+}
+
+#[test]
+fn mcp_env_values_convert_scalars_and_reject_tables() {
+    assert_eq!(env_value("A", &serde_json::json!("x")).unwrap(), "x");
+    assert_eq!(env_value("A", &serde_json::json!(3)).unwrap(), "3");
+    assert_eq!(env_value("A", &serde_json::json!(true)).unwrap(), "true");
+    assert!(env_value("A", &serde_json::json!({ "x": 1 })).unwrap_err().contains("env.A"));
+}
+
+#[test]
+fn mcp_sse_type_is_a_clear_error_and_timeouts_are_capped() {
+    let e = Spec::parse(serde_json::json!({ "url": "http://x/sse", "type": "sse" })).err().unwrap();
+    assert!(e.contains("SSE") && e.contains("/mcp"), "{e}");
+    let s = Spec::parse(serde_json::json!({ "command": "x", "timeout_ms": 10_000_000 })).ok().unwrap();
+    assert_eq!(s.startup, MAX_STARTUP);
+    let s = Spec::parse(serde_json::json!({ "command": "x" })).ok().unwrap();
+    assert_eq!(s.startup, DEFAULT_STARTUP);
+}
+
+#[test]
+fn mcp_retryable_http_errors() {
+    for e in ["HTTP 503", "Transport send error: HTTP 429 Too Many", "HTTP 408: slow", "error sending request for url"]
+    {
+        assert!(is_retryable_http(e), "{e}");
+    }
+    for e in ["HTTP 401", "HTTP 404", "JSON-RPC error: bad"] {
+        assert!(!is_retryable_http(e), "{e}");
+    }
+}
