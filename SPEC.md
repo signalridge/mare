@@ -1616,7 +1616,7 @@ mare.ui.renderer("workflow/panel", function(run, width, max_height) --[[ 整块�
 ### 5.13 Web 接口（只提供接口，不做 Web 外壳；照 dsh `packages/host/webserver` 和 `packages/client/modules`）
 
 2026-11-15 用户决定（17:00 更正：远程改为可选内置，带令牌认证；调查见协调记录 review/web-rpc/fable.md）：
-- **阶段 A：令牌认证一律开启**（照 dsh 回环也要认证、Jupyter 令牌、Codex 拒绝带 Origin 的请求）。宿主监听器启动时生成 32 字节随机令牌，存进只有用户可读的文件（0600），并列入沙箱的受保护路径，agent 的工具命令读不到。客户端用 `Authorization: Bearer` 发令牌；浏览器可以用 `?token=` 换一个只在内存里的 HttpOnly、SameSite=Strict cookie（令牌不写进日志，不留在 URL 里）。另外：校验 `Host`（默认只认回环名，`trusted_hosts` 可加 SSH、tailnet、反向代理用的主机名）；校验 `Origin` / `Sec-Fetch-Site`，拒绝跨站的浏览器请求和 WebSocket；连续失败限速；记录连接与认证的审计日志。令牌就代表用户本人：持有令牌的客户端有完整的主连接权限；可选 `remote_admin = false`，让非回环连接不能做登录、改权限、改信任这类有权限的操作。
+- **阶段 A：令牌认证一律开启**（照 dsh 回环也要认证、Jupyter 令牌、Codex 拒绝带 Origin 的请求）。照 Jupyter：宿主监听器首次启动时用系统随机数生成 32 字节令牌，存进只有用户可读的运行时文件（0600），启动时在终端打印带 `?token=` 的连接地址；之后重启沿用同一令牌，`mare token rotate` 换新令牌并让旧令牌立即失效（Jupyter 每次启动重新生成，mare 为远程设备免于反复抄写改为持久化，配合轮换）；也可以在配置里指定自己的令牌。令牌文件，并列入沙箱的受保护路径，agent 的工具命令读不到。客户端用 `Authorization: Bearer` 发令牌；浏览器可以用 `?token=` 换一个只在内存里的 HttpOnly、SameSite=Strict cookie（令牌不写进日志，不留在 URL 里）。另外：校验 `Host`（默认只认回环名，`trusted_hosts` 可加 SSH、tailnet、反向代理用的主机名）；校验 `Origin` / `Sec-Fetch-Site`，拒绝跨站的浏览器请求和 WebSocket；连续失败限速；记录连接与认证的审计日志。令牌就代表用户本人：持有令牌的客户端有完整的主连接权限；可选 `remote_admin = false`，让非回环连接不能做登录、改权限、改信任这类有权限的操作。
 - **阶段 B：可选的远程绑定**（SSH 转发或 tailnet 不够用时）：允许绑定具体的非回环地址，但必须配置 TLS 证书和私钥（用依赖树里已有的 rustls），不允许明文；令牌规则与阶段 A 相同。首选的远程方式仍是 SSH 转发和 tailnet。
 - **不做**：OAuth、用户账号与密码、设备配对、中继、自动申请证书（ACME）、mTLS、JWT、CORS。单用户场景下令牌加 TLS 已经足够，账号体系只增加成本和攻击面。
 - **Web 接入一个主机进程，而不是每个会话各开一个服务**（方向 B，照 Codex app-server 一个服务多个线程、dsh 一个宿主多个工作区/会话）：多会话主机的分层设计见台账 MS0/MS1 的边界审计，定型前 `webserver` 服务、插件前端资源、RPC over WebSocket 暂停。
