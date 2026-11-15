@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use mlua::{MultiValue, Table, Value};
+use mlua::{Function, Lua, MultiValue, Table, Value};
 
 use crate::Kernel;
 use crate::dispatch::events::record_event;
@@ -20,6 +20,67 @@ impl Kernel {
             }
         }
         v.iter().filter(|l| l.slot.as_deref().is_some_and(|s| first[s] != l.id)).map(|l| l.id).collect()
+    }
+
+    async fn call_with_listener_timeout<F>(
+        &self,
+        event: &str,
+        id: u64,
+        plugin: &str,
+        call: F,
+    ) -> (mlua::Result<Value>, bool)
+    where
+        F: std::future::Future<Output = mlua::Result<Value>>,
+    {
+        let mut timed_out = false;
+        let checked = async {
+            match self.listener_timeout(event, id) {
+                Some(d) => match tokio::time::timeout(d, call).await {
+                    Ok(r) => r,
+                    Err(_) => {
+                        timed_out = true;
+                        Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))
+                    }
+                },
+                None => call.await,
+            }
+        };
+        let (r, busy) = crate::dispatch::timing::timed(checked).await;
+        self.record_slow_callback(event, plugin, busy);
+        (r, timed_out)
+    }
+
+    async fn eval_policy_listener(
+        &self,
+        event: &str,
+        id: u64,
+        f: Function,
+        plugin: &str,
+        args: &[Value],
+        explicitly_approved: &mut bool,
+    ) -> Vote {
+        let f = self.policy_function(event, id, f);
+        self.consume(event, id);
+        let span = self.begin_hook(event, plugin, "policy").await;
+        let call = f.call_async::<Value>(MultiValue::from_vec(args.to_vec()));
+        let (r, timed_out) = self.call_with_listener_timeout(event, id, plugin, call).await;
+        match r {
+            Ok(v) => {
+                let vote = parse_vote(&v)
+                    .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}")));
+                *explicitly_approved |= !v.is_nil() && vote.decision == "allow";
+                let status = if vote.decision == "deny" { "denied" } else { "completed" };
+                let err = if vote.decision == "deny" { vote.reason.as_deref() } else { None };
+                self.finish_hook(span, status, err).await;
+                vote
+            }
+            Err(e) => {
+                self.report(event, plugin, &e);
+                let msg = format!("policy check by {plugin} failed: {e}");
+                self.finish_hook(span, if timed_out { "timeout" } else { "error" }, Some(&msg)).await;
+                Vote::deny(msg)
+            }
+        }
     }
 
     /// Security dispatch (SPEC §3.2 `policy`, §3.6 part three). Rules (oh-my-pi `runner.ts`,
@@ -48,235 +109,18 @@ impl Kernel {
         self.tap_wait(event, &args).await;
         let lua = self.lua().clone();
         let args: Vec<Value> = args.into_vec();
-        let mut decision = "allow";
-        let mut explicitly_approved = false;
-        let mut reason: Option<String> = None;
-        let grank = |g: &str| match g {
-            "allow_amend" => 2,
-            "allow_session" => 1,
-            _ => 0,
-        };
-        let mut grant = "allow";
-        let mut abort = false;
-        let mut unavailable = false;
-        let mut amendment = Value::Nil;
-        // an `ask` vote may propose an amendment (a rule the approval dialog can offer to keep)
-        let mut ask_amendment = Value::Nil;
-        let mut ask_reasons = Vec::new();
-        let mut categories: Vec<String> = Vec::new();
-        // Every sandbox vote is a restriction; an explicit grant is a separate baseline.
-        let sandboxes = lua.create_table()?;
-        let mut sandbox_grant: Option<Value> = None;
-        let mut permission_constraints = Vec::new();
-        let mut permission_scope = None;
-        let mut permission_once = false;
-        let reasons = lua.create_table()?;
+        let mut fold = PolicyFold::new(lua, event)?;
         let losers = self.slot_losers(event);
         for (id, f, plugin) in self.listeners(event) {
             if losers.contains(&id) || !self.alive(event, id) {
                 continue;
             }
-            let f = self.policy_function(event, id, f);
-            self.consume(event, id);
-            let span = self.begin_hook(event, &plugin, "policy").await;
-            let call = f.call_async::<Value>(MultiValue::from_vec(args.clone()));
-            let mut timed_out = false;
-            let checked = async {
-                match self.listener_timeout(event, id) {
-                    Some(d) => match tokio::time::timeout(d, call).await {
-                        Ok(r) => r,
-                        Err(_) => {
-                            timed_out = true;
-                            Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))
-                        }
-                    },
-                    None => call.await,
-                }
-            };
-            let (r, busy) = crate::dispatch::timing::timed(checked).await;
-            self.record_slow_callback(event, &plugin, busy);
-            let vote = match r {
-                Ok(v) => {
-                    let vote = parse_vote(&v)
-                        .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}")));
-                    explicitly_approved |= !v.is_nil() && vote.decision == "allow";
-                    let status = if vote.decision == "deny" { "denied" } else { "completed" };
-                    let err = if vote.decision == "deny" { vote.reason.as_deref() } else { None };
-                    self.finish_hook(span, status, err).await;
-                    vote
-                }
-                Err(e) => {
-                    self.report(event, &plugin, &e);
-                    let msg = format!("policy check by {plugin} failed: {e}");
-                    self.finish_hook(span, if timed_out { "timeout" } else { "error" }, Some(&msg)).await;
-                    Vote::deny(msg)
-                }
-            };
-            if vote.decision != "allow" || vote.reason.is_some() {
-                let e = lua.create_table()?;
-                e.set("plugin", plugin.clone())?;
-                e.set("decision", vote.decision)?;
-                e.set("reason", vote.reason.clone())?;
-                // Preserve each proposal, even when an earlier ask owns the dialog's single
-                // amendment. Security consumers must not infer a proposal from display text.
-                e.set("amendment", vote.amendment.clone())?;
-                reasons.push(e)?;
-            }
-            if vote.decision == "deny" {
-                // the first deny is final: later listeners can't turn it into an allow
-                decision = "deny";
-                reason = vote.reason;
-                abort = vote.abort;
-                unavailable = vote.unavailable;
+            let vote = self.eval_policy_listener(event, id, f, &plugin, &args, &mut fold.explicitly_approved).await;
+            if fold.apply_vote(&plugin, vote)? {
                 break;
             }
-            let freeze = |value: Value| -> mlua::Result<Value> {
-                match value {
-                    Value::Table(_) => {
-                        let json = mare_shared::lua::lua_to_json(&lua, value)?;
-                        mare_shared::lua::json_to_lua(&lua, &json)
-                    }
-                    other => Ok(other),
-                }
-            };
-            permission_once |= (vote.permissions.is_some() || !vote.permission_constraints.is_empty())
-                && vote.scope.is_none()
-                && vote.grant == "allow";
-            if !vote.permission_constraints.is_empty() && event != "tool/approval" {
-                decision = "deny";
-                reason = Some("permission_constraints is only allowed in tool/approval votes".into());
-                break;
-            }
-            for profile in vote.permission_constraints {
-                permission_constraints.push(freeze(profile)?);
-            }
-            if let Some(profile) = vote.permissions {
-                if event != "tool/approval" {
-                    decision = "deny";
-                    reason = Some("permissions is only allowed in tool/approval votes".into());
-                    break;
-                }
-                permission_constraints.push(freeze(profile)?);
-            }
-            if let Some(scope) = vote.scope {
-                if event != "tool/approval" {
-                    decision = "deny";
-                    reason = Some("scope is only allowed in tool/approval votes".into());
-                    break;
-                }
-                if permission_scope != Some("turn") {
-                    permission_scope = Some(scope);
-                }
-            }
-            if let Some(sb) = vote.sandbox {
-                sandboxes.push(freeze(sb)?)?;
-            }
-            for sb in vote.sandbox_constraints {
-                sandboxes.push(freeze(sb)?)?;
-            }
-            if let Some(sb) = vote.sandbox_grant {
-                if event != "tool/before" {
-                    decision = "deny";
-                    reason = Some("sandbox_grant is only allowed in tool/before votes".into());
-                    break;
-                }
-                if sandbox_grant.is_some() {
-                    decision = "deny";
-                    reason = Some("conflicting policy sandbox grants".into());
-                    break;
-                }
-                sandbox_grant = Some(freeze(sb)?);
-            }
-            if (event == "tool/before" || event == "permission/verdict") && vote.decision == "ask" {
-                ask_reasons.push(vote.reason.clone().unwrap_or_else(|| format!("{plugin} requires approval")));
-            }
-            match vote.decision {
-                "ask" => {
-                    let mut required = vote.categories.clone();
-                    if let Some(category) = &vote.category {
-                        required.push(category.clone());
-                    }
-                    if required.is_empty() {
-                        required.push("tool".into());
-                    }
-                    for category in required {
-                        if !categories.contains(&category) {
-                            categories.push(category);
-                        }
-                    }
-                    if decision == "allow" {
-                        decision = "ask";
-                        reason = vote.reason;
-                    } else if reason.is_none() {
-                        reason = vote.reason;
-                    }
-                    if ask_amendment.is_nil()
-                        && let Some(a) = vote.amendment
-                    {
-                        ask_amendment = a;
-                    }
-                }
-                _ => {
-                    if grank(vote.grant) > grank(grant) {
-                        grant = vote.grant;
-                        if let Some(a) = vote.amendment {
-                            amendment = a;
-                        }
-                    }
-                    if decision == "allow" && reason.is_none() {
-                        reason = vote.reason;
-                    }
-                }
-            }
         }
-        // Approval is an affirmative grant, unlike ordinary policy's lack of objection.
-        // Empty dispatches and abstaining observers must never authorize network access.
-        if (event == "net/approval" || event == "tool/approval") && decision == "allow" && !explicitly_approved {
-            decision = "deny";
-            reason = Some("access requires explicit approval".into());
-            unavailable = true;
-        }
-        if decision == "ask" && event == "permission/verdict" {
-            reason = Some(ask_reasons.join(" · "));
-        }
-        let out = lua.create_table()?;
-        out.set("decision", decision)?;
-        out.set("categories", categories)?;
-        out.set("reason", reason.clone())?;
-        out.set("reasons", reasons)?;
-        match decision {
-            "deny" => {
-                if abort {
-                    out.set("abort", true)?;
-                }
-                if unavailable {
-                    out.set("unavailable", true)?;
-                }
-                out.set("block", reason.unwrap_or_else(|| "denied by policy".into()))?;
-            }
-            d => {
-                out.set("sandboxes", sandboxes.clone())?;
-                if !permission_constraints.is_empty() {
-                    out.set("permission_constraints", lua.create_sequence_from(permission_constraints)?)?;
-                }
-                out.set("scope", if permission_once { None } else { permission_scope })?;
-                out.set("sandbox_grant", sandbox_grant.clone())?;
-                // Compatibility for observers of a single proposal; consumers must use the list.
-                if sandboxes.raw_len() == 0 {
-                    out.set("sandbox", sandbox_grant)?;
-                } else if sandboxes.raw_len() == 1 && sandbox_grant.is_none() {
-                    out.set("sandbox", sandboxes.raw_get::<Value>(1)?)?;
-                }
-                if d == "allow" {
-                    let transient = permission_once || permission_scope == Some("turn");
-                    out.set("grant", if transient { "allow" } else { grant })?;
-                    out.set("amendment", if transient { Value::Nil } else { amendment })?;
-                } else {
-                    out.set("amendment", ask_amendment)?;
-                }
-            }
-        }
-        Ok(out)
+        fold.finalize()
     }
 
     /// Strict rewrite chain (`tool/rewrite`, SPEC §3.2; Codex hook_runtime → exec_policy order):
@@ -304,21 +148,7 @@ impl Kernel {
             copy.raw_set("arguments", args.clone())?;
             let span = self.begin_hook(event, &plugin, "rewrite").await;
             let fut = f.call_async::<Value>(copy);
-            let mut timed_out = false;
-            let checked = async {
-                match self.listener_timeout(event, id) {
-                    Some(d) => match tokio::time::timeout(d, fut).await {
-                        Ok(r) => r,
-                        Err(_) => {
-                            timed_out = true;
-                            Err(mlua::Error::runtime(format!("timed out after {}ms", d.as_millis())))
-                        }
-                    },
-                    None => fut.await,
-                }
-            };
-            let (r, busy) = crate::dispatch::timing::timed(checked).await;
-            self.record_slow_callback(event, &plugin, busy);
+            let (r, timed_out) = self.call_with_listener_timeout(event, id, &plugin, fut).await;
             match r {
                 Ok(Value::Nil) => self.finish_hook(span, "completed", None).await,
                 Ok(t @ Value::Table(_)) => {
@@ -340,6 +170,248 @@ impl Kernel {
             }
         }
         Ok(Ok(args))
+    }
+}
+
+fn grant_rank(g: &str) -> u8 {
+    match g {
+        "allow_amend" => 2,
+        "allow_session" => 1,
+        _ => 0,
+    }
+}
+
+fn freeze_lua_value(lua: &Lua, value: Value) -> mlua::Result<Value> {
+    match value {
+        Value::Table(_) => {
+            let json = mare_shared::lua::lua_to_json(lua, value)?;
+            mare_shared::lua::json_to_lua(lua, &json)
+        }
+        other => Ok(other),
+    }
+}
+
+struct PolicyFold<'a> {
+    lua: Lua,
+    event: &'a str,
+    decision: &'static str,
+    explicitly_approved: bool,
+    reason: Option<String>,
+    grant: &'static str,
+    abort: bool,
+    unavailable: bool,
+    amendment: Value,
+    ask_amendment: Value,
+    ask_reasons: Vec<String>,
+    categories: Vec<String>,
+    sandboxes: Table,
+    sandbox_grant: Option<Value>,
+    permission_constraints: Vec<Value>,
+    permission_scope: Option<&'static str>,
+    permission_once: bool,
+    reasons: Table,
+}
+
+impl<'a> PolicyFold<'a> {
+    fn new(lua: Lua, event: &'a str) -> mlua::Result<Self> {
+        // Every sandbox vote is a restriction; an explicit grant is a separate baseline.
+        let sandboxes = lua.create_table()?;
+        let reasons = lua.create_table()?;
+        Ok(Self {
+            lua,
+            event,
+            decision: "allow",
+            explicitly_approved: false,
+            reason: None,
+            grant: "allow",
+            abort: false,
+            unavailable: false,
+            amendment: Value::Nil,
+            // an `ask` vote may propose an amendment (a rule the approval dialog can offer to keep)
+            ask_amendment: Value::Nil,
+            ask_reasons: Vec::new(),
+            categories: Vec::new(),
+            sandboxes,
+            sandbox_grant: None,
+            permission_constraints: Vec::new(),
+            permission_scope: None,
+            permission_once: false,
+            reasons,
+        })
+    }
+
+    fn deny(&mut self, reason: impl Into<String>) -> bool {
+        self.decision = "deny";
+        self.reason = Some(reason.into());
+        true
+    }
+
+    /// Returns `true` when folding must stop immediately (e.g. on `deny` or constraint error).
+    fn apply_vote(&mut self, plugin: &str, vote: Vote) -> mlua::Result<bool> {
+        if vote.decision != "allow" || vote.reason.is_some() {
+            let e = self.lua.create_table()?;
+            e.set("plugin", plugin)?;
+            e.set("decision", vote.decision)?;
+            e.set("reason", vote.reason.clone())?;
+            // Preserve each proposal, even when an earlier ask owns the dialog's single
+            // amendment. Security consumers must not infer a proposal from display text.
+            e.set("amendment", vote.amendment.clone())?;
+            self.reasons.push(e)?;
+        }
+        if vote.decision == "deny" {
+            // the first deny is final: later listeners can't turn it into an allow
+            self.decision = "deny";
+            self.reason = vote.reason;
+            self.abort = vote.abort;
+            self.unavailable = vote.unavailable;
+            return Ok(true);
+        }
+        self.permission_once |= (vote.permissions.is_some() || !vote.permission_constraints.is_empty())
+            && vote.scope.is_none()
+            && vote.grant == "allow";
+        if !vote.permission_constraints.is_empty() && self.event != "tool/approval" {
+            return Ok(self.deny("permission_constraints is only allowed in tool/approval votes"));
+        }
+        for profile in vote.permission_constraints {
+            self.permission_constraints.push(freeze_lua_value(&self.lua, profile)?);
+        }
+        if let Some(profile) = vote.permissions {
+            if self.event != "tool/approval" {
+                return Ok(self.deny("permissions is only allowed in tool/approval votes"));
+            }
+            self.permission_constraints.push(freeze_lua_value(&self.lua, profile)?);
+        }
+        if let Some(scope) = vote.scope {
+            if self.event != "tool/approval" {
+                return Ok(self.deny("scope is only allowed in tool/approval votes"));
+            }
+            if self.permission_scope != Some("turn") {
+                self.permission_scope = Some(scope);
+            }
+        }
+        if let Some(sb) = vote.sandbox {
+            self.sandboxes.push(freeze_lua_value(&self.lua, sb)?)?;
+        }
+        for sb in vote.sandbox_constraints {
+            self.sandboxes.push(freeze_lua_value(&self.lua, sb)?)?;
+        }
+        if let Some(sb) = vote.sandbox_grant {
+            if self.event != "tool/before" {
+                return Ok(self.deny("sandbox_grant is only allowed in tool/before votes"));
+            }
+            if self.sandbox_grant.is_some() {
+                return Ok(self.deny("conflicting policy sandbox grants"));
+            }
+            self.sandbox_grant = Some(freeze_lua_value(&self.lua, sb)?);
+        }
+        if (self.event == "tool/before" || self.event == "permission/verdict") && vote.decision == "ask" {
+            self.ask_reasons.push(vote.reason.clone().unwrap_or_else(|| format!("{plugin} requires approval")));
+        }
+        self.fold_decision(vote.decision, vote.categories, vote.category, vote.reason, vote.amendment, vote.grant);
+        Ok(false)
+    }
+
+    fn fold_decision(
+        &mut self,
+        vote_decision: &'static str,
+        vote_categories: Vec<String>,
+        vote_category: Option<String>,
+        vote_reason: Option<String>,
+        vote_amendment: Option<Value>,
+        vote_grant: &'static str,
+    ) {
+        match vote_decision {
+            "ask" => {
+                let mut required = vote_categories;
+                if let Some(category) = vote_category {
+                    required.push(category);
+                }
+                if required.is_empty() {
+                    required.push("tool".into());
+                }
+                for category in required {
+                    if !self.categories.contains(&category) {
+                        self.categories.push(category);
+                    }
+                }
+                if self.decision == "allow" {
+                    self.decision = "ask";
+                    self.reason = vote_reason;
+                } else if self.reason.is_none() {
+                    self.reason = vote_reason;
+                }
+                if self.ask_amendment.is_nil()
+                    && let Some(a) = vote_amendment
+                {
+                    self.ask_amendment = a;
+                }
+            }
+            _ => {
+                if grant_rank(vote_grant) > grant_rank(self.grant) {
+                    self.grant = vote_grant;
+                    if let Some(a) = vote_amendment {
+                        self.amendment = a;
+                    }
+                }
+                if self.decision == "allow" && self.reason.is_none() {
+                    self.reason = vote_reason;
+                }
+            }
+        }
+    }
+
+    fn finalize(mut self) -> mlua::Result<Table> {
+        // Approval is an affirmative grant, unlike ordinary policy's lack of objection.
+        // Empty dispatches and abstaining observers must never authorize network access.
+        if (self.event == "net/approval" || self.event == "tool/approval")
+            && self.decision == "allow"
+            && !self.explicitly_approved
+        {
+            self.decision = "deny";
+            self.reason = Some("access requires explicit approval".into());
+            self.unavailable = true;
+        }
+        if self.decision == "ask" && self.event == "permission/verdict" {
+            self.reason = Some(self.ask_reasons.join(" · "));
+        }
+        let out = self.lua.create_table()?;
+        out.set("decision", self.decision)?;
+        out.set("categories", self.categories)?;
+        out.set("reason", self.reason.clone())?;
+        out.set("reasons", self.reasons)?;
+        match self.decision {
+            "deny" => {
+                if self.abort {
+                    out.set("abort", true)?;
+                }
+                if self.unavailable {
+                    out.set("unavailable", true)?;
+                }
+                out.set("block", self.reason.unwrap_or_else(|| "denied by policy".into()))?;
+            }
+            d => {
+                out.set("sandboxes", self.sandboxes.clone())?;
+                if !self.permission_constraints.is_empty() {
+                    out.set("permission_constraints", self.lua.create_sequence_from(self.permission_constraints)?)?;
+                }
+                out.set("scope", if self.permission_once { None } else { self.permission_scope })?;
+                out.set("sandbox_grant", self.sandbox_grant.clone())?;
+                // Compatibility for observers of a single proposal; consumers must use the list.
+                if self.sandboxes.raw_len() == 0 {
+                    out.set("sandbox", self.sandbox_grant)?;
+                } else if self.sandboxes.raw_len() == 1 && self.sandbox_grant.is_none() {
+                    out.set("sandbox", self.sandboxes.raw_get::<Value>(1)?)?;
+                }
+                if d == "allow" {
+                    let transient = self.permission_once || self.permission_scope == Some("turn");
+                    out.set("grant", if transient { "allow" } else { self.grant })?;
+                    out.set("amendment", if transient { Value::Nil } else { self.amendment })?;
+                } else {
+                    out.set("amendment", self.ask_amendment)?;
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -385,139 +457,152 @@ impl Vote {
     }
 }
 
+fn parse_decision(s: &str) -> Result<&'static str, String> {
+    match s {
+        "allow" => Ok("allow"),
+        "deny" => Ok("deny"),
+        "ask" => Ok("ask"),
+        other => Err(format!("unknown decision `{other}` (allow, deny or ask)")),
+    }
+}
+
+fn parse_categories(list: &Table) -> Result<Vec<String>, String> {
+    let len = list.raw_len();
+    let mut count = 0;
+    for pair in list.pairs::<Value, Value>() {
+        let (key, value) = pair.map_err(|e| e.to_string())?;
+        let Value::Integer(key) = key else {
+            return Err("categories must be a string array".into());
+        };
+        let Value::String(value) = value else {
+            return Err("categories must be a string array".into());
+        };
+        if key < 1 || key as usize > len || value.as_bytes().is_empty() {
+            return Err("categories must be a non-empty-string array".into());
+        }
+        count += 1;
+    }
+    if count != len {
+        return Err("categories must be a dense array".into());
+    }
+    list.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>().map_err(|e| e.to_string())
+}
+
+fn parse_permission_constraints(profiles: &Table) -> Result<Vec<Value>, String> {
+    let len = profiles.raw_len();
+    let mut out = Vec::with_capacity(len);
+    for pair in profiles.clone().pairs::<Value, Value>() {
+        let (key, profile) = pair.map_err(|e| e.to_string())?;
+        if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= len) {
+            return Err("permission_constraints must be a dense list".into());
+        }
+        let Value::Table(ref table) = profile else {
+            return Err("permission constraint must be an object".into());
+        };
+        validate_permissions(table)?;
+        out.push(profile);
+    }
+    if out.len() != len {
+        return Err("permission_constraints must not contain holes".into());
+    }
+    Ok(out)
+}
+
+fn parse_sandbox_constraints(list: &Table) -> Result<Vec<Value>, String> {
+    let len = list.raw_len();
+    for pair in list.clone().pairs::<Value, Value>() {
+        let (key, val) = pair.map_err(|e| e.to_string())?;
+        if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= len)
+            || !matches!(val, Value::Table(_) | Value::String(_))
+        {
+            return Err("sandbox_constraints must be a sequence of sandbox specs".into());
+        }
+    }
+    let out = list.sequence_values::<Value>().collect::<mlua::Result<Vec<_>>>().map_err(|e| e.to_string())?;
+    if out.len() != len {
+        return Err("sandbox_constraints must not contain holes".into());
+    }
+    Ok(out)
+}
+
+fn parse_vote_table(t: &Table) -> Result<Vote, String> {
+    let mut vote = None::<Vote>;
+    let mut fields: Vec<(String, Value)> = vec![];
+    for pair in t.clone().pairs::<Value, Value>() {
+        let (k, val) = pair.map_err(|e| e.to_string())?;
+        let Value::String(k) = k else { return Err("non-string field".into()) };
+        fields.push((k.to_string_lossy(), val));
+    }
+    if let Some((_, d)) = fields.iter().find(|(k, _)| k == "decision") {
+        let Value::String(d) = d else { return Err("`decision` must be a string".into()) };
+        vote = Some(Vote::of(parse_decision(&d.to_string_lossy())?));
+    }
+    let mut vote = vote.ok_or("missing `decision`")?;
+    for (k, val) in fields {
+        match (k.as_str(), val) {
+            ("decision", _) => {}
+            ("category", Value::String(s)) if vote.decision == "ask" && !s.as_bytes().is_empty() => {
+                vote.category = Some(s.to_string_lossy());
+            }
+            ("category", Value::Nil) => {}
+            ("categories", Value::Table(list)) if vote.decision == "ask" => {
+                vote.categories = parse_categories(&list)?;
+            }
+            ("categories", Value::Nil) => {}
+            ("reason", Value::String(s)) => vote.reason = Some(s.to_string_lossy()),
+            ("reason", Value::Nil) => {}
+            ("grant", Value::String(g)) if vote.decision == "allow" => {
+                vote.grant = match &*g.to_string_lossy() {
+                    "allow" => "allow",
+                    "allow_session" => "allow_session",
+                    "allow_amend" => "allow_amend",
+                    other => return Err(format!("unknown grant `{other}`")),
+                }
+            }
+            ("permissions", Value::Table(profile)) if vote.decision == "allow" => {
+                validate_permissions(&profile)?;
+                vote.permissions = Some(Value::Table(profile));
+            }
+            ("permission_constraints", Value::Table(profiles)) if vote.decision == "allow" => {
+                vote.permission_constraints = parse_permission_constraints(&profiles)?;
+            }
+            ("scope", Value::String(scope)) if vote.decision == "allow" => {
+                vote.scope = Some(match &*scope.to_string_lossy() {
+                    "turn" => "turn",
+                    "session" => "session",
+                    _ => return Err("scope must be turn or session".into()),
+                });
+            }
+            ("abort", Value::Boolean(b)) if vote.decision == "deny" => vote.abort = b,
+            ("unavailable", Value::Boolean(b)) if vote.decision == "deny" => vote.unavailable = b,
+            ("amendment", a @ Value::Table(_)) => vote.amendment = Some(a),
+            ("sandbox", sb @ (Value::Table(_) | Value::String(_))) => vote.sandbox = Some(sb),
+            ("sandbox_grant", sb @ (Value::Table(_) | Value::String(_))) if vote.decision != "deny" => {
+                vote.sandbox_grant = Some(sb);
+            }
+            ("sandbox_constraints", Value::Table(list)) => {
+                vote.sandbox_constraints = parse_sandbox_constraints(&list)?;
+            }
+            ("arguments", _) => {
+                return Err(
+                    "votes can't rewrite arguments (they are frozen before voting; rewrite in `tool/rewrite`)".into()
+                );
+            }
+            (k, val) => return Err(format!("field `{k}` ({}) not allowed here", val.type_name())),
+        }
+    }
+    Ok(vote)
+}
+
 /// Strict vote validation (Cursor CLI hook output): `nil` (no objection), one of the strings
 /// `"allow" | "deny" | "ask"`, or a table whose fields are all known and well-typed. Anything
 /// else — an unknown decision, an unknown field, a wrong type — is invalid (`Err(why)`), which
 /// the dispatcher counts as `deny`.
 fn parse_vote(v: &Value) -> Result<Vote, String> {
-    let decision = |s: &str| match s {
-        "allow" => Ok("allow"),
-        "deny" => Ok("deny"),
-        "ask" => Ok("ask"),
-        other => Err(format!("unknown decision `{other}` (allow, deny or ask)")),
-    };
     match v {
         Value::Nil => Ok(Vote::of("allow")),
-        Value::String(s) => decision(&s.to_string_lossy()).map(Vote::of),
-        Value::Table(t) => {
-            let mut vote = None::<Vote>;
-            let mut fields: Vec<(String, Value)> = vec![];
-            for pair in t.clone().pairs::<Value, Value>() {
-                let (k, val) = pair.map_err(|e| e.to_string())?;
-                let Value::String(k) = k else { return Err("non-string field".into()) };
-                fields.push((k.to_string_lossy(), val));
-            }
-            if let Some((_, d)) = fields.iter().find(|(k, _)| k == "decision") {
-                let Value::String(d) = d else { return Err("`decision` must be a string".into()) };
-                vote = Some(Vote::of(decision(&d.to_string_lossy())?));
-            }
-            let mut vote = vote.ok_or("missing `decision`")?;
-            for (k, val) in fields {
-                match (k.as_str(), val) {
-                    ("decision", _) => {}
-                    ("category", Value::String(s)) if vote.decision == "ask" && !s.as_bytes().is_empty() => {
-                        vote.category = Some(s.to_string_lossy());
-                    }
-                    ("category", Value::Nil) => {}
-                    ("categories", Value::Table(list)) if vote.decision == "ask" => {
-                        let len = list.raw_len();
-                        let mut count = 0;
-                        for pair in list.pairs::<Value, Value>() {
-                            let (key, value) = pair.map_err(|e| e.to_string())?;
-                            let Value::Integer(key) = key else {
-                                return Err("categories must be a string array".into());
-                            };
-                            let Value::String(value) = value else {
-                                return Err("categories must be a string array".into());
-                            };
-                            if key < 1 || key as usize > len || value.as_bytes().is_empty() {
-                                return Err("categories must be a non-empty-string array".into());
-                            }
-                            count += 1;
-                        }
-                        if count != len {
-                            return Err("categories must be a dense array".into());
-                        }
-                        vote.categories = list
-                            .sequence_values::<String>()
-                            .collect::<mlua::Result<Vec<_>>>()
-                            .map_err(|e| e.to_string())?;
-                    }
-                    ("categories", Value::Nil) => {}
-                    ("reason", Value::String(s)) => vote.reason = Some(s.to_string_lossy()),
-                    ("reason", Value::Nil) => {}
-                    ("grant", Value::String(g)) if vote.decision == "allow" => {
-                        vote.grant = match &*g.to_string_lossy() {
-                            "allow" => "allow",
-                            "allow_session" => "allow_session",
-                            "allow_amend" => "allow_amend",
-                            other => return Err(format!("unknown grant `{other}`")),
-                        }
-                    }
-                    ("permissions", Value::Table(profile)) if vote.decision == "allow" => {
-                        validate_permissions(&profile)?;
-                        vote.permissions = Some(Value::Table(profile));
-                    }
-                    ("permission_constraints", Value::Table(profiles)) if vote.decision == "allow" => {
-                        let len = profiles.raw_len();
-                        for pair in profiles.clone().pairs::<Value, Value>() {
-                            let (key, profile) = pair.map_err(|e| e.to_string())?;
-                            if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= len) {
-                                return Err("permission_constraints must be a dense list".into());
-                            }
-                            let Value::Table(ref table) = profile else {
-                                return Err("permission constraint must be an object".into());
-                            };
-                            validate_permissions(table)?;
-                            vote.permission_constraints.push(profile);
-                        }
-                        if vote.permission_constraints.len() != len {
-                            return Err("permission_constraints must not contain holes".into());
-                        }
-                    }
-                    ("scope", Value::String(scope)) if vote.decision == "allow" => {
-                        vote.scope = Some(match &*scope.to_string_lossy() {
-                            "turn" => "turn",
-                            "session" => "session",
-                            _ => return Err("scope must be turn or session".into()),
-                        });
-                    }
-                    ("abort", Value::Boolean(b)) if vote.decision == "deny" => vote.abort = b,
-                    ("unavailable", Value::Boolean(b)) if vote.decision == "deny" => vote.unavailable = b,
-                    ("amendment", a @ Value::Table(_)) => vote.amendment = Some(a),
-                    ("sandbox", sb @ (Value::Table(_) | Value::String(_))) => vote.sandbox = Some(sb),
-                    ("sandbox_grant", sb @ (Value::Table(_) | Value::String(_))) if vote.decision != "deny" => {
-                        vote.sandbox_grant = Some(sb);
-                    }
-                    ("sandbox_constraints", Value::Table(list)) => {
-                        let len = list.raw_len();
-                        for pair in list.clone().pairs::<Value, Value>() {
-                            let (key, val) = pair.map_err(|e| e.to_string())?;
-                            if !matches!(key, Value::Integer(i) if i > 0 && i as usize <= len)
-                                || !matches!(val, Value::Table(_) | Value::String(_))
-                            {
-                                return Err("sandbox_constraints must be a sequence of sandbox specs".into());
-                            }
-                        }
-                        vote.sandbox_constraints = list
-                            .sequence_values::<Value>()
-                            .collect::<mlua::Result<Vec<_>>>()
-                            .map_err(|e| e.to_string())?;
-                        if vote.sandbox_constraints.len() != len {
-                            return Err("sandbox_constraints must not contain holes".into());
-                        }
-                    }
-                    ("arguments", _) => {
-                        return Err(
-                            "votes can't rewrite arguments (they are frozen before voting; rewrite in `tool/rewrite`)"
-                                .into(),
-                        );
-                    }
-                    (k, val) => return Err(format!("field `{k}` ({}) not allowed here", val.type_name())),
-                }
-            }
-            Ok(vote)
-        }
+        Value::String(s) => parse_decision(&s.to_string_lossy()).map(Vote::of),
+        Value::Table(t) => parse_vote_table(t),
         other => Err(format!("a {} is not a vote", other.type_name())),
     }
 }
