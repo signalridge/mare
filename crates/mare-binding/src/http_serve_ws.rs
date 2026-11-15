@@ -256,7 +256,9 @@ impl ServerWs {
         let cancel_r = cancel.clone();
         let inbound_r = inbound.clone();
         let in_notify_r = in_notify.clone();
-        let pong_tx = out_tx.clone();
+        // Weak: the read task must not keep the outbound channel open, otherwise dropping every
+        // user handle leaves the write task parked on `out_rx.recv()` and both tasks wait forever.
+        let pong_tx = out_tx.downgrade();
         let drained_r = drained.clone();
 
         let r_handle = mare_shared::authority::spawn_local(async move {
@@ -272,7 +274,9 @@ impl ServerWs {
                 };
                 match item {
                     Some(Ok(Message::Ping(p))) => {
-                        let _ = pong_tx.try_send(Message::Pong(p));
+                        if let Some(tx) = pong_tx.upgrade() {
+                            let _ = tx.try_send(Message::Pong(p));
+                        }
                     }
                     Some(Ok(Message::Pong(_) | Message::Frame(_))) => {}
                     Some(Ok(Message::Close(frame))) => {

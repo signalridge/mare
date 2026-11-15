@@ -735,3 +735,57 @@ async fn close_grace_ms_validation_and_timeout_aborts_stuck_ws_handler() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn ws_dropping_all_handles_lets_read_and_write_tasks_finish() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+            let server_stream = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                server_io,
+                tokio_tungstenite::tungstenite::protocol::Role::Server,
+                None,
+            )
+            .await;
+            // Keep the client side open and idle so the read task stays parked on `stream.next()`.
+            let _client = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                client_io,
+                tokio_tungstenite::tungstenite::protocol::Role::Client,
+                None,
+            )
+            .await;
+
+            let sem = Arc::new(Semaphore::new(1));
+            let conn_permit = Arc::new(sem.clone().acquire_owned().await.unwrap());
+            let conn_cancel = CancellationToken::new();
+            let req_cancel = CancellationToken::new();
+            let tasks = ActiveTasks::default();
+            let ws = ServerWs::from_stream(
+                server_stream,
+                req_cancel.clone(),
+                Arc::new(CancelOnDrop::new(conn_cancel.clone())),
+                &tasks,
+                conn_permit,
+                Arc::new((AtomicBool::new(false), tokio::sync::Notify::new())),
+                None,
+            );
+            let handles = tasks.drain();
+            assert_eq!(handles.len(), 2, "expected read + write tasks");
+
+            // Drop every user-side handle; nothing else cancels the tokens.
+            drop(ws);
+
+            tokio::time::timeout(Duration::from_secs(5), async {
+                for h in handles {
+                    h.await.unwrap();
+                }
+            })
+            .await
+            .expect("read and write tasks must finish once all ServerWs handles are dropped");
+            assert!(req_cancel.is_cancelled());
+            assert!(conn_cancel.is_cancelled());
+            assert_eq!(sem.available_permits(), 1, "connection permit must be released");
+        })
+        .await;
+}
