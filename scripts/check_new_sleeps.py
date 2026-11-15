@@ -160,14 +160,24 @@ def resolve_base(repo: Path, explicit_base: str | None) -> str:
         if res.returncode != 0:
             raise RuntimeError(f"invalid --base {explicit_base!r}: {res.stderr.strip()}")
         return res.stdout.strip()
+    head = _git(repo, "rev-parse", "--verify", "HEAD")
+    head_sha = head.stdout.strip() if head.returncode == 0 else ""
     for candidate in ("main", "origin/main"):
         if _git(repo, "rev-parse", "--verify", candidate).returncode == 0:
             mb = _git(repo, "merge-base", candidate, "HEAD")
             if mb.returncode == 0 and mb.stdout.strip():
-                return mb.stdout.strip()
-    head = _git(repo, "rev-parse", "--verify", "HEAD")
-    if head.returncode == 0:
-        return head.stdout.strip()
+                mb_sha = mb.stdout.strip()
+                if mb_sha != head_sha:
+                    return mb_sha
+                break
+    parent = _git(repo, "rev-parse", "--verify", "HEAD~1")
+    if parent.returncode == 0 and parent.stdout.strip():
+        return parent.stdout.strip()
+    empty_tree = _git(repo, "hash-object", "-t", "tree", "/dev/null")
+    if empty_tree.returncode == 0 and empty_tree.stdout.strip():
+        return empty_tree.stdout.strip()
+    if head_sha:
+        return head_sha
     raise RuntimeError("unable to resolve git base commit")
 
 
@@ -262,6 +272,49 @@ diff --git a/crates/mare-cli/tests/bar.py b/crates/mare-cli/tests/bar.py
             checked, violations = check_repo(repo)
             self.assertTrue(checked)
             self.assertEqual(violations, [])
+
+    def test_committed_sleep_caught_on_branch_and_after_merge_to_main(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, stdout=subprocess.PIPE)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+
+            test_file = repo / "crates/mare-cli/tests/suite/sample.rs"
+            test_file.parent.mkdir(parents=True)
+            test_file.write_text("fn ok() {}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, stdout=subprocess.PIPE)
+
+            # Commit a bare sleep on a feature branch.
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            test_file.write_text("fn ok() {\n    std::thread::sleep(Duration::from_millis(5));\n}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "add bare sleep"], check=True, stdout=subprocess.PIPE)
+
+            for explicit in (None, "HEAD~1"):
+                checked, violations = check_repo(repo, explicit_base=explicit)
+                self.assertTrue(checked)
+                self.assertEqual(len(violations), 1, (explicit, violations))
+                self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
+
+            # Fast-forward to main (HEAD == main, clean working tree): must still catch it.
+            subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            subprocess.run(["git", "-C", str(repo), "merge", "--ff-only", "feat"], check=True, stdout=subprocess.PIPE)
+            for explicit in (None, "HEAD~1"):
+                checked, violations = check_repo(repo, explicit_base=explicit)
+                self.assertTrue(checked)
+                self.assertEqual(len(violations), 1, (explicit, violations))
+                self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
+
+            # Non-fast-forward merge commit on main: must still catch it.
+            subprocess.run(["git", "-C", str(repo), "reset", "--hard", "HEAD~1"], check=True, stdout=subprocess.PIPE)
+            subprocess.run(["git", "-C", str(repo), "merge", "--no-ff", "feat", "-m", "merge feat"], check=True, stdout=subprocess.PIPE)
+            for explicit in (None, "HEAD~1"):
+                checked, violations = check_repo(repo, explicit_base=explicit)
+                self.assertTrue(checked)
+                self.assertEqual(len(violations), 1, (explicit, violations))
+                self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", violations[0])
 
 
 def main() -> int:

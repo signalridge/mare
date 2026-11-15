@@ -630,6 +630,109 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             self.assertIn("| ui ratchet lint | warn |", result.stdout)
             self.assertIn(": PASS", result.stdout)
 
+    @unittest.skipIf(WINDOWS, "new sleeps git diff gate is Unix-only in accept.sh")
+    def test_new_sleeps_gate_catches_committed_sleep_on_branch_and_main(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(
+                Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
+            )
+            shutil.copyfile(
+                Path(__file__).with_name("check_new_sleeps.py"),
+                scripts / "check_new_sleeps.py",
+            )
+            (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            (scripts / "test_accept.py").write_text("import sys; sys.exit(0)\n")
+            pty_test = root / "crates" / "mare-cli" / "tests" / "test_pty_cleanup.py"
+            pty_test.parent.mkdir(parents=True)
+            pty_test.write_text("import sys; sys.exit(0)\n")
+
+            commands = root / "bin"
+            commands.mkdir()
+            for name in ("cargo", "cargo-nextest", "cargo-deny", "stylua"):
+                command = commands / name
+                command.write_text("#!/bin/sh\nexit 0\n")
+                command.chmod(0o755)
+
+            subprocess.run(
+                ["git", "init", "-b", "main", str(root)],
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+            subprocess.run(
+                ["git", "-C", str(root), "config", "user.email", "test@example.com"],
+                check=True,
+            )
+            subprocess.run(
+                ["git", "-C", str(root), "config", "user.name", "Test"],
+                check=True,
+            )
+
+            test_file = root / "crates" / "mare-cli" / "tests" / "suite" / "sample.rs"
+            test_file.parent.mkdir(parents=True)
+            test_file.write_text("fn ok() {}\n")
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "-m", "base"],
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+
+            subprocess.run(
+                ["git", "-C", str(root), "checkout", "-b", "feat"],
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            test_file.write_text(
+                "fn ok() {\n    std::thread::sleep(Duration::from_millis(5));\n}\n"
+            )
+            subprocess.run(["git", "-C", str(root), "add", "."], check=True)
+            subprocess.run(
+                ["git", "-C", str(root), "commit", "-m", "add bare sleep"],
+                check=True,
+                stdout=subprocess.PIPE,
+            )
+
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                CARGO_TARGET_DIR=shell_path(root / "target"),
+                MARE_ACCEPT_MIN_FREE_GB="0",
+            )
+
+            for branch in ("feat", "main"):
+                if branch == "main":
+                    subprocess.run(
+                        ["git", "-C", str(root), "checkout", "main"],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                    )
+                    subprocess.run(
+                        ["git", "-C", str(root), "merge", "--ff-only", "feat"],
+                        check=True,
+                        stdout=subprocess.PIPE,
+                    )
+                with self.subTest(branch=branch):
+                    result = subprocess.run(
+                        ["sh", "scripts/accept.sh"],
+                        cwd=root,
+                        check=False,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    output = result.stdout + result.stderr
+                    self.assertNotEqual(result.returncode, 0, output)
+                    self.assertIn("scripts/check_new_sleeps.py --base ", output)
+                    self.assertIn("crates/mare-cli/tests/suite/sample.rs:2:", output)
+                    self.assertIn("| new sleeps | FAIL |", output)
+
 
 if __name__ == "__main__":
     unittest.main()

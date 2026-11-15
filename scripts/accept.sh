@@ -340,11 +340,36 @@ case "$(uname -s)" in
 		;;
 esac
 
+resolve_sleep_base() {
+	head_sha=$(git rev-parse --verify HEAD 2>/dev/null) || return 1
+	for ref in main origin/main; do
+		if git rev-parse --verify "$ref" >/dev/null 2>&1; then
+			mb=$(git merge-base "$ref" HEAD 2>/dev/null || true)
+			if [ -n "$mb" ] && [ "$mb" != "$head_sha" ]; then
+				printf '%s\n' "$mb"
+				return 0
+			fi
+			break
+		fi
+	done
+	if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+		git rev-parse --verify HEAD~1
+		return 0
+	fi
+	git hash-object -t tree /dev/null
+}
+
 step "new sleeps selftest" python3 scripts/check_new_sleeps.py --self-test
 if [ -e .git ]; then
 	case "$(uname -s)" in
 		MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "new sleeps" "Unix git diff gate only" ;;
-		*) step "new sleeps" python3 scripts/check_new_sleeps.py ;;
+		*)
+			if sleep_base=$(resolve_sleep_base); then
+				step "new sleeps" python3 scripts/check_new_sleeps.py --base "$sleep_base"
+			else
+				step "new sleeps" python3 scripts/check_new_sleeps.py
+			fi
+			;;
 	esac
 else
 	skip "new sleeps" "no .git"
