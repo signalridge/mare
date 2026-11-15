@@ -416,7 +416,7 @@ impl Kernel {
             _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
             _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
             _ = provider_cancel.cancelled() => return Err(ServiceCallError::Unavailable),
-            result = definition.invoke.call_async::<Value>((bind,definition.handler,implementation,caller.clone(),arguments)) => result?,
+            result = mare_shared::lua::call_async::<Value>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller.clone(),arguments)) => result?,
         };
         if cancel.is_cancelled() || caller_cancel.is_cancelled() || provider_cancel.is_cancelled() {
             return Err(ServiceCallError::Cancelled);

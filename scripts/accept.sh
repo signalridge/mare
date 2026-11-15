@@ -323,6 +323,16 @@ if should_run "generated docs current"; then
 	fi
 fi
 step "cargo deny check" cargo deny check
+case "$(uname -s)" in
+	Linux*)
+		step "coverage floors selftest" python3 scripts/check_coverage_floors.py --self-test
+		step "coverage floors" python3 scripts/check_coverage_floors.py --run
+		;;
+	*)
+		na "coverage floors selftest" "Linux only"
+		na "coverage floors" "Linux only"
+		;;
+esac
 
 step "temporary-file cleanup" check_tmp_leaks
 

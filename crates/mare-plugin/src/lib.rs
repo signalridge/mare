@@ -6,6 +6,7 @@ pub mod config_load;
 mod config_origin;
 pub mod flags;
 pub mod loader;
+mod lua_cov;
 pub mod pkg_binding;
 pub mod runtime;
 
@@ -114,6 +115,7 @@ pub fn new_lua() -> mlua::Result<Lua> {
     // Lua 5.5 generational GC: short-lived tables (events, stream chunks) die young (SPEC §6.7)
     lua.gc_set_mode(mlua::state::GcMode::Generational(Default::default()));
     set_memory_limit_mb(&lua, DEFAULT_LUA_MEMORY_MB)?;
+    lua_cov::maybe_attach(&lua)?;
     Ok(lua)
 }
 

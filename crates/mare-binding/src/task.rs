@@ -72,6 +72,7 @@ async fn run_scoped_call(lua: &Lua, context: Option<Table>, f: Function, args: M
         Ok(())
     })?;
     let owner = lua.create_thread(starter)?;
+    mare_shared::lua::attach_cov_hook(lua, &owner);
     mare_shared::exec_ctx::bind(lua, &owner, Some(context))?;
     let cleanup = ScopedContext { lua: lua.clone(), owner: owner.clone() };
     owner.resume::<()>(())?;

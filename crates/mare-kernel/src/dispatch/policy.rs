@@ -70,7 +70,7 @@ impl Kernel {
         let f = self.policy_function(event, id, f);
         self.consume(event, id);
         let span = self.begin_hook(event, plugin, "policy").await;
-        let call = f.call_async::<Value>(MultiValue::from_vec(args.to_vec()));
+        let call = mare_shared::lua::call_async::<Value>(self.lua(), &f, MultiValue::from_vec(args.to_vec()));
         let (r, timed_out) = self.call_with_listener_timeout(event, id, plugin, call).await;
         match r {
             Ok(v) => {

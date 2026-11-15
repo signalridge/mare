@@ -64,6 +64,7 @@ impl Drop for ThreadGuard {
 /// A new thread running `f` that inherits the caller's context (if any).
 pub fn inherit_thread(lua: &Lua, f: Function) -> mlua::Result<Thread> {
     let th = lua.create_thread(f)?;
+    crate::lua::attach_cov_hook(lua, &th);
     if let Some(c) = current(lua) {
         bind(lua, &th, Some(c))?;
     }
@@ -75,6 +76,7 @@ pub fn inherit_thread(lua: &Lua, f: Function) -> mlua::Result<Thread> {
 pub async fn run_in(lua: &Lua, ctx: Table, f: Function, args: MultiValue) -> mlua::Result<MultiValue> {
     let ctx = current(lua).unwrap_or(ctx);
     let th = lua.create_thread(f)?;
+    crate::lua::attach_cov_hook(lua, &th);
     bind(lua, &th, Some(ctx))?;
     let _guard = ThreadGuard::new(lua, th.clone())?;
     th.into_async::<MultiValue>(args)?.await
@@ -131,6 +133,7 @@ pub fn install_coroutine_inheritance(lua: &Lua) -> mlua::Result<()> {
         "create",
         lua.create_function(move |lua, f: Function| {
             let th: Thread = create.call(f)?;
+            crate::lua::attach_cov_hook(lua, &th);
             if let Some(c) = current(lua) {
                 bind(lua, &th, Some(c))?;
             }
@@ -185,6 +188,7 @@ pub async fn call_in<R: mlua::FromLuaMulti>(
         None => f.call_async::<R>(args).await,
         Some(c) => {
             let th = lua.create_thread(f)?;
+            crate::lua::attach_cov_hook(lua, &th);
             bind(lua, &th, Some(c))?;
             let _guard = ThreadGuard::new(lua, th.clone())?;
             th.into_async::<R>(args)?.await

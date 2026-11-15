@@ -459,6 +459,100 @@ pub(crate) fn config_upvalue(lua: &Lua, f: &mlua::Function, index: usize) -> mlu
     }
 }
 
+pub const COV_TARGET_REGISTRY: &str = "mare.lua_cov_target";
+
+pub type CovLineCallback = fn(*mut std::ffi::c_void, &str, usize);
+
+#[repr(C)]
+struct CovTarget {
+    cb: CovLineCallback,
+    ctx: *mut std::ffi::c_void,
+}
+
+unsafe extern "C-unwind" fn cov_c_line_hook(l: *mut mlua::ffi::lua_State, ar: *mut mlua::ffi::lua_Debug) {
+    unsafe {
+        if mlua::ffi::lua_getinfo(l, c"Sl".as_ptr(), ar) == 0 {
+            return;
+        }
+        let line = (*ar).currentline;
+        if line <= 0 {
+            return;
+        }
+        let src_ptr = (*ar).source;
+        if src_ptr.is_null() {
+            return;
+        }
+        let Ok(source) = std::ffi::CStr::from_ptr(src_ptr).to_str() else {
+            return;
+        };
+        mlua::ffi::lua_getfield(l, mlua::ffi::LUA_REGISTRYINDEX, c"mare.lua_cov_target".as_ptr());
+        let ptr = mlua::ffi::lua_touserdata(l, -1) as *const CovTarget;
+        mlua::ffi::lua_pop(l, 1);
+        if !ptr.is_null() {
+            let target = &*ptr;
+            (target.cb)(target.ctx, source, line as usize);
+        }
+    }
+}
+
+/// Install a C-level Lua line hook on the main thread and register it for child threads.
+///
+/// # Safety
+/// `ctx` must remain valid until the `Lua` instance is dropped.
+pub unsafe fn install_cov_hook(lua: &Lua, cb: CovLineCallback, ctx: *mut std::ffi::c_void) -> mlua::Result<()> {
+    let target = Box::into_raw(Box::new(CovTarget { cb, ctx }));
+    let ud = Value::LightUserData(mlua::LightUserData(target.cast()));
+    lua.set_named_registry_value(COV_TARGET_REGISTRY, ud)?;
+    // Free the boxed CovTarget when the Lua VM is dropped.
+    struct TargetDrop(*mut CovTarget);
+    impl Drop for TargetDrop {
+        fn drop(&mut self) {
+            unsafe { drop(Box::from_raw(self.0)) };
+        }
+    }
+    lua.set_app_data(TargetDrop(target));
+    let main_th = lua.current_thread();
+    unsafe {
+        mlua::ffi::lua_sethook(
+            main_th.to_pointer() as *mut mlua::ffi::lua_State,
+            Some(cov_c_line_hook),
+            mlua::ffi::LUA_MASKLINE as _,
+            0,
+        );
+    }
+    Ok(())
+}
+
+/// Attach the active Lua coverage line hook (if any) to a newly created thread/coroutine.
+pub fn attach_cov_hook(lua: &Lua, th: &mlua::Thread) {
+    let Ok(Value::LightUserData(_)) = lua.named_registry_value::<Value>(COV_TARGET_REGISTRY) else {
+        return;
+    };
+    unsafe {
+        mlua::ffi::lua_sethook(
+            th.to_pointer() as *mut mlua::ffi::lua_State,
+            Some(cov_c_line_hook),
+            mlua::ffi::LUA_MASKLINE as _,
+            0,
+        );
+    }
+}
+
+/// Call `f(args)` asynchronously, attaching the Lua coverage hook if active.
+pub async fn call_async<R: mlua::FromLuaMulti>(
+    lua: &Lua,
+    f: &mlua::Function,
+    args: impl mlua::IntoLuaMulti,
+) -> mlua::Result<R> {
+    if matches!(lua.named_registry_value::<Value>(COV_TARGET_REGISTRY), Ok(Value::LightUserData(_))) {
+        let th = lua.create_thread(f.clone())?;
+        attach_cov_hook(lua, &th);
+        th.into_async::<R>(args)?.await
+    } else {
+        f.call_async::<R>(args).await
+    }
+}
+
 /// Deterministically encode a closure and its inspectable upvalues. `None` means the value could
 /// not be compared safely (cycle, alias, opaque handle, metatable, or size limit), so callers must
 /// conservatively treat it as changed on the next configuration evaluation.

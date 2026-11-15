@@ -80,7 +80,7 @@ impl Kernel {
         let apply: Option<Function> = d.table.get("apply")?;
         let t0 = std::time::Instant::now();
         let res = match apply {
-            Some(apply) => apply.call_async::<()>((ctx, cfg)).await,
+            Some(apply) => mare_shared::lua::call_async::<()>(self.lua(), &apply, (ctx, cfg)).await,
             None => Ok(()),
         };
         let took = t0.elapsed();

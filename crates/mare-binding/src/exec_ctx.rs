@@ -163,6 +163,7 @@ pub async fn run_host_query(
     ctx.set("cwd", cwd.to_string_lossy().as_ref())?;
     let frozen = freeze(lua, ctx)?;
     let th = lua.create_thread(f)?;
+    mare_shared::lua::attach_cov_hook(lua, &th);
     exec_ctx::bind(lua, &th, Some(frozen))?;
     let _guard = exec_ctx::ThreadGuard::new(lua, th.clone())?;
     th.into_async::<mlua::MultiValue>(args)?.await
@@ -189,6 +190,7 @@ pub async fn run_host_ephemeral_query(
     .clone();
     let frozen = freeze(lua, ctx)?;
     let th = lua.create_thread(f)?;
+    mare_shared::lua::attach_cov_hook(lua, &th);
     exec_ctx::bind(lua, &th, Some(frozen))?;
     let _guard = exec_ctx::ThreadGuard::new(lua, th.clone())?;
     th.into_async::<mlua::MultiValue>(args)?.await
@@ -504,6 +506,7 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                 unpoisoned?;
                 let ctx = ctx?;
                 let th = th?;
+                mare_shared::lua::attach_cov_hook(&lua, &th);
                 exec_ctx::bind(&lua, &th, Some(ctx))?;
                 let _guard = exec_ctx::ThreadGuard::new(&lua, th.clone())?;
                 th.into_async::<mlua::MultiValue>(args)?.await

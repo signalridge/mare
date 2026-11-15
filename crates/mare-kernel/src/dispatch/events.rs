@@ -269,7 +269,7 @@ impl Kernel {
             }
             self.consume(event, id);
             let span = if local_only { None } else { self.begin_hook(event, &plugin, "emit").await };
-            let (r, busy) = timed(f.call_async::<()>(args.clone())).await;
+            let (r, busy) = timed(mare_shared::lua::call_async::<()>(self.lua(), &f, args.clone())).await;
             self.record_slow_callback(event, &plugin, busy);
             match r {
                 Ok(()) => self.finish_hook(span, "completed", None).await,
@@ -308,7 +308,7 @@ impl Kernel {
             let f = self.checked_function(event, id, f);
             self.consume(event, id);
             let span = if local_only { None } else { self.begin_hook(event, &plugin, "emit").await };
-            let call = f.call_async::<()>(args.clone());
+            let call = mare_shared::lua::call_async::<()>(self.lua(), &f, args.clone());
             let mut timed_out = false;
             let checked = async {
                 match self.listener_timeout(event, id) {
@@ -372,7 +372,7 @@ impl Kernel {
             }
             self.consume(event, id);
             let span = if local_only { None } else { self.begin_hook(event, &plugin, "bail").await };
-            let (r, busy) = timed(f.call_async::<Value>(args.clone())).await;
+            let (r, busy) = timed(mare_shared::lua::call_async::<Value>(self.lua(), &f, args.clone())).await;
             self.record_slow_callback(event, &plugin, busy);
             match r {
                 Ok(Value::Nil) => self.finish_hook(span, "completed", None).await,
@@ -566,7 +566,7 @@ impl Kernel {
                         continue;
                     }
                     self.consume(hook_event, id);
-                    let (r, busy) = timed(f.call_async::<()>(args.clone())).await;
+                    let (r, busy) = timed(mare_shared::lua::call_async::<()>(self.lua(), &f, args.clone())).await;
                     if let Err(e) = r {
                         self.report(hook_event, &plugin, &e);
                     }
