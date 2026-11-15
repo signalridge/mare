@@ -363,3 +363,67 @@ async fn openai_hosted_web_search_streams_events_preserves_citations_and_replays
     })
     .await
 }
+
+/// LZ215: A function tool named `web_search` (e.g. from the built-in `web` plugin) must not
+/// suppress OpenAI's hosted `web_search` tool; only an existing `t.type == "web_search"` entry
+/// skips appending the hosted tool.
+#[tokio::test]
+async fn openai_hosted_web_search_coexists_with_web_search_function_tool() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::sse(responses_text("ok")); 2]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-openai": { "web_search": "live" }
+                }
+            }),
+        )
+        .await;
+        exec(
+            &h,
+            r#"
+            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+            local fn_ws = {
+                name = "web_search",
+                description = "Built-in web_search function tool",
+                parameters = { type = "object", properties = { query = { type = "string" } } },
+            }
+            -- (a) Function tool named `web_search` + hosted `web_search` both present
+            LLM:stream(nil, { model = oa, system = "S", messages = msgs, tools = { fn_ws } }, function() end)
+            -- (b) Existing hosted `{ type = "web_search" }` is not duplicated
+            LLM:stream(nil, {
+                model = oa,
+                system = "S",
+                messages = msgs,
+                tools = { fn_ws, { type = "web_search", external_web_access = false } },
+            }, function() end)
+            "#,
+        )
+        .await;
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+
+        let tools_a = reqs[0].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(tools_a.len(), 2, "{tools_a:?}");
+        assert_eq!(tools_a[0]["type"], "function");
+        assert_eq!(tools_a[0]["name"], "web_search");
+        assert_eq!(tools_a[1]["type"], "web_search");
+        assert_eq!(tools_a[1]["external_web_access"], true);
+
+        let tools_b = reqs[1].json()["tools"].as_array().unwrap().clone();
+        assert_eq!(tools_b.len(), 2, "{tools_b:?}");
+        assert_eq!(tools_b[0]["type"], "function");
+        assert_eq!(tools_b[0]["name"], "web_search");
+        assert_eq!(tools_b[1]["type"], "web_search");
+        assert_eq!(tools_b[1]["external_web_access"], false);
+
+        h.shutdown().await;
+    })
+    .await
+}

@@ -227,7 +227,7 @@ return function(D)
 		local node = render_assistant(text)
 		if node then
 			U.update(cur.text.id, { node = node })
-		elseif text ~= cur.text.text then
+		elseif text ~= cur.text.text or cur.text.dirty then
 			U.update(cur.text.id, { markdown = text })
 		end
 		present_text(cur.text.id, cur.text.text, node, false)
@@ -357,7 +357,11 @@ return function(D)
 				end
 			end
 			if cur.text and #citations > 0 then
-				cur.text.text = append_citations(cur.text.text, citations)
+				local updated = append_citations(cur.text.text, citations)
+				if updated ~= cur.text.text then
+					cur.text.text = updated
+					cur.text.dirty = true
+				end
 			end
 			finish_thinking()
 			finish_text()

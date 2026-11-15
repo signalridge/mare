@@ -422,3 +422,83 @@ async fn a_failing_hook_is_shown_under_each_prompt() {
     })
     .await
 }
+
+/// LZ214: Without a custom `AssistantMessage.render`, both live streaming (`finish_text`) and
+/// `session/loaded` replay must display the `Sources:` list when an assistant message has citations.
+#[tokio::test]
+async fn live_and_replayed_assistant_answers_display_sources_without_custom_renderer() {
+    local(async {
+        let mut t = Term::new(json!([]), 90, 30).await;
+        let citations = json!([
+            { "url": "https://example.com/docs", "title": "Example Docs" },
+            { "url": "https://example.org/guide", "title": "Example Guide" }
+        ]);
+
+        // 1. Live streaming path: text_delta chunks followed by agent/message with citations + agent/end.
+        t.vt.host.emit_json("agent/start", json!({})).await;
+        t.vt.host.emit_json("agent/stream", json!({ "type": "text_delta", "delta": "Answer " })).await;
+        t.vt.host.emit_json("agent/stream", json!({ "type": "text_delta", "delta": "with citation." })).await;
+        t.vt.host
+            .emit_json(
+                "agent/message",
+                json!({
+                    "message": {
+                        "role": "assistant",
+                        "content": [{
+                            "type": "text",
+                            "text": "Answer with citation.",
+                            "citations": citations,
+                        }]
+                    }
+                }),
+            )
+            .await;
+        t.vt.host.emit_json("agent/end", json!({})).await;
+
+        t.until("live sources list", |s| {
+            s.contains("Answer with citation.")
+                && s.contains("Sources:")
+                && s.contains("Example Docs")
+                && s.contains("Example Guide")
+        })
+        .await;
+        let live_hist = t.history();
+        assert!(live_hist.contains("Sources:"), "live history missing Sources:\n{live_hist}");
+        assert!(live_hist.contains("Example Docs"), "live history missing Example Docs:\n{live_hist}");
+        assert!(live_hist.contains("Example Guide"), "live history missing Example Guide:\n{live_hist}");
+
+        // 2. Replay path: session/loaded clears and replays the same assistant message.
+        t.vt.host
+            .emit_json(
+                "session/loaded",
+                json!({
+                    "messages": [
+                        { "role": "user", "content": [{ "type": "text", "text": "search" }] },
+                        {
+                            "role": "assistant",
+                            "content": [{
+                                "type": "text",
+                                "text": "Answer with citation.",
+                                "citations": citations,
+                            }]
+                        }
+                    ]
+                }),
+            )
+            .await;
+
+        t.until("replayed sources list", |s| {
+            s.contains("Resumed session")
+                && s.contains("Answer with citation.")
+                && s.contains("Sources:")
+                && s.contains("Example Docs")
+                && s.contains("Example Guide")
+        })
+        .await;
+        let replay_hist = t.history();
+        assert!(replay_hist.contains("Sources:"), "replay history missing Sources:\n{replay_hist}");
+        assert!(replay_hist.contains("Example Docs"), "replay history missing Example Docs:\n{replay_hist}");
+        assert!(replay_hist.contains("Example Guide"), "replay history missing Example Guide:\n{replay_hist}");
+    })
+    .await
+}

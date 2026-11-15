@@ -274,7 +274,7 @@ return function(D)
 		if req.tool_choice ~= "none" and ws_mode ~= nil and ws_mode ~= "disabled" then
 			local has_ws = false
 			for _, t in ipairs(tools) do
-				if t.type == "web_search" or t.name == "web_search" then
+				if t.type == "web_search" then
 					has_ws = true
 					break
 				end
