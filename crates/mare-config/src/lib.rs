@@ -39,6 +39,10 @@ pub const PLUGIN_CONFIG_API: &str = include_str!("../preset/plugin_config_api.lu
 /// lazy.nvim-style deep merge for plugin opts, `mare.builtins` (§3.5.1) and `mare.on`.
 pub const CONFIG_API: &str = include_str!("../preset/config_api.lua");
 
+/// Package declaration and fragment-finalization API (`mare.packages`, `mare._finalize_packages`),
+/// loaded alongside [`CONFIG_API`].
+pub const CONFIG_PACKAGES: &str = include_str!("../preset/config_packages.lua");
+
 /// Shared Lua helpers for config redaction (`mare.config_redact`, `mare.config_is_sensitive`)
 /// and metadata description (`mare.config_describe`), shared by `/config` and RPC `options.get`.
 pub const CONFIG_INTROSPECT: &str = include_str!("../preset/config_introspect.lua");
@@ -177,14 +181,15 @@ mod tests {
     /// The `MARE_<OPTION>` layer covers every option in the `mare.options` registry (SPEC §9.1).
     #[test]
     fn env_layer_covers_every_registered_option() {
-        let start = CONFIG_API.find("mare.options = mare.options or {").expect("registry");
-        let body = &CONFIG_API[start..];
+        let start = CONFIG_API.find("mare.options = mare.options").expect("registry");
+        let open = start + CONFIG_API[start..].find('{').expect("registry open");
+        let body = &CONFIG_API[open..];
         let body = &body[..body.find("\n}\n").expect("registry end")];
         let mut registered: Vec<&str> = body
             .lines()
             .skip(1)
-            .filter_map(|l| l.strip_prefix("  ")?.split_once(" = {").map(|(k, _)| k))
-            .filter(|k| !k.starts_with(' ') && k.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .filter_map(|l| l.strip_prefix("\t\t")?.split_once(" = {").map(|(k, _)| k))
+            .filter(|k| !k.is_empty() && k.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
             .collect();
         registered.sort_unstable();
         let mut listed = CORE_OPTIONS.to_vec();
@@ -195,11 +200,24 @@ mod tests {
     /// The deprecated list matches the registry's `deprecated = true` entries.
     #[test]
     fn deprecated_options_match_the_registry() {
-        let mut marked: Vec<&str> = CONFIG_API
-            .lines()
-            .filter(|l| l.contains("deprecated = true"))
-            .filter_map(|l| l.trim_start().split_once(" = {").map(|(k, _)| k))
-            .collect();
+        let start = CONFIG_API.find("mare.options = mare.options").expect("registry");
+        let open = start + CONFIG_API[start..].find('{').expect("registry open");
+        let body = &CONFIG_API[open..];
+        let body = &body[..body.find("\n}\n").expect("registry end")];
+        let mut marked: Vec<&str> = Vec::new();
+        let mut current: Option<&str> = None;
+        for l in body.lines().skip(1) {
+            if let Some((k, _)) = l.strip_prefix("\t\t").and_then(|s| s.split_once(" = {"))
+                && k.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+            {
+                current = Some(k);
+            }
+            if l.contains("deprecated = true")
+                && let Some(k) = current
+            {
+                marked.push(k);
+            }
+        }
         marked.sort_unstable();
         assert_eq!(marked, DEPRECATED_OPTIONS);
     }
@@ -227,12 +245,15 @@ mod tests {
             ("slow_callback_table_rows", "default = 100"),
         ] {
             assert!(CORE_OPTIONS.contains(&name), "missing {name} in CORE_OPTIONS");
-            let line = CONFIG_API
-                .lines()
-                .find(|l| l.trim_start().starts_with(&format!("{name} = {{")))
+            let needle = format!("\t\t{name} = {{");
+            let start = CONFIG_API
+                .find(&needle)
                 .unwrap_or_else(|| panic!("missing {name} in CONFIG_API"));
-            assert!(line.contains("type = \"number\""), "{line}");
-            assert!(line.contains(expected_default), "{line}");
+            let rest = &CONFIG_API[start..];
+            let end = rest.find("\n\t\t},").unwrap_or_else(|| rest.find('\n').unwrap_or(rest.len()));
+            let entry = &rest[..end];
+            assert!(entry.contains("type = \"number\""), "{entry}");
+            assert!(entry.contains(expected_default), "{entry}");
         }
     }
 }

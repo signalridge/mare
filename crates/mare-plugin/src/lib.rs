@@ -308,7 +308,8 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
             Ok(Some(msg))
         })?,
     )?;
-    lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), config))?;
+    lua.load(mare_config::CONFIG_API).set_name("@core/config_api").call::<()>((mare.clone(), config.clone()))?;
+    lua.load(mare_config::CONFIG_PACKAGES).set_name("@core/config_packages").call::<()>((mare.clone(), config))?;
     lua.load(mare_config::CONFIG_INTROSPECT).set_name("@core/config_introspect").call::<()>(mare.clone())?;
     lua.globals().set("mare", mare.clone())?;
     lua.globals().set("ui", mare.get::<Table>("ui")?)?;
