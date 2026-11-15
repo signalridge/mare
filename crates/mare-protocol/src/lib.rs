@@ -141,7 +141,9 @@ pub enum RequestId {
 /// result/error). An error response always carries `id`, `null` when the request's id could not
 /// be read (JSON-RPC 2.0 §5).
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[schemars(extend("if" = { "required": ["error"] }, "then" = { "required": ["id"] }))]
 pub struct Message {
+    #[schemars(extend("const" = "2.0"))]
     pub jsonrpc: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<RequestId>,

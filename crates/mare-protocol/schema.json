@@ -8,7 +8,8 @@
     "type": "object",
     "properties": {
       "jsonrpc": {
-        "type": "string"
+        "type": "string",
+        "const": "2.0"
       },
       "id": {
         "anyOf": [
@@ -35,6 +36,16 @@
     "required": [
       "jsonrpc"
     ],
+    "if": {
+      "required": [
+        "error"
+      ]
+    },
+    "then": {
+      "required": [
+        "id"
+      ]
+    },
     "$defs": {
       "RequestId": {
         "description": "Request id: number or string.",

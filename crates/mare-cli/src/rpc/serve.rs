@@ -353,20 +353,34 @@ async fn serve_inner<R, W>(
         if line.trim().is_empty() {
             continue;
         }
-        let msg: Message = match serde_json::from_str(&line) {
-            Ok(m) => m,
+        // Syntax first: a line that is not JSON is a parse error (-32700, id null). A JSON value
+        // that is not a valid JSON-RPC 2.0 envelope is an invalid request (-32600), answered
+        // with its id when one can be read; it is never processed. A reply to one of our
+        // callbacks carries no request of its own, so its error is not tied to its id.
+        let raw: J = match serde_json::from_str(&line) {
+            Ok(v) => v,
             Err(e) => {
                 conn.send(&Message::error(None, codes::PARSE_ERROR, format!("parse error: {e}")));
                 continue;
             }
         };
-        // JSON-RPC 2.0 only: any other version is an invalid request, never processed. A reply to
-        // one of our callbacks carries no request of its own, so its error is not tied to its id.
-        if msg.jsonrpc != proto::JSONRPC {
-            let id = msg.method.as_ref().and(msg.id.clone());
-            conn.send(&Message::error(id, codes::INVALID_REQUEST, "jsonrpc must be \"2.0\""));
+        let request_id = || {
+            raw.get("method")
+                .is_some()
+                .then(|| raw.get("id").and_then(|id| serde_json::from_value::<RequestId>(id.clone()).ok()))
+                .flatten()
+        };
+        if raw.get("jsonrpc").and_then(J::as_str) != Some(proto::JSONRPC) {
+            conn.send(&Message::error(request_id(), codes::INVALID_REQUEST, "jsonrpc must be \"2.0\""));
             continue;
         }
+        let msg: Message = match serde_json::from_value(raw.clone()) {
+            Ok(m) => m,
+            Err(e) => {
+                conn.send(&Message::error(request_id(), codes::INVALID_REQUEST, format!("invalid request: {e}")));
+                continue;
+            }
+        };
         match (msg.method.clone(), msg.id.clone()) {
             // response to one of our callbacks
             (None, Some(id)) => {

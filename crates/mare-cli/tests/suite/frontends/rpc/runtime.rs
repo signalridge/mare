@@ -337,15 +337,13 @@ fn rpc_envelope_requires_jsonrpc_2_0_and_parse_errors_carry_a_null_id() {
     ] {
         rpc.send(envelope.clone());
         let r = rpc.read();
-        // a missing or non-string member fails parsing; a wrong string is an invalid request
-        let code = r["error"]["code"].as_i64().unwrap();
-        assert!(code == -32600 || code == -32700, "{envelope}: {r}");
-        if code == -32600 {
-            assert_eq!(r["id"], id, "{r}");
-        } else {
-            assert!(r["id"].is_null(), "{r}");
-        }
+        // valid JSON, invalid envelope: always -32600 with the request's id
+        assert_eq!(r["error"]["code"], -32600, "{envelope}: {r}");
+        assert_eq!(r["id"], id, "{envelope}: {r}");
     }
+    rpc.send(json!({ "jsonrpc": "2.0", "id": 14, "method": 7 }));
+    let r = rpc.read();
+    assert_eq!((r["error"]["code"].clone(), r["id"].clone()), (json!(-32600), json!(14)), "{r}");
     let effort = rpc.call("options.get", json!({ "keys": ["effort"] }), |_| json!(null));
     assert_eq!(effort["result"]["effort"], before, "a refused envelope was executed: {effort}");
     // the same request with "2.0" does run (the check above is not vacuous)

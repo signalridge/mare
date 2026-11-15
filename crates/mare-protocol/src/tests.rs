@@ -126,3 +126,12 @@ fn error_responses_always_carry_an_id() {
     let notification = serde_json::to_value(Message::notification("event", serde_json::json!({}))).unwrap();
     assert!(notification.get("id").is_none(), "{notification}");
 }
+
+#[test]
+fn envelope_schema_pins_the_version_and_requires_an_id_on_errors() {
+    let schema = crate::schema();
+    let envelope = &schema["envelope"];
+    assert_eq!(envelope["properties"]["jsonrpc"]["const"], "2.0", "{envelope}");
+    assert_eq!(envelope["if"]["required"], serde_json::json!(["error"]), "{envelope}");
+    assert_eq!(envelope["then"]["required"], serde_json::json!(["id"]), "{envelope}");
+}
