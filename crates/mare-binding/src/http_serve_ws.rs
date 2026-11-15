@@ -1,13 +1,19 @@
 //! Server-side WebSocket connection for `mare.http.serve`.
 
 use std::collections::VecDeque;
+#[cfg(test)]
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use mlua::{Table, UserData, UserDataMethods};
+#[cfg(test)]
+use tokio::io::AsyncWrite;
 use tokio::sync::{Mutex as AsyncMutex, Notify, mpsc};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -15,7 +21,7 @@ use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_util::sync::CancellationToken;
 
-use super::{ActiveTasks, WS_QUEUE_CAPACITY, opt_token, rt_err};
+use super::{ActiveTasks, CancelOnDrop, WS_QUEUE_CAPACITY, opt_token, rt_err};
 
 #[derive(Clone)]
 enum InboundTerminal {
@@ -31,32 +37,72 @@ struct InboundState {
 
 #[cfg(test)]
 #[derive(Default)]
-pub(super) struct WsTestHooks {
+pub(super) struct ServeTestHooks {
     pub(super) on_inbound_full: Notify,
     pub(super) on_inbound_terminal: Notify,
-    pub(super) on_outbound_blocked: Notify,
+    pub(super) block_ws_writes: AtomicBool,
+    pub(super) on_ws_write_pending: Notify,
+    pub(super) write_waker: std::sync::Mutex<Option<Waker>>,
 }
 
 #[cfg(test)]
-static WS_TEST_HOOKS: std::sync::OnceLock<WsTestHooks> = std::sync::OnceLock::new();
+pub(super) struct TestWriteHalf<W> {
+    pub(super) inner: W,
+    pub(super) hooks: Option<Arc<ServeTestHooks>>,
+    pub(super) upgrade_phase: Arc<std::sync::atomic::AtomicU8>,
+    pub(super) upgraded_phase_val: u8,
+}
 
 #[cfg(test)]
-pub(super) fn ws_test_hooks() -> &'static WsTestHooks {
-    WS_TEST_HOOKS.get_or_init(WsTestHooks::default)
+impl<W: AsyncWrite + Unpin> AsyncWrite for TestWriteHalf<W> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        if let Some(hooks) = &self.hooks
+            && self.upgrade_phase.load(Ordering::Acquire) == self.upgraded_phase_val
+            && hooks.block_ws_writes.load(Ordering::Acquire)
+        {
+            if let Ok(mut g) = hooks.write_waker.lock() {
+                *g = Some(cx.waker().clone());
+            }
+            hooks.on_ws_write_pending.notify_waiters();
+            return Poll::Pending;
+        }
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if let Some(hooks) = &self.hooks
+            && self.upgrade_phase.load(Ordering::Acquire) == self.upgraded_phase_val
+            && hooks.block_ws_writes.load(Ordering::Acquire)
+        {
+            if let Ok(mut g) = hooks.write_waker.lock() {
+                *g = Some(cx.waker().clone());
+            }
+            hooks.on_ws_write_pending.notify_waiters();
+            return Poll::Pending;
+        }
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
 }
 
 async fn push_inbound_data(
     inbound: &AsyncMutex<InboundState>,
     in_notify: &Notify,
-    pong_tx: &mpsc::Sender<Message>,
+    overflow_close: &std::sync::Mutex<Option<CloseFrame>>,
+    #[cfg(test)] test_hooks: Option<&ServeTestHooks>,
     msg: Message,
 ) -> bool {
     let mut st = inbound.lock().await;
     if st.queue.len() < WS_QUEUE_CAPACITY {
         st.queue.push_back(msg);
         #[cfg(test)]
-        if st.queue.len() == WS_QUEUE_CAPACITY {
-            ws_test_hooks().on_inbound_full.notify_waiters();
+        if st.queue.len() == WS_QUEUE_CAPACITY
+            && let Some(hooks) = test_hooks
+        {
+            hooks.on_inbound_full.notify_waiters();
         }
         in_notify.notify_one();
         return true;
@@ -64,20 +110,28 @@ async fn push_inbound_data(
     st.terminal.get_or_insert_with(|| InboundTerminal::Error("inbound queue overflow".to_string()));
     in_notify.notify_waiters();
     #[cfg(test)]
-    ws_test_hooks().on_inbound_terminal.notify_waiters();
-    let _ = pong_tx.try_send(Message::Close(Some(CloseFrame {
-        code: CloseCode::Policy,
-        reason: "inbound queue overflow".into(),
-    })));
+    if let Some(hooks) = test_hooks {
+        hooks.on_inbound_terminal.notify_waiters();
+    }
+    if let Ok(mut g) = overflow_close.lock() {
+        *g = Some(CloseFrame { code: CloseCode::Policy, reason: "inbound queue overflow".into() });
+    }
     false
 }
 
-async fn set_inbound_terminal(inbound: &AsyncMutex<InboundState>, in_notify: &Notify, term: InboundTerminal) {
+async fn set_inbound_terminal(
+    inbound: &AsyncMutex<InboundState>,
+    in_notify: &Notify,
+    #[cfg(test)] test_hooks: Option<&ServeTestHooks>,
+    term: InboundTerminal,
+) {
     let mut st = inbound.lock().await;
     st.terminal.get_or_insert(term);
     in_notify.notify_waiters();
     #[cfg(test)]
-    ws_test_hooks().on_inbound_terminal.notify_waiters();
+    if let Some(hooks) = test_hooks {
+        hooks.on_inbound_terminal.notify_waiters();
+    }
 }
 
 /// Server-side WebSocket connection with bounded inbound/outbound queues for backpressure.
@@ -95,9 +149,11 @@ impl ServerWs {
     pub(super) fn from_stream<S>(
         ws: WebSocketStream<S>,
         cancel: CancellationToken,
+        conn_cancel_guard: Arc<CancelOnDrop>,
         tasks: &ActiveTasks,
         conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>,
         drained: Arc<(AtomicBool, Notify)>,
+        #[cfg(test)] test_hooks: Option<Arc<ServeTestHooks>>,
     ) -> Self
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
@@ -111,17 +167,22 @@ impl ServerWs {
         let in_notify = Arc::new(Notify::new());
         let closed = Arc::new(AtomicBool::new(false));
         let peer_closed_cleanly = Arc::new(AtomicBool::new(false));
+        let overflow_close = Arc::new(std::sync::Mutex::new(None::<CloseFrame>));
 
         let closed_w = closed.clone();
         let cancel_w = cancel.clone();
         let peer_closed_w = peer_closed_cleanly.clone();
+        let overflow_close_w = overflow_close.clone();
         let conn_permit_w = conn_permit.clone();
+        let conn_cancel_w = conn_cancel_guard.clone();
 
         let w_handle = tokio::task::spawn_local(async move {
             let _conn_permit = conn_permit_w;
+            let _conn_cancel_guard = conn_cancel_w;
             let mut close_cleanly = false;
             loop {
                 let msg = tokio::select! {
+                    biased;
                     _ = cancel_w.cancelled() => {
                         if peer_closed_w.load(Ordering::Acquire) {
                             close_cleanly = true;
@@ -137,11 +198,8 @@ impl ServerWs {
                     }
                 };
                 let is_close = matches!(msg, Message::Close(_));
-                #[cfg(test)]
-                if out_rx.is_empty() && out_rx.capacity() == 0 {
-                    ws_test_hooks().on_outbound_blocked.notify_waiters();
-                }
                 let send_ok = tokio::select! {
+                    biased;
                     _ = cancel_w.cancelled() => {
                         if peer_closed_w.load(Ordering::Acquire) {
                             close_cleanly = true;
@@ -151,6 +209,9 @@ impl ServerWs {
                     res = sink.send(msg) => res.is_ok(),
                 };
                 if !send_ok {
+                    if peer_closed_w.load(Ordering::Acquire) {
+                        close_cleanly = true;
+                    }
                     break;
                 }
                 if is_close {
@@ -160,6 +221,10 @@ impl ServerWs {
             }
             closed_w.store(true, Ordering::SeqCst);
             cancel_w.cancel();
+            if let Some(frame) = overflow_close_w.lock().ok().and_then(|mut g| g.take()) {
+                let _ = tokio::time::timeout(Duration::from_millis(100), sink.send(Message::Close(Some(frame)))).await;
+                close_cleanly = true;
+            }
             if close_cleanly {
                 let _ = tokio::time::timeout(Duration::from_millis(100), sink.close()).await;
             }
@@ -175,8 +240,12 @@ impl ServerWs {
 
         let r_handle = tokio::task::spawn_local(async move {
             let _conn_permit = conn_permit;
+            let _conn_cancel_guard = conn_cancel_guard;
+            #[cfg(test)]
+            let hooks_ref = test_hooks.as_deref();
             loop {
                 let item = tokio::select! {
+                    biased;
                     _ = cancel_r.cancelled() => break,
                     it = stream.next() => it,
                 };
@@ -186,21 +255,51 @@ impl ServerWs {
                     }
                     Some(Ok(Message::Pong(_) | Message::Frame(_))) => {}
                     Some(Ok(Message::Close(frame))) => {
-                        set_inbound_terminal(&inbound_r, &in_notify_r, InboundTerminal::Close(frame)).await;
                         peer_closed_cleanly.store(true, Ordering::Release);
+                        set_inbound_terminal(
+                            &inbound_r,
+                            &in_notify_r,
+                            #[cfg(test)]
+                            hooks_ref,
+                            InboundTerminal::Close(frame),
+                        )
+                        .await;
                         break;
                     }
                     Some(Ok(msg @ (Message::Text(_) | Message::Binary(_)))) => {
-                        if !push_inbound_data(&inbound_r, &in_notify_r, &pong_tx, msg).await {
+                        if !push_inbound_data(
+                            &inbound_r,
+                            &in_notify_r,
+                            &overflow_close,
+                            #[cfg(test)]
+                            hooks_ref,
+                            msg,
+                        )
+                        .await
+                        {
                             break;
                         }
                     }
                     Some(Err(e)) => {
-                        set_inbound_terminal(&inbound_r, &in_notify_r, InboundTerminal::Error(e.to_string())).await;
+                        set_inbound_terminal(
+                            &inbound_r,
+                            &in_notify_r,
+                            #[cfg(test)]
+                            hooks_ref,
+                            InboundTerminal::Error(e.to_string()),
+                        )
+                        .await;
                         break;
                     }
                     None => {
-                        set_inbound_terminal(&inbound_r, &in_notify_r, InboundTerminal::Closed).await;
+                        set_inbound_terminal(
+                            &inbound_r,
+                            &in_notify_r,
+                            #[cfg(test)]
+                            hooks_ref,
+                            InboundTerminal::Closed,
+                        )
+                        .await;
                         break;
                     }
                 }
@@ -247,10 +346,6 @@ impl UserData for ServerWs {
                 return Err(rt_err("transport: websocket is closed"));
             };
             let _ = lua;
-            #[cfg(test)]
-            if tx.capacity() == 0 {
-                ws_test_hooks().on_outbound_blocked.notify_waiters();
-            }
             tx.send(msg).await.map_err(|_| rt_err("transport: websocket is closed"))?;
             Ok(())
         });
@@ -268,6 +363,10 @@ impl UserData for ServerWs {
                 {
                     let mut st = this.inbound.lock().await;
                     if let Some(msg) = st.queue.pop_front() {
+                        if st.queue.is_empty() && st.terminal.is_none() && this.closed.load(Ordering::SeqCst) {
+                            this.drained.0.store(true, Ordering::Release);
+                        }
+                        this.drained.1.notify_waiters();
                         return match msg {
                             Message::Text(t) => Ok((Some(lua.create_string(t.as_bytes())?), None, Some(false))),
                             Message::Binary(b) => Ok((Some(lua.create_string(&b)?), None, Some(true))),

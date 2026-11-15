@@ -6,7 +6,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
@@ -39,9 +39,14 @@ const DEFAULT_MAX_CONNECTIONS: usize = 256;
 const STREAM_QUEUE_CAPACITY: usize = 16;
 const WS_QUEUE_CAPACITY: usize = 64;
 
+const UPGRADE_NONE: u8 = 0;
+const UPGRADE_IN_PROGRESS: u8 = 1;
+const UPGRADE_SUCCEEDED: u8 = 2;
+const UPGRADE_FAILED: u8 = 3;
+
 type ServeBody = BoxBody<Bytes, std::io::Error>;
 
-struct CancelOnDrop(Option<CancellationToken>);
+pub(super) struct CancelOnDrop(Option<CancellationToken>);
 
 impl CancelOnDrop {
     fn new(token: CancellationToken) -> Self {
@@ -57,6 +62,47 @@ impl Drop for CancelOnDrop {
     fn drop(&mut self) {
         if let Some(tok) = self.0.take() {
             tok.cancel();
+        }
+    }
+}
+
+struct AbortOnDrop(Option<JoinHandle<()>>);
+
+impl AbortOnDrop {
+    fn new(handle: JoinHandle<()>) -> Self {
+        Self(Some(handle))
+    }
+
+    fn disarm(&mut self) -> Option<JoinHandle<()>> {
+        self.0.take()
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
+struct UpgradeGuard {
+    phase: Arc<AtomicU8>,
+    conn_cancel: CancellationToken,
+    armed: bool,
+}
+
+impl UpgradeGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for UpgradeGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            self.phase.store(UPGRADE_FAILED, Ordering::Release);
+            self.conn_cancel.cancel();
         }
     }
 }
@@ -139,6 +185,11 @@ impl ActiveTasks {
     fn drain(&self) -> Vec<JoinHandle<()>> {
         self.inner.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default()
     }
+
+    #[cfg(test)]
+    fn unfinished_count(&self) -> usize {
+        self.inner.lock().map(|g| g.iter().filter(|h| !h.is_finished()).count()).unwrap_or(0)
+    }
 }
 
 fn ct_eq(a: &[u8], b: &[u8]) -> bool {
@@ -187,8 +238,11 @@ struct UpgradeState {
     ws_key: Option<String>,
     resp_tx: Option<oneshot::Sender<hyper::Response<ServeBody>>>,
     conn_permit: Option<Arc<tokio::sync::OwnedSemaphorePermit>>,
-    upgraded: Arc<AtomicBool>,
+    upgrade_phase: Arc<AtomicU8>,
+    conn_cancel: CancellationToken,
     ws_drained: Arc<(AtomicBool, tokio::sync::Notify)>,
+    #[cfg(test)]
+    test_hooks: Option<Arc<ws::ServeTestHooks>>,
 }
 
 struct ReqBodyState {
@@ -318,7 +372,7 @@ impl UserData for HttpRequest {
         });
 
         m.add_async_method("upgrade", |lua, this, ()| async move {
-            let (on_upgrade, ws_key, resp_tx, conn_permit, upgraded_flag, ws_drained) = {
+            let (on_upgrade, ws_key, resp_tx, conn_permit, upgrade_phase, conn_cancel, ws_drained) = {
                 let mut g = this.upgrade.lock().await;
                 let Some(on_upgrade) = g.on_upgrade.take() else {
                     return nil_err(&lua, "not a websocket upgrade request (or already upgraded)");
@@ -332,9 +386,22 @@ impl UserData for HttpRequest {
                 let Some(conn_permit) = g.conn_permit.take() else {
                     return nil_err(&lua, "connection permit already released");
                 };
-                g.upgraded.store(true, Ordering::Release);
-                (on_upgrade, ws_key, resp_tx, conn_permit, g.upgraded.clone(), g.ws_drained.clone())
+                g.upgrade_phase.store(UPGRADE_IN_PROGRESS, Ordering::Release);
+                (
+                    on_upgrade,
+                    ws_key,
+                    resp_tx,
+                    conn_permit,
+                    g.upgrade_phase.clone(),
+                    g.conn_cancel.clone(),
+                    g.ws_drained.clone(),
+                )
             };
+            #[cfg(test)]
+            let test_hooks = this.upgrade.lock().await.test_hooks.clone();
+
+            let mut upgrade_guard =
+                UpgradeGuard { phase: upgrade_phase.clone(), conn_cancel: conn_cancel.clone(), armed: true };
 
             let accept = derive_accept_key(ws_key.as_bytes());
             let resp = hyper::Response::builder()
@@ -354,14 +421,18 @@ impl UserData for HttpRequest {
                 Err(e) => return nil_err(&lua, format!("websocket upgrade failed: {e}")),
             };
 
-            let _ = upgraded_flag;
+            upgrade_phase.store(UPGRADE_SUCCEEDED, Ordering::Release);
+            upgrade_guard.disarm();
             let ws = WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, None).await;
             let ud = lua.create_userdata(ServerWs::from_stream(
                 ws,
                 this.cancel.clone(),
+                Arc::new(CancelOnDrop::new(conn_cancel)),
                 &this.tasks,
                 conn_permit,
                 ws_drained,
+                #[cfg(test)]
+                test_hooks,
             ))?;
             Ok(MultiValue::from_vec(vec![Value::UserData(ud)]))
         });
@@ -394,6 +465,18 @@ fn format_sse_event(t: &Table) -> mlua::Result<String> {
     }
     out.push('\n');
     Ok(out)
+}
+
+async fn send_stream_err(
+    tx: &mpsc::Sender<Result<Frame<Bytes>, std::io::Error>>,
+    cancel: &CancellationToken,
+    msg: String,
+) {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {}
+        _ = tx.send(Err(std::io::Error::other(msg))) => {}
+    }
 }
 
 fn build_lua_response(
@@ -461,19 +544,21 @@ fn build_lua_response(
                                         res = tx.send(Ok(Frame::data(Bytes::from(s)))) => if res.is_err() { break; }
                                     },
                                     Err(e) => {
-                                        let _ = tx.try_send(Err(std::io::Error::other(e.to_string())));
+                                        send_stream_err(&tx, &req_cancel, e.to_string()).await;
                                         break;
                                     }
                                 },
                                 Ok(other) => {
-                                    let _ = tx.try_send(Err(std::io::Error::other(format!(
-                                        "stream generator yielded unsupported type: {}",
-                                        other.type_name()
-                                    ))));
+                                    send_stream_err(
+                                        &tx,
+                                        &req_cancel,
+                                        format!("stream generator yielded unsupported type: {}", other.type_name()),
+                                    )
+                                    .await;
                                     break;
                                 }
                                 Err(e) => {
-                                    let _ = tx.try_send(Err(std::io::Error::other(e.to_string())));
+                                    send_stream_err(&tx, &req_cancel, e.to_string()).await;
                                     break;
                                 }
                             }
@@ -511,6 +596,8 @@ struct ServeCtx {
     shutdown: CancellationToken,
     tasks: ActiveTasks,
     req_sem: Arc<Semaphore>,
+    #[cfg(test)]
+    test_hooks: Option<Arc<ws::ServeTestHooks>>,
 }
 
 async fn acquire_permit(
@@ -528,8 +615,7 @@ async fn acquire_permit(
 struct ConnCtx {
     permit: Arc<tokio::sync::OwnedSemaphorePermit>,
     conn_cancel: CancellationToken,
-    io_eof: CancellationToken,
-    upgraded: Arc<AtomicBool>,
+    upgrade_phase: Arc<AtomicU8>,
 }
 
 struct PumpIo<R, W> {
@@ -560,15 +646,14 @@ impl<R: Unpin, W: AsyncWrite + Unpin> AsyncWrite for PumpIo<R, W> {
 async fn wait_handler_abort(
     shutdown: &CancellationToken,
     req_cancel: &CancellationToken,
-    upgraded: &AtomicBool,
+    upgrade_phase: &AtomicU8,
     ws_drained: &(AtomicBool, tokio::sync::Notify),
 ) {
     tokio::select! {
         biased;
         _ = shutdown.cancelled() => {}
         _ = req_cancel.cancelled() => {
-            if upgraded.load(Ordering::Acquire) {
-                let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+            if upgrade_phase.load(Ordering::Acquire) == UPGRADE_SUCCEEDED {
                 loop {
                     let mut notified = std::pin::pin!(ws_drained.1.notified());
                     notified.as_mut().enable();
@@ -578,7 +663,7 @@ async fn wait_handler_abort(
                     tokio::select! {
                         biased;
                         _ = shutdown.cancelled() => break,
-                        _ = tokio::time::sleep_until(deadline) => break,
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => break,
                         _ = notified => {}
                     }
                 }
@@ -672,33 +757,22 @@ async fn handle_http_request(
 
     let incoming = req.into_body();
     let (resp_tx, resp_rx) = oneshot::channel::<hyper::Response<ServeBody>>();
-    let upgraded_flag = conn_ctx.upgraded;
+    let upgrade_phase = conn_ctx.upgrade_phase;
     let ws_drained = Arc::new((AtomicBool::new(false), tokio::sync::Notify::new()));
     let upgrade_state = Arc::new(AsyncMutex::new(UpgradeState {
         on_upgrade,
         ws_key,
         resp_tx: Some(resp_tx),
         conn_permit: Some(conn_ctx.permit),
-        upgraded: upgraded_flag.clone(),
+        upgrade_phase: upgrade_phase.clone(),
+        conn_cancel: conn_ctx.conn_cancel.clone(),
         ws_drained: ws_drained.clone(),
+        #[cfg(test)]
+        test_hooks: ctx.test_hooks.clone(),
     }));
 
     let req_cancel = conn_ctx.conn_cancel.child_token();
     let mut cancel_guard = CancelOnDrop::new(req_cancel.clone());
-    let io_eof_watch = conn_ctx.io_eof;
-    let req_cancel_eof = req_cancel.clone();
-    let upgraded_eof = upgraded_flag.clone();
-    ctx.tasks.push(tokio::task::spawn_local(async move {
-        tokio::select! {
-            biased;
-            _ = req_cancel_eof.cancelled() => {}
-            _ = io_eof_watch.cancelled() => {
-                if !upgraded_eof.load(Ordering::Acquire) {
-                    req_cancel_eof.cancel();
-                }
-            }
-        }
-    }));
     let body_state = Arc::new(AsyncMutex::new(ReqBodyState {
         incoming: Some(incoming),
         max_body_bytes: ctx.max_body_bytes,
@@ -725,7 +799,7 @@ async fn handle_http_request(
         let cancel_wait = req_cancel.clone();
         let res = tokio::select! {
             biased;
-            _ = wait_handler_abort(&shutdown_c, &cancel_wait, &upgraded_flag, &ws_drained) => {
+            _ = wait_handler_abort(&shutdown_c, &cancel_wait, &upgrade_phase, &ws_drained) => {
                 body_state.lock().await.incoming.take();
                 let mut ug = upgrade_state.lock().await;
                 ug.conn_permit.take();
@@ -774,31 +848,63 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     let shutdown = ctx.shutdown.clone();
     let conn_cancel = shutdown.child_token();
     let mut conn_guard = CancelOnDrop::new(conn_cancel.clone());
-    let io_eof = CancellationToken::new();
-    let upgraded = Arc::new(AtomicBool::new(false));
+    let upgrade_phase = Arc::new(AtomicU8::new(UPGRADE_NONE));
     let (mut read_half, write_half) = stream.into_split();
     let (duplex_tx, duplex_rx) = tokio::io::duplex(64 * 1024);
 
-    let io_eof_pump = io_eof.clone();
-    let pump_handle = tokio::task::spawn_local(async move {
+    let conn_cancel_pump = conn_cancel.clone();
+    let upgrade_phase_pump = upgrade_phase.clone();
+    let mut pump_guard = AbortOnDrop::new(tokio::task::spawn_local(async move {
         let mut buf = [0u8; 8192];
-        let mut writer = duplex_tx;
+        let mut writer = Some(duplex_tx);
         loop {
-            let n = match read_half.read(&mut buf).await {
-                Ok(0) | Err(_) => {
-                    io_eof_pump.cancel();
-                    break;
-                }
-                Ok(n) => n,
+            let n = tokio::select! {
+                biased;
+                _ = conn_cancel_pump.cancelled() => break,
+                res = read_half.read(&mut buf) => match res {
+                    Ok(0) | Err(_) => {
+                        if upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
+                            conn_cancel_pump.cancel();
+                        }
+                        break;
+                    }
+                    Ok(n) => n,
+                },
             };
-            if writer.write_all(&buf[..n]).await.is_err() {
-                break;
+            let Some(w_stream) = writer.as_mut() else {
+                // Full-duplex stall already dropped the body writer; drain remaining bytes to detect EOF.
+                continue;
+            };
+            let mut written = 0;
+            while written < n {
+                let stall = tokio::time::sleep(std::time::Duration::from_millis(200));
+                tokio::select! {
+                    biased;
+                    _ = conn_cancel_pump.cancelled() => return,
+                    res = w_stream.write(&buf[written..n]) => match res {
+                        Ok(0) | Err(_) => return,
+                        Ok(w) => written += w,
+                    },
+                    _ = stall, if upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED => {
+                        // Handler is not draining the 64 KiB duplex buffer; drop writer and drain to EOF
+                        // so a disconnected client with >64 KiB unread body still cancels req.cancel.
+                        writer = None;
+                        break;
+                    }
+                }
             }
         }
-    });
+    }));
 
     let tasks_c = ctx.tasks.clone();
-    let conn_ctx = ConnCtx { permit: conn_permit, conn_cancel, io_eof, upgraded: upgraded.clone() };
+    let conn_ctx = ConnCtx { permit: conn_permit, conn_cancel, upgrade_phase: upgrade_phase.clone() };
+    #[cfg(test)]
+    let write_half = ws::TestWriteHalf {
+        inner: write_half,
+        hooks: ctx.test_hooks.clone(),
+        upgrade_phase: upgrade_phase.clone(),
+        upgraded_phase_val: UPGRADE_SUCCEEDED,
+    };
     let svc = service_fn(move |req| handle_http_request(req, ctx.clone(), conn_ctx.clone()));
     let io = PumpIo { reader: duplex_rx, writer: write_half };
     let mut conn = http1::Builder::new().serve_connection(TokioIo::new(io), svc).with_upgrades();
@@ -811,11 +917,12 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
             }
         }
     }
-    if upgraded.load(Ordering::Acquire) {
+    let phase = upgrade_phase.load(Ordering::Acquire);
+    if phase == UPGRADE_IN_PROGRESS || phase == UPGRADE_SUCCEEDED {
         conn_guard.disarm();
-        tasks_c.push(pump_handle);
-    } else {
-        pump_handle.abort();
+        if let Some(handle) = pump_guard.disarm() {
+            tasks_c.push(handle);
+        }
     }
 }
 
@@ -881,6 +988,43 @@ where
     F: FnOnce(String, u16) -> Fut,
     Fut: std::future::Future<Output = Result<(TcpListener, SocketAddr), String>>,
 {
+    serve_with_binder_and_hooks(
+        lua,
+        opts,
+        binder,
+        #[cfg(test)]
+        None,
+    )
+    .await
+}
+
+#[cfg(test)]
+async fn serve_with_hooks(lua: Lua, opts: Table, hooks: Arc<ws::ServeTestHooks>) -> mlua::Result<MultiValue> {
+    serve_with_binder_and_hooks(
+        lua,
+        opts,
+        |host, port| async move {
+            let listener = TcpListener::bind((host.as_str(), port))
+                .await
+                .map_err(|e| format!("cannot listen on {host}:{port}: {e}"))?;
+            let local_addr = listener.local_addr().map_err(|e| format!("local_addr: {e}"))?;
+            Ok((listener, local_addr))
+        },
+        Some(hooks),
+    )
+    .await
+}
+
+async fn serve_with_binder_and_hooks<F, Fut>(
+    lua: Lua,
+    opts: Table,
+    binder: F,
+    #[cfg(test)] test_hooks: Option<Arc<ws::ServeTestHooks>>,
+) -> mlua::Result<MultiValue>
+where
+    F: FnOnce(String, u16) -> Fut,
+    Fut: std::future::Future<Output = Result<(TcpListener, SocketAddr), String>>,
+{
     let host: String = opts.get::<Option<String>>("host")?.unwrap_or_else(|| "127.0.0.1".into());
     let port: u16 = opts.get::<Option<u16>>("port")?.unwrap_or(0);
     let handler: mlua::Function = opts.get("handler")?;
@@ -921,6 +1065,8 @@ where
         shutdown: shutdown.clone(),
         tasks: tasks.clone(),
         req_sem: Arc::new(Semaphore::new(max_concurrency)),
+        #[cfg(test)]
+        test_hooks,
     };
 
     let task = tokio::task::spawn_local(async move {
