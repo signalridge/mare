@@ -82,6 +82,27 @@ function M.is_array(t)
 	return count == n
 end
 
+function M.is_valid_model_item(m)
+	if type(m) ~= "table" or M.is_array(m) then
+		return false
+	end
+	local has_slug = type(m.slug) == "string" and m.slug ~= ""
+	local has_id = type(m.id) == "string" and m.id ~= ""
+	return has_slug or has_id
+end
+
+function M.validate_models_payload(models)
+	if not M.is_array(models) then
+		return false
+	end
+	for _, m in ipairs(models) do
+		if not M.is_valid_model_item(m) then
+			return false
+		end
+	end
+	return true
+end
+
 function M.client_version()
 	local v = type(mare.version) == "string" and mare.version or ""
 	return v:match("^(%d+%.%d+%.%d+)") or (v ~= "" and v or "0.1.0")

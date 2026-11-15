@@ -112,7 +112,11 @@ return function(D)
 		end
 		local raw = resp:text()
 		local lossless = mare.json.decode_lossless(raw)
-		if type(lossless) ~= "table" or not codex_models.is_array(lossless.models) then
+		if
+			type(lossless) ~= "table"
+			or codex_models.is_array(lossless)
+			or not codex_models.validate_models_payload(lossless.models)
+		then
 			error("openai GET /codex/models: invalid response", 0)
 		end
 		local j = mare.json.decode(raw)

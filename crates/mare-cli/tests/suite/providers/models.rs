@@ -625,6 +625,11 @@ async fn codex_models_discovery_rejects_non_array_models_payload_and_preserves_c
                 ),
                 Resp::status(200, r#"{"models":{"error":"rate_limited"}}"#),
                 Resp::status(200, r#"{"models":{}}"#),
+                Resp::status(200, r#"{"models":[{"error":"rate_limited"}]}"#),
+                Resp::status(
+                    200,
+                    r#"{"models":[null,{"slug":"gpt-6-new","display_name":"GPT-6 New","visibility":"list"}]}"#,
+                ),
             ],
         );
         let h = provider_host(
@@ -638,7 +643,14 @@ async fn codex_models_discovery_rejects_non_array_models_payload_and_preserves_c
             }),
         )
         .await;
-        let (first_ok, err_msg, empty_obj_err, still_present): (bool, String, String, bool) = eval(
+        let (first_ok, err_msg, empty_obj_err, elem_err, null_elem_err, still_present): (
+            bool,
+            String,
+            String,
+            String,
+            String,
+            bool,
+        ) = eval(
             &h,
             r#"
 mare.fs.write(mare.paths.auth, mare.json.encode({
@@ -648,14 +660,18 @@ local out1 = LLM:refresh_catalog(nil, { name = "openai", force = true })
 local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve(nil, "openai/gpt-6-cached") ~= nil
 local out2 = LLM:refresh_catalog(nil, { name = "openai", force = true })
 local out3 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out4 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out5 = LLM:refresh_catalog(nil, { name = "openai", force = true })
 local r = LLM:resolve(nil, "openai/gpt-6-cached")
-return ok1, tostring(out2.openai), tostring(out3.openai), r ~= nil and r.listed == true
+return ok1, tostring(out2.openai), tostring(out3.openai), tostring(out4.openai), tostring(out5.openai), r ~= nil and r.listed == true
 "#,
         )
         .await;
         assert!(first_ok, "initial discovery should succeed");
         assert!(err_msg.contains("invalid response"), "non-array models must fail: {err_msg}");
         assert!(empty_obj_err.contains("invalid response"), "empty object models must fail: {empty_obj_err}");
+        assert!(elem_err.contains("invalid response"), "error-object element in models must fail: {elem_err}");
+        assert!(null_elem_err.contains("invalid response"), "null element in models must fail: {null_elem_err}");
         assert!(still_present, "previously cached dynamic model must be preserved");
         let cache = std::fs::read_to_string(env.home.path().join("state/models-cache/openai.json")).unwrap();
         assert!(cache.contains("gpt-6-cached"), "disk cache must not be overwritten: {cache}");
