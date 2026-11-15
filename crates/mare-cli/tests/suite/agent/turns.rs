@@ -1,0 +1,536 @@
+//! Core agent turn loop: tool execution, batching, retries, overflow, abort, steer, follow-up.
+
+use crate::common::*;
+use serde_json::json;
+
+#[tokio::test]
+async fn tool_call_edits_file_and_session_resumes_with_same_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("hello.txt"), "hello\nworld\n").unwrap();
+        let script = json!([
+            { "text": "Reading.", "tool_calls": [{ "name": "read", "arguments": { "path": "hello.txt" } }] },
+            { "tool_calls": [{ "name": "edit", "arguments": { "path": "hello.txt",
+                "old_string": "world", "new_string": "mare" } }] },
+            { "text": "Changed world to mare." }
+        ]);
+        let h = env.host().faux(script.clone()).build().await;
+        let res = h.prompt("rename world", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert_eq!(res["text"], "Changed world to mare.");
+        assert_eq!(std::fs::read_to_string(env.cwd.join("hello.txt")).unwrap(), "hello\nmare\n");
+        // user, assistant(read), result, assistant(edit), result, assistant(final)
+        assert_eq!(res["messages"].as_array().unwrap().len(), 6);
+        h.shutdown().await;
+
+        let h = env.host().faux(script).resume().build().await;
+        assert_eq!(h.state().await["message_count"], 6);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn readonly_calls_batch_and_turn_stopping_can_continue() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("a.txt"), "alpha\n").unwrap();
+        std::fs::create_dir(env.cwd.join("d")).unwrap();
+        let script = json!([
+            { "tool_calls": [
+                { "name": "read", "arguments": { "path": "a.txt" } },
+                { "name": "ls", "arguments": { "path": "d" } } ] },
+            { "text": "first" },
+            { "text": "second" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local n = 0
+            C:on("agent/turn-stopping", function() n = n + 1; if n == 1 then return { message = "continue" } end end)"#,
+        )
+        .await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(res["text"], "second", "turn-stopping kept the loop going");
+        let msgs = res["messages"].as_array().unwrap();
+        // user, assistant(2 calls), result(read), result(ls), assistant(first), user(continue), assistant(second)
+        assert_eq!(msgs.len(), 7, "{res}");
+        assert_eq!((msgs[2]["tool_name"].as_str(), msgs[3]["tool_name"].as_str()), (Some("read"), Some("ls")));
+        assert!(msgs[2]["content"][0]["text"].as_str().unwrap().contains("alpha"));
+        assert_eq!(msgs[5]["content"][0]["text"], "continue");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn transient_model_error_is_retried() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "error": "overloaded", "retryable": true }, { "text": "recovered" }]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(json!({ "plugins": { "llm": { "retry_base_ms": 5 } } }))
+            .no_session()
+            .build()
+            .await;
+        let res = h.prompt("hi", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert_eq!(res["text"], "recovered");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn non_retryable_model_error_is_surfaced() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "error": "invalid api key", "retryable": false }, { "text": "never" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        let res = h.prompt("hi", json!({})).await.unwrap();
+        assert!(res["error"].as_str().unwrap_or("").contains("invalid api key"), "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn context_overflow_compacts_once_and_retries() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            // A real overflow leaves enough history for the wrapped summary to be smaller.
+            // The old seven-byte answer was shorter than the summary wrapper itself.
+            { "text": "looking ".repeat(300), "tool_calls": [{ "name": "ls", "arguments": {} }] },
+            { "error": "prompt is too long", "kind": "context_overflow" },
+            { "text": "## Original Request\nlook around" },
+            { "text": "after compaction" }
+        ]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(json!({ "plugins": { "compact": { "keep_recent_tokens": 1 } } }))
+            .no_session()
+            .build()
+            .await;
+        let res = h.prompt("look", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert_eq!(res["text"], "after compaction");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn context_overflow_stops_if_even_the_summary_cannot_shrink_history() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "text": "looking", "tool_calls": [{ "name": "ls", "arguments": {} }] },
+            { "error": "prompt is too long", "kind": "context_overflow" },
+            { "text": "## Original Request\nlook around" },
+            { "text": "## Original Request\nlook around" },
+            { "text": "## Original Request\nlook around" },
+            { "text": "must not retry with a larger context" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(&h, "COMPACT_ATTEMPTS = 0; C:on('compact/start', function() COMPACT_ATTEMPTS = COMPACT_ATTEMPTS + 1 end)").await;
+        let res = h.prompt("look", json!({})).await.unwrap();
+        assert!(res["error"].as_str().unwrap_or("").contains("prompt is too long"), "{res}");
+        assert_ne!(res["text"], "must not retry with a larger context");
+        let (attempts, committed): (i64, i64) = eval(
+            &h,
+            "local n = 0; for _, m in ipairs(A:messages()) do if m.compaction then n = n + 1 end end; return COMPACT_ATTEMPTS, n",
+        )
+        .await;
+        assert_eq!(attempts, 1, "a nonshrinking full-range summary must stop immediately");
+        assert_eq!(committed, 0, "a larger summary must not replace the original history");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn abort_mid_stream_ends_the_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "text": "x".repeat(4000), "delay_ms": 10 }, { "text": "next" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(&h, "STREAM_STARTED = false; C:on('agent/stream', function(e) if e.type == 'text_delta' then STREAM_STARTED = true end end)").await;
+        let h2 = h.clone();
+        let run = tokio::task::spawn_local(async move { h2.prompt("long answer please", json!({})).await.unwrap() });
+        wait_until(60, "stream to start", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return STREAM_STARTED").await }
+        })
+        .await;
+        // the 60 s ceiling only guards a hang; the stop itself must be prompt even under load
+        let aborted_at = std::time::Instant::now();
+        h.abort().await.unwrap();
+        let res =
+            tokio::time::timeout(std::time::Duration::from_secs(60), run).await.expect("abort was ignored").unwrap();
+        let stop = aborted_at.elapsed();
+        assert!(stop < std::time::Duration::from_secs(5), "the turn took {stop:?} to stop after the abort");
+        assert_eq!(res["error"], "aborted", "{res}");
+        assert!(!h.is_busy().await);
+        assert!(eval::<bool>(&h, "local lease=mare.request_lease(); if not lease then return false end; lease:release(); return true").await, "abort must release the request lease");
+        // what was streamed is kept (marked interrupted) and the model sees an abort marker
+        let msgs = res["messages"].as_array().unwrap();
+        let partial = msgs.iter().find(|m| m["role"] == "assistant").expect("partial assistant kept");
+        assert_eq!(partial["interrupted"], true, "{partial}");
+        assert!(partial["content"][0]["text"].as_str().unwrap().starts_with("xxxxxxxx"), "{partial}");
+        assert_eq!(msgs.last().unwrap()["turn_aborted"], true, "{res}");
+        // the next prompt starts cleanly
+        let res = h.prompt("again", json!({})).await.unwrap();
+        assert_eq!(res["text"], "next", "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn cancelled_lua_request_scope_releases_its_lease() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let task =
+            h.lua().load("local lease <close> = assert(mare.request_lease()); mare.task.sleep(5000)").exec_async();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), task).await.is_err());
+        assert!(
+            eval::<bool>(
+                &h,
+                "local lease=mare.request_lease(); if not lease then return false end; lease:release(); return true"
+            )
+            .await
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The request gate's public API (SPEC §3.6 part five): one lease at a time, released by
+/// `:release()`; `mare.reload_version()` moves with every reload; the old underscore names are
+/// deprecated aliases for one release (they warn, naming the new name).
+#[tokio::test]
+async fn request_lease_and_reload_version_are_public_with_deprecated_aliases() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (busy, again): (String, bool) = eval(
+            &h,
+            r#"local a = assert(mare.request_lease())
+               local b, why = mare.request_lease()
+               assert(b == nil)
+               a:release()
+               local c = mare.request_lease()
+               if c then c:release() end
+               return why, c ~= nil"#,
+        )
+        .await;
+        assert!(busy.contains("another request is in progress"), "{busy}");
+        assert!(again, "a released lease can be taken again");
+        let v1: String = eval(&h, "return mare.reload_version()").await;
+        h.kernel.reload(Some("copy")).await.unwrap();
+        assert_ne!(eval::<String>(&h, "return mare.reload_version()").await, v1, "a reload changes the version");
+        let (same, warned): (bool, String) = eval(
+            &h,
+            r#"local seen = {}
+               mare.ui.notify = function(m) seen[#seen + 1] = m end
+               local d = mare._request_lease(); if d then d:release() end
+               local same = d ~= nil and mare._reload_version() == mare.reload_version()
+               return same, table.concat(seen, "\n")"#,
+        )
+        .await;
+        assert!(same, "the aliases still work");
+        assert!(warned.contains("mare._request_lease is deprecated, use mare.request_lease instead"), "{warned}");
+        assert!(warned.contains("mare._reload_version is deprecated, use mare.reload_version instead"), "{warned}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn steer_while_busy_reaches_the_next_request() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "text": "y".repeat(1600), "delay_ms": 10, "tool_calls": [{ "name": "ls", "arguments": {} }] },
+            { "text": "steered" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"REQS = {} C:on("request/build", function(req) REQS[#REQS + 1] = mare.json.encode(req.messages) end)"#,
+        )
+        .await;
+        let h2 = h.clone();
+        let run = tokio::task::spawn_local(async move { h2.prompt("start", json!({})).await.unwrap() });
+        wait_until(WAIT_SECS, "turn to start", || {
+            let h = h.clone();
+            async move { h.is_busy().await }
+        })
+        .await;
+        h.steer("use the src dir").await.unwrap();
+        let res = run.await.unwrap();
+        assert_eq!(res["text"], "steered", "{res}");
+        let second: String = eval(&h, "return REQS[2] or ''").await;
+        assert!(second.contains("use the src dir"), "steer missing from the next request: {second}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn follow_up_runs_after_the_current_turn() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([{ "text": "z".repeat(1600), "delay_ms": 5 }, { "text": "follow answer" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        let h2 = h.clone();
+        let run = tokio::task::spawn_local(async move { h2.prompt("first", json!({})).await.unwrap() });
+        wait_until(WAIT_SECS, "turn to start", || {
+            let h = h.clone();
+            async move { h.is_busy().await }
+        })
+        .await;
+        h.follow_up("and then this").await.unwrap();
+        run.await.unwrap();
+        wait_until(WAIT_SECS, "follow-up turn", || {
+            let h = h.clone();
+            async move {
+                let last: String = eval(&h, "local m = A:messages(nil); local l = m[#m]; return l.role .. ':' .. ((l.content[1] or {}).text or '')").await;
+                last == "assistant:follow answer" && !h.is_busy().await
+            }
+        })
+        .await;
+        let order: String = eval(
+            &h,
+            r#"local t = {} for _, m in ipairs(A:messages(nil)) do if m.role == "user" then t[#t + 1] = m.content[1].text end end
+               return table.concat(t, "|")"#,
+        )
+        .await;
+        assert_eq!(order, "first|and then this");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tool_error_is_reported_to_the_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "missing.txt" } }] },
+            { "tool_calls": [{ "name": "no_such_tool", "arguments": {} }] },
+            { "text": "handled" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        h.kernel.add_tap(tx);
+        let res = h.prompt("go", json!({})).await.unwrap();
+        let mut terminal = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            if ev.name == "agent/tool-result" {
+                terminal.push(ev.payload);
+            }
+        }
+        assert_eq!(terminal.len(), 2, "{terminal:?}");
+        for event in &terminal {
+            assert_eq!(event["result_status"], "error");
+            assert_eq!(event["execution_status"], "unknown");
+            assert_eq!(event["call"]["id"], event["message"]["tool_call_id"]);
+            assert_eq!(event["message"]["is_error"], true);
+        }
+        assert_eq!(res["text"], "handled");
+        let msgs = res["messages"].as_array().unwrap();
+        let results: Vec<_> = msgs.iter().filter(|m| m["role"] == "tool_result").collect();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| r["is_error"] == true), "{results:?}");
+        assert!(results[1]["content"].to_string().contains("Unknown tool"), "{:?}", results[1]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn truncated_response_fails_its_tool_calls_without_running_them() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "stop": "length", "tool_calls": [{ "name": "write", "arguments": { "path": "cut.txt", "content": "half" } }] },
+            { "text": "retrying smaller" }
+        ]);
+        let h = env.host().faux(script).no_session().build().await;
+        expose(&h);
+        let res = h.prompt("write it", json!({})).await.unwrap();
+        assert!(!env.cwd.join("cut.txt").exists(), "a call from a truncated response ran");
+        let results = tool_results(&h).await;
+        assert!(results.contains("output token limit"), "{results}");
+        assert_eq!(res["text"], "retrying smaller", "the model gets another turn");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn parallel_safe_calls_respect_max_parallel_and_keep_model_order() {
+    local(async {
+        let env = TestEnv::new().await;
+        let calls: Vec<_> = (1..=5).map(|i| json!({ "name": "probe", "arguments": { "i": i } })).collect();
+        let script = json!([{ "tool_calls": calls }, { "text": "done" }]);
+        let h = env
+            .host()
+            .faux(script)
+            .no_session()
+            .config(json!({ "plugins": { "agent": { "max_parallel": 2 } } }))
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"RUNNING, PEAK, ORDER = 0, 0, {}
+            T:register(C, "probe", { description = "x", parameters = { type = "object", properties = {} },
+                concurrency_safe = function(args) return args.i ~= 99 end,
+                execute = function(args)
+                    RUNNING = RUNNING + 1; PEAK = math.max(PEAK, RUNNING)
+                    mare.task.sleep(60 - args.i * 10) -- later calls finish first
+                    RUNNING = RUNNING - 1
+                    return "r" .. args.i
+                end })
+            C:on("agent/message", function(ev)
+                if ev.message.role == "tool_result" then ORDER[#ORDER + 1] = ev.message.content[1].text end
+            end)"#,
+        )
+        .await;
+        let res = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(res["text"], "done", "{res}");
+        let (peak, order): (i64, String) = eval(&h, "return PEAK, table.concat(ORDER, ',')").await;
+        assert_eq!(peak, 2, "max_parallel caps concurrency");
+        assert_eq!(order, "r1,r2,r3,r4,r5", "results commit in the model's order");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_paused_turn_continues_without_a_user_message() {
+    local(async {
+        let env = TestEnv::new().await;
+        // Anthropic pause_turn: the paused reply goes back as it is and the server continues; no
+        // user message is added in between (Kimi anthropic.ts:62-91)
+        let script = json!([{ "text": "searching", "stop": "paused" }, { "text": "found it" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        let res = h.prompt("look it up", json!({})).await.unwrap();
+        assert_eq!(res["text"], "found it", "{res}");
+        let roles: Vec<&str> = res["messages"].as_array().unwrap().iter().filter_map(|m| m["role"].as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "assistant"], "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_same_tool_call_repeated_gets_a_reminder_but_still_runs() {
+    local(async {
+        let env = TestEnv::new().await;
+        let ls = json!({ "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] });
+        let script = json!([ls, ls, ls, { "text": "done" }]);
+        let h = env.host().faux(script).no_session().build().await;
+        let res = h.prompt("look around", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let msgs = serde_json::to_string(&res["messages"]).unwrap();
+        // dsh repeat-tool-reminder: advisory at the 3rd identical call, never a refusal
+        assert!(msgs.contains("You are repeating the exact same tool call"), "{msgs}");
+        let results = res["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool_result").count();
+        assert_eq!(results, 3, "every call still ran");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn the_repeat_reminder_preview_cuts_cjk_and_emoji_arguments_on_character_boundaries() {
+    local(async {
+        let env = TestEnv::new().await;
+        let ls = json!({ "tool_calls": [{ "name": "ls", "arguments": { "path": "日本語のパス🙂🙂" } }] });
+        let script = json!([ls, ls, ls, { "text": "done" }]);
+        let cfg = json!({ "plugins": { "repeat-guard": { "thresholds": [2, 3], "arguments_preview_chars": 13 } } });
+        let h = env.host().faux(script).config(cfg).no_session().build().await;
+        // the detailed reminder fires at the 3rd call; its preview keeps 13 code points of
+        // `{"path":"日本語のパス🙂🙂"}` (19 in all) — a byte cut would split 本 in half
+        let res = h.prompt("look around", json!({})).await.unwrap();
+        let msgs = serde_json::to_string(&res["messages"]).unwrap();
+        assert!(msgs.contains(r#"- arguments: {\"path\":\"日本語の… (+6 more chars)"#), "{msgs}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §3.6 part four: a real `mare` killed while a model request is in flight; the resumed
+/// retry reuses the stable request id, so the crash guard counts the crash (the old fingerprint
+/// from the history tail changed once `aborted` was appended, and never accumulated).
+#[tokio::test]
+async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counted() {
+    local(async {
+        let env = TestEnv::new().await;
+        let slow = env.cwd.join("slow.json");
+        std::fs::write(&slow, json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }]).to_string()).unwrap();
+        let mut child = std::process::Command::new(mare_bin())
+            .args(["--yolo", "--model", "faux/echo", "-p", "go"])
+            .env("MARE_HOME", env.home.path())
+            .env("MARE_FAUX_SCRIPT", &slow)
+            .current_dir(&env.cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        // wait until the request marker is on disk and the crash guard marks it in flight
+        let guard = env.home.path().join("state/crash-guard.json");
+        let t0 = std::time::Instant::now();
+        let id = loop {
+            if let Ok(g) = std::fs::read_to_string(&guard)
+                && let Some(i) = g.find("\"req:")
+            {
+                break g[i + 5..].split('"').next().unwrap().to_string();
+            }
+            assert!(child.try_wait().unwrap().is_none(), "mare exited before the request was in flight");
+            // a ceiling only (a debug build starting under a loaded machine takes tens of seconds);
+            // the marker is the condition
+            assert!(t0.elapsed() < std::time::Duration::from_secs(100), "the request never got in flight");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        child.kill().unwrap(); // SIGKILL mid-request: no cleanup
+        child.wait().unwrap();
+
+        let h = env.host().faux(json!([{ "text": "recovered" }])).resume().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"local orig = mare.crash.begin
+               mare.crash.begin = function(fp) local n = orig(fp) FP, CRASHES = fp, n return n end"#,
+        )
+        .await;
+        let pending: String = eval(&h, "local p = A:pending_request(nil) return p and p.id or ''").await;
+        assert_eq!(pending, id, "resume picks up the interrupted request");
+        let res: String = eval(&h, "local r = A:continue(nil) return tostring(r.error)").await;
+        assert_eq!(res, "nil", "the retry succeeded");
+        let (fp, crashes): (String, i64) = eval(&h, "return FP, CRASHES").await;
+        assert_eq!(fp, format!("req:{id}"), "the retry reuses the request id");
+        assert_eq!(crashes, 1, "the crash counts toward the limit");
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let raw = std::fs::read_to_string(path).unwrap();
+        assert!(raw.contains(r#""kind":"agent/request-aborted""#), "the interrupted attempt is recorded");
+        assert!(raw.contains(r#""attempt":1"#), "the attempt count is persisted before the retry");
+        assert!(!raw.contains("xxxxxxxx"), "no streamed partial reply was written");
+    })
+    .await
+}
