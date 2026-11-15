@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 pub(super) struct Pressure {
@@ -50,7 +50,7 @@ impl Pressure {
         assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
         let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
         let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
-        let mut command = Command::new(mare_bin());
+        let mut command = mare_cmd();
         command.args(["-p", "--json", "--model", "faux/echo", "--no-session", "--yolo"]);
         if timeout {
             command.args(["--timeout", "300ms"]);

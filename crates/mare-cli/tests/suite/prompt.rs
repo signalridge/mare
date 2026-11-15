@@ -312,7 +312,7 @@ fn a_replaced_system_prompt_is_announced_once_on_stderr() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "done" }]).to_string()).unwrap();
     let run = || {
-        let out = std::process::Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["-p", "go", "--model", "faux/echo", "--no-session"])
             .current_dir(&work)
             .env("MARE_HOME", home.path())

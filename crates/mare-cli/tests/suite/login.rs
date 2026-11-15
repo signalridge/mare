@@ -531,7 +531,7 @@ async fn login_subcommands() {
     use std::io::Write;
     let env = TestEnv::new().await;
     let run = |args: &[&str], stdin: Option<&str>| {
-        let mut c = std::process::Command::new(mare_bin());
+        let mut c = mare_cmd();
         c.args(args)
             .current_dir(&env.cwd)
             .env("MARE_HOME", env.home.path())

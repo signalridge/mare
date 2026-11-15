@@ -345,12 +345,9 @@ async fn initial_handoff_failure_surfaces_as_rejected_and_does_not_emit_finished
 
 #[test]
 fn rpc_session_metadata_and_transition_parity() {
-    use std::{
-        io::BufReader,
-        process::{Command, Stdio},
-    };
+    use std::{io::BufReader, process::Stdio};
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())

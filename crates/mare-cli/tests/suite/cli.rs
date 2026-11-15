@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 /// `mare -p … <args>` with `stdin` piped in: (exit code, stdout, stderr).
 fn headless(home: &std::path::Path, args: &[&str], stdin: Option<&[u8]>) -> (Option<i32>, String, String) {
-    let mut c = Command::new(mare_bin());
+    let mut c = mare_cmd();
     c.args(["-p", "--model", "faux/echo", "--no-session"])
         .args(args)
         .env("MARE_HOME", home)
@@ -66,7 +66,7 @@ fn piped_stdin_is_appended_read_with_dash_or_alone_and_empty_input_is_handled() 
 #[test]
 fn a_stdin_pipe_without_eof_does_not_hang_a_prompt_argument() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["-p", "--model", "faux/echo", "--no-session", "hello"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -95,7 +95,7 @@ fn headless_stops_quietly_when_stdout_is_closed() {
     let script = home.path().join("faux.json");
     // a slow, long stream: the run would take ~20 s if it kept going for nobody
     std::fs::write(&script, json!([{ "text": "x".repeat(2000), "delay_ms": 10 }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--json", "--model", "faux/echo", "--no-session", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -137,7 +137,7 @@ fn headless_sigterm_ends_the_run() {
             .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--json", "--model", "faux/echo", "--no-session", "--yolo", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -171,7 +171,7 @@ fn headless_sigterm_ends_the_run() {
 #[test]
 fn rpc_rejects_malformed_oversized_and_unknown_requests_and_keeps_going() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -264,7 +264,7 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
         std::fs::write(dir.join("init.lua"), "return { name='probe', config={count=1}, apply=function() end }")
             .unwrap();
         for strict in [false, true] {
-            let mut cmd = Command::new(mare_bin());
+            let mut cmd = mare_cmd();
             cmd.args(["-p", "--model", "faux/echo", "--no-session"])
                 .env("MARE_HOME", home.path())
                 .current_dir(home.path())
@@ -315,7 +315,7 @@ fn invocation_config_overrides_warn_and_strict_config_refuses() {
         ("MARE_APPROVAL_POLICY", "42", "expects a string or table", 1),
     ] {
         for strict in [false, true] {
-            let mut cmd = Command::new(mare_bin());
+            let mut cmd = mare_cmd();
             cmd.args(["-p", "--model", "faux/echo", "--no-session"])
                 .env("MARE_HOME", home.path())
                 .env(var, val)
@@ -380,7 +380,7 @@ fn strict_config_rpc_startup_rejects_invocation_type_warnings() {
     let home = tempfile::tempdir().unwrap();
     for (set_arg, expected) in [("editor=42", "expects a string"), ("approval_policy=42", "expects a string or table")]
     {
-        let output = Command::new(mare_bin())
+        let output = mare_cmd()
             .args(["--rpc", "--strict-config", "--model", "faux/echo", "--set", set_arg, "--no-session"])
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
@@ -391,7 +391,7 @@ fn strict_config_rpc_startup_rejects_invocation_type_warnings() {
         assert_eq!(output.status.code(), Some(2), "{set_arg}: {err}");
         assert!(err.contains(expected) && err.contains("cli") && err.contains("--strict-config"), "{set_arg}: {err}");
     }
-    let output = Command::new(mare_bin())
+    let output = mare_cmd()
         .args(["--rpc", "--strict-config", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_REDUCE_MOTION", "oops")
@@ -425,7 +425,7 @@ fn a_nested_mare_does_not_take_the_injected_session_model_as_its_model() {
     let cfg = home.path().join("config");
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(cfg.join("init.lua"), "mare.setup { model = 'faux/echo' }\n").unwrap();
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["-p", "--no-session", "hi"])
         .env("MARE_HOME", home.path())
         .env("MARE_SESSION_MODEL", "outer-provider/outer-model")
@@ -491,7 +491,7 @@ fn invalid_set_values_are_usage_errors() {
     let (code, _, err) = headless(home.path(), &["--set", "foo", "hi"], None);
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("KEY=VALUE"), "{err}");
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["--json", "--model", "faux/echo", "--no-session", "--set", "plugins.x={broken", "hi"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -510,7 +510,7 @@ fn invalid_set_values_are_usage_errors() {
 fn sandbox_status_requires_a_self_test_only_when_requested() {
     let home = tempfile::tempdir().unwrap();
     for (extra, expected) in [(None, 0), (Some("--require-full"), 1)] {
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["sandbox", "status"])
             .args(extra)
             .env("MARE_HOME", home.path())
@@ -531,7 +531,7 @@ fn sandbox_status_requires_a_self_test_only_when_requested() {
 fn doctor_has_no_colour_off_a_terminal_and_a_json_mode() {
     let home = tempfile::tempdir().unwrap();
     let run = |args: &[&str]| {
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .arg("doctor")
             .args(args)
             .env("MARE_HOME", home.path())
@@ -552,7 +552,7 @@ fn doctor_has_no_colour_off_a_terminal_and_a_json_mode() {
 
 #[test]
 fn version_is_long_and_completion_scripts_are_generated() {
-    let out = Command::new(mare_bin()).arg("--version").output().unwrap();
+    let out = mare_cmd().arg("--version").output().unwrap();
     let v = String::from_utf8_lossy(&out.stdout);
     assert!(v.contains("commit:") && v.contains("target:"), "{v}");
     let head = Command::new("git")
@@ -564,11 +564,11 @@ fn version_is_long_and_completion_scripts_are_generated() {
         let expected = String::from_utf8_lossy(&head.stdout).trim().to_string();
         assert!(v.contains(&format!("commit: {expected}")), "the binary must report its source revision: {v}");
     }
-    let out = Command::new(mare_bin()).args(["completion", "bash"]).output().unwrap();
+    let out = mare_cmd().args(["completion", "bash"]).output().unwrap();
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("_mare"), "bash completion");
     // --timeout is for headless runs only
-    let out = Command::new(mare_bin()).args(["--rpc", "--timeout", "5s"]).stdin(Stdio::null()).output().unwrap();
+    let out = mare_cmd().args(["--rpc", "--timeout", "5s"]).stdin(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
 }
 
@@ -609,7 +609,7 @@ return {
     .unwrap();
 
     // 1. `--help` displays "Extension CLI Flags" with registered flags.
-    let help_out = Command::new(mare_bin())
+    let help_out = mare_cmd()
         .arg("--help")
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -624,7 +624,7 @@ return {
     assert!(help.contains("--plugin-str <VALUE>"), "{help}");
 
     // 2. Passing extension flags reaches runtime `flags.get` / `flags.list` via `--rpc`.
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--plugin-bool", "--plugin-str", "canary"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -684,14 +684,14 @@ return {
         r#"return { name = "proj-flag", flags = { ["proj-only"] = { type = "boolean" } } }"#,
     )
     .unwrap();
-    let denied = Command::new(mare_bin())
+    let denied = mare_cmd()
         .args(["-C", proj.to_str().unwrap(), "--proj-only", "--json", "-p", "--model", "faux/echo", "hi"])
         .env("MARE_HOME", home.path())
         .stdin(Stdio::null())
         .output()
         .unwrap();
     assert_eq!(denied.status.code(), Some(2));
-    let approved = Command::new(mare_bin())
+    let approved = mare_cmd()
         .args([
             "-C",
             proj.to_str().unwrap(),

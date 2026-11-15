@@ -124,10 +124,7 @@ pub(crate) fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Res
 }
 
 fn is_loopback(url: &str) -> bool {
-    url::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| h == "localhost" || h == "127.0.0.1" || h == "[::1]" || h == "::1"))
-        .unwrap_or(false)
+    url::Url::parse(url).ok().and_then(|u| u.host_str().map(crate::http::is_loopback_host)).unwrap_or(false)
 }
 
 /// The metadata document at a configured `auth_server_metadata_url` (pi `authServerMetadataUrl`:
@@ -146,6 +143,8 @@ async fn fetch_metadata(url: &str) -> Result<AuthorizationMetadata, String> {
 }
 
 pub(crate) async fn auth_manager(url: &str, key: &str, opts: &OAuthOpts) -> Result<AuthorizationManager, String> {
+    crate::http::check_offline_url(url)?;
+    let http = crate::http::build_client(crate::http::base_builder()?)?;
     // a local development server is on a private address by definition; otherwise rmcp's default
     // refuses metadata/token endpoints that resolve to private ranges
     let mut m = if is_loopback(url) {
@@ -154,6 +153,7 @@ pub(crate) async fn auth_manager(url: &str, key: &str, opts: &OAuthOpts) -> Resu
         AuthorizationManager::new(url).await
     }
     .map_err(|e| e.to_string())?;
+    m.with_client(http).map_err(|e| e.to_string())?;
     m.set_credential_store(FileCredentialStore(oauth_file(key, url)));
     if let Some(meta) = &opts.auth_server_metadata_url {
         m.set_metadata(fetch_metadata(meta).await?);
@@ -244,6 +244,7 @@ pub struct OAuthLogin {
 /// Start a login: listen on 127.0.0.1 and ::1 (same port; `callback_port` when configured),
 /// discover (or take the configured) authorization server metadata, and build the URL to open.
 pub(crate) async fn begin(server_url: String, key: String, opts: OAuthOpts) -> Result<OAuthLogin, String> {
+    crate::http::check_offline_url(&server_url)?;
     let port = opts.callback_port.unwrap_or(0);
     let v4 = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
@@ -440,5 +441,87 @@ mod tests {
         drop(sock);
         let page = client.await.unwrap();
         assert!(page.starts_with("HTTP/1.1 400") && page.contains("access_denied") && page.contains("nope"), "{page}");
+    }
+
+    #[tokio::test]
+    async fn oauth_begin_enforces_offline_guard_and_allows_loopback_discovery() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let prev_home = std::env::var_os("MARE_HOME");
+        // Safety: test-only env setup restored before returning, or use isolated check.
+        // Note: oauth_file uses state_dir(), which doesn't affect network check in begin().
+        let _ = (dir, prev_home);
+
+        // 1. Non-loopback server URL must be rejected before any network I/O.
+        let err = match begin("https://example.com/mcp".into(), "srv".into(), OAuthOpts::default()).await {
+            Ok(_) => panic!("expected offline guard to reject non-loopback OAuth server URL"),
+            Err(e) => e,
+        };
+        assert!(err.contains("offline test guard"), "expected offline test guard error, got: {err}");
+
+        // 2. Loopback server redirecting OAuth discovery to a non-loopback URL must be rejected
+        //    (proves rmcp discovery uses mare_binding::http's redirect/offline guard; rmcp wraps the
+        //    redirect-policy error as "OAuth metadata discovery failed for ...").
+        let redir_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let redir_port = redir_listener.local_addr().unwrap().port();
+        let redir_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let redir_hits_srv = redir_hits.clone();
+        let redir_srv = tokio::spawn(async move {
+            for _ in 0..4 {
+                let Ok((mut s, _)) = redir_listener.accept().await else { break };
+                redir_hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let resp = "HTTP/1.1 302 Found\r\nLocation: https://example.com/.well-known/oauth-authorization-server\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        let redir_err =
+            match begin(format!("http://127.0.0.1:{redir_port}/mcp"), "srv".into(), OAuthOpts::default()).await {
+                Ok(_) => panic!("expected offline guard to block OAuth discovery redirect to example.com"),
+                Err(e) => e,
+            };
+        redir_srv.abort();
+        assert!(
+            redir_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "expected discovery request to hit loopback server before redirect block"
+        );
+        assert!(
+            redir_err.contains("offline test guard") || redir_err.contains("OAuth metadata discovery failed"),
+            "expected offline guard or wrapped discovery failure on redirect, got: {redir_err}"
+        );
+
+        // 3. Positive loopback case: loopback server with metadata + preregistered client succeeds.
+        let ok_listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let ok_port = ok_listener.local_addr().unwrap().port();
+        let meta_body = format!(
+            r#"{{"issuer":"http://127.0.0.1:{ok_port}/mcp","authorization_endpoint":"http://127.0.0.1:{ok_port}/authorize","token_endpoint":"http://127.0.0.1:{ok_port}/token","response_types_supported":["code"]}}"#
+        );
+        let ok_srv = tokio::spawn(async move {
+            loop {
+                let Ok((mut s, _)) = ok_listener.accept().await else { break };
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.contains("/.well-known/oauth-authorization-server") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{meta_body}",
+                        meta_body.len()
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                };
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+        let opts = OAuthOpts { client_id: Some("test-client".into()), ..Default::default() };
+        let login = begin(format!("http://127.0.0.1:{ok_port}/mcp"), "srv".into(), opts).await.unwrap();
+        ok_srv.abort();
+        assert!(
+            login.url.starts_with(&format!("http://127.0.0.1:{ok_port}/authorize")),
+            "unexpected auth url: {}",
+            login.url
+        );
     }
 }

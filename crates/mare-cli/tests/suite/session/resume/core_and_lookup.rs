@@ -322,7 +322,7 @@ async fn resuming_a_session_whose_directory_is_gone_runs_in_the_current_one() {
 fn headless_resume_of_nothing_exits_1() {
     let home = tempfile::tempdir().unwrap();
     for args in [vec!["--resume", "nope"], vec!["-c"], vec!["--resume", "-1"]] {
-        let out = std::process::Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["-p", "--model", "faux/echo"])
             .args(&args)
             .arg("hi")

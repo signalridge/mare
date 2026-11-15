@@ -3,7 +3,7 @@
 
 use super::*;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn write_rpc_init(home: &std::path::Path, servers_lua: &str) {
     std::fs::create_dir_all(home.join("config")).unwrap();
@@ -38,7 +38,7 @@ fn rpc_mcp_methods_cover_servers_list_connect_reconnect_resources_read_prompts_g
             serde_json::to_string(&lazy_cfg).unwrap()
         ),
     );
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -136,7 +136,7 @@ fn rpc_mcp_elicitation_capability_handles_form_url_and_abort_cancel() {
             serde_json::to_string(&cfg).unwrap()
         ),
     );
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)

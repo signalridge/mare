@@ -2,7 +2,7 @@
 use crate::common::*;
 use serde_json::{Value, json};
 use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 const PROBE: &str = r#"
 return {name='namespace-probe',inject={'tools'},apply=function(ctx)
@@ -134,7 +134,7 @@ fn namespace_rpc_headless_and_restart_preserve_exact_json() {
     let script_path = home.path().join("faux.json");
     std::fs::write(&script_path, script().to_string()).unwrap();
     let launch = || {
-        let mut child = Command::new(mare_bin())
+        let mut child = mare_cmd()
             .args(["--rpc", "--yolo", "--no-session", "--model", "faux/echo"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
@@ -173,7 +173,7 @@ fn namespace_rpc_headless_and_restart_preserve_exact_json() {
     assert_eq!(restored["result"]["snapshot"]["revision"], 1);
     rpc.call("shutdown", json!({}), |_| json!(null));
     assert!(child.wait().unwrap().success());
-    let output = Command::new(mare_bin())
+    let output = mare_cmd()
         .args(["-p", "--json", "--no-session", "--model", "faux/echo", "--yolo", "Use namespace_probe then finish"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script_path)

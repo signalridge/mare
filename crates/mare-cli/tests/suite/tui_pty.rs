@@ -100,6 +100,9 @@ impl Pty {
         env.push(("TERM".into(), "xterm-256color".into()));
         // no startup probe: nothing answers it in a bare pty (it would just wait out its deadline)
         env.push(("MARE_NO_TERM_PROBE".into(), "1".into()));
+        // NOTE (M11-LANG pty.rs compatibility): any `MARE_*` env filter (such as `!k.starts_with("MARE_")`
+        // in extracted PTY drivers) strips `MARE_TEST_OFFLINE`, so `MARE_TEST_OFFLINE=1` MUST be
+        // explicitly re-injected after filtering unless `MARE_TEST_ALLOW_LIVE=1`.
         if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
             env.retain(|(name, _)| name != "MARE_TEST_OFFLINE");
             env.push(("MARE_TEST_OFFLINE".into(), "1".into()));
@@ -515,7 +518,7 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 fn a_terminal_gone_without_sighup_still_exits() {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
@@ -538,7 +541,7 @@ fn a_terminal_gone_without_sighup_still_exits() {
     let ws = libc::winsize { ws_row: 30, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
     // SAFETY: TIOCSWINSZ reads one winsize from a valid pointer on a valid fd
     unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&slave), libc::TIOCSWINSZ, &ws) };
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.args(["--model", "faux/echo"])
         .current_dir(work.path())
         .env("MARE_HOME", home.path())

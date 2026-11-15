@@ -59,7 +59,7 @@ return {
 /// Run `mare` until it parks at `window`, kill -9 it, resume with `-c`, and return the tool
 /// results persisted in the session file (call id -> texts) plus how often `effect` ran.
 fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<String>>, String) {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let work = tempfile::tempdir().unwrap();
     let cwd = dunce::canonicalize(work.path()).unwrap();
@@ -78,7 +78,7 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
     );
     let second = script("s2.json", json!([{ "text": "ok" }]));
     let run = |args: &[&str], faux: &std::path::Path, window: Option<&str>| {
-        let mut c = Command::new(mare_bin());
+        let mut c = mare_cmd();
         c.args(["--yolo", "--model", "faux/echo"])
             .args(args)
             .env("MARE_HOME", home.path())

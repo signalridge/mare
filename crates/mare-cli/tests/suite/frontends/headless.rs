@@ -11,7 +11,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
             .to_string(),
     )
     .unwrap();
-    let mut mare = Command::new(mare_bin());
+    let mut mare = mare_cmd();
     // Windows' default sandbox tier has no network control, so the read-only preset of this
     // untrusted folder asks before every shell command (permissions/vote.lua `net_note`) and
     // headless denies it: the call runs there only without approvals
@@ -55,8 +55,7 @@ fn headless_json_emits_one_event_per_line_in_turn_order() {
 
 #[test]
 fn headless_usage_error_starts_with_protocol_version() {
-    let out =
-        Command::new(mare_bin()).args(["--json", "--timeout", "invalid", "go"]).stdin(Stdio::null()).output().unwrap();
+    let out = mare_cmd().args(["--json", "--timeout", "invalid", "go"]).stdin(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     let lines: Vec<Value> =
         String::from_utf8(out.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
@@ -74,7 +73,7 @@ fn headless_json_streams_deltas_only_when_asked() {
         let mut args = vec!["--json", "--model", "faux/echo", "--no-session"];
         args.extend_from_slice(extra);
         args.push("a long enough prompt to stream in more than one chunk");
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .args(&args)
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
@@ -102,7 +101,7 @@ fn no_session_runs_are_marked_ephemeral_in_the_session_record() {
         let mut args = vec!["--json", "--model", "faux/echo"];
         args.extend_from_slice(extra);
         args.push("hi");
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .args(&args)
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
@@ -140,7 +139,7 @@ fn headless_run_with(script: Value, extra: &[&str], init_lua: &str) -> (Option<i
     }
     let mut args = vec!["--json", "--model", "faux/echo", "--no-session"];
     args.extend_from_slice(extra);
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(&args)
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &path)
@@ -292,7 +291,7 @@ fn headless_invalid_builtin_event_reports_failure() {
     .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["--json", "--model", "faux/echo", "--no-session", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -332,7 +331,7 @@ fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
         let script = home.path().join("script.json");
         std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
         let set = format!("public_events={}", json!(["example/event", selection]));
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["--json", "--model", "faux/echo", "--no-session", "--set", &set, "go"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
@@ -360,7 +359,7 @@ fn headless_timeout_during_streaming_emits_turn_failed_and_settled() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "x".repeat(4000), "delay_ms": 20 }]).to_string()).unwrap();
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["--json", "--stream-deltas", "--model", "faux/echo", "--no-session", "--timeout", "300ms", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)

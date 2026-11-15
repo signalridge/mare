@@ -16,7 +16,7 @@ use std::io::BufReader;
 #[cfg(unix)]
 use std::os::unix::net::UnixStream as Conn;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::common::*;
@@ -100,7 +100,7 @@ fn session_env(script: Value, peer: &str, ui: bool, env: &[(&str, &str)], plugin
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(cfg.join("init.lua"), format!("mare.setup {{ peer = {{ {peer} }} }}\n")).unwrap();
     }
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--peer", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -597,7 +597,7 @@ fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
     let state = s.primary.call("state.get", json!({}), |_| json!(null));
     let session_id = state["result"]["session"]["id"].as_str().map(str::to_string);
     // what a tool's child process does: MARE_PEER_SOCKET (+ MARE_SESSION_ID) from its environment
-    let send = Command::new(mare_bin())
+    let send = mare_cmd()
         .args(["peer", "send", "build finished: 3 warnings"])
         .env("MARE_PEER_SOCKET", &s.sock)
         .env("MARE_SESSION_ID", session_id.clone().unwrap_or_default())
@@ -623,7 +623,7 @@ fn a_child_process_sends_to_its_own_session_and_the_message_is_held() {
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "held");
     // without the variable (and no --to) it refuses instead of guessing a session
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["peer", "send", "hello"])
         .env_remove("MARE_PEER_SOCKET")
         .env("MARE_HOME", s._home.path())

@@ -3,7 +3,7 @@
 //! branch summaries through compaction, sub-agent/workflow status, tool-table changes in
 //! /profile, and the runtime info's "already allowed" list.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::common::*;
 use serde_json::json;
@@ -54,7 +54,7 @@ const PROVIDER_VARS: &[&str] = &[
 ];
 
 fn doctor(home: &std::path::Path, envs: &[(&str, &str)]) -> String {
-    let mut c = Command::new(mare_bin());
+    let mut c = mare_cmd();
     c.arg("doctor").env("MARE_HOME", home).current_dir(home).stdin(Stdio::null());
     // the developer's own credentials never take part
     for k in PROVIDER_VARS {
@@ -471,7 +471,7 @@ fn concurrent_auth_writes_from_two_processes_keep_both() {
     )
     .unwrap();
     let spawn = |who: &str| {
-        let mut c = Command::new(mare_bin());
+        let mut c = mare_cmd();
         c.arg("doctor").env("MARE_HOME", home.path()).env("WRITER", who).current_dir(home.path());
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         c.spawn().unwrap()

@@ -2,7 +2,7 @@
 //! `agent:prompt`, and provider request wire forwarding).
 
 use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ fn run_cli(
     args: &[&str],
     faux_script: Option<&Value>,
 ) -> (Option<i32>, String, String) {
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.args(args)
         .env("MARE_HOME", home)
         .current_dir(cwd)
@@ -216,7 +216,7 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)
@@ -280,7 +280,7 @@ fn rpc_prompt_rejects_output_schema_when_busy() {
     // A slow faux turn keeps the agent busy while we issue a second prompt with outputSchema.
     let faux_script = home.path().join("faux-busy.json");
     std::fs::write(&faux_script, json!([{ "text": "done", "delay_ms": 400 }]).to_string()).unwrap();
-    let mut held = Command::new(mare_bin())
+    let mut held = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_script)

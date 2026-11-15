@@ -13,7 +13,7 @@ fn prompt_request_ids_are_idempotent() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -47,7 +47,7 @@ fn prompt_request_id_survives_session_switch_a_b_a() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "turn-a" }, { "text": "turn-b" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -103,7 +103,7 @@ fn rpc_prompt_fails_while_startup_is_blocked() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "answered" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "-c"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -189,7 +189,7 @@ fn rpc_session_methods_work_against_a_replaced_session_service() {
 }"#,
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -232,7 +232,7 @@ fn rpc_select_forwards_string_and_list_bodies() {
     end }"#,
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -266,7 +266,7 @@ fn oversized_prompt_request_id_is_rejected_before_execution() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "first-scripted-answer" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -301,7 +301,7 @@ fn empty_prompt_request_id_is_rejected_before_execution() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "first-scripted-answer" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -335,7 +335,7 @@ fn failed_session_delete_keeps_prompt_request_receipts() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)

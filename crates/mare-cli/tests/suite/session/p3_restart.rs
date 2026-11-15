@@ -1,10 +1,7 @@
 //! P3 restart durability: queued edits with attachments during failed switch prep survive process restart.
 
 use super::*;
-use std::{
-    io::BufReader,
-    process::{Command, Stdio},
-};
+use std::{io::BufReader, process::Stdio};
 
 const TINY_PNG_BASE64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
@@ -66,7 +63,7 @@ return {{
 
     // Process 1: create target session, switch to a new old session, enqueue a follow-up,
     // then edit that queued item (with text, image attachment, and marker) during switch prep so the switch fails.
-    let mut child1 = Command::new(mare_bin())
+    let mut child1 = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &s1)
@@ -130,7 +127,7 @@ return {{
     assert!(st1.success(), "process 1 exited with {st1}");
 
     // Process 2: restart `mare --rpc` against the same MARE_HOME and resume the old session.
-    let mut child2 = Command::new(mare_bin())
+    let mut child2 = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--resume", &old_path])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &s2)

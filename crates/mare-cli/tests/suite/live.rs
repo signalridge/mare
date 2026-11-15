@@ -173,7 +173,7 @@ end)
     )
     .unwrap();
     let t0 = Instant::now();
-    let mut cmd = std::process::Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     // Registration seam for the `live` group (opencode Go): explicitly opt out of the default offline test guard.
     cmd.env("MARE_TEST_ALLOW_LIVE", "1");
     cmd.args(["-p", "--json", "--permission", "auto", "--model"]).arg(format!("opencode-go/{}", live.model));

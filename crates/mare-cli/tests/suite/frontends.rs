@@ -2,7 +2,7 @@
 //! stdio, the headless `--json` event contract, and terminal restore under a PTY.
 
 use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -85,7 +85,7 @@ mare.options["plugins.probe.hidden"] = { type = "string", sensitive = true }
 mare.config_sensitive("plugins.probe.private_value")
 "#;
     std::fs::write(cfg_dir.join("init.lua"), init_lua).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -249,7 +249,7 @@ fn rpc_realtime_and_video_report_unsupported_capabilities_and_errors() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "still alive" }]).to_string()).unwrap();
 
-    let schema_out = Command::new(mare_bin()).args(["rpc", "schema"]).env("MARE_HOME", home.path()).output().unwrap();
+    let schema_out = mare_cmd().args(["rpc", "schema"]).env("MARE_HOME", home.path()).output().unwrap();
     assert!(schema_out.status.success(), "{}", String::from_utf8_lossy(&schema_out.stderr));
     let schema: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
     for m in ["realtime.start", "realtime.append", "realtime.stop"] {
@@ -258,7 +258,7 @@ fn rpc_realtime_and_video_report_unsupported_capabilities_and_errors() {
     assert!(schema["notifications"]["realtime.audio_delta"].is_object());
     assert_eq!(schema["errors"]["unsupported"]["number"], -32000);
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -345,7 +345,7 @@ return {
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "vid/v1", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -444,7 +444,7 @@ fn rpc_c9_ui_forwarding_select_callbacks_editor_widgets_and_questions() {
     end }"#,
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())

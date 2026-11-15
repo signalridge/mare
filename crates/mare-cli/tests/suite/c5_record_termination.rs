@@ -3,7 +3,7 @@
 use crate::common::*;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn msg(id: &str, parent: Option<&str>, role: &str, text: &str) -> Value {
     json!({
@@ -136,7 +136,7 @@ fn rpc_custom_records_bind_owner_and_report_durability() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "rpc ok" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -291,7 +291,7 @@ fn headless_settled_carries_structured_termination_reason() {
         let home = tempfile::tempdir().unwrap();
         let script_path = home.path().join("script.json");
         std::fs::write(&script_path, script.to_string()).unwrap();
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["--json", "--model", "faux/echo", "--no-session"])
             .args(extra_args)
             .arg("go")

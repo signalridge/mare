@@ -3,7 +3,7 @@
 use crate::common::*;
 use serde_json::json;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 fn spawn_rpc_with_probe(
     home: &std::path::Path,
@@ -34,7 +34,7 @@ fn spawn_rpc_with_probe(
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--no-session", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home)
         .current_dir(home)
@@ -169,7 +169,7 @@ fn spawn_rpc_with_args(
     home: &std::path::Path,
     extra_args: &[&str],
 ) -> (std::process::Child, LineRpc<BufReader<std::process::ChildStdout>, std::process::ChildStdin>) {
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--no-session", "--model", "faux/echo"]);
     cmd.args(extra_args);
     let mut child = cmd

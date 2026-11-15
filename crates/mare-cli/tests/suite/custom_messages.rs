@@ -2,7 +2,7 @@
 //! (`session:record` / `entry_renderer`) vs entering model context (`message:append`),
 //! Markdown transforms across surfaces, and RPC schema/events parity.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 
 use mare_host::{Host, HostOptions};
@@ -494,7 +494,7 @@ async fn rpc_schema_events_and_custom_message_vs_entry_parity() {
 
         let script_path = env.home.path().join("faux_script.json");
         std::fs::write(&script_path, json!([]).to_string()).unwrap();
-        let mut child = Command::new(mare_bin())
+        let mut child = mare_cmd()
             .env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(&env.cwd)
@@ -612,7 +612,7 @@ async fn rpc_client_registers_message_type_entry_renderer_and_markdown_transform
         let env = TestEnv::new().await;
         let script_path = env.home.path().join("faux_script.json");
         std::fs::write(&script_path, json!([]).to_string()).unwrap();
-        let mut child = Command::new(mare_bin())
+        let mut child = mare_cmd()
             .env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &script_path)
             .current_dir(&env.cwd)

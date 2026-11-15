@@ -152,11 +152,11 @@ async fn idle_admission_rejects_identity_after_session_replacement() {
 #[test]
 fn rpc_idle_admission_has_matching_identity_and_busy_results() {
     use std::io::BufReader;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "slow ".repeat(1000), "delay_ms": 10 }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)

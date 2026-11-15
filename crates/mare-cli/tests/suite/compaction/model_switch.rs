@@ -290,10 +290,7 @@ fn traced_models(home: &std::path::Path) -> Vec<String> {
 
 #[test]
 fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_request() {
-    use std::{
-        io::BufReader,
-        process::{Command, Stdio},
-    };
+    use std::{io::BufReader, process::Stdio};
     for succeeds in [true, false] {
         let home = tempfile::tempdir().unwrap();
         process_config(home.path());
@@ -305,7 +302,7 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
         };
         std::fs::write(&script, json!([{ "text": "seed answer" }, summary, { "text": "next reply" }]).to_string())
             .unwrap();
-        let mut child = Command::new(mare_bin())
+        let mut child = mare_cmd()
             .args(["--rpc", "--yolo", "--model", "faux/echo"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
@@ -359,16 +356,13 @@ fn rpc_model_switch_waits_for_admission_and_returns_failure_without_a_target_req
 
 #[test]
 fn headless_resume_model_override_uses_the_same_admission_gate() {
-    use std::{
-        io::Write,
-        process::{Command, Stdio},
-    };
+    use std::{io::Write, process::Stdio};
     for succeeds in [true, false] {
         let home = tempfile::tempdir().unwrap();
         process_config(home.path());
         let script = home.path().join("faux.json");
         std::fs::write(&script, json!([{ "text": "seed answer" }]).to_string()).unwrap();
-        let mut seed_process = Command::new(mare_bin())
+        let mut seed_process = mare_cmd()
             .args(["--json", "--yolo", "--model", "faux/echo"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
@@ -387,7 +381,7 @@ fn headless_resume_model_override_uses_the_same_admission_gate() {
             json!({ "error": "headless summary failed", "retryable": false, "kind": "invalid" })
         };
         std::fs::write(&script, json!([summary, { "text": "target reply" }]).to_string()).unwrap();
-        let resumed = Command::new(mare_bin())
+        let resumed = mare_cmd()
             .args(["--json", "--yolo", "-c", "--model", "faux/echo2", "continue"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)

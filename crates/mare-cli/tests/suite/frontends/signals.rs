@@ -12,7 +12,7 @@ fn headless_sigint_cancels_the_turn_instead_of_hanging() {
             .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -74,7 +74,7 @@ end)
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -146,7 +146,7 @@ end)
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "run it"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -229,7 +229,7 @@ end)
     )
     .unwrap();
 
-    let mut child_command = Command::new(mare_bin());
+    let mut child_command = mare_cmd();
     child_command
         .args(["--json", "--model", "faux/echo", "--approve", "--no-session", "--yolo", "run it"])
         .env("MARE_HOME", home.path())
@@ -343,7 +343,7 @@ fn signal_after_stdout_is_already_blocked(second: bool) {
     // Retain a writer solely to inspect kernel POLLOUT readiness; no bytes are written by it.
     let reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
     let writer = unsafe { std::fs::File::from_raw_fd(fds[1]) };
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["-p", "--json", "--model", "faux/echo", "--no-session", "--yolo", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)
@@ -452,7 +452,7 @@ fn rpc_forced_shutdown_deadline_cannot_report_success() {
         ),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session", "--yolo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())

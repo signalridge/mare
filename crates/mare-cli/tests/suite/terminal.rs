@@ -1,7 +1,7 @@
 #![cfg(unix)]
 
 use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use mare_kernel::root_ctx;
 use mlua::{ObjectLike, Value};
@@ -246,7 +246,7 @@ fn rpc_terminal_lifecycle_offset_truncation_signal_resize_and_disconnect_cleanup
     let script = home.path().join("faux.json");
     std::fs::write(&script, "[]").unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--no-session", "--model", "faux/echo", "--no-plugins"])
         .current_dir(work.path())
         .env("MARE_HOME", home.path())

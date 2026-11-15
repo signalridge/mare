@@ -16,7 +16,7 @@ fn rpc_lost_output_aborts_an_active_primary_turn() {
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -64,7 +64,7 @@ fn rpc_stdin_eof_closes_primary_and_cancels_an_active_turn() {
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{"text":"must not finish after input EOF", "delay_ms":60_000}]).to_string())
         .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -135,7 +135,7 @@ fn run_pre_start_rpc_eof_barrier(
     }
     std::fs::write(plugin_dir.join("init.lua"), plugin_body(&barrier_url)).unwrap();
 
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -295,7 +295,7 @@ fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{"text":"x".repeat(4000), "delay_ms":25}]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -361,7 +361,7 @@ fn rpc_output_failure_aborts_a_command_started_turn() {
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)

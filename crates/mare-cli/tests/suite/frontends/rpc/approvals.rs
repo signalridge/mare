@@ -10,7 +10,7 @@ fn rpc_approval_waits_and_abort_cancels_by_request_id() {
         {"tool_calls": [{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
         {"text":"done"}
     ]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -86,7 +86,7 @@ fn rpc_explicit_approval_deadline_cancels_the_request() {
         {"tool_calls": [{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
         {"text":"done"}
     ]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -161,7 +161,7 @@ fn rpc_independent_approval_policy_precedes_host_and_can_switch() {
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args([
             "--rpc",
             "--permission",
@@ -217,7 +217,7 @@ fn rpc_host_tool_call_id_matches_approval_and_terminal_event() {
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--approval-policy", "ask", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)

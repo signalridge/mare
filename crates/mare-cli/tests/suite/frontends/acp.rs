@@ -14,7 +14,7 @@ fn acp_with_args(
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("faux.json");
     std::fs::write(&path, script.to_string()).unwrap();
-    let mut cmd = Command::new(mare_bin());
+    let mut cmd = mare_cmd();
     cmd.args(["--model", "faux/echo"])
         .args(extra_args)
         .arg("acp")
@@ -724,7 +724,7 @@ fn acp_slow_close_does_not_block_other_session_or_allow_premature_resume() {
     let cwd_b = dunce::canonicalize(dir_b.path()).unwrap();
     std::fs::write(cwd_a.join(".slow-close"), "1").unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)

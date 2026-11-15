@@ -1,7 +1,7 @@
 //! Integration coverage for C7 session & event query (`mare.store.*` + `--rpc` `session.*`).
 
 use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use super::*;
 
@@ -247,7 +247,7 @@ fn rpc_session_query_methods_cover_search_cursor_chunk_read_trace_live_and_deny_
     let faux_path = home.path().join("faux.json");
     std::fs::write(&faux_path, json!([{ "text": "live-rpc-reply-marker" }]).to_string()).unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux_path)
@@ -448,7 +448,7 @@ return {
         ],
     );
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["-C", work.to_str().unwrap(), "--yolo", "--rpc"])
         .env("MARE_HOME", &home)
         .env("MARE_FAUX_SCRIPT", &script)

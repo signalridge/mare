@@ -5,7 +5,7 @@ fn rpc_agent_spawn_list_wait_and_child_events() {
     let home = tempfile::tempdir().unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, json!([{ "text": "child-ok" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -131,7 +131,7 @@ fn rpc_jobs_list_read_background_and_kill() {
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session", "--permission", "full-access"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)
@@ -204,7 +204,7 @@ fn rpc_command_run_returns_real_outcome() {
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())

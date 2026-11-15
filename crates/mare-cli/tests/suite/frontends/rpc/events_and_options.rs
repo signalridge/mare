@@ -21,7 +21,7 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
     .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "not a successful stream" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -56,7 +56,7 @@ fn rpc_prompt_response_follows_its_selected_terminal_event() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -100,7 +100,7 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
     .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -128,7 +128,7 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
 #[test]
 fn rpc_options_set_obeys_soft_registry_and_rejects_invalid_approval_policy() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_LOG", "warn")

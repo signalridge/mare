@@ -312,7 +312,7 @@ fn doctor_warns_about_missing_writable_directories() {
                presets = { build = { like = "auto", writable = { "also-gone" } } } })"#,
     )
     .unwrap();
-    let out = std::process::Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["doctor", "--json"])
         .env("MARE_HOME", &ws)
         .current_dir(&ws)

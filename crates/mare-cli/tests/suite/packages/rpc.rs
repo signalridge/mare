@@ -2,7 +2,7 @@
 //! `packages.dirs`, and Lua `mare.pkg.{dirs,manifest,install,update,remove}`.
 
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -39,7 +39,7 @@ extensions = ["custom-ext"]
     .unwrap();
 
     let spawn_rpc = |extra: &[&str]| {
-        Command::new(mare_bin())
+        mare_cmd()
             .arg("--rpc")
             .args(extra)
             .env("MARE_HOME", home.path())
@@ -311,7 +311,7 @@ fn rpc_packages_update_cancels_lock_wait_on_cancel_and_disconnect() {
     .unwrap();
 
     let spawn_rpc = || {
-        Command::new(mare_bin())
+        mare_cmd()
             .arg("--rpc")
             .env("MARE_HOME", home.path())
             .current_dir(home.path())

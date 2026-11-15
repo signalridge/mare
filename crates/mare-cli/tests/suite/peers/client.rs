@@ -215,7 +215,7 @@ fn print_model_tool_uses_public_peer_client_and_actual_receiver_confirmation() {
     let report = home.path().join("result.json");
     let stdout_path = home.path().join("peers-print-stdout.log");
     let stderr_path = home.path().join("peers-print-stderr.log");
-    let child = Command::new(mare_bin())
+    let child = mare_cmd()
         .args(["--print", "--yolo", "--model", "faux/echo", "send the reference"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", script)

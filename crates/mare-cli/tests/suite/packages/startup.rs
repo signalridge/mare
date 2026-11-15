@@ -121,7 +121,7 @@ async fn interactive_frame_and_input_precede_slow_package_install() {
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         let temporary = env.home.path().join("tmp");
         std::fs::create_dir(&temporary).unwrap();
-        let mut child = ChildGroup(Command::new(mare_bin()).arg("--no-session")
+        let mut child = ChildGroup(mare_cmd().arg("--no-session")
             .env("MARE_HOME", env.home.path()).env("MARE_NO_TERM_PROBE", "1")
             .env("TMPDIR", &temporary).env("TEMP", &temporary).env("TMP", &temporary)
             .env("MARE_TEST_GIT_STARTED", &started).env("MARE_TEST_GIT_RELEASE", &release)

@@ -236,7 +236,7 @@ pub fn enable_test_offline() {
     TEST_OFFLINE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn offline_guard_active() -> bool {
+pub(crate) fn offline_guard_active() -> bool {
     if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() == Ok("1") {
         return false;
     }

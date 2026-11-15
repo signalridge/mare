@@ -365,12 +365,20 @@ fn scan_http_bypasses(path: &str, src: &str) -> Vec<String> {
     let direct: &[(&str, &str)] = &[
         ("reqwest::Client", "::new("),
         ("reqwest::Client", "::builder("),
+        ("reqwest::Client", "::default("),
         ("reqwest::ClientBuilder", "::new("),
+        ("reqwest::ClientBuilder", "::default("),
         ("reqwest::", "get("),
         ("reqwest::", "blocking::"),
         ("ureq", "::"),
     ];
-    let bare_ctors: &[(&str, &str)] = &[("Client", "::new("), ("Client", "::builder("), ("ClientBuilder", "::new(")];
+    let bare_ctors: &[(&str, &str)] = &[
+        ("Client", "::new("),
+        ("Client", "::builder("),
+        ("Client", "::default("),
+        ("ClientBuilder", "::new("),
+        ("ClientBuilder", "::default("),
+    ];
     let mut violations = Vec::new();
     for (idx, line) in src.lines().enumerate() {
         let code = line.split("//").next().unwrap_or("");
@@ -430,6 +438,20 @@ fn no_test_bypasses_http_entry() {
     assert!(!scan_http_bypasses("mem.rs", &blocking).is_empty(), "blocking Client must be caught");
     let ureq_use = format!("use {u};\nlet _ = {u}::get(\"http://example.com\");", u = "ureq");
     assert!(!scan_http_bypasses("mem.rs", &ureq_use).is_empty(), "ureq must be caught");
+    let client_default = format!("let x = {r}::{c}::default();", r = "reqwest", c = "Client");
+    assert!(!scan_http_bypasses("mem.rs", &client_default).is_empty(), "reqwest::Client::default must be caught");
+    let bare_client_default = format!("let x = {c}::default();", c = "Client");
+    assert!(!scan_http_bypasses("mem.rs", &bare_client_default).is_empty(), "bare Client::default must be caught");
+    let builder_default = format!("let x = {r}::{cb}::default();", r = "reqwest", cb = "ClientBuilder");
+    assert!(
+        !scan_http_bypasses("mem.rs", &builder_default).is_empty(),
+        "reqwest::ClientBuilder::default must be caught"
+    );
+    let bare_builder_default = format!("let x = {cb}::default();", cb = "ClientBuilder");
+    assert!(
+        !scan_http_bypasses("mem.rs", &bare_builder_default).is_empty(),
+        "bare ClientBuilder::default must be caught"
+    );
     assert!(
         scan_http_bypasses("mem.rs", "let t = AuthClient::new(http, m);\nlet c = crate::http::test_client();")
             .is_empty(),

@@ -49,6 +49,21 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
     Ok(Arc::new(cfg))
 }
 
+fn filter_ws_addrs(
+    host: &str,
+    addrs: Vec<std::net::SocketAddr>,
+    offline: bool,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    if !offline {
+        return Ok(addrs);
+    }
+    let loopback: Vec<std::net::SocketAddr> = addrs.into_iter().filter(|sa| sa.ip().is_loopback()).collect();
+    if loopback.is_empty() {
+        return Err(format!("offline test guard: {host} resolved to no loopback address; tests stay off the network"));
+    }
+    Ok(loopback)
+}
+
 /// Connect: the handshake's HTTP status (when the server answered) is part of the error so the
 /// caller can tell "not supported" (e.g. 404/426) from a network failure.
 async fn connect(url: &str, headers: Vec<(String, String)>, timeout: Duration) -> Result<Stream, String> {
@@ -59,13 +74,30 @@ async fn connect(url: &str, headers: Vec<(String, String)>, timeout: Duration) -
         let value = HeaderValue::from_str(&v).map_err(|e| format!("websocket: header {k}: {e}"))?;
         req.headers_mut().insert(name, value);
     }
+    let host = req
+        .uri()
+        .host()
+        .ok_or_else(|| format!("websocket: missing host in {url}"))?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_string();
+    let port = req.uri().port_u16().unwrap_or(if req.uri().scheme_str() == Some("wss") { 443 } else { 80 });
     let connector = if url.starts_with("wss:") { Some(Connector::Rustls(tls_config()?)) } else { None };
-    let fut = tokio_tungstenite::connect_async_tls_with_config(req, None, true, connector);
+    let fut = async {
+        let raw_addrs: Vec<std::net::SocketAddr> =
+            tokio::net::lookup_host((host.as_str(), port)).await.map_err(|e| format!("websocket: {e}"))?.collect();
+        let addrs = filter_ws_addrs(&host, raw_addrs, crate::http::offline_guard_active())?;
+        let tcp = TcpStream::connect(&addrs[..]).await.map_err(|e| format!("websocket: {e}"))?;
+        let _ = tcp.set_nodelay(true);
+        match tokio_tungstenite::client_async_tls_with_config(req, tcp, None, connector).await {
+            Err(WsError::Http(resp)) => Err(format!("websocket: HTTP {} during the handshake", resp.status().as_u16())),
+            Err(e) => Err(format!("websocket: {e}")),
+            Ok((s, _resp)) => Ok(s),
+        }
+    };
     match tokio::time::timeout(timeout, fut).await {
         Err(_) => Err(format!("websocket: connect timed out after {} ms", timeout.as_millis())),
-        Ok(Err(WsError::Http(resp))) => Err(format!("websocket: HTTP {} during the handshake", resp.status().as_u16())),
-        Ok(Err(e)) => Err(format!("websocket: {e}")),
-        Ok(Ok((s, _resp))) => Ok(s),
+        Ok(res) => res,
     }
 }
 
@@ -186,4 +218,46 @@ pub fn install(lua: &Lua, http: &Table) -> mlua::Result<()> {
             }
         })?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn ws_connect_enforces_offline_guard_and_allows_loopback() {
+        // Non-loopback hostnames and literal IPs must be rejected (after Codex websocket-client/src/lib_tests.rs:23-34).
+        for bad in ["ws://example.com:8080/ws", "ws://1.1.1.1:8080/ws", "wss://[2001:db8::1]:8080/ws"] {
+            let err = connect(bad, vec![], Duration::from_secs(2)).await.unwrap_err();
+            assert!(err.contains("offline test guard"), "expected offline guard for {bad}, got: {err}");
+        }
+
+        // Resolved non-loopback IP (e.g. poisoned *.localhost) must be rejected (after Codex dialer.rs:265-277).
+        let public = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34)), 8080);
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
+        let err = filter_ws_addrs("evil.localhost", vec![public], true).unwrap_err();
+        assert!(err.contains("offline test guard"), "expected offline guard for non-loopback resolution, got: {err}");
+        assert_eq!(filter_ws_addrs("evil.localhost", vec![public, loopback], true).unwrap(), vec![loopback]);
+
+        // Positive loopback case: real loopback WebSocket handshake succeeds.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            if let Some(Ok(msg)) = ws.next().await {
+                let _ = ws.send(msg).await;
+            }
+        });
+        let mut client = connect(&format!("ws://127.0.0.1:{port}/"), vec![], Duration::from_secs(2)).await.unwrap();
+        client.send(Message::Text("ping".into())).await.unwrap();
+        let reply = client.next().await.unwrap().unwrap();
+        assert_eq!(reply.into_text().unwrap(), "ping");
+        srv.abort();
+    }
 }

@@ -1,6 +1,6 @@
 //! End-to-end headless `--json` tests for empty and image-only tool results.
 
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -62,7 +62,7 @@ fn headless_json_serializes_empty_and_image_only_tool_results_as_arrays() {
     )
     .unwrap();
 
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["--json", "--yolo", "--model", "faux/echo", "run it"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)

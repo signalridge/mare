@@ -43,7 +43,7 @@ fn rpc_refuses_turn_start_if_the_agent_cannot_cancel_by_id() {
     let cfg = home.path().join("config");
     std::fs::create_dir_all(&cfg).unwrap();
     std::fs::write(cfg.join("init.lua"), "mare.setup { plugins = { agent = { enabled = false } } }\n").unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -72,7 +72,7 @@ fn rpc_output_failure_cancels_a_waiting_approval() {
         {"tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]},
         {"text":"done"}
     ]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -117,7 +117,7 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
     std::fs::write(&script, json!([
         {"tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run", "sandbox_permissions":"all", "justification":"test"}}]}
     ]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--permission", "read-only", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -157,7 +157,7 @@ fn rpc_shutdown_cancels_the_outstanding_approval() {
 fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
     use std::io::Write;
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -208,7 +208,7 @@ fn rpc_disconnect_keeps_acknowledged_images_for_restart(stdin_eof: bool) {
         let _ = child.wait().unwrap();
         drop(input);
     }
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--resume", &path])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -247,7 +247,7 @@ fn rpc_stdin_eof_keeps_acknowledged_images_for_restart() {
 #[test]
 fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())

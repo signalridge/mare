@@ -491,9 +491,8 @@ fn concurrent_pkg_processes_serialize_and_merge_lockfile() {
     )
     .unwrap();
 
-    let run_pkg = |args: &[&str]| {
-        Command::new(mare_bin()).args(args).env("MARE_HOME", home.path()).current_dir(home.path()).output().unwrap()
-    };
+    let run_pkg =
+        |args: &[&str]| mare_cmd().args(args).env("MARE_HOME", home.path()).current_dir(home.path()).output().unwrap();
 
     let init = run_pkg(&["pkg", "sync"]);
     assert!(init.status.success(), "{}", String::from_utf8_lossy(&init.stderr));
@@ -517,7 +516,7 @@ fn concurrent_pkg_processes_serialize_and_merge_lockfile() {
 
     // Spawn three concurrent `mare pkg upgrade` processes: two racing on `me/one`, one on `me/two`.
     let spawn = |pkg: &str| {
-        Command::new(mare_bin())
+        mare_cmd()
             .args(["pkg", "upgrade", pkg])
             .env("MARE_HOME", home.path())
             .current_dir(home.path())

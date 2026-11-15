@@ -152,7 +152,7 @@ async fn registered_mcp_tool_keeps_agent_tui_input_outside_outer_timeout() {
 #[test]
 fn registered_mcp_tool_keeps_rpc_ui_callback_outside_outer_timeout() {
     use std::io::BufReader;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("faux.json");
     std::fs::write(
@@ -183,7 +183,7 @@ fn registered_mcp_tool_keeps_rpc_ui_callback_outside_outer_timeout() {
         ),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -309,7 +309,7 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
 #[test]
 fn rpc_abort_retracts_mcp_input_and_restores_next_call_idle_budget() {
     use std::io::BufReader;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("faux.json");
     std::fs::write(
@@ -341,7 +341,7 @@ fn rpc_abort_retracts_mcp_input_and_restores_next_call_idle_budget() {
         ),
     )
     .unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)

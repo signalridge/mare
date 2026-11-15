@@ -1,6 +1,6 @@
 //! Public web provider registry: selection, disposal, inflight cancellation, tools, and RPC parity.
 use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::json;
 
@@ -220,7 +220,7 @@ async fn web_remote_backend_refused_inside_sandbox_execution() {
 #[test]
 fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
         .stdin(Stdio::piped())

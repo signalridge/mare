@@ -400,7 +400,7 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
             account: None,
             pty,
         };
-        let o = Command::new(mare_bin())
+        let o = mare_cmd()
             .env("MARE_IPC_ENV_TEST", "mare-env-世界")
             // A valid Unicode environment makes SpawnRequest larger than the pipe buffer.
             .envs((0..16).map(|index| (format!("MARE_IPC_BULK_{index}"), "x".repeat(4096))))
@@ -420,7 +420,7 @@ fn enhanced_tier_runs_git_bash_and_keeps_its_own_files_read_only() {
     // The enhanced helper cannot start in an SSH/service window station. Verify the
     // explicit pre-launch refusal for both transports; this does not exercise enhanced
     // confinement and must never satisfy the dedicated interactive-session CI step.
-    let status = Command::new(mare_bin()).args(["sandbox", "status", "--require-full"]).output().unwrap();
+    let status = mare_cmd().args(["sandbox", "status", "--require-full"]).output().unwrap();
     let status_text = format!("{}{}", String::from_utf8_lossy(&status.stdout), String::from_utf8_lossy(&status.stderr));
     // Run the production binary's gate: this test harness has a different executable hash.
     // A passed self-test still cannot satisfy --require-full while per-call network is partial.

@@ -215,7 +215,7 @@ async fn an_exited_jobs_leftover_children_end_with_mare() {
         .to_string(),
     )
     .unwrap();
-    let st = std::process::Command::new(mare_bin())
+    let st = mare_cmd()
         .args(["--yolo", "--model", "faux/echo", "-p", "go"])
         .env("MARE_HOME", env.home.path())
         .env("MARE_FAUX_SCRIPT", &script)

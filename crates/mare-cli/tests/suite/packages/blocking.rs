@@ -282,7 +282,7 @@ fn a_permissions_slot_holder_is_an_explicit_disable_when_it_runs_and_blocks_when
     // (exit code, stderr, whether the write outside the workspace happened)
     let run = || {
         let _ = std::fs::remove_file(&outside);
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["-p", "go", "--model", "faux/echo", "--no-session"])
             .current_dir(&work)
             .env("MARE_HOME", home.path())

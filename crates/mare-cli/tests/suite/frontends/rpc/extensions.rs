@@ -18,7 +18,7 @@ fn rpc_commands_register_list_invoke_cancel_and_unregister() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "ok" }]).to_string()).unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -138,7 +138,7 @@ fn rpc_providers_register_stream_cancel_and_unregister() {
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "faux fallback" }]).to_string()).unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)

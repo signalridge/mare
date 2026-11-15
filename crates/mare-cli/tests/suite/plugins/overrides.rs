@@ -87,7 +87,7 @@ fn doctor_shows_overrides_and_refused_collisions() {
         let dir = home.path().join("config/plugins");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("review.lua"), format!("return {{ name = 'review', {override_line} }}")).unwrap();
-        let out = std::process::Command::new(mare_bin())
+        let out = mare_cmd()
             .arg("doctor")
             .env("MARE_HOME", home.path())
             .env("NO_COLOR", "1")

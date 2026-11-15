@@ -1,5 +1,5 @@
 use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::process::{Stdio};
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -9,7 +9,7 @@ fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "not a successful stream" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -44,7 +44,7 @@ fn rpc_prompt_response_follows_its_selected_terminal_event() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -88,7 +88,7 @@ fn rpc_invalid_builtin_event_fails_the_stream() {
     .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -127,7 +127,7 @@ fn headless_invalid_builtin_event_reports_failure() {
     .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["--json", "--model", "faux/echo", "--no-session", "go"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -167,7 +167,7 @@ fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
         let script = home.path().join("script.json");
         std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
         let set = format!("public_events={}", json!(["example/event", selection]));
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["--json", "--model", "faux/echo", "--no-session", "--set", &set, "go"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
@@ -194,7 +194,7 @@ fn headless_plugin_events_cannot_impersonate_lifecycle_records() {
 #[test]
 fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -241,7 +241,7 @@ fn rpc_queue_persistence_failure_and_abort_reply_preserve_complete_inputs() {
 fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     let home = tempfile::tempdir().unwrap();
     let spawn = |resume: Option<&str>| {
-        let mut command = Command::new(mare_bin());
+        let mut command = mare_cmd();
         command.args(["--rpc", "--model", "faux/echo"]);
         if let Some(path) = resume {
             command.args(["--resume", path]);

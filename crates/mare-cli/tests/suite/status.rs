@@ -279,7 +279,7 @@ fn rpc_frontends_receive_status_changes_in_order() {
     let home = tempfile::tempdir().unwrap();
     let script = home.path().join("faux.json");
     std::fs::write(&script, json!([{ "text": "hi", "delay_ms": 50 }]).to_string()).unwrap();
-    let mut child = std::process::Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .current_dir(home.path())
         .env("MARE_HOME", home.path())

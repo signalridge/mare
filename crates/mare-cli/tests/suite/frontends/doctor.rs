@@ -11,7 +11,7 @@ fn doctor_reports_torn_and_damaged_session_files() {
     let header = r#"{"type":"session","version":2,"id":"s1","cwd":"/x"}"#;
     std::fs::write(dir.join("torn.jsonl"), format!("{header}\n{{\"type\":\"mess")).unwrap();
     std::fs::write(dir.join("bad.jsonl"), format!("{header}\nnot json\n")).unwrap();
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["doctor", "--json"])
         .env("MARE_HOME", home.path())
         .current_dir(home.path())
@@ -45,7 +45,7 @@ fn doctor_reports_the_session_index_state() {
     std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
     std::fs::write(&legacy, "{\"id\":\"s1\",\"seq\":1}\n").unwrap();
     let index_check = || {
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["doctor", "--json"])
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
@@ -84,7 +84,7 @@ fn doctor_fix_creates_directories_and_tightens_permissions() {
         std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
     let doctor = |fix: bool| {
-        let mut c = Command::new(mare_bin());
+        let mut c = mare_cmd();
         c.arg("doctor").env("MARE_HOME", home.path()).current_dir(home.path()).stdin(Stdio::null());
         if fix {
             c.arg("--fix");
@@ -124,7 +124,7 @@ fn doctor_scans_and_fixes_nested_session_file_permissions() {
         std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
     let doctor = |fix: bool| {
-        let mut c = Command::new(mare_bin());
+        let mut c = mare_cmd();
         c.arg("doctor").env("MARE_HOME", home.path()).current_dir(home.path()).stdin(Stdio::null());
         if fix {
             c.arg("--fix");

@@ -1,7 +1,7 @@
 //! End-to-end RPC tests for host tool incremental progress (`tool.update` -> `agent/tool-update`).
 
 use std::io::{BufRead, BufReader};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -20,7 +20,7 @@ fn spawn_rpc(script: Value) -> RpcProc {
     std::fs::create_dir_all(&work).unwrap();
     let faux = home.path().join("faux.json");
     std::fs::write(&faux, script.to_string()).unwrap();
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &faux)

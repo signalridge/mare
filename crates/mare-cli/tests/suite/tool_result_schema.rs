@@ -2,7 +2,7 @@
 //! `schema.json`, Lua kernel payloads, headless `--json`, and `--rpc`.
 
 use std::io::BufReader;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::common::*;
 use serde_json::{Value, json};
@@ -39,7 +39,7 @@ fn headless_json_tool_result_satisfies_typed_schema_and_id_correspondence() {
     )
     .unwrap();
 
-    let out = Command::new(mare_bin())
+    let out = mare_cmd()
         .args(["--json", "--model", "faux/echo", "--no-session", "run"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -81,7 +81,7 @@ fn rpc_tool_result_satisfies_typed_schema_and_id_correspondence() {
     )
     .unwrap();
 
-    let mut child = Command::new(mare_bin())
+    let mut child = mare_cmd()
         .args(["--rpc", "--model", "faux/echo", "--no-session"])
         .env("MARE_HOME", home.path())
         .env("MARE_FAUX_SCRIPT", &script)
@@ -181,7 +181,7 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
         std::fs::write(&script, json!([{ "text": "finished" }]).to_string()).unwrap();
 
         // Headless --json rejects the invalid payload with turn.failed and non-zero exit code.
-        let out = Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["--json", "--model", "faux/echo", "--no-session", "go"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)
@@ -196,7 +196,7 @@ fn runtime_rejects_invalid_tool_result_payloads_in_headless_and_rpc() {
         assert_ne!(lines.last().unwrap()["data"]["exit_code"], 0, "{label}: {lines:?}");
 
         // RPC --rpc fails the stream cleanly with stream.failed.
-        let mut child = Command::new(mare_bin())
+        let mut child = mare_cmd()
             .args(["--rpc", "--model", "faux/echo", "--no-session"])
             .env("MARE_HOME", home.path())
             .env("MARE_FAUX_SCRIPT", &script)

@@ -235,7 +235,7 @@ async fn headless_without_a_decision_skips_project_resources_and_says_so() {
     local(async {
         let env = TestEnv::new().await;
         write(&env.cwd.join(".mare/prompts/tpl.md"), "template");
-        let out = std::process::Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["-p", "hi", "--model", "faux/echo", "--no-session"])
             .current_dir(&env.cwd)
             .env("MARE_HOME", env.home.path())

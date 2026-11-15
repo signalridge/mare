@@ -482,7 +482,7 @@ async fn a_request_interrupted_by_a_crash_is_retried_with_the_same_id_and_counte
         let env = TestEnv::new().await;
         let slow = env.cwd.join("slow.json");
         std::fs::write(&slow, json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }]).to_string()).unwrap();
-        let mut child = std::process::Command::new(mare_bin())
+        let mut child = mare_cmd()
             .args(["--yolo", "--model", "faux/echo", "-p", "go"])
             .env("MARE_HOME", env.home.path())
             .env("MARE_FAUX_SCRIPT", &slow)

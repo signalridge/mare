@@ -5,7 +5,7 @@ use super::*;
 fn rpc_sigkill_at_the_production_inbox_commit_keeps_the_complete_input() {
     let home = tempfile::tempdir().unwrap();
     let spawn = |resume: Option<&str>| {
-        let mut command = Command::new(mare_bin());
+        let mut command = mare_cmd();
         command.args(["--rpc", "--model", "faux/echo"]);
         if let Some(path) = resume {
             command.args(["--resume", path]);
@@ -124,7 +124,7 @@ fn hold_turn_at_request_ready<R: std::io::BufRead, W: std::io::Write>(
 fn rpc_abort_with_request_id_replays_complete_cancelled_inputs_after_sigkill_and_preserves_newer_queue() {
     let home = tempfile::tempdir().unwrap();
     let spawn = |resume: Option<&str>| {
-        let mut command = Command::new(mare_bin());
+        let mut command = mare_cmd();
         command.args(["--rpc", "--model", "faux/echo"]);
         if let Some(path) = resume {
             command.args(["--resume", path]);
@@ -241,7 +241,7 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
     )
     .unwrap();
     let spawn = |resume: Option<&str>, latch: bool| {
-        let mut command = Command::new(mare_bin());
+        let mut command = mare_cmd();
         command.args(["--rpc", "--model", "faux/echo"]);
         if let Some(path) = resume {
             command.args(["--resume", path]);
@@ -309,7 +309,7 @@ fn rpc_sigkill_during_attachment_preparation_leaves_journal_intact() {
 fn rpc_sigkill_during_final_publish_callback_preserves_committed_queue_state() {
     let home = tempfile::tempdir().unwrap();
     let spawn = |resume: Option<&str>| {
-        let mut command = Command::new(mare_bin());
+        let mut command = mare_cmd();
         command.args(["--rpc", "--model", "faux/echo"]);
         if let Some(path) = resume {
             command.args(["--resume", path]);
@@ -397,7 +397,7 @@ fn rpc_sigkill_at_failure_rollback_point_preserves_queue_and_allows_request_id_r
     )
     .unwrap();
     let spawn = |resume: Option<&str>, latch: bool| {
-        let mut command = Command::new(mare_bin());
+        let mut command = mare_cmd();
         command.args(["--rpc", "--model", "faux/echo"]);
         if let Some(path) = resume {
             command.args(["--resume", path]);
