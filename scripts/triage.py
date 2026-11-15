@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Baseline triage: classify this run's test failures against .config/known-failures.toml.
+
+    python3 scripts/triage.py <junit.xml> [--known .config/known-failures.toml] [--today YYYY-MM-DD]
+    python3 scripts/triage.py --self-test
+
+Prints a Markdown "baseline triage" section. Failures fall into: new; known with the recorded
+symptom; known but the symptom changed. Entry problems are listed apart: expired (or longer
+than 14 days), zero matches (the test is gone or passed: delete the entry), several matches.
+
+The triage never turns a failed run into a pass: accept fails on any test failure. Exit status
+is 1 only for entry problems (or bad input), so a stale ledger cannot linger; "known with the
+recorded symptom" is a hint that still needs a person to judge it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import sys
+import tempfile
+import tomllib
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+MAX_DAYS = 14
+FIELDS = ("test", "platforms", "symptom", "since", "ledger", "expires")
+PLATFORMS = {"linux", "macos", "windows"}
+
+
+def platform() -> str:
+    return {"darwin": "macos", "win32": "windows"}.get(sys.platform, "linux")
+
+
+def load_known(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    entries = tomllib.loads(path.read_text(encoding="utf-8")).get("known", [])
+    for i, e in enumerate(entries):
+        missing = [f for f in FIELDS if f not in e]
+        if missing:
+            raise ValueError(f"{path}: entry {i + 1} lacks {', '.join(missing)}")
+        if "$" not in e["test"]:
+            raise ValueError(
+                f"{path}: entry {i + 1}: test must be <package>::<binary>$<test path>"
+            )
+        bad = set(e["platforms"]) - PLATFORMS
+        if bad or not e["platforms"]:
+            raise ValueError(
+                f"{path}: entry {i + 1}: platforms must be from {sorted(PLATFORMS)}"
+            )
+        if not isinstance(e["expires"], dt.date):
+            raise ValueError(
+                f"{path}: entry {i + 1}: expires must be a TOML date (YYYY-MM-DD)"
+            )
+    return entries
+
+
+def read_junit(path: Path) -> dict[str, dict]:
+    """Every test case: {id: {"failed": bool, "text": output}}; id = <binary id>$<test name>."""
+    cases: dict[str, dict] = {}
+    for case in ET.parse(path).getroot().iter("testcase"):
+        test_id = f"{case.get('classname', '')}${case.get('name', '')}"
+        failed = case.find("failure") is not None or case.find("error") is not None
+        text = "\n".join(
+            part
+            for el in case
+            for part in (el.get("message") or "", el.text or "")
+            if part
+        )
+        entry = cases.setdefault(test_id, {"failed": False, "text": "", "count": 0})
+        entry["failed"] |= failed
+        entry["text"] += text
+        entry["count"] += 1
+    return cases
+
+
+def triage(
+    cases: dict[str, dict], known: list[dict], today: dt.date, plat: str
+) -> dict[str, list]:
+    out: dict[str, list] = {
+        k: [] for k in ("new", "known", "changed", "expired", "zero", "multiple")
+    }
+    here = [e for e in known if plat in e["platforms"]]
+    by_test: dict[str, list[dict]] = {}
+    for e in here:
+        by_test.setdefault(e["test"], []).append(e)
+        if e["expires"] < today or (e["expires"] - today).days > MAX_DAYS:
+            out["expired"].append(e)
+    for test, entries in by_test.items():
+        case = cases.get(test)
+        if len(entries) > 1 or (case and case["count"] > 1):
+            out["multiple"].append(entries[0])
+            continue
+        if not case or not case["failed"]:
+            out["zero"].append(entries[0])
+    for test, case in sorted(cases.items()):
+        if not case["failed"]:
+            continue
+        entries = by_test.get(test)
+        if not entries:
+            out["new"].append({"test": test})
+        elif len(entries) == 1 and case["count"] == 1:
+            e = entries[0]
+            (out["known"] if e["symptom"] in case["text"] else out["changed"]).append(e)
+    return out
+
+
+def report(out: dict[str, list]) -> str:
+    titles = {
+        "new": "new failures",
+        "known": "known, recorded symptom present (a person still judges it)",
+        "changed": "known, but the symptom changed",
+        "expired": "entry expired or longer than 14 days",
+        "zero": "entry matches no failure (test gone or passing): delete it",
+        "multiple": "entry matches more than once",
+    }
+    lines = ["## baseline triage", ""]
+    for key, title in titles.items():
+        items = out[key]
+        lines.append(f"- {title}: {len(items)}")
+        for e in items:
+            extra = (
+                f" ({e['ledger']}, since {e['since']}, expires {e['expires']})"
+                if "ledger" in e
+                else ""
+            )
+            lines.append(f"  - `{e['test']}`{extra}")
+    return "\n".join(lines) + "\n"
+
+
+def entry_problems(out: dict[str, list]) -> bool:
+    return bool(out["expired"] or out["zero"] or out["multiple"])
+
+
+def self_test() -> int:
+    junit = """<?xml version="1.0"?>
+<testsuites><testsuite name="mare-cli::all">
+  <testcase classname="mare-cli::all" name="suite::a::new_one"><failure message="boom"/></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::known_same"><failure>x</failure>
+    <system-err>error: no model configured</system-err></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::known_changed"><failure>other panic</failure></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::now_passes"/>
+  <testcase classname="mare-cli::all" name="suite::a::expired"><failure>old</failure></testcase>
+  <testcase classname="mare-cli::all" name="suite::a::twice"><failure>t</failure></testcase>
+</testsuite></testsuites>"""
+    today = dt.date(2026, 11, 16)
+    soon = "2026-11-20"
+
+    def entry(
+        name: str,
+        symptom: str,
+        expires: str = soon,
+        platforms: str = '["linux", "macos", "windows"]',
+    ) -> str:
+        return (
+            f'[[known]]\ntest = "mare-cli::all$suite::a::{name}"\nplatforms = {platforms}\n'
+            f'symptom = "{symptom}"\nsince = "abc"\nledger = "MG1"\nexpires = {expires}\n'
+        )
+
+    toml = "".join(
+        [
+            entry("known_same", "no model configured"),
+            entry("known_changed", "no model configured"),
+            entry("now_passes", "x"),
+            entry("missing_test", "x"),
+            entry("expired", "old", "2026-11-01"),
+            entry("twice", "t"),
+            entry("twice", "t"),
+            entry("other_platform", "x", platforms='["windows"]'),
+        ]
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        j, k = Path(tmp, "junit.xml"), Path(tmp, "known.toml")
+        j.write_text(junit)
+        k.write_text(toml)
+        out = triage(read_junit(j), load_known(k), today, "linux")
+    names = {
+        key: sorted(e["test"].rsplit("::", 1)[1] for e in v) for key, v in out.items()
+    }
+    want = {
+        "new": ["new_one"],
+        "known": ["known_same"],
+        "changed": ["known_changed"],
+        "expired": ["expired"],
+        "zero": ["missing_test", "now_passes"],
+        "multiple": ["twice"],
+    }
+    # the expired entry still matches its failure: it is listed as expired *and* known
+    want["known"] = ["expired", "known_same"]
+    if names != want:
+        print(f"triage self-test FAILED:\n got  {names}\n want {want}", file=sys.stderr)
+        return 1
+    if not entry_problems(out) or entry_problems({k: [] for k in out}):
+        print("triage self-test FAILED: exit status rule", file=sys.stderr)
+        return 1
+    print("triage self-test: ok")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("junit", nargs="?", type=Path)
+    ap.add_argument("--known", type=Path, default=Path(".config/known-failures.toml"))
+    ap.add_argument("--today", type=dt.date.fromisoformat, default=dt.date.today())
+    ap.add_argument("--self-test", action="store_true")
+    args = ap.parse_args()
+    if args.self_test:
+        return self_test()
+    if not args.junit:
+        ap.error("junit path required")
+    if not args.junit.exists():
+        print(f"## baseline triage\n\nno junit report at {args.junit}", file=sys.stderr)
+        return 1
+    out = triage(read_junit(args.junit), load_known(args.known), args.today, platform())
+    print(report(out), end="")
+    return 1 if entry_problems(out) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

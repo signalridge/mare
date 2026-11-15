@@ -395,9 +395,19 @@ step "clippy -D warnings" cargo clippy --workspace --all-targets -- -D warnings
 # SPEC 5.8.1 part four, on its own line: contracts, mare rpc schema, the runtime catalog, LuaLS
 # service types and primitive types agree; schema snapshots (protocol and contract) are current
 step "API parity" cargo nextest run --workspace --no-fail-fast -E 'test(/api_parity::/) | test(contract_schema_snapshot) | test(schema_snapshot) | test(protocol_roots_are_reserved_or_owned_by_a_builtin_contract)'
+# only this run's report may be triaged
+if should_run "nextest"; then rm -f "$target_dir/nextest/gate/junit.xml"; fi
 step "nextest" cargo nextest run --workspace --no-fail-fast --profile gate
 if should_run "nextest"; then
 	nextest_line=$(grep -E 'Summary \[' "$work/last" | tail -n 1 | sed 's/^ *//')
+fi
+# Known-baseline triage (SPEC 3.7.1 row 4, .config/known-failures.toml): sorts this run's failures
+# into new / known / known-but-changed in a report section; it never turns a failure into a pass.
+# The step itself fails on stale entries (expired, matching nothing, matching more than one test).
+step "baseline triage" sh -c 'python3 scripts/triage.py --self-test && python3 scripts/triage.py "$1"' \
+	sh "$target_dir/nextest/gate/junit.xml"
+if should_run "baseline triage"; then
+	grep -A 1000 '^## baseline triage' "$work/last" >"$work/triage" || :
 fi
 step "doctests" cargo test --workspace --doc
 if should_run "doctests"; then
@@ -580,6 +590,10 @@ fi
 	echo "|---|---|---|"
 	cat "$table"
 	echo
+	if [ -s "$work/triage" ]; then
+		sed 's/^## /### /' "$work/triage"
+		echo
+	fi
 	echo "<!-- accept-section-end -->"
 } >"$work/section"
 

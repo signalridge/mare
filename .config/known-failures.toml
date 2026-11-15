@@ -1,0 +1,17 @@
+# Known baseline failures (M11-R3): read only by scripts/triage.py for accept's "baseline
+# triage" section. An entry never turns a failure into a pass. Delete the entry in the commit
+# that fixes the test: one that matches no failure (fixed, renamed, passing) fails the step, as
+# does one past `expires` (at most 14 days out) or one matching twice. List only failures that
+# reproduce on every run of a clean main checkout; load-sensitive tests do not belong here.
+#
+# test      = "<package>::<binary>$<test path>" (nextest's binary id and test name)
+# platforms = where the failure is confirmed ("linux", "macos", "windows")
+# symptom   = text that must appear in the failure output
+
+[[known]]
+test = "mare-cli::all$suite::session::resume::core_and_lookup::resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity"
+platforms = ["linux"]
+symptom = "timed out waiting for the resume"
+since = "ecfa75a8"
+ledger = "MG1"
+expires = 2026-11-29
