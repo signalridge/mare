@@ -340,14 +340,22 @@ impl Kernel {
             // either declared (lua/spi) or kept local to the provider (SPEC 5.8.1 part one)
             if !contract.methods.is_empty() {
                 let mut undeclared = BTreeSet::new();
-                for pair in table.clone().pairs::<Value, Value>() {
-                    let (key, value) = pair?;
-                    if let (Value::String(key), Value::Function(_)) = (&key, &value) {
-                        let key = key.to_string_lossy();
-                        if !contract.methods.contains_key(&key) {
-                            undeclared.insert(format!("`{key}`"));
+                // the table and the prototype tables its `__index` chain names (a function
+                // `__index` cannot be enumerated; the proxy still refuses undeclared keys)
+                let mut layer = Some(table.clone());
+                for _ in 0..16 {
+                    let Some(current) = layer.take() else { break };
+                    for pair in current.clone().pairs::<Value, Value>() {
+                        let (key, value) = pair?;
+                        if let (Value::String(key), Value::Function(_)) = (&key, &value) {
+                            let key = key.to_string_lossy();
+                            if !contract.methods.contains_key(&key) {
+                                undeclared.insert(format!("`{key}`"));
+                            }
                         }
                     }
+                    layer =
+                        current.metatable().and_then(|meta| meta.raw_get::<Option<Table>>("__index").ok().flatten());
                 }
                 if !undeclared.is_empty() {
                     let one = undeclared.len() == 1;

@@ -362,6 +362,19 @@ async fn a_full_contract_refuses_methods_it_does_not_declare() {
         )
         .await;
         assert!(refused.contains("service `usage` method `reset` is not in its contract"), "{refused}");
+        // a prototype table behind `__index` is checked too
+        let prototype: String = eval(
+            &host,
+            r#"local methods = {}
+               for _, m in ipairs({ "get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines" }) do
+                 methods[m] = function() end
+               end
+               methods.reset = function() end
+               local ok, e = pcall(C.provide, C, "usage", setmetatable({}, { __index = methods }))
+               return ok and "accepted" or tostring(e)"#,
+        )
+        .await;
+        assert!(prototype.contains("method `reset` is not in its contract"), "{prototype}");
         let problems = provider_problems(&host);
         assert!(problems.iter().any(|p| p.contains("`reset` is not in its contract")), "{problems:?}");
         let read: String = eval(
@@ -434,56 +447,64 @@ fn luals_problems(
     public: &Methods,
     internal: &Methods,
 ) -> Vec<String> {
-    use mare_kernel::contracts::Expose;
     let mut problems = vec![];
     for (service, contract) in contracts {
         let Some(class_set) = classes.get(service) else {
             problems.push(format!("ctx.lua types no class for service `{service}`"));
             continue;
         };
-        // one service may be typed by several classes (a ctx field and an inject overload)
-        let class = class_set.iter().cloned().collect::<Vec<_>>().join("|");
-        let union = |by: &Methods| -> BTreeSet<String> {
-            class_set.iter().flat_map(|c| by.get(c).cloned().unwrap_or_default()).collect()
-        };
-        let (declared, spi) = (union(public), union(internal));
-        if contract.methods.is_empty() {
-            let names: BTreeSet<&String> = contract.required.iter().chain(&contract.optional).collect();
-            for name in &names {
-                if !declared.contains(*name) && !spi.contains(*name) {
-                    problems
-                        .push(format!("{service}.{name} is not declared on {class} or an internal class extending it"));
-                }
-            }
-            for method in &declared {
-                if !names.contains(method) {
-                    problems.push(format!("{class}:{method} is declared but not in the `{service}` contract"));
-                }
-            }
-            continue;
-        }
-        for (method, spec) in &contract.methods {
-            match spec.expose {
-                Expose::Remote => {}
-                Expose::Spi if !spi.contains(method) => problems
-                    .push(format!("{service}.{method} (spi) is not declared on an internal class extending {class}")),
-                Expose::Spi if declared.contains(method) => {
-                    problems.push(format!("{service}.{method} (spi) is in the public {class}"))
-                }
-                Expose::Spi => {}
-                _ if !declared.contains(method) => {
-                    problems.push(format!("{service}.{method} is not declared on {class}"))
-                }
-                _ => {}
-            }
-        }
-        for method in &declared {
-            if !contract.methods.contains_key(method) {
-                problems.push(format!("{class}:{method} is declared but not in the `{service}` contract"));
-            }
+        // a service typed by several classes (a ctx field, an inject overload): each class is a
+        // way in, so each must declare the whole contract on its own (never their union)
+        for class in class_set {
+            let declared = public.get(class).cloned().unwrap_or_default();
+            let spi = internal.get(class).cloned().unwrap_or_default();
+            class_problems(&mut problems, service, contract, class, &declared, &spi);
         }
     }
     problems
+}
+
+fn class_problems(
+    problems: &mut Vec<String>,
+    service: &str,
+    contract: &mare_kernel::ServiceContract,
+    class: &str,
+    declared: &BTreeSet<String>,
+    spi: &BTreeSet<String>,
+) {
+    use mare_kernel::contracts::Expose;
+    if contract.methods.is_empty() {
+        let names: BTreeSet<&String> = contract.required.iter().chain(&contract.optional).collect();
+        for name in &names {
+            if !declared.contains(*name) && !spi.contains(*name) {
+                problems.push(format!("{service}.{name} is not declared on {class} or an internal class extending it"));
+            }
+        }
+        for method in declared {
+            if !names.contains(method) {
+                problems.push(format!("{class}:{method} is declared but not in the `{service}` contract"));
+            }
+        }
+        return;
+    }
+    for (method, spec) in &contract.methods {
+        match spec.expose {
+            Expose::Remote => {}
+            Expose::Spi if !spi.contains(method) => problems
+                .push(format!("{service}.{method} (spi) is not declared on an internal class extending {class}")),
+            Expose::Spi if declared.contains(method) => {
+                problems.push(format!("{service}.{method} (spi) is in the public {class}"))
+            }
+            Expose::Spi => {}
+            _ if !declared.contains(method) => problems.push(format!("{service}.{method} is not declared on {class}")),
+            _ => {}
+        }
+    }
+    for method in declared {
+        if !contract.methods.contains_key(method) {
+            problems.push(format!("{class}:{method} is declared but not in the `{service}` contract"));
+        }
+    }
 }
 
 type Methods = BTreeMap<String, BTreeSet<String>>;
@@ -522,6 +543,28 @@ fn a_name_only_contract_is_checked_against_its_luals_class() {
     assert!(public.get_mut(&class).unwrap().remove("set"), "{class} declares set");
     let problems = luals_problems(&contracts, &classes, &public, &internal);
     assert_eq!(problems, [format!("permissions.set is not declared on {class} or an internal class extending it")]);
+}
+
+/// Counter-test: a service typed by two classes (a ctx field and an inject overload) is checked
+/// class by class; a method missing from one is not hidden by the other.
+#[test]
+fn every_class_of_a_service_declares_its_contract() {
+    let lua = mlua::Lua::new();
+    let value: mlua::Value = lua.load("return { m = { required = { 'status', 'list' } } }").eval().unwrap();
+    let contracts = mare_kernel::contracts::parse_contracts(&lua, value).unwrap();
+    let classes: BTreeMap<String, BTreeSet<String>> =
+        [("m".into(), ["A".into(), "B".into()].into())].into_iter().collect();
+    let both: Methods =
+        [("A".into(), ["status".into(), "list".into()].into()), ("B".into(), ["status".into(), "list".into()].into())]
+            .into_iter()
+            .collect();
+    assert!(luals_problems(&contracts, &classes, &both, &BTreeMap::new()).is_empty());
+    let split: Methods =
+        [("A".into(), ["status".into()].into()), ("B".into(), ["status".into(), "list".into()].into())]
+            .into_iter()
+            .collect();
+    let problems = luals_problems(&contracts, &classes, &split, &BTreeMap::new());
+    assert_eq!(problems, ["m.list is not declared on A or an internal class extending it"]);
 }
 
 /// Counter-test: two services with a same-named spi method; dropping one service's declaration

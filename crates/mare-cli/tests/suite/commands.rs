@@ -389,6 +389,35 @@ async fn status_lists_tokens_context_permissions_and_quota() {
     .await
 }
 
+/// `/status` reads quota lines through the usage service's guarded proxy: with no quota yet
+/// (a new session) the empty result is still a valid array, and with quota the lines show.
+#[tokio::test]
+async fn status_works_before_and_after_a_provider_reports_quota() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "CM", h.service_table("commands").unwrap());
+        let empty: String = eval(&h, r#"return mare.json.encode(C:service("usage"):quota_lines(C))"#).await;
+        assert_eq!(empty, "[]");
+        exec(&h, r#"CM:run(nil, "/status")"#).await;
+        let ov = last_overlay(&h).await;
+        assert!(ov.contains("tokens") && !ov.contains("rate limits"), "{ov}");
+        assert!(!notices(&h).await.contains("invalid_result"));
+        exec(
+            &h,
+            r#"C:emit("llm/rate-limits", { provider = "openai", limits = { primary = { used_percent = 10, window_minutes = 300 } } })
+               CM:run(nil, "/status")"#,
+        )
+        .await;
+        let ov = last_overlay(&h).await;
+        assert!(ov.contains("rate limits") && ov.contains("openai 5h"), "{ov}");
+        h.shutdown().await;
+    })
+    .await
+}
+
 fn git(dir: &std::path::Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])

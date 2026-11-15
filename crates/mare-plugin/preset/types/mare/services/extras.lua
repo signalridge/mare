@@ -77,11 +77,6 @@ local ImagesService = {}
 ---@param content table[]
 function ImagesService:show(content) end
 
----@class McpService
-local McpService = {}
----@return {servers: table[], errors: table[]}
-function McpService:status() end
-
 ---@class ReviewService
 local ReviewService = {}
 ---@async

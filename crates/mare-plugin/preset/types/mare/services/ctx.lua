@@ -15,7 +15,6 @@
 ---@field approvals mare.ApprovalsService
 ---@field permissions mare.PermissionsService
 ---@field images ImagesService
----@field mcp McpService
 ---@field review ReviewService
 ---@field changes ChangesService
 ---@field copy CopyService
@@ -225,7 +224,7 @@ function Ctx:call_service(service, method, arguments, opts) end
 ---@overload fun(self: mare.Ctx, name: "images"): ImagesService|nil
 ---@overload fun(self: mare.Ctx, name: "jobs"): mare.JobsService|nil
 ---@overload fun(self: mare.Ctx, name: "llm"): mare.LlmService|nil
----@overload fun(self: mare.Ctx, name: "mcp"): McpService|nil
+---@overload fun(self: mare.Ctx, name: "mcp"): mare.McpService|nil
 ---@overload fun(self: mare.Ctx, name: "output"): mare.OutputService|nil
 ---@overload fun(self: mare.Ctx, name: "permissions"): mare.PermissionsService|nil
 ---@overload fun(self: mare.Ctx, name: "pkg"): PkgService|nil
