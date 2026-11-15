@@ -74,22 +74,36 @@ impl ServerWs {
 
         let w_handle = tokio::task::spawn_local(async move {
             let _conn_permit = conn_permit_w;
+            let mut close_cleanly = false;
             loop {
                 let msg = tokio::select! {
                     _ = cancel_w.cancelled() => break,
                     m = out_rx.recv() => match m {
                         Some(m) => m,
-                        None => break,
+                        None => {
+                            close_cleanly = true;
+                            break;
+                        }
                     }
                 };
                 let is_close = matches!(msg, Message::Close(_));
-                if sink.send(msg).await.is_err() || is_close {
+                let send_ok = tokio::select! {
+                    _ = cancel_w.cancelled() => false,
+                    res = sink.send(msg) => res.is_ok(),
+                };
+                if !send_ok {
+                    break;
+                }
+                if is_close {
+                    close_cleanly = true;
                     break;
                 }
             }
             closed_w.store(true, std::sync::atomic::Ordering::SeqCst);
             cancel_w.cancel();
-            let _ = sink.close().await;
+            if close_cleanly {
+                let _ = tokio::time::timeout(Duration::from_millis(100), sink.close()).await;
+            }
         });
         tasks.push(w_handle);
 
@@ -98,8 +112,8 @@ impl ServerWs {
             let mut pending: Option<Message> = None;
             loop {
                 if let Some(msg) = pending.take() {
-                    // Keep polling `stream.next()` while `in_tx` is full so Close/EOF
-                    // still cancels `cancel_r` and drops `_conn_permit` promptly.
+                    // Explicit backpressure: stop pulling from `stream.next()` while `in_tx`
+                    // is full so slow consumption pauses reading instead of dropping the connection.
                     tokio::select! {
                         biased;
                         _ = cancel_r.cancelled() => break,
@@ -107,10 +121,6 @@ impl ServerWs {
                             Ok(permit) => permit.send(Ok(msg)),
                             Err(_) => break,
                         },
-                        it = stream.next() => match classify_ws_item(it, &pong_tx, &in_tx) {
-                            Some(None) => pending = Some(msg),
-                            Some(Some(_)) | None => break,
-                        }
                     }
                     continue;
                 }
