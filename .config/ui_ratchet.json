@@ -1,0 +1,89 @@
+{
+  "_comment": "UI ratchet baseline (RATCHET-UI: batch-1 Rust-only widget ratchet & M9 hardcoded-key ratchet). Counts/lists may only shrink, never grow.",
+  "rust_only_widgets": {
+    "view_files": [
+      "crates/mare-cli/src/app/view/block.rs",
+      "crates/mare-cli/src/app/view/lua_components.rs",
+      "crates/mare-cli/src/app/view/mod.rs",
+      "crates/mare-cli/src/app/view/modal.rs",
+      "crates/mare-cli/src/app/view/notices.rs",
+      "crates/mare-cli/src/app/view/render.rs",
+      "crates/mare-cli/src/app/view/scrollback.rs",
+      "crates/mare-cli/src/app/view/select_filter.rs",
+      "crates/mare-cli/src/app/view/select_update.rs",
+      "crates/mare-cli/src/app/view/selection.rs",
+      "crates/mare-cli/src/app/view/transcript.rs",
+      "crates/mare-cli/src/app/view/ui_cmd.rs"
+    ],
+    "modal_variants": [
+      "Select",
+      "Help",
+      "Input",
+      "Info"
+    ],
+    "render_fns": [
+      "crates/mare-cli/src/app/view/block.rs:node_has_spinner",
+      "crates/mare-cli/src/app/view/block.rs:prefix_lines",
+      "crates/mare-cli/src/app/view/block.rs:render",
+      "crates/mare-cli/src/app/view/block.rs:render_from",
+      "crates/mare-cli/src/app/view/block.rs:render_tail",
+      "crates/mare-cli/src/app/view/lua_components.rs:confirm_rows",
+      "crates/mare-cli/src/app/view/lua_components.rs:hints_line",
+      "crates/mare-cli/src/app/view/lua_components.rs:node_spans",
+      "crates/mare-cli/src/app/view/lua_components.rs:select_frame",
+      "crates/mare-cli/src/app/view/lua_components.rs:working_node",
+      "crates/mare-cli/src/app/view/modal.rs:modal_box",
+      "crates/mare-cli/src/app/view/modal.rs:modal_hints",
+      "crates/mare-cli/src/app/view/notices.rs:icon_for",
+      "crates/mare-cli/src/app/view/notices.rs:is_first_card",
+      "crates/mare-cli/src/app/view/render.rs:append_completion_popup",
+      "crates/mare-cli/src/app/view/render.rs:append_editor",
+      "crates/mare-cli/src/app/view/render.rs:append_live_blocks",
+      "crates/mare-cli/src/app/view/render.rs:append_working_indicator",
+      "crates/mare-cli/src/app/view/render.rs:build_notice_card",
+      "crates/mare-cli/src/app/view/render.rs:commit_finished_blocks",
+      "crates/mare-cli/src/app/view/render.rs:commit_streaming_block",
+      "crates/mare-cli/src/app/view/render.rs:overlay_notices",
+      "crates/mare-cli/src/app/view/render.rs:overlay_popup",
+      "crates/mare-cli/src/app/view/render.rs:render",
+      "crates/mare-cli/src/app/view/render.rs:status_line",
+      "crates/mare-cli/src/app/view/render.rs:take_external_output",
+      "crates/mare-cli/src/app/view/render.rs:which_key_box",
+      "crates/mare-cli/src/app/view/scrollback.rs:after_commit",
+      "crates/mare-cli/src/app/view/scrollback.rs:drain_held",
+      "crates/mare-cli/src/app/view/scrollback.rs:route_commit",
+      "crates/mare-cli/src/app/view/selection.rs:highlight_selection",
+      "crates/mare-cli/src/app/view/selection.rs:record",
+      "crates/mare-cli/src/app/view/selection.rs:selection_text",
+      "crates/mare-cli/src/app/view/transcript.rs:iter",
+      "crates/mare-cli/src/app/view/transcript.rs:overlay_modal",
+      "crates/mare-cli/src/app/view/transcript.rs:render_transcript",
+      "crates/mare-cli/src/app/view/transcript.rs:show_plugin_transcript",
+      "crates/mare-cli/src/app/view/transcript.rs:transcript_lines",
+      "crates/mare-cli/src/app/view/transcript.rs:transcript_overlay",
+      "crates/mare-cli/src/app/view/ui_cmd.rs:handle_modal_cmd"
+    ]
+  },
+  "hardcoded_keys": {
+    "exempt_files": [
+      "crates/mare-tui/src/keys.rs",
+      "crates/mare-tui/src/term_input.rs",
+      "crates/mare-cli/src/startup_error.rs",
+      "crates/mare-cli/src/app/startup/install_input.rs",
+      "crates/mare-cli/src/app/testkit.rs"
+    ],
+    "max_keycode_by_file": {
+      "crates/mare-cli/src/app/input/key_help.rs": 14,
+      "crates/mare-cli/src/app/input/keys.rs": 8,
+      "crates/mare-cli/src/app/input/modal_keys.rs": 60,
+      "crates/mare-cli/src/app/view/transcript.rs": 5,
+      "crates/mare-tui/src/editor/keymap.rs": 39,
+      "crates/mare-tui/src/queue_keys.rs": 26
+    },
+    "max_ui_key_literals_by_file": {
+      "crates/mare-cli/src/app/view/modal.rs": 11,
+      "crates/mare-cli/src/app/view/render.rs": 2,
+      "crates/mare-cli/src/app/view/transcript.rs": 4
+    }
+  }
+}

@@ -287,6 +287,8 @@ if evidence_range=$(resolve_evidence_range); then
 else
 	advisory_step "commit evidence" python3 scripts/check_commit_evidence.py
 fi
+step "ui ratchet selftest" python3 scripts/check_ui_ratchet.py --self-test
+step "ui ratchet lint" python3 scripts/check_ui_ratchet.py
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
 	na "PTY cleanup selftests" "Unix PTY only"

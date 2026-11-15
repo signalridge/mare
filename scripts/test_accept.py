@@ -140,6 +140,8 @@ class AcceptanceTempTests(unittest.TestCase):
                         )
                         self.assertIn("commit evidence selftest", result.stdout)
                         self.assertIn("commit evidence", result.stdout)
+                        self.assertIn("ui ratchet selftest", result.stdout)
+                        self.assertIn("ui ratchet lint", result.stdout)
                         self.assertIn("PTY cleanup selftests", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
                         self.assertIn("scripts/test_accept.py", invocations)
@@ -153,6 +155,10 @@ class AcceptanceTempTests(unittest.TestCase):
                             "scripts/check_commit_evidence.py --self-test", invocations
                         )
                         self.assertIn("scripts/check_commit_evidence.py", invocations)
+                        self.assertIn(
+                            "scripts/check_ui_ratchet.py --self-test", invocations
+                        )
+                        self.assertIn("scripts/check_ui_ratchet.py", invocations)
                         if WINDOWS:
                             self.assertNotIn(
                                 "crates/mare-cli/tests/test_pty_cleanup.py", invocations

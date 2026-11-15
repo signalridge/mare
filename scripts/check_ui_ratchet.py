@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""UI ratchet checks for RATCHET-UI (batch-1 Rust-only widget & M9 hardcoded-key ratchets).
+
+1. No new Rust-only UI widgets in `crates/mare-cli/src/app/view/`:
+   New view modules, `Modal` variants, or widget-rendering functions must be backed by
+   `lua_component(...)` rather than adding new Rust-only UI widgets.
+2. No new hardcoded keys in non-test Rust code:
+   Outside the batch-1 §1.2 allowlisted files (terminal input decoding/normalization,
+   paste state machine, R5 startup/install screens, and testkit), `KeyCode::` matches
+   and UI key-name string literals must not exceed the `.config/ui_ratchet.json` baseline.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_BASELINE = ROOT / ".config/ui_ratchet.json"
+
+WIDGET_NAME_RE = re.compile(
+    r"(?:^|_)(?:render|append|overlay|which_key|modal|notice|popup|card|status_line)(?:$|_)"
+)
+WIDGET_SIG_RE = re.compile(r"\b(?:Theme|Line|Node)\b")
+FN_DEF_RE = re.compile(
+    r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:async[ \t]+)?fn[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+MODAL_ENUM_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+enum\s+Modal\s*\{")
+KEYCODE_RE = re.compile(r"\bKeyCode::")
+UI_KEY_LITERAL_RE = re.compile(
+    r'"[^"]*(?:Ctrl\+|Alt\+|Shift\+|\bEsc\b|\bEnter\b|\bTab\b|\bPgUp\b|\bPgDn\b|\bBackspace\b)[^"]*"'
+)
+
+
+def strip_comments_and_cfg_test(source: str) -> str:
+    """Remove Rust line/block comments and `#[cfg(test)]` items while keeping string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        # Line comment
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            nl = source.find("\n", i)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        # Block comment (supports nesting in Rust)
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if source[i] == "/" and i + 1 < n and source[i + 1] == "*":
+                    depth += 1
+                    i += 2
+                elif source[i] == "*" and i + 1 < n and source[i + 1] == "/":
+                    depth -= 1
+                    i += 2
+                else:
+                    if source[i] == "\n":
+                        out.append("\n")
+                    i += 1
+            continue
+        # Normal string literal
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if source[j] == "\\":
+                    j += 2
+                elif source[j] == '"':
+                    j += 1
+                    break
+                else:
+                    j += 1
+            out.append(source[i:j])
+            i = j
+            continue
+        # #[cfg(test)] item
+        if source.startswith("#[cfg(test)]", i):
+            brace = source.find("{", i)
+            semi = source.find(";", i)
+            if brace != -1 and (semi == -1 or brace < semi):
+                depth = 1
+                j = brace + 1
+                while j < n and depth > 0:
+                    if source[j] == '"':
+                        j += 1
+                        while j < n:
+                            if source[j] == "\\":
+                                j += 2
+                            elif source[j] == '"':
+                                j += 1
+                                break
+                            else:
+                                j += 1
+                        continue
+                    if source[j] == "{":
+                        depth += 1
+                    elif source[j] == "}":
+                        depth -= 1
+                    j += 1
+                i = j
+                continue
+            elif semi != -1:
+                i = semi + 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def extract_brace_body(text: str, open_brace_idx: int) -> str:
+    """Return the substring inside `{ ... }` starting at `open_brace_idx`."""
+    depth = 0
+    i = open_brace_idx
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                elif text[i] == '"':
+                    i += 1
+                    break
+                else:
+                    i += 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[open_brace_idx + 1 : i]
+        i += 1
+    return text[open_brace_idx + 1 :]
+
+
+def parse_modal_variants(modal_source: str) -> list[str]:
+    """Return top-level variant names of `enum Modal`."""
+    m = MODAL_ENUM_RE.search(modal_source)
+    if not m:
+        return []
+    body = extract_brace_body(modal_source, m.end() - 1)
+    variants: list[str] = []
+    depth = 0
+    for line in body.splitlines():
+        stripped = line.strip()
+        if depth == 0 and stripped:
+            vm = re.match(r"^([A-Z][A-Za-z0-9_]*)\b", stripped)
+            if vm:
+                variants.append(vm.group(1))
+        for ch in line:
+            if ch in "{([":
+                depth += 1
+            elif ch in "})]":
+                depth = max(0, depth - 1)
+    return variants
+
+
+def is_widget_render_fn(name: str, sig_and_body: str) -> bool:
+    """Heuristic: true when a function in `app/view/` renders or builds UI."""
+    brace = sig_and_body.find("{")
+    sig = sig_and_body[:brace] if brace != -1 else sig_and_body
+    return bool(WIDGET_NAME_RE.search(name) or WIDGET_SIG_RE.search(sig))
+
+
+def collect_view_fns(stripped_source: str) -> list[tuple[str, str]]:
+    """Return `(fn_name, fn_full_text)` for all non-test functions in a view file."""
+    matches = list(FN_DEF_RE.finditer(stripped_source))
+    results: list[tuple[str, str]] = []
+    for m in matches:
+        name = m.group(1)
+        brace = stripped_source.find("{", m.end())
+        if brace == -1:
+            continue
+        body = extract_brace_body(stripped_source, brace)
+        results.append((name, stripped_source[m.start() : brace + 1 + len(body) + 1]))
+    return results
+
+
+def is_test_path(rel_path: str) -> bool:
+    parts = Path(rel_path).parts
+    if "tests" in parts or "examples" in parts:
+        return True
+    name = Path(rel_path).name
+    return name == "tests.rs" or name.endswith("_test.rs")
+
+
+def check_repo(root: Path, baseline: dict) -> list[str]:
+    """Run both UI ratchets against `root` and return a list of violation messages."""
+    violations: list[str] = []
+    widgets_cfg = baseline["rust_only_widgets"]
+    known_view_files = set(widgets_cfg["view_files"])
+    known_modal_variants = set(widgets_cfg["modal_variants"])
+    known_render_fns = set(widgets_cfg["render_fns"])
+
+    view_dir = root / "crates/mare-cli/src/app/view"
+    if view_dir.is_dir():
+        for path in sorted(view_dir.rglob("*.rs")):
+            rel = path.relative_to(root).as_posix()
+            stripped = strip_comments_and_cfg_test(path.read_text(encoding="utf-8"))
+            has_lua_component = "lua_component(" in stripped
+
+            if rel not in known_view_files and not has_lua_component:
+                violations.append(
+                    f"[rust-only-widget] new view file `{rel}` has no `lua_component(...)` backing"
+                )
+
+            if rel == "crates/mare-cli/src/app/view/modal.rs":
+                for variant in parse_modal_variants(stripped):
+                    if variant not in known_modal_variants and not has_lua_component:
+                        violations.append(
+                            f"[rust-only-widget] new `Modal::{variant}` in `{rel}` has no `lua_component(...)` backing"
+                        )
+
+            for fn_name, fn_text in collect_view_fns(stripped):
+                key = f"{rel}:{fn_name}"
+                if (
+                    key not in known_render_fns
+                    and is_widget_render_fn(fn_name, fn_text)
+                    and "lua_component(" not in fn_text
+                ):
+                    violations.append(
+                        f"[rust-only-widget] new Rust-only UI function `{key}` (must use `lua_component(...)`)"
+                    )
+
+    keys_cfg = baseline["hardcoded_keys"]
+    exempt_files = set(keys_cfg["exempt_files"])
+    max_keycode = keys_cfg["max_keycode_by_file"]
+    max_ui_literals = keys_cfg["max_ui_key_literals_by_file"]
+
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        for path in sorted(crates_dir.rglob("*.rs")):
+            rel = path.relative_to(root).as_posix()
+            if is_test_path(rel) or rel in exempt_files:
+                continue
+            stripped = strip_comments_and_cfg_test(path.read_text(encoding="utf-8"))
+            count = len(KEYCODE_RE.findall(stripped))
+            allowed = max_keycode.get(rel, 0)
+            if count > allowed:
+                violations.append(
+                    f"[hardcoded-key] `{rel}` has {count} `KeyCode::` matches (baseline max {allowed})"
+                )
+
+            if rel.startswith("crates/mare-cli/src/app/view/"):
+                lit_count = len(UI_KEY_LITERAL_RE.findall(stripped))
+                lit_allowed = max_ui_literals.get(rel, 0)
+                if lit_count > lit_allowed:
+                    violations.append(
+                        f"[hardcoded-key] `{rel}` has {lit_count} UI key-name literals (baseline max {lit_allowed})"
+                    )
+
+    return violations
+
+
+class UiRatchetSelfTests(unittest.TestCase):
+    def _make_mini_repo(self, tmp: Path) -> Path:
+        for rel in (
+            "crates/mare-cli/src/app/view/render.rs",
+            "crates/mare-cli/src/app/view/modal.rs",
+            "crates/mare-cli/src/app/input/keys.rs",
+            "crates/mare-tui/src/keys.rs",
+        ):
+            p = tmp / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("", encoding="utf-8")
+
+        (tmp / "crates/mare-cli/src/app/view/modal.rs").write_text(
+            "pub enum Modal {\n    Select { title: String },\n    Help { filter: String },\n}\n"
+            "impl App {\n    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> { vec![] }\n}\n",
+            encoding="utf-8",
+        )
+        (tmp / "crates/mare-cli/src/app/view/render.rs").write_text(
+            "impl App {\n    pub fn render(&mut self) {}\n}\n",
+            encoding="utf-8",
+        )
+        (tmp / "crates/mare-cli/src/app/input/keys.rs").write_text(
+            "fn handle(k: KeyEvent) { let _ = k.code == KeyCode::Enter; }\n",
+            encoding="utf-8",
+        )
+        (tmp / "crates/mare-tui/src/keys.rs").write_text(
+            "fn decode(k: KeyCode) { matches!(k, KeyCode::Esc | KeyCode::Enter); }\n",
+            encoding="utf-8",
+        )
+        return tmp
+
+    def _mini_baseline(self) -> dict:
+        return {
+            "rust_only_widgets": {
+                "view_files": [
+                    "crates/mare-cli/src/app/view/render.rs",
+                    "crates/mare-cli/src/app/view/modal.rs",
+                ],
+                "modal_variants": ["Select", "Help"],
+                "render_fns": [
+                    "crates/mare-cli/src/app/view/modal.rs:modal_box",
+                    "crates/mare-cli/src/app/view/render.rs:render",
+                ],
+            },
+            "hardcoded_keys": {
+                "exempt_files": ["crates/mare-tui/src/keys.rs"],
+                "max_keycode_by_file": {
+                    "crates/mare-cli/src/app/input/keys.rs": 1,
+                },
+                "max_ui_key_literals_by_file": {},
+            },
+        }
+
+    def test_baseline_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            self.assertEqual(check_repo(repo, self._mini_baseline()), [])
+
+    def test_new_rust_only_widget_fn_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            render_rs = repo / "crates/mare-cli/src/app/view/render.rs"
+            render_rs.write_text(
+                render_rs.read_text()
+                + "\nimpl App {\n    fn append_toast_popup(&self, theme: &Theme) -> Vec<Line> { vec![] }\n}\n",
+                encoding="utf-8",
+            )
+            errs = check_repo(repo, self._mini_baseline())
+            self.assertTrue(any("append_toast_popup" in e for e in errs), errs)
+
+    def test_new_modal_variant_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            modal_rs = repo / "crates/mare-cli/src/app/view/modal.rs"
+            modal_rs.write_text(
+                "pub enum Modal {\n    Select { title: String },\n    Help { filter: String },\n    Toast { msg: String },\n}\n"
+                "impl App {\n    pub fn modal_box(&self, theme: &Theme) -> Vec<Line> { vec![] }\n}\n",
+                encoding="utf-8",
+            )
+            errs = check_repo(repo, self._mini_baseline())
+            self.assertTrue(any("Modal::Toast" in e for e in errs), errs)
+
+    def test_new_view_file_without_lua_component_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            (repo / "crates/mare-cli/src/app/view/toast.rs").write_text(
+                "pub fn draw_toast(theme: &Theme) -> Vec<Line> { vec![] }\n",
+                encoding="utf-8",
+            )
+            errs = check_repo(repo, self._mini_baseline())
+            self.assertTrue(any("toast.rs" in e for e in errs), errs)
+
+    def test_new_lua_backed_widget_passes(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            (repo / "crates/mare-cli/src/app/view/toast.rs").write_text(
+                'pub fn render_toast(&self, theme: &Theme) -> Option<Node> {\n'
+                '    let _ = self.lua_component("Toast", "render", &[]);\n'
+                "    None\n}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_repo(repo, self._mini_baseline()), [])
+
+    def test_new_hardcoded_key_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            keys_rs = repo / "crates/mare-cli/src/app/input/keys.rs"
+            keys_rs.write_text(
+                keys_rs.read_text()
+                + "\nfn extra(k: KeyEvent) { let _ = k.code == KeyCode::F(12); }\n",
+                encoding="utf-8",
+            )
+            errs = check_repo(repo, self._mini_baseline())
+            self.assertTrue(any("hardcoded-key" in e and "keys.rs" in e for e in errs), errs)
+
+    def test_new_ui_key_literal_fails(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            render_rs = repo / "crates/mare-cli/src/app/view/render.rs"
+            render_rs.write_text(
+                'impl App {\n    pub fn render(&mut self) { let _ = "Ctrl+K help"; }\n}\n',
+                encoding="utf-8",
+            )
+            errs = check_repo(repo, self._mini_baseline())
+            self.assertTrue(any("UI key-name literals" in e for e in errs), errs)
+
+    def test_cfg_test_and_exempt_files_pass(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+            keys_rs = repo / "crates/mare-cli/src/app/input/keys.rs"
+            keys_rs.write_text(
+                keys_rs.read_text()
+                + "\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = KeyCode::F(12); }\n}\n",
+                encoding="utf-8",
+            )
+            tui_keys = repo / "crates/mare-tui/src/keys.rs"
+            tui_keys.write_text(
+                tui_keys.read_text() + "\nfn more() { let _ = KeyCode::Tab; }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(check_repo(repo, self._mini_baseline()), [])
+
+    def test_live_repo_baseline_passes(self):
+        baseline = json.loads(DEFAULT_BASELINE.read_text(encoding="utf-8"))
+        self.assertEqual(check_repo(ROOT, baseline), [])
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--self-test", action="store_true", help="Run ratchet self-tests")
+    parser.add_argument(
+        "--baseline",
+        type=Path,
+        default=DEFAULT_BASELINE,
+        help="Path to UI ratchet baseline JSON",
+    )
+    args = parser.parse_args()
+
+    if args.self_test:
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(UiRatchetSelfTests)
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        return 0 if result.wasSuccessful() else 1
+
+    baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+    violations = check_repo(ROOT, baseline)
+    if violations:
+        for v in violations:
+            print(f"ERROR: {v}", file=sys.stderr)
+        return 1
+    print("ui ratchet: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
