@@ -89,4 +89,5 @@ The name comes from the lunar maria: the core is the moon, and plugins are the s
 
 ## License
 
-MIT
+Apache License 2.0, see [LICENSE](LICENSE). Third-party code keeps its own license; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

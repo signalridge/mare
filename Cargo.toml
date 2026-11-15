@@ -6,7 +6,7 @@ default-members = [ "crates/mare-cli" ]
 [workspace.package]
 edition      = "2024"
 version      = "0.1.0"
-license      = "MIT"
+license      = "Apache-2.0"
 authors      = [ "LuYixian" ]
 repository   = "https://github.com/signalridge/mare"
 rust-version = "1.99.0"
