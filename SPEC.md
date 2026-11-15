@@ -12,7 +12,7 @@
 - 日常够用：覆盖 pi 和 dsh 里 harness 的基础功能，provider 覆盖 pi-ai 的基础协议；不追求功能大而全。
 - 核心精简（pi / dsh 风格）：只做必要的东西。命令风险分级、长期记忆、embedding 这类功能不进核心，也不做内置插件；真的需要时再自己写插件。**例外是权限**：别人装上第一次跑就是完全放开太危险，所以权限插件随二进制内置、默认启用（第 5.9 节），其中包括一份小的默认危险命令询问清单（移植 Codex 的 `is_dangerous_command`，默认开、可以关；这不是通用的风险分级，第 5.9 节第五点五部分）；Rust 核心不决定用户的权限偏好（策略由插件决定），但**已选策略由核心强制执行**（第 3.6 节第一、二部分）。
 - UI 好看：精简的是功能，不是观感。渲染质量是硬要求（见第 6.3 节）。
-- **核心还是插件，按统一标准判断**：满足任意一条就放核心（Rust）：① 需要系统接口（终端、进程组、PTY、文件身份、跨进程文件锁、信号）；② 换掉插件之后仍然必须成立的保证（安全、持久化、崩溃计数）；③ 很多插件共用、应该只实现一次的机制（比如流式连接的空闲看门狗）。其余的放插件（Lua，内置但可替换）：某个 provider 或工具特有的策略和判断、用户可能想调的阈值。核心提供事件和数据，插件做决定；第 8.1 节每一条都标明放在哪一层。
+- **核心还是插件，按统一标准判断**：满足任意一条就放核心（Rust）：① 需要系统接口（终端、进程组、PTY、文件身份、跨进程文件锁、信号）；② 换掉插件之后仍然必须成立的保证（安全、持久化、崩溃计数）；③ 很多插件共用、应该只实现一次的机制（比如流式连接的空闲看门狗）。另有两条：④ 热循环本身（每帧、每个按键、每个 token 的那段执行）；⑤ Lua 没有加载或出错时也必须工作的。分层与拆分方法见第 3.0 节。其余的放插件（Lua，内置但可替换）：某个 provider 或工具特有的策略和判断、用户可能想调的阈值。核心提供事件和数据，插件做决定；第 8.1 节每一条都标明放在哪一层。
 - **每个核心功能都要留好扩展点**（硬要求）。新加或修改任何核心功能，都按下面五条检查，并在 SPEC 对应章节写明它的扩展点：
   1. **能替换**：功能做成服务、事件或组件；用户插件可以整个换掉，也可以包一层只改一部分行为。内置插件只用公开接口，不走内部捷径，第三方插件能做到内置插件能做的一切。
   2. **能接入**：关键步骤前后都发事件或 hook（审批前后、渲染提交前后、请求发出前、命令解析后）。插件可以观察、修改、拦截。
@@ -192,6 +192,16 @@ strip = false
 原语（Rust）      proc · fs · http/sse · json · crypto · text · task · ui · store
 ```
 
+### 3.0 分层：核心、发行版、用户（组织方式照 Neovim 与 LazyVim）
+
+- **核心（Rust）**提供原语和机制。**发行版**是随二进制打包的全部 Lua（内置插件及其模块、共享库、默认界面组件、默认键位），给出全部默认行为；`signalridge/mare-plugins` 是它的 extras。**用户层**是 `init.lua`、用户插件、已装的包和受信任项目的配置。发行版和用户层只用公开接口；凡是实际装入运行时的发行版 Lua 都纳入公开接口检查，类型声明文件不当代码检查。
+- **放 Rust 的条件**（任一条）：系统接口的原语本身；换掉任何插件后仍必须成立的保证；多个插件共用、只该实现一次的机制；热循环本身（每帧、每个按键、每个 token 的那段执行）；Lua 没有加载或已经出错时也必须工作。Lua 经公开的文件、进程、事件接口实现产品行为不受此限。
+- **放 Lua 的条件**：是用户看得见的默认值（键位、文案、阈值、顺序、显示哪些部件）；是“做什么”的决定；只属于某个工具、provider 或命令。
+- **两边都沾时拆开**：Rust 执行，执行所依据的表由 Lua 登记。
+- **Rust 里的键名**只出现在：终端输入解码与键名规范化、粘贴连发的判定；保留键 `Ctrl+C` 的路由（第 6.6 节）；缺包安装画面和启动错误画面的最小交互。内置插件名、内置服务名、用户可感知的默认阈值不写在 Rust 里（第 3.5 节）。
+- **默认值是登记表里的数据**（选项、键位、事件、插件清单）；远程前端通过已开放并已授权的查询接口读到同一套默认。发行版里的任何一项都可以单独覆盖、关掉或替换（第 3.5.1 节）。
+- 核心新增可见的界面部件时，同时提供 Lua 组件入口和通用回落。
+
 ### 3.1 原语（宿主只提供通用能力，不提供具体功能）
 
 | 模块 | 能力 |
@@ -261,11 +271,11 @@ return {
 - **热重载**：`/reload [plugin]`，流程见第 3.6 节第五部分。只做启动时的静态依赖解析（拓扑排序，循环依赖直接报错），**不做**运行时响应式的服务替换。
 - **加载顺序**：内置插件（打包进二进制）→ 已安装的包（`~/.local/share/mare/packages/*`）→ `~/.config/mare/plugins/*` → 项目里的 `.mare/plugins/*`（只有信任的项目才加载，第 3.3 节）。
 - **定义求值**：读取插件定义是受限求值——执行文件顶层代码，限制可访问的全局与全局写入，不运行 `apply`。依赖解析与声明校验基于求值结果。定义表里不认识的顶层字段是错误。
-- **同名插件必须显式声明覆盖（用户决定 C9）**：后加载的来源和先加载的同名时，只有插件定义里写了 `override = true` 才会替换；没写就**不加载**这个后来的定义，先加载的（比如内置插件）继续生效。这条对所有来源一致：包 → 内置、用户 → 内置或包、项目 → 内置、包或用户都一样（SPEC 原先没有区分来源，这里统一按“任何低优先级的同名定义”处理）；同一来源里的重名（两个包目录里各有一个同名插件）是错误：两个定义都不加载并报告，指出两个文件。拒绝加载按普通插件失败处理（第 3.3 节）：报错点名被撞的内置插件，并给两个办法——加 `override = true`，或用 `mare.builtins.disable { "名字" }` 关掉内置的；它**不属于关键插件失败**（被撞的插件还在，请求照常），只是警告，出现在 `/plugins` 和 `mare doctor` 的问题列表里。写了 `override = true` 的，`/plugins` 和 `mare doctor` 显示“overrides built-in <名字>”（被覆盖的不是内置插件时显示它的来源）。依据：Kimi Code 目录里发现的 agent 文件只有 frontmatter 写了 `override: true` 才能替换同名内置 agent（`docs/en/customization/agents.md:76`、`:81`），插件提供的 agent 替换内置 agent 同样需要（`docs/en/customization/plugins.md:416`）；dsh 的内置组成只能靠按 id 指定的补丁改（`packages/boot/app-boot/src/index.ts:505-512`、`packages/boot/plugin-manager/src/patch.ts:16-26`），重复的 id 一律拒绝而不是替换（加载器把条目移进已有同 id 条目的树时直接抛 `entry … already exists in the target tree`，`vendor/loader/src/config/tree.ts:153`）。
+- **同名插件必须显式声明覆盖（用户决定 C9）**：后加载的来源和先加载的同名时，只有插件定义里写了 `override = true` 才会替换；没写就**不加载**这个后来的定义，先加载的（比如内置插件）继续生效。这条对所有来源一致：包 → 内置、用户 → 内置或包、项目 → 内置、包或用户都一样（SPEC 原先没有区分来源，这里统一按“任何低优先级的同名定义”处理）；同一来源里的重名（两个包目录里各有一个同名插件）是错误：两个定义都不加载并报告，指出两个文件。拒绝加载按普通插件失败处理（第 3.3 节）：报错点名被撞的内置插件，并给两个办法——加 `override = true` 替换它，或给自己的插件改名；它**不属于关键插件失败**（被撞的插件还在，请求照常），只是警告，出现在 `/plugins` 和 `mare doctor` 的问题列表里。写了 `override = true` 的，`/plugins` 和 `mare doctor` 显示“overrides built-in <名字>”（被覆盖的不是内置插件时显示它的来源）。依据：Kimi Code 目录里发现的 agent 文件只有 frontmatter 写了 `override: true` 才能替换同名内置 agent（`docs/en/customization/agents.md:76`、`:81`），插件提供的 agent 替换内置 agent 同样需要（`docs/en/customization/plugins.md:416`）；dsh 的内置组成只能靠按 id 指定的补丁改（`packages/boot/app-boot/src/index.ts:505-512`、`packages/boot/plugin-manager/src/patch.ts:16-26`），重复的 id 一律拒绝而不是替换（加载器把条目移进已有同 id 条目的树时直接抛 `entry … already exists in the target tree`，`vendor/loader/src/config/tree.ts:153`）。
 
 ### 3.2.1 启动流程（暂不做按需加载）
 
-**不做 lazy.nvim 那种插件按需加载**：影响第一次请求的东西（AGENTS.md、skills、MCP 工具、provider 认证、核心插件）本来就必须启动时就绪；其余可选插件 `apply` 只做注册，加上字节码预编译，全部在启动时加载也只要几毫秒。触发、重放、静态工具声明这套机制的复杂度大于收益。以后实测发现插件多到超出启动预算，再参考 lazy.nvim 加回来。
+**不做 lazy.nvim 那种插件按需加载**：影响第一次请求的东西（AGENTS.md、skills、MCP 工具、provider 认证、核心插件）本来就必须启动时就绪；其余可选插件 `apply` 只做注册，加上字节码预编译；全部在启动时加载的耗时预期很小，但这是待测的假设，由 `/profile` 如实报告。在没有测到启动瓶颈之前，触发、事件重放、失败恢复和重载归属这一整套机制的复杂度大于收益。每次请求所需的工具声明和绑定必须在该请求发送前确定，这一条与是否按需加载无关。以后实测发现插件多到超出启动预算，再参考 lazy.nvim 加回来。
 
 | 阶段 | 做什么 |
 |---|---|
@@ -396,7 +406,7 @@ mare.packages {
 
 **三、自动安装和管理**
 
-- **启动时自动安装缺的包**（lazy.nvim 的 `install.missing`）：在加载插件之前做；交互界面先显示可输入的启动画面，再在后台安装；**安装期间按回车不发送、也不暂存**（用户决定，照 pi `packages/coding-agent/src/modes/interactive/interactive-mode.ts` 的 `handleStartupSubmit`：文字留在输入框里，状态行写明“startup is still in progress”），启动就绪后不会自动发送，再按一次回车才发出；启动被阻止的规则见第 5.3.2 节；headless 和 RPC 在安装完成前不开始处理（`Host` 启动完成之后才读入提示），安装失败时按下面的规则拒绝请求。启用的必要包安装失败、超时或无法加载时必须明确报错并阻止首次请求，不能悄悄丢掉权限、工具或 provider 后继续；用户明确禁用的包不属于必要包。其余入口也必须在首次请求前检查这一条件。安装进度显示在活动区，装好的只写日志；（当前实现）交互启动已增加安装前画面；Host 在各入口检查启用包及插件启动失败（不论是否声明了包）：Host 照常启动，以便 `/pkg` 和 `/reload` 能修复（离线时新声明的包装不上也不会让 mare 无法启动）。**插件失败只阻止与它相关的请求**：①启用包装不上、包钩子失败、属于启用包的插件定义或启动失败；②负责核心服务的插件失败——丢了会悄悄少掉安全或功能的服务 `agent`、`llm`、`tools`、`permissions`（权限与沙箱策略）、`session`。**按服务判定，不认插件名**（2026-11-12，SPLIT3 N1；照 dsh “Extension plugins depend on Service Definitions, never concrete providers”，`packages/README.md:99`）：名单只在 `mare-host` 的 `ESSENTIAL_SERVICES` 一处，列的是服务定义（`types/mare/services/`）；一个插件“负责”的服务是它在 `provide` 里声明的、运行时调用 `ctx:provide` 提供的（2026-11-11 用户决定，照 dsh `vendor/cordis/src/reflect.ts:291-309` 在 `ctx.provide` 运行时登记提供者），以及它用 `override = true` 替换掉的同名定义所负责的（替换者接过被替换者的职责，没在 `provide` 里重复声明也算）；内置插件被关掉（`mare.builtins.disable`）后占用它名字（槽位）的插件同样接过这个内置插件负责的服务（2026-11-12，照 dsh 必需项按槽位 id 认定、失败即停止启动）：它失败时阻止请求，原因写明插件名和因此没有提供者的核心服务（“essential service `permissions` has no provider”），不再因为没声明 `provide` 就只警告、悄悄在没有权限策略的情况下运行；它正常运行却不提供该服务时，等同于显式禁用（`permissions` 的“已关闭”提示、状态栏 PERMISSIONS OFF、doctor 和工具行为都走同一条“没有 `permissions` 服务”的路径；没有 `session` 服务时状态栏同 `--no-session` 显示 ephemeral）。只关掉、没有占位者的内置插件是有意的禁用，不阻止。所以用别的名字替换核心服务的插件得到同样的保护；③插件定义里声明 `required = true` 的插件启动失败——这三类通过 `request/ready` 和 `tool/before` 拒绝所有请求并写明原因（如 “required packages unavailable: … — run /pkg”）。其余插件失败不阻止请求：交互界面在启动通知处以警告显示插件名、错误和 `/reload` 提示，状态栏一直显示“plugin … failed · /reload”，`/status`、`/plugins` 和 `mare doctor` 照常报告；headless 和 RPC 在 stderr 打印一次警告后照常运行。provider 插件（`provider-*`）失败时只拒绝用其模型的请求：当前选中的模型属于失败的 provider 才阻止（写明 provider 和错误）；未选中的不阻止；直接切换到它（`/model`、`mare.o.model`）时模型照样选上、不悄悄换成别的 provider，请求则被拒绝。**用户关掉的 provider 插件**（`enabled = false`、`mare.builtins.disable`）按同一条显式选择规则（用户关掉的 provider 仍保留当前所选模型）：模型照样选上，发送时 “not sent: model <ref>: provider <名字> is disabled (plugin …) — enable it or pick another model with /model”。续接会话时，历史模型和 effort 通过 setter 恢复；setter 报错或返回失败且可观察的模型状态未改变时，警告并回退到当前默认模型和其合法 effort，保持会话可用。若状态已改变后再失败，则触发提交后屏障。provider 被明确禁用或启动失败时，照上文保留历史模型，下一次请求按 provider 就绪检查拒绝；恢复不改写原记录。**归咎要精确**：一个插件可以注册多个 provider（`provider-openai-compat` 一个端点一个 provider，名字来自它内置的端点、插件配置的 `endpoints` 和 `providers.<名字>` 里走 Chat Completions 的项；`provider-openai` 注册 `openai` 和 `wire_api = "responses"` 的项；`opencode-go` 属于 `provider-opencode-go`），失败时只有声明了该 provider 名的失败插件被写进原因，其他失败的 provider 插件不受牵连；没有任何失败插件声明这个名字时（拼错的模型引用）报“未知模型”（`unknown model`），不报 provider 不可用。定义无法读取的插件也读不到 `required` 和 `provide`：它负责的服务按它本来要替换的同名定义（内置插件——被关掉的也算——或重载时正在运行的同名插件）算，没有同名定义就按非必需处理（内置插件自己的定义读不出来只可能出现在开发时从磁盘读内置插件的情况）。`/reload` 也用同一条规则（见第 3.6 节第五部分）；完整的 `/reload` 成功后警告和阻止一并解除。provider（模型、凭据、token 刷新）、上下文（系统提示）、可替换服务和必需 MCP server 与上面这些插件失败合成**一个就绪契约**，固定顺序、统一以 “not sent: <原因>” 拒绝，见第 3.6 节第六部分“就绪契约”；
+- **启动时自动安装缺的包**（lazy.nvim 的 `install.missing`）：在加载插件之前做；交互界面先显示可输入的启动画面，再在后台安装；**安装期间按回车不发送、也不暂存**（用户决定，照 pi `packages/coding-agent/src/modes/interactive/interactive-mode.ts` 的 `handleStartupSubmit`：文字留在输入框里，状态行写明“startup is still in progress”），启动就绪后不会自动发送，再按一次回车才发出；启动被阻止的规则见第 5.3.2 节；headless 和 RPC 在安装完成前不开始处理（`Host` 启动完成之后才读入提示），安装失败时按下面的规则拒绝请求。启用的必要包安装失败、超时或无法加载时必须明确报错并阻止首次请求，不能悄悄丢掉权限、工具或 provider 后继续；用户明确禁用的包不属于必要包。其余入口也必须在首次请求前检查这一条件。安装进度显示在活动区，装好的只写日志；（当前实现）交互启动已增加安装前画面；Host 在各入口检查启用包及插件启动失败（不论是否声明了包）：Host 照常启动，以便 `/pkg` 和 `/reload` 能修复（离线时新声明的包装不上也不会让 mare 无法启动）。**插件失败只阻止与它相关的请求**：①启用包装不上、包钩子失败、属于启用包的插件定义或启动失败；②负责核心服务的插件失败——丢了会悄悄少掉安全或功能的服务 `agent`、`llm`、`tools`、`permissions`（权限与沙箱策略）、`session`。**按服务判定，不认插件名**（2026-11-12，SPLIT3 N1；照 dsh “Extension plugins depend on Service Definitions, never concrete providers”，`packages/README.md:99`）：名单只在 `mare-host` 的 `ESSENTIAL_SERVICES` 一处，列的是服务定义（`types/mare/services/`）；一个插件“负责”的服务是它在 `provide` 里声明的、运行时调用 `ctx:provide` 提供的（2026-11-11 用户决定，照 dsh `vendor/cordis/src/reflect.ts:291-309` 在 `ctx.provide` 运行时登记提供者），以及它用 `override = true` 替换掉的同名定义所负责的（替换者接过被替换者的职责，没在 `provide` 里重复声明也算）；用 `override = true` 替换某个定义的插件接过被替换定义负责的全部服务，没在 `provide` 里重复声明也算（照 dsh 必需项按槽位认定）：它启动失败时阻止请求，原因写明插件名和因此没有提供者的核心服务（“essential service `permissions` has no provider”）；它正常运行却不提供该服务时，等同于显式禁用（`permissions` 的“已关闭”提示、状态栏 PERMISSIONS OFF、doctor 和工具行为都走同一条“没有 `permissions` 服务”的路径；没有 `session` 服务时状态栏同 `--no-session` 显示 ephemeral）。用 `enabled = false` 关掉整个名字槽位是有意的禁用，不阻止。所以用别的名字替换核心服务的插件得到同样的保护；③插件定义里声明 `required = true` 的插件启动失败——这三类通过 `request/ready` 和 `tool/before` 拒绝所有请求并写明原因（如 “required packages unavailable: … — run /pkg”）。其余插件失败不阻止请求：交互界面在启动通知处以警告显示插件名、错误和 `/reload` 提示，状态栏一直显示“plugin … failed · /reload”，`/status`、`/plugins` 和 `mare doctor` 照常报告；headless 和 RPC 在 stderr 打印一次警告后照常运行。provider 插件（`provider-*`）失败时只拒绝用其模型的请求：当前选中的模型属于失败的 provider 才阻止（写明 provider 和错误）；未选中的不阻止；直接切换到它（`/model`、`mare.o.model`）时模型照样选上、不悄悄换成别的 provider，请求则被拒绝。**用户关掉的 provider 插件**（`enabled = false`）按同一条显式选择规则（用户关掉的 provider 仍保留当前所选模型）：模型照样选上，发送时 “not sent: model <ref>: provider <名字> is disabled (plugin …) — enable it or pick another model with /model”。续接会话时，历史模型和 effort 通过 setter 恢复；setter 报错或返回失败且可观察的模型状态未改变时，警告并回退到当前默认模型和其合法 effort，保持会话可用。若状态已改变后再失败，则触发提交后屏障。provider 被明确禁用或启动失败时，照上文保留历史模型，下一次请求按 provider 就绪检查拒绝；恢复不改写原记录。**归咎要精确**：一个插件可以注册多个 provider（`provider-openai-compat` 一个端点一个 provider，名字来自它内置的端点、插件配置的 `endpoints` 和 `providers.<名字>` 里走 Chat Completions 的项；`provider-openai` 注册 `openai` 和 `wire_api = "responses"` 的项；`opencode-go` 属于 `provider-opencode-go`），失败时只有声明了该 provider 名的失败插件被写进原因，其他失败的 provider 插件不受牵连；没有任何失败插件声明这个名字时（拼错的模型引用）报“未知模型”（`unknown model`），不报 provider 不可用。定义无法读取的插件也读不到 `required` 和 `provide`：它负责的服务按它本来要替换的同名定义（内置插件，或重载时正在运行的同名插件）算，没有同名定义就按非必需处理（内置插件自己的定义读不出来只可能出现在开发时从磁盘读内置插件的情况）。`/reload` 也用同一条规则（见第 3.6 节第五部分）；完整的 `/reload` 成功后警告和阻止一并解除。provider（模型、凭据、token 刷新）、上下文（系统提示）、可替换服务和必需 MCP server 与上面这些插件失败合成**一个就绪契约**，固定顺序、统一以 “not sent: <原因>” 拒绝，见第 3.6 节第六部分“就绪契约”；
 - **`/pkg` 管理面板**（lazy.nvim 的 `:Lazy`，界面照第 6.3.1 节的列表风格）：列出每个包的状态（已装、有更新、出错、被禁用、本地目录），快捷键执行 安装 / 更新 / 同步 / 清理 / 回到 lock 的版本；
 - **命令行**：`mare pkg sync | upgrade [名字] | clean | restore`，headless 可用，方便在 dotfiles 的 bootstrap 脚本里跑（对应 lazy.nvim 的 `nvim --headless "+Lazy! sync" +qa`）；
 - **版本锁定**在 `~/.config/mare/mare-lock.json`，可以和 `init.lua` 一起放进 dotfiles。命令和 lock 的关系（照 lazy.nvim 的 `manage/init.lua`、`lock.lua` 和 Yazi `ya pkg` 的 `install.rs`、`upgrade.rs`）：
@@ -482,7 +492,7 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 - **运行时目录（照 Neovim 的 `$VIMRUNTIME`）**：启动时如果版本变了，就把内置插件的源码和类型定义解压到 `~/.local/share/mare/runtime/`（只读副本，只用来阅读和复制，mare 仍从二进制里加载）。`mare runtime` 打印这个路径。
 - **覆盖（照 Yazi 和 Neovim 的 runtimepath）**：想改某个内置插件，就从运行时目录复制到 `~/.config/mare/plugins/` 改副本（入口有结构性子模块的，连同 `lua/<名字>/` 一起复制成目录插件 `plugins/<名字>/init.lua` 加 `lua/<名字>/…`）；同名插件要在定义里写 `override = true` 才会替换内置的，否则不加载并报错（第 3.2 节“同名插件必须显式声明覆盖”）。也可以只在 `init.lua` 里覆盖组件的某个方法（第 6.6 节）。
 - **类型定义（照 Neovim 的 `runtime/lua/vim/_meta` 和 Yazi 的 `.luarc.json`）**：随运行时目录解压到 `~/.local/share/mare/runtime/types/`：入口 `mare.lua`（`---@class mare` 和标量字段），各命名空间一个 `mare/<命名空间>.lua`（`---@meta _`，照 Neovim `_meta/*.lua`）；版本变化时删掉不再提供的旧文件。用户的 `~/.config/mare/.luarc.json` 里把 `workspace.library` 指向这个目录，就有补全和检查。`mare init` 生成默认的 `init.lua` 和 `.luarc.json`。
-- **核心不写死内置服务**：发出请求所必需的服务集合、会话切换期间放行的方法、最小插件集，都是契约或插件定义里的数据，核心按服务而不是按插件名判断，替换者自动继承；第三方契约不能把自己声明为必需。内置插件只使用有类型的公开接口，`mare` 表上不保留下划线开头的内部入口。
+- **核心不写死内置服务**：发出请求所必需的服务集合、会话切换期间放行的方法、最小插件集，都是契约或插件定义里的数据，核心按服务而不是按插件名判断，替换者自动继承；第三方契约不能把自己声明为必需。内置插件只使用有类型的公开接口，`mare` 表上不保留下划线开头的内部入口。核心在 `init.lua` 之前装入的发行版 Lua（默认组件表与外壳数据）同样只用公开接口，纳入同一项检查。
 
 ### 3.5.1 内置插件全部可以关掉或替换
 
@@ -502,7 +512,9 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 
 1. **没有特权**：只能使用公开的 `mare.*` 和 ctx 接口（`types/` 里有类型定义的那些），不允许调用任何内部接口（照 Yazi 的 `preset/` 组件和 Neovim 的 runtime 插件）；内置插件能做到的，用户插件都能做到。插件的状态用公开的 **`mare.plugins`** 查（类型在 `types/mare/plugins.lua`；照 dsh 的 `PluginInventoryEntry`，`packages/host/plugin-inventory/src/types.ts:17-28`）：`status(name)` 返回 `{name, defined, active, disabled, origin, overrides, provide, failure}`，`list()` 列出所有已定义的插件，`failures()` 列出启动或上一次完整 `/reload` 失败的插件和配置文件（含是否阻断请求）。早先的私有名字 `mare._plugin_failures()`、`mare._plugin_disabled(name)` 暂时保留为同一函数的别名，不发弃用警告（是否弃用等用户决定，2026-11-12）；
 2. **单一职责，靠服务对接**：每个内置插件只做一件事；插件之间只通过服务的接口互相调用，不直接引用对方的内部；关掉或替换一个不会连带弄坏别的。服务的接口写进 `types/mare/services/`；
-3. **默认值全部可改**：不写死常量，超时、上限、样式、快捷键都放在 `opts` 里，用户在 `init.lua` 里可覆盖。
+3. **默认值全部可改**：不写死常量，超时、上限、样式、快捷键都放在 `opts` 里，用户在 `init.lua` 里可覆盖。默认键位同样是发行版登记的数据（第 6.6 节）。
+
+**名字槽位**：一个插件名是一个槽位。`plugins.<名字>.enabled` 是整个槽位的开关：设为 `false` 时，这个名字下任何来源的定义（内置、包、用户、项目）都不加载。它按第 5.8.2 节逐叶子解析：受信任项目层显式的 `false` 压过用户层的 `true`，命令行 `--set plugins.<名字>.enabled=…` 再压过两者。想用自己的实现换掉某个名字下已有的定义，一律在自己的定义里写 `override = true`（第 3.2 节）；没有“先关掉内置、再不写 `override` 占位”的途径。`--clean` 不读用户与项目配置、不加载用户插件和包，所有槽位取内置默认。被关掉的定义仍然可查：内核按“名字 + 来源”分别保留每个已读取定义的声明（来源、`tags`、`wires`、`provide`、是否 `override`），`mare.plugins.status(name)` 返回当前有效的那个定义并附 `sources` 列出同名的全部来源。
 
 用户有五种定制方式，从轻到重：
 
@@ -510,9 +522,9 @@ LazyVim 在 lazy.nvim 之上分两层：默认全开的核心插件，加上一�
 |---|---|---|
 | 改配置 | `mare.plugin("jobs", { wait_timeout_ms = 60000 })` | lazy.nvim 的 `opts` |
 | 覆盖局部 | 在 `init.lua` 里覆盖某个组件的方法、某个工具、某个命令或快捷键（第 6.6 节） | Neovim、Yazi |
-| 关掉 | `mare.plugin("jobs", { enabled = false })`，或一次关多个：`mare.builtins.disable { "jobs", "shell-mode" }` | lazy.nvim 的 `performance.rtp.disabled_plugins`、Neovim 的 `vim.g.loaded_xxx` |
-| 整个替换 | 在 `~/.config/mare/plugins/` 放同名插件并写 `override = true`（不写不加载，报错会提示这一条或 `mare.builtins.disable { ... }`），或注册同名服务 | Yazi、Neovim 的 runtimepath |
-| 精简模式 | `mare.builtins.profile = "minimal"`：只加载最基本的几个（agent、llm、所有内置 provider、tools、session、context、ui、statusline、commands、theme-default、permissions），provider 按插件定义里的 `tags = { "provider" }` 认定，不看 `provider-` 名字前缀（2026-11-12 SPLIT3 N2；定义里的 `tags` / `wires` 不运行插件就能读，`mare.plugins.status(name).tags`、`mare.plugins.declaring("tags", tag)` 也能查到被配置关掉的插件），其余内置插件全不加载；provider 全部保留，续接会话或 `/model` 选到哪个都能直接用，精简模式从不因此换模型或拒绝（2026-11-11 用户决定，照 Codex：profile 只选模型，`core/src/config/mod.rs:3655-3656` 总是并入全部内置 provider），需要哪个再用 `mare.builtins.enable { ... }` 打开。默认保留权限插件；显式禁用仍然可用 | dsh 的 profile 和 bundle |
+| 关掉 | `mare.plugin("jobs", { enabled = false })`（关掉整个名字槽位） | lazy.nvim 的 `enabled` |
+| 整个替换 | 在 `~/.config/mare/plugins/` 放同名插件并写 `override = true`（不写不加载并报错），或注册同名服务 | Yazi、Neovim 的 runtimepath |
+| 精简模式 | `mare.setup { plugins = { preset = "minimal" } }`：只加载带 `minimal` 或 `provider` 标签的内置插件（第 5.8.2 节第 3 条）；需要哪个再写 `mare.plugin("名字", { enabled = true })`。provider 全部保留，续接会话或 `/model` 选到哪个都能直接用（2026-11-11 用户决定，照 Codex）。默认保留权限插件；显式禁用仍然可用 | LazyVim 的 `defaults`、dsh 的 profile |
 
 `mare doctor` 分别显示当前 `permissions` 服务的插件来源和会话沙箱状态；替代服务的存在不等于其权限保证已被验证，其他策略监听器也可能生效。
 
@@ -748,14 +760,14 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | ID | 机制 | 唯一真相 | 执行手段 | 审查 |
 |---|---|---|---|---|
 | M1 | 公开接口契约（Lua/RPC/CLI 派生） | 5.8.1 | API3 一致性检查、API4 生成物 | REV-BASE |
-| M2 | 配置（声明、预设、逐叶子解析、来源） | 5.8.2 | config_schema 检查与生成（CFG） | 设计已审（5.8.2），执行待落地（CFG） |
+| M2 | 配置（声明、预设、逐叶子解析、来源） | 5.8.2 | config_schema 检查与生成（CFG）；待落地：插件集合预设的发现、登记、展开与合并 | 设计已审（5.8.2），执行待落地（CFG） |
 | M3 | 注册、归属与释放（调用方经契约取得的可释放登记） | 3.2、5.8.1 第二部分“注册与释放” | 待落地（进 just accept 后逐条标定稿）：归属与幂等释放的表驱动测试、提供者先消失、释放失败与重试、交接窗口（取消、校验失败、抛错）、真实 RPC 断连与跨连接释放拒绝、各领域的注册语义回归。账本自检只证明账本内记录，GC 探针只作诊断 | 设计已审、执行待落地（review/mech/M7/fable-v2.md） |
 | M4 | 事件与 hook（注册表、模式与投递、命名、载荷、信封、续接） | 5.8.3、5.13.1 第 4 点 | 待落地（进 just accept 后逐条标定稿）：`event_registry` 测试组——声明合法与跨来源冲突、运行时门、发射点扫描、核心无契约事件名、schema 快照与生成物逐字节比较、公开载荷入环校验、协议族穷尽覆盖、派发语义回归、远程权限、续接与基线 | 设计已审、执行待落地（review/mech/M4/fable-v2.md） |
 | M5 | 持久化格式（内置持久化产物：会话与旁路文件、索引、状态与命名空间、凭据、信任与审批、spill、缓存、日志、包锁、远程令牌） | 3.6 第四部分（会话日志与旁路文件、crash-guard）、3.6.1（产物登记与共用规则）、5.8.1 第六部分（item 与记录的关系） | 已生效：mare-store 的会话故障测试、宿主落盘闸门测试。待落地（进 just accept 后逐条标定稿）：产物契约测试、受控场景落盘检查、check_persist 静态扫描、记录读写一致、item 映射行为测试 | 设计已审、执行待落地（review/mech/M5/fable-v2.md） |
 | M6 | 安全栈（决策层序与审批生命周期、沙箱能力、宿主令牌保护、命令工具声明、调用方准入、项目信任、远程令牌） | 3.3、5.9（第零部分是共用规则）、5.13 | 待落地（进 just accept 并在适用平台通过后逐条标定稿）：令牌保护的真实受限进程测试（Linux bwrap 与强制 landlock、Windows 默认档；Seatbelt、Windows 增强档在各平台验收）；沙箱测试期望后端、跳过即失败（全平台）；能力声明与行为一致（当前平台列）；审批生命周期行为测试（全平台）；命令工具声明的真实 shell 用例（bash：Unix，PowerShell：Windows）；访问声明默认关闭（全平台）；高风险入口经执行上下文（全平台） | 设计已审、执行待落地（review/mech/M6/fable-v2.md） |
-| M7 | 插件系统（声明与受限求值、加载顺序、服务注入与跟随、重载、核心通用） | 3.2、3.5、3.6 第五部分 | 待落地（进 just accept 后逐条标定稿）：重载较窄保证的回归（校验失败旧实例不动、apply 失败重启旧定义、`with_service` 跟随者不重启）、声明校验（未知字段、同来源重名、依赖环）、核心内置服务名字面量棘轮 | 设计已审、执行待落地（review/mech/M7/fable-v2.md） |
+| M7 | 插件系统（声明与受限求值、加载顺序、服务注入与跟随、重载、核心通用） | 3.2、3.5、3.6 第五部分 | 待落地（进 just accept 后逐条标定稿）：重载较窄保证的回归（校验失败旧实例不动、apply 失败重启旧定义、`with_service` 跟随者不重启）、声明校验（未知字段、同来源重名、依赖环）、名字槽位与替换（`override`、槽位关闭、跨层显式值、`--clean`、按来源保留的定义声明）、核心内置服务名字面量棘轮 | 设计已审、执行待落地（review/mech/M7/fable-v2.md） |
 | M8 | 并发与失败语义（取消与归属、超时与宽限、关机、背压、重试、结果与错误形状、测试屏障语义） | 3.6 第七部分；错误值见 5.8.1 第二部分 | 待实施：`just accept` 里的三组行为测试（错误经 Lua/RPC 往返与不可编码错误；重试前落盘、部分流回滚、结果未知不重试；满队列取消、同步清理、提交后收尾、停止未确认）；核心码穷尽表与 schema 快照；`RpcError` 只能由码构造。全仓的 spawn、通道、时长、睡眠规则：待实施，未强制。每组进入 `just accept` 并通过后改为“已生效” | 设计已审、执行待落地（review/mech/M8/fable-v2.md） |
-| M9 | 界面组件、主题、布局与 keymap（区域与布局、组件与回落、状态段、主题覆盖、keymap 解析与提示、前端交互边界） | 6.2、6.3.1、6.5、6.6、6.9；5.8.2 第 8 条 | 待落地（进 just accept 后逐条标定稿，均为全平台）：布局与组件行为（配置布局、裁剪、组件失败时可操作、动画调度、稳定帧不调 Lua）；状态段注册与释放；keymap 解析（查找顺序、分层与优先级、歧义拒绝、解绑、释放恢复、模态不穿透、热加载失败保留）；真实界面的提示改绑；主题覆盖与降级不变量；真实 RPC 的前端交互（回答、更新、取消、断连、输出去向） | 设计已审、执行待落地（review/mech/M9/fable-v2.md） |
+| M9 | 界面组件、主题、布局与 keymap（区域与布局、组件与回落、状态段、主题覆盖、keymap 解析与提示、前端交互边界） | 6.2、6.3.1、6.5、6.6、6.9；5.8.2 第 8 条 | 待落地（进 just accept 后逐条标定稿，均为全平台）：布局与组件行为（配置布局、裁剪、组件失败时可操作、动画调度、稳定帧不调 Lua）；状态段注册与释放；keymap 解析（查找顺序、分层与优先级、歧义拒绝、解绑、释放恢复、模态不穿透、热加载失败保留、保留键 `Ctrl+C` 的各输入路径且关闭 `keymap-default` 后同样成立）；真实界面的提示改绑；主题覆盖与降级不变量；真实 RPC 的前端交互（回答、更新、取消、断连、输出去向） | 设计已审、执行待落地（review/mech/M9/fable-v2.md） |
 | M10 | Provider 层（协议、传输、provider 适配、通用编排；模型目录与缓存身份；鉴权刷新；错误分类） | 4.1、3.3.2 | 待落地（进 just accept 后逐条标定稿）：四条预期内置协议的离线行为回归（请求编码、用量、工具声明、错误与结束语义；Responses 另测 WebSocket 复用与回退）、目录身份与异常响应、鉴权刷新、错误表、声明校验、发送路径 | 设计已审、执行待落地（review/mech/M10/fable-v2.md） |
 | M11 | 质量基础设施（验收入口、测试集与基线分诊、生成物、测试接缝与 faux、发布证据） | 3.7.1 | 见 3.7.1 规则表各行的 accept 步骤 | 设计已审、执行待落地（review/mech/M11/fable-v2.md） |
 
@@ -787,12 +799,14 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 9 | 测试等待用实际条件、事件或有上限的轮询；测试代码新增固定 sleep 必须写明理由（`sleep-ok`） | `new sleeps` | linux、macos | 执行待落地 |
 | 10 | 测试回收自己创建的进程；仍握着测试输出句柄的残留子进程使测试失败。不宣称覆盖所有孤儿进程 | `nextest`（`leak-timeout`）、`temporary-file cleanup` | 全部 | 执行待落地 |
 | 11 | 驱动 mare 进程的测试（PTY、RPC）用 Rust 写在测试二进制里，共用 `tests/common` 的一个 PTY 驱动和一个 RPC 会话；仓库里的 Python 文件逐个登记在 `.config/python-files.toml`（类别、行数上限；待迁文件带台账 ID），未登记、超上限、登记后已删除即失败。eval 任务的共用验证辅助文件不提交副本 | `python inventory` | linux、macos | 执行待落地 |
+| 12 | 内置插件的 Lua spec 放在 `preset/tests/<目录>/*_spec.lua`，每个目录在 Rust 测试里有一条入口：目录里发现的每个 spec 文件都执行，一个文件失败不影响其余文件执行，全部失败一并报告并带 spec 文件名与行号；空目录、没有入口的目录、没有任何用例的 spec 文件都是失败。spec 里不提供跳过或待定用例。spec 只用公开接口 | `nextest`（`lua_specs` 测试组）、`lua spec inventory` | 全部 | 执行待落地 |
+| 13 | 界面快照：U 系列新增或改动的可见部件，每个结构状态一张部件级快照；每个改动到的交互界面一张整屏快照。结构状态指会改变布局、内容结构或样式决策的有限几类情形（如空与非空、选中与未选中、出错、溢出折叠），不对文本内容、光标位置、宽度和选项数量做组合。默认主题、宽 80；部件有窄宽度分支的加一张宽 40，有字形或颜色分支的加 ASCII 与无色各一张。相同输入、主题、尺寸和终端能力下输出确有平台差异时才另存 Windows 版本。验收不接受待确认的快照文件；改动报告列出变化的快照。行为断言独立保留，不以快照代替 | `nextest`（`INSTA_UPDATE=no`）、`pending snapshots` | 全部 | 执行待落地 |
 
 约定：
 - 屏障与测试事件的语义（到达、释放、取消、不丢唤醒、按会话或请求隔离）由 M8 规定；M11 负责夹具、执行器和上表第 5、6 条的证据。统一的接缝 API 在 M8 定稿后设计。
 - faux 脚本格式（含 `delay_ms`）保持不变；线协议场景用测试里的脚本化 HTTP/SSE 服务器。
 - PTY 测试等待它实际要用的产物：测试用公开 API 在 init.lua 里监听 `ui/ready` 或 `ui/caps` 并写出文件，驱动等这个文件；等待期间继续读取终端并回答探测。PTY 与 RPC 测试都用 Rust 驱动；逐字节断言在 Windows 上不适用的用例写明原因。
-- 语言分工：驱动被测进程的测试和生成器用 Rust（生成器是库函数，新鲜度由测试逐字节比较，`MARE_GEN=write` 时写入）；Lua 侧回归由 Rust 测试在 mare 自己的运行时里执行；不接触 mare 进程的静态检查和验收自测可用只依赖标准库的 Python；eval 的 Harbor 适配器和容器内验证器用 Python。不设 xtask。
+- 语言分工：驱动被测进程的测试和生成器用 Rust（生成器是库函数，新鲜度由测试逐字节比较，`MARE_GEN=write` 时写入）；Lua 侧回归由 Rust 测试在 mare 自己的运行时里执行；其中新写的、以及适合迁移的单运行时 Lua 逻辑测试写成 spec 文件（公开模块 `mare.test`：`describe` / `it` / `before_each` / `after_each` / `expect`），由 Rust 测试装载执行，不依赖外部 Lua 解释器或第三方测试框架；存量测试不强制迁移；需要驱动 mare 进程的（PTY、RPC、启动与关闭）仍用 Rust；不接触 mare 进程的静态检查和验收自测可用只依赖标准库的 Python；eval 的 Harbor 适配器和容器内验证器用 Python。不设 xtask。
 - eval 的验证器只读被测 mare 留下的日志，不调用 mare；被测对象不当裁判。
 - 私有期质量 CI 手动触发；`v*` 标签触发发布。公开后改为 push main 跑三平台、PR 跑 Linux，并在当时的 main 上手动跑一次。
 
@@ -1321,11 +1335,19 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 1. **归属与规范路径**：按语义所有权划分——宿主自身的通用能力归 `mare.o.<name>`，某个服务或实现的行为归该插件 `plugins.<p>.<path>`（不按“哪种语言读取”划分）。一个设置只有一条规范路径；Lua 配置、`mare.o`/`mare.plugin`、RPC `options.*`、环境变量、命令行专用参数都只是写这条路径的入口，不各存一份。权限预设归 `plugins.permissions.preset`、审批策略归 `plugins.approvals.policy`（删除 `mare.o.permission`、`mare.o.approval_policy` 与 `mare.args` 旁路）。
 2. **一份声明**：核心注册表与插件用同一种条目格式：`{ type, default, desc, choices?, choices_from?, fields?, items?, values?, min?, max?, unit?, nullable?, sensitive?, scope?, apply?, on_invalid?, env? }`。`type` 覆盖 boolean/number/integer/string/enum/list/object/map（开放键名）/union（带判别字段 `kind`）/function；`nullable` 区分“显式 false/空”与“未设置”；`choices_from` 指向注册表（主题名、预设名、动态注册名，不当封闭枚举）；`sensitive` 进统一脱敏；`scope="lua"` 标记不能远程化的值（Lua 函数），远程回调按 5.8.1 契约处理；`apply` 声明生效时机 `live | next_op | reload | restart`；`env` 声明可选的环境变量名（核心与插件共用的通用映射，核心不识别插件名）。插件声明 `config_schema`（取代 `config` + `config_types`）。由它生成默认值、校验（枚举、范围、嵌套键、相近名提示）、每个插件的 LuaLS 类型、选项文档与 `/config`（枚举全部已加载声明，逐叶子显示值与来源）。配置声明与服务契约各是其领域的唯一真相，RPC 不另写配置语义。`just accept` 对内置插件做静态检查（读取的键已声明）加代表性运行时覆盖，并检查生成文件最新；不宣称文本扫描能证明完备。
 3. **预设是数据，只有一个解析器**：有预设的表声明 `presets = { 名字 = { 叶子键 = 值 } }` 和一个 `preset` 键；预设可声明在任意一层表上（如 `ui` 上的组合预设同时设 `ui.working.*` 与 `ui.tool_call.*`），只能设置该表之下已声明的键。预设名与叶子取值分属不同表（同名不冲突）。未知取值按声明的 `on_invalid` 处理：外观类 `warn_default`（警告并回退声明默认），权限与其他受约束的设置 `error`（生效前报错，保持原状态）。
+
+   **插件集合的预设。** `plugins.preset` 是 `plugins` 表的保留字段（插件不能取名 `preset`，这样的定义报命名错误），与其他预设走同一个解析器，过程是：
+   - **发现**：读取所有来源的插件定义，按第 3.2 节的同名规则确定每个名字的有效定义；读取失败的定义不参与下面的展开，按第 3.3 节的失败规则处理。
+   - **登记**：宿主为每个发现的名字登记叶子 `plugins.<名字>.enabled`（布尔，声明默认 `true`），并记下有效定义的来源与标签。
+   - **展开**：`minimal` 是宿主提供的、按标签展开的预设：对有效定义来源为内置、且定义里既没有 `minimal` 也没有 `provider` 标签的名字，给出 `enabled = false`；有效定义不是内置来源的名字（包、用户、项目的插件，包括用 `override` 替换了内置的）不受它影响。展开结果是普通的预设默认值。
+   - **合并**：照第 4 条，各层显式设置的 `enabled` 压过预设；`/config` 把来自预设的值标为“preset minimal”。
+
+   未知的预设名是配置错误（`on_invalid = error`）：报告并按没有预设处理，`--strict-config` 下拒绝启动。安装或移除包、`/reload`、定义发生变化后重新执行以上四步，`enabled` 的变化按普通的插件加载与卸载生效。`--clean` 不读用户与项目配置，命令行的 `--set plugins.preset=minimal` 仍然有效。被预设关掉的定义的 `tags`、`wires` 仍可查询。
 4. **解析顺序**（逐叶子，可执行）：①取最高层显式设置的 `preset`（外层表的预设先、内层后）；②计算默认值 = 声明默认 < 外层预设 < 内层预设；③在其上按 `state.json < 用户 < 项目 < 环境变量 < 命令行` 合并各层**显式**设置的叶子，默认值与预设值不算显式。例：用户设 `glyph="wave"`、命令行改 `preset="codex"`，结果仍是 `wave`；命令行再显式设 `glyph="bullet"` 才变。显式 `false`、空列表、空表都是值并保留；列表整体替换，表按键合并，`mare.config_clear(path)` 清除某层覆盖（`nil` 不能表达清除）。每个来源层按叶子记录“是否显式、值、文件:行”（列表按整体记录），`/config` 据此解释和重算。命令行同一键多次出现时最后一次生效。
 5. **三类状态分开**：启动配置（上面六层）、当前会话状态（会话里的手动选择与恢复记录）、单次请求覆盖。顺序：本次命令行显式值 > 恢复的会话状态 > 启动配置；单次请求覆盖只作用于该请求。父级 ceiling、审批 gate、项目来源审批与平台能力检查是解析之后施加的约束，任何配置层或预设都不能去掉。`--resume`、输出模式、单次超时等是本次操作参数，不是配置，单独建模。
 6. **运行时写入**：配置执行之外的 `mare.o.x = v`、`mare.plugin(name, { k = v })`、RPC `options.set` 先校验完整候选值，成功后提交到运行时层、发 `option/changed { name = "plugins.<p>.<path>" }`，失败保留旧值；按声明的 `apply` 生效（`reload` 复用通用插件重载，核心不按插件名分支）。脚本用 `--set plugins.<p>.<path>=…`。
 7. **命名与形状**：snake_case；有歧义时必写单位后缀（`_ms`、`_bytes`、`_cells`、`_chars`、`_lines`、`_tokens`、`_ratio`、`_percent`、`_days`、`_mib`），不为统一而改真实单位；`max_<名词>`；插件顶层 `enabled` 保留给宿主的“整个插件启用”，插件内的功能开关写 `<功能>.enabled`；布尔用真布尔且名字表意；枚举值描述行为而不是产品（产品名只做预设名）；联合值用带 `kind` 的判别结构，不同时出现互斥字段；一个功能的键较多时用以功能命名的嵌套表（如 `ui.working`、`session.picker`、`web.search`）而不是前缀（指引，不是机械阈值）。显示与采集分开：隐藏一个状态栏段不等于停止它的后台采集，二者各有开关。每个超时或宽限选项声明 `false` 与 `0` 的含义；零宽限表示立即进入强制停止，不等同于关闭超时。背压停滞与请求体空闲按实际语义分别命名。
-8. **快捷键**：所有上下文（编辑器、记录区、选择器、确认框、会话树等）的按键都注册为有名字的动作并带默认键，统一进 `mare.keymap`（保留上下文、条件、优先级、卸载与“未绑定”语义）；插件不再有 `*_key`/`keys` 配置；界面提示文字从当前绑定派生，未绑定则不显示。上下文、查找顺序、优先级、冲突与解绑的细则见第 6.6 节。
+8. **快捷键**：所有上下文（编辑器、记录区、选择器、确认框、会话树等）的按键都注册为有名字的动作，统一进 `mare.keymap`（保留上下文、条件、优先级、卸载与“未绑定”语义）；默认键全部由内置插件登记（核心动作的在 `keymap-default`，其余随动作由归属插件登记），核心自身只处理保留键 `Ctrl+C`；插件不再有 `*_key`/`keys` 配置；界面提示文字从当前绑定派生，未绑定则不显示。上下文、查找顺序、优先级、冲突与解绑的细则见第 6.6 节。
 9. **不留别名**：改名时同一次改动删掉旧键（含已弃用而未删除的 `mare.o.notify`、`mare.o.scroll_lines`、`config_types`），被删除的键按未知键警告；专用命令行参数作为同一规范键的入口保留。外部配置文件的导入格式（如 Claude/Codex 的 MCP 配置）是导入协议，不算 mare 旧键兼容。
 
 **工作行**（`ui.working`）：`preset`（`mare|codex|cc|kimi|combined`，用户 20:40 定默认 `combined`）、`glyph`（`swell|maelstrom|beacon|ripple|pulse|bullet|braille|none`，默认 `swell`，这是对当前 main 默认外观 braille 的有意改变）、`label`（文字与 `sweep` 动画）、`elapsed`（`auto|seconds|off`，`off` 真正隐藏）、`tokens`（显示为估算值 `~1.2k`）、`interrupt_hint`（文字从 keymap 派生）、`sep`、`text_throttle_ms=250`、`verbs`（默认保留按工具名生成的文字，只拆出确需单独定制的阶段）、`presets`、`glyphs`（每个 glyph：帧、帧间隔、静止帧、ASCII 替代、tint/hold，复杂动画可给通用渲染回调）。不设 `tail` 总开关（各叶子独立，`kimi` 预设分别关掉）；工具行转圈归 `ui.tool_call.spinner`、停止行归 `ui.stopping.spinner`，可引用同一帧数据；`mare.ui.Working.*` 只作同一配置的只读视图。状态栏：用户定 `layout = "combined"`；diff：`diff_fold_lines = 8`。
@@ -1359,7 +1381,7 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 - 子代理继承父级当前策略和全部祖先 ceiling，不能通过子级 override 放宽；父级响应子代理审批时仍经过父级当前 service gate 和 reviewer，父级切换为 never 后已经排队的请求也拒绝。宿主通用 `required_services` delegation 约束使子级禁用/卸载所需服务时在 request/ready 和 tool/before 拒绝，不按 provider 插件名强制启用。子级 reviewer 使用父级路径，避免重复模型审查；规则自动解决、RPC 和人工弹窗都在父级 gate 后面。
 - `ctx.approvals:register_reviewer(name, review, {admit?})` 按调用方 ctx 注册，返回移除函数，dispose 撤销；重复名字拒绝。`admit` 是同步 admission 检查；`plugins.approvals.review_all=true` 时每个工具（含 read）均要求审批，发模型请求前先检查 reviewer admission，缺少注册/模型时不能进入逐次自动审查。review_all 要求也沿祖先链继承，子代理不能禁用。`plugins.approvals.reviewer` 默认 `user`，其他名字必须有活跃注册，否则 unavailable。每个申请重新审查，输入是与执行参数分离的 call/schema/history/action 快照；schema 直接来自用于参数校验的私有 compiled declaration，不能从 observer 可改写的 call.schema 取得；action.schema 与 action.call.schema 使用独立副本，普通 user/RPC/child answerer 转发前也恢复同一权威声明；只接受 `{decision="allow"|"deny",reason?}`，自动批准只对当前调用有效，不能产生 session/持久规则批准。默认 `review_timeout_ms=30000`（正整数，最多一小时）；超时、取消、错误、非法响应、审查中 reviewer 被卸载或策略变更均拒绝，迟到回答不能授予权限。`fallback=true` 仅在 unavailable 时进入原人工 answerer；显式 deny、超时或取消不 fallback。
 - 内置 `approval-review-model` 通过同一注册 API 提供 `model` reviewer；选择 `plugins.approvals.reviewer="model"` 才使用，模型来自 `plugins["approval-review-model"].model` 或当前模型。每次通过公共 `llm.stream` 发一个无工具请求，明确把 action/history 当不可信证据，响应必须正常完成（`stop_reason="stop"`）且为 JSON 决定；截断、取消、过滤、暂停或未知结束原因不能授权，即使已有可解析的 allow JSON；没有可用模型或 provider 错误按 unavailable 处理。选择 reviewer 不改变权限预设；现有 `auto` 仍是 workspace sandbox，**没有新增 dsh 的 full-access Auto 预设**，不借名字放宽权限。
-- `approval/asked` / `approval/decided` 记录申请关联 id、类别、调用 id/快照及结果；会话审批记录沿用统一 redactor，history 不重复写入审批记录。公开 `approval/review-result {category,snapshot?,result}` 和 `approval/changed` 不附带原始 history；工具/网络的既有 result 事件与 headless 退出语义保留。对外事件按第 5.8.3 节为 `approval/requested` / `approval/resolved`，生命周期见下面第零部分第 2 条。
+- 会话记录 `approval/requested` / `approval/resolved` 与对外事件同名，并以同一个 `approval_id` 关联；记录申请的类别、`call_id`、快照及结果；会话审批记录沿用统一 redactor，history 不重复写入审批记录。公开 `approval/review-result {category,snapshot?,result}` 和 `approval/changed` 不附带原始 history；工具/网络的既有 result 事件与 headless 退出语义保留。生命周期见下面第零部分第 2 条；记录与事件各自的字段及其对应关系在落实该条时一并确定，写记录失败时审批按失败处理的现有语义不变。
 
 
 权限是一个 Lua 插件（决定用什么策略），**随二进制内置、默认启用**；已选策略由核心强制执行（第 3.6 节第一、二部分），默认预设 `auto`（第 1 节的例外）。可以在 `init.lua` 里禁用或替换；禁用后 mare 的行为等于 `full-access`，**危险命令清单也随之消失**：胶囊显示 `PERMISSIONS OFF`，每次启动在界面上给出报错级提示，headless 写到 stderr。插件只用公开接口实现：进程沙箱选项（核心原语）、`tool/before`（policy）、`ui.confirm`、RPC 回调、会话记录。原来单独的 `sandbox` 插件并进这里。
@@ -1880,7 +1902,7 @@ ctx:on("agent/progress", function(ev) update(state, ev); ctx.ui:invalidate("suba
 - **spinner 字形**：核心画的 spinner（工具行、默认工作行、`stopping…` 行）的字形是主题数据：`mare.o.spinner = { "⠋", … }` 或 `{ frames = {…}, still = "•" }`（`still` 是 `reduce_motion` 下的静止标记），由 `ui` 插件经 `mare.ui.set_spinner` 写进 `Theme`；默认是盲文点阵和 `•`，仍留在 Rust（第一帧先于任何 Lua，同第 6.3.1 节的边框和图标）。渲染只读 `Theme`，每帧不调 Lua。空列表或空字形等于没设置。
 - **主题包（flavor）**：主题包的结构照 Yazi 的 flavor，一个包里有 dark 和 light 两套，启动时用 OSC 11 查询终端背景色，自动选择其中一套。内置一套默认主题，其余主题通过包管理安装。
 - **新增的命名样式**（第 6.6 节）：`MareBorder`、`MareBorderActive`、`MareBorderSearch`、`MareTitle`、`MareSelection`、`MareSelectionInactive`、`MareKeyHint`、`MareModeReadOnly`、`MareModeAuto`、`MareModeFull`、`MareModeCustom`、`MareNotifyInfo`、`MareNotifyWarn`、`MareNotifyError`、`MareScrollbar`。
-- **Lua 组件与进度**：界面可见的部件可以用 Lua 覆盖、包装和替换（第 6.6 节）。已实现：消息、工具调用、思考、状态段、工作行 `Working`、按键提示行 `KeyHints`、标签 `Tabs`、选择面板的边框与页签 `Select`、确认框 `Confirm`。待实施：通知卡、补全弹窗、which-key、Help / Info / Input 框、输入框装饰、列表行；实施前它们通过命名样式、字形、边框和选项定制。流式文本、Markdown、代码高亮、diff、虚拟滚动与浮层合成属于核心的“怎么画”。
+- **Lua 组件与进度**：界面可见的部件可以用 Lua 覆盖、包装和替换（第 6.6 节）。已实现：消息、工具调用、思考、状态段、工作行 `Working`、按键提示行 `KeyHints`、标签 `Tabs`、选择面板的边框与页签 `Select`、确认框 `Confirm`。待实施：通知卡、补全弹窗、which-key、Help / Info / Input 框、输入框装饰、列表行；实施前它们通过命名样式、字形、边框和选项定制。流式文本、Markdown、代码高亮、diff、虚拟滚动与浮层合成属于核心的“怎么画”。新增可见部件时同时提供 Lua 组件入口与通用回落；待实施清单只减不增。
 
 ### 6.3.2 品牌：默认配色、启动 logo、提示符
 
@@ -2093,12 +2115,25 @@ xx...xx....xx. ........xx xx...... .xxxxxxx..
 - **可替换的 UI 基础函数（照 Neovim 的 `vim.ui`）**：`mare.ui.override(name, fn(opts, next))`（插件里是 `ctx.ui:override`）替换或包装 `select`、`input`、`confirm`、`notify`；登记有归属，可以叠加，释放后恢复下层实现。替换保留原有参数与取消语义，以及选择器的当前行、标签、搜索、预览和打开后更新。比如做一个模糊搜索的选择器，所有调用 `mare.ui.select` 的地方都会用上它，就像 Neovim 的 dressing.nvim。
 - **命名样式（照 Neovim 的 highlight group）**：所有颜色都通过名字引用，比如 `MareToolName`、`MareDim`、`MareDiffAdd`、`MareAccent`。主题只负责给这些名字赋值，用户也可以单独改某一个：`mare.ui.style("MareToolName", { fg = "#7aa2f7", bold = true })`。
 - **按消息类型和工具注册渲染器**：`mare.ui.renderer("tool:bash", { compact = fn, expanded = fn })`，每个工具调用的精简版和展开版都能单独定制；没有注册的就用默认渲染器。
-- **快捷键完全可改（照 Neovim 的 `vim.keymap.set`）**：`mare.keymap.set("editor", "<C-t>", fn)`。默认快捷键也是用同一个接口注册的（`preset/keymap.lua`），所以都能改，也都能删。
+- **快捷键完全可改（照 Neovim 的 `vim.keymap.set`）**：`mare.keymap.set("editor", "<C-t>", fn)`。默认快捷键也是用同一个接口登记的：核心动作（提交、记录浮层、行编辑、选择器移动与确认等）的默认键在内置插件 `keymap-default`，其他内置插件自己动作的默认键随动作声明；所以都能改，也都能删。关掉 `keymap-default` 只是不要核心动作的这一套默认键（照 LazyVim 的 `defaults.keymaps`、blink.cmp 的 `preset = "none"`），别的插件登记的键不受影响；此时没有按键的确认或取消动作照“解绑与释放”一条给出诊断，`Ctrl+C` 照常可用。
   - **上下文与查找顺序**：按键在上下文里解析，起点由焦点决定。输入框：激活的子上下文（`editor.completion`、`editor.queue`、`editor.history`、`editor.selection`）→ `editor` → `text`（行编辑，所有文本输入共用）→ `global`。记录视图：`transcript.search` → `transcript` → `global`。选择器：插件子上下文 → `select.search` → `select`。`confirm`、`input`、`help`、`info`、`startup` 只查自身（文本输入的再查 `text`）。模态不把键交给 `global` 或它下面的部件。整条链无人接手时，文本输入里的可打印字符插入，其余丢弃。插件用 `mare.keymap.context(name, { parent })` 声明子上下文；未知上下文名是错误。序列键在 `editor`、`transcript`、`select` 可用。
-  - **动作**：每个键绑定到有名字的动作，`mare.keymap.action(name, fn, { desc, contexts, keys })`（插件里是 `ctx.ui:action`），默认键随动作声明；匿名函数绑定必须带 `desc`。绑定到未登记的动作或动作不支持的上下文是错误。动作在按键处理时同步执行到第一次让出：返回严格的 `false` 表示放行，键交给下一个候选，再沿查找顺序继续；让出之后剩下的部分照常异步跑完，键算已处理；出错时吞掉这个键并提示 `keymap: <错误>`；让出前超过 8ms 记一次警告。核心动作返回“不处理”也走同一个协议（比如没有在跑的命令时 Ctrl+B 交给编辑器）。
-  - **优先级**：同一上下文里同一个键的候选，先按来源层（默认 < 插件 < 用户 < 项目），层内按显式 `priority`。`when` 是一组封闭谓词（`editor_empty`、`working`、`paste_burst`，`!x` 取反，没有“或”），由核心求值，不成立时交给下一个候选。同一归属方再次绑定同一个键是替换自己。
+  - **动作**：每个键绑定到有名字的动作，`mare.keymap.action(name, fn, { desc, contexts, keys })`（插件里是 `ctx.ui:action`），默认键随动作声明；匿名函数绑定必须带 `desc`。绑定到未登记的动作或动作不支持的上下文是错误。动作在按键处理时同步执行到第一次让出：返回严格的 `false` 表示放行，键交给下一个候选，再沿查找顺序继续；让出之后剩下的部分照常异步跑完，键算已处理；出错时吞掉这个键并提示 `keymap: <错误>`；让出前超过 8ms 记一次警告。核心动作返回“不处理”也走同一个协议（比如没有在跑的命令时 Ctrl+B 交给编辑器）。核心动作由核心登记名字、说明和支持的上下文，不带默认键。
+  - **优先级**：同一上下文里同一个键的候选，先按来源层（默认 < 插件 < 用户 < 项目），层内按显式 `priority`。来源层由登记者的来源决定：内置来源的插件登记的键是默认层；包、用户目录、项目目录里的插件登记的键是插件层，其中用 `override = true` 替换了内置插件的也算插件层，所以它的键会压过其他内置插件在同一上下文里的默认键；`init.lua` 与 `.mare/init.lua` 里直接绑定的分别是用户层和项目层。`when` 是一组封闭谓词（`editor_empty`、`working`、`paste_burst`，`!x` 取反，没有“或”），由核心求值，不成立时交给下一个候选。同一归属方再次绑定同一个键是替换自己。
   - **冲突**：同一上下文、同一来源层、同一优先级、同一个键、归属不同且条件可同时成立的两个绑定是歧义（两组条件互斥当且仅当一方含 `p`、另一方含 `!p`）。启动时在全部来源收齐后校验：歧义的双方都不生效，诊断指出键、上下文和双方归属。插件或配置热加载时校验失败则保留此前生效的结果并报告。要覆盖别人的绑定，用优先级或更高的来源层表达。一个键同时是完整绑定和序列前缀、默认层在文本输入里占用不带修饰键的可打印字符，同样是错误。
-  - **解绑与释放**：`mare.keymap.set(context, key, false)` 表示此键在该上下文无动作，压住同层及以下的全部候选，查找在此停止；`del` 只移除自己那一层的绑定。显式解绑不会被自动恢复：某个上下文的确认或取消因此没有按键时给出诊断（`/keys`、`mare doctor`）。**`Ctrl+C` 是保留的逃生键，不能改绑或解绑**：任何模态里都取消并关闭当前模态，模态外照第 6 节中断当前轮（照 Vim 的 `CTRL-C` 与 Codex、Claude Code 的 `Ctrl+C`），所以解绑再多也不会把自己锁在弹窗里。绑定、动作和子上下文都有归属，归属方释放后下层绑定恢复生效。
+  - **解绑与释放**：`mare.keymap.set(context, key, false)` 表示此键在该上下文无动作，压住同层及以下的全部候选，查找在此停止；`del` 只移除自己那一层的绑定。显式解绑不会被自动恢复：某个上下文的确认或取消因此没有按键时给出诊断（`/keys`、`mare doctor`）。绑定、动作和子上下文都有归属，归属方释放后下层绑定恢复生效。
+  - **保留键 `Ctrl+C`**：`Ctrl+C` 是核心保留键，不能绑定、改绑或解绑（对它调用 `mare.keymap.set` 是错误），也不经过 keymap。输入解码之后，核心先于等待中的组合键前缀、补全菜单、排队消息、插件候选和 keymap 查找处理它，结果由当前最上层的焦点决定，每按一次只作用于最上层：
+
+    | 最上层 | 结果 |
+    |---|---|
+    | 等待中的组合键前缀 | 取消前缀，不再向下传 |
+    | 补全菜单 | 关闭菜单（第 6.8.1 节状态 7） |
+    | 模态（选择、输入、确认、提问、帮助、信息） | 关闭该模态，等待方立即得到确定的结果：取消，原因 `interrupted`（Esc 等普通取消的原因是 `cancelled`）。不论列表是否为空、当前项是否可选、是否正在输入搜索词、该模态声明了哪些按键，都如此 |
+    | 记录浮层和其他浮层 | 正在输入搜索词时取消搜索，否则关闭浮层 |
+    | 输入框（没有模态和浮层） | 第 6.8.1 节的规则：有选区时复制选区；有草稿时清草稿；正在运行时中断；停止过程中再按强制结束；空闲时两次退出；有后台任务时先确认 |
+    | 缺包安装画面 | 有草稿时清空草稿，没有草稿时退出 |
+    | 启动错误画面 | 退出 |
+
+    模态的发起方决定 `interrupted` 的含义，核心不认识发起方：审批（工具审批、子代理审批、权限请求、执行中的网络审批）把它当作“拒绝并中断对应的轮次”（第 6.8.1 节状态 5）；项目信任询问把它当作 `Not now`，不保存决定；其余发起方把它与 `cancelled` 同样处理。远程应答方取消时带同样的原因。缺包安装画面和启动错误画面在 Lua 可能不可用时运行，按键由核心直接处理（安装画面：行编辑、`Ctrl+C`、`Ctrl+D`；启动错误画面：Enter、上下、Tab、数字、Esc、`Ctrl+C`、`Ctrl+D`），不经过 keymap。
   - **提示**：`mare.keymap.hint(action, context)` 返回当前实际能触发该动作的键；提示行、`?` 列表、`/keys` 和界面上出现的键名都来自这份有效绑定，改键后跟着变，未绑定就不显示。`?` 是动作 `keymap-help` 的默认绑定。
 - **事件无处不在（照 Neovim 的 autocmd）**：会话开始、每一轮开始和结束、工具调用前后、模型切换、窗口缩放等都有事件，UI 插件可以随时监听并刷新。
 - **主题覆盖顺序**：逐字段按 主题默认 < 主题 < 插件覆盖 < 用户（`theme.colors.<name>`、`theme.styles.<name>.<field>`）解析；主题与配置里未知的样式名、字段或颜色名在加载时给出诊断且不生效。边框、字形、图标、Markdown 字形作为主题数据一次提交，各字段可单独更新。
@@ -2561,7 +2596,7 @@ end
 
 ## 10. 参考项目（本地 ghq 路径）
 
-**参考的优先级（用户决定）**：主要参考是 Codex、Claude Code（只看行为和 changelog）、dsh、Kimi Code、Cursor CLI（只看设计）、pi（含 `packages/durable`）、jcode、oh-my-pi，以及 Lua 生态和终端 UI 的事实标准（Neovim、lazy.nvim、Yazi、WezTerm、mlua、Cordis、lazygit、OpenTUI、Bubble Tea、Ink）；**pi_agent_rust 和 pi-rust 是个人项目，挑着用**：不整体照搬，但其中真正有用、mare 需要的部分照样采用（比主要参考做得更好的，或者主要参考没覆盖的），每一处都要先和主要参考横向比较，并在正文里写明为什么选它。pi_agent_rust 只借设计、不抄代码（许可证），pi-rust 是 MIT，可以移植。
+**参考的优先级（用户决定）**：主要参考按领域分（2026-11-15/16 用户决定）：**组织机制**（分层、插件声明与合并、配置、键位、公开 API 的形状）主要参考 Neovim、LazyVim 与 lazy.nvim，其次 Yazi、WezTerm，内核照 Cordis；LazyVim 只用于组织机制。**界面部件**参考 snacks.nvim、noice.nvim、which-key.nvim、trouble.nvim、lualine.nvim、blink.cmp、fzf-lua、nui.nvim、mini.nvim，视觉与交互行为对照 Kimi Code（渲染器即其 pi-tui 分支）和 Claude Code（只看行为和 changelog），展示细节与性能照 jcode，界面外壳照 Yazi 和 lazygit，渲染技术照 OpenTUI、Bubble Tea、Ink。**功能清单与边界情况**对照 Codex、Claude Code、Kimi Code、dsh、pi（含 `packages/durable`）、oh-my-pi。**安全、沙箱、进程、持久化**这些可移植的底层代码以 Codex、dsh 为主。Cursor CLI 只看设计。Maki 的架构与 mare 不同，今后只在以上都没有答案时才参考；**pi_agent_rust 和 pi-rust 是个人项目，挑着用**：不整体照搬，但其中真正有用、mare 需要的部分照样采用（比主要参考做得更好的，或者主要参考没覆盖的），每一处都要先和主要参考横向比较，并在正文里写明为什么选它。pi_agent_rust 只借设计、不抄代码（许可证），pi-rust 是 MIT，可以移植。
 
 | 项目 | 路径 | 许可证和用法 | 参考什么（详见正文各处的出处） |
 |---|---|---|---|
@@ -2578,10 +2613,19 @@ end
 | **Cordis** | `~/ghq/github.com/cordiverse/cordis` | MIT | 插件内核：ctx、服务、inject、生命周期、事件分发 |
 | **Yazi** | `~/ghq/github.com/sxyazi/yazi` | MIT | 暴露给 Lua 的 UI API（组件树和命名）、mlua 的异步插件、插件目录结构、`ya pkg`（锁文件、`=` 精确锁定、部署前哈希校验）、主题包、界面外壳、release 构建配置 |
 | **lazygit** | `~/ghq/github.com/jesseduffield/lazygit` | MIT | 界面外壳：面板、焦点高亮、按键提示行 |
-| **Maki** | `~/ghq/github.com/tontinton/maki` | MIT，可以移植（Rust + Luau） | 同类项目（Rust 核心 + Lua 插件），只取三处：配置项一处声明生成默认值、校验和文档（`maki-config-macro/src/lib.rs:361-373`）；参考文档由代码生成并在 CI 检查漂移（`maki-docgen/src/main.rs:27-36,86-95`）；Lua VM 内存上限和慢回调告警（`maki-lua/src/runtime.rs:133,202`）。不取的见第 11 节 |
+| **Maki** | `~/ghq/github.com/tontinton/maki` | MIT，可以移植（Rust + Luau） | 同类项目（Rust 核心 + Lua 插件），已采用的五处见第 11 节“借鉴 Maki 的范围”：配置项一处声明生成默认值、校验和文档（`maki-config-macro/src/lib.rs:361-373`）；参考文档由代码生成并检查漂移（`maki-docgen/src/main.rs:27-36,86-95`）；Lua VM 内存上限和慢回调告警（`maki-lua/src/runtime.rs:133,202`）；Anthropic 线路的 `defer_loading`；`read` 工具单行截断。它的架构与机制和 mare 不同，今后只作最后手段，不再扩大到插件或界面机制 |
 | **Neovim** | `~/ghq/github.com/neovim/neovim` | Apache 2.0 / Vim | `runtime/lua/vim` 的 Lua API 命名风格、`vim.system` / `vim.uv` 的异步原语、`vim.loader` 字节码缓存、intro 画面的时机 |
 | **lazy.nvim** | `~/ghq/github.com/folke/lazy.nvim` | Apache 2.0 | 包管理的配置体验：声明式写法、`opts` 合并、`config`、`enabled`、`dependencies`、`dir`、`import`、自动安装、`:Lazy` 管理面板、`sync`/`restore`、lock 文件（**不照**它的按需加载、`build`、`cond`、`priority`、`dev`、`checker`） |
 | **WezTerm** | `~/ghq/github.com/wezterm/wezterm` | MIT | 直接用 git URL 引用插件；Rust 宿主加 mlua 的配置 API |
+| **snacks.nvim** | `~/ghq/github.com/folke/snacks.nvim` | Apache 2.0 | 通知、选择器（键到动作名的表、布局预设）、输入框、浮窗、启动画面 |
+| **noice.nvim** | `~/ghq/github.com/folke/noice.nvim` | Apache 2.0 | 消息与命令的呈现、按类别路由到视图 |
+| **which-key.nvim** | `~/ghq/github.com/folke/which-key.nvim` | Apache 2.0 | 续键面板 |
+| **trouble.nvim** | `~/ghq/github.com/folke/trouble.nvim` | Apache 2.0 | 列表型面板：一个机制加多种模式 |
+| **lualine.nvim** | `~/ghq/github.com/nvim-lualine/lualine.nvim` | MIT | 状态栏的分区与具名组件 |
+| **blink.cmp** | `~/ghq/github.com/saghen/blink.cmp` | MIT | 补全菜单的列声明、键位预设 |
+| **fzf-lua** | `~/ghq/github.com/ibhagwan/fzf-lua` | MIT | 选择器的动作表与外观预设 |
+| **nui.nvim** | `~/ghq/github.com/MunifTanjim/nui.nvim` | MIT | 弹窗、布局、输入、菜单这些原语的切分 |
+| **mini.nvim** | `~/ghq/github.com/echasnovski/mini.nvim` | MIT | mini.pick、mini.notify、mini.clue、mini.statusline；mini.test 的参考截图 |
 | **mlua** | `~/ghq/github.com/mlua-rs/mlua` | MIT | Lua 5.5 后端、async、UserData、环境表隔离；panic 转 Lua 错误（决定了 release 用 `panic = "unwind"`） |
 | **OpenTUI** | `~/ghq/github.com/sst/opentui` | MIT | 差量算法（先整行再逐格、空帧零字节）、截获外部输出并重放、活动区选区和 OSC 52、帧调度和背压 |
 | **Bubble Tea v2** | `~/ghq/github.com/charmbracelet/bubbletea` | MIT | 先滚屏再插行的写法、只对白名单终端做 DECRQM 和 XTGETTCAP 探测 |
