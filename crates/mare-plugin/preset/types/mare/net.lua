@@ -282,6 +282,7 @@ function HttpServer:close() end
 
 --- Start a loopback-only HTTP/1.1 + SSE + WebSocket server. Defaults to `127.0.0.1` and ephemeral port `0`.
 --- Rejects non-loopback `host` binds and validates incoming `Host` headers against loopback names/IPs (DNS rebinding protection).
+--- `max_concurrency` and `max_connections` must be at least 1 and are clamped to Tokio's `Semaphore::MAX_PERMITS`.
 ---@async
 ---@param opts {host?: string, port?: integer, token?: string, max_body_bytes?: integer, max_concurrency?: integer, max_connections?: integer, handler: async fun(req: mare.HttpRequest): mare.HttpResponse|nil}
 ---@return mare.HttpServer|nil server, string|nil err

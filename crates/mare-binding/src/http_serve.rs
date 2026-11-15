@@ -8,10 +8,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use bytes::Bytes;
-use futures_util::{SinkExt, StreamExt};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full};
@@ -26,11 +24,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::WebSocketStream;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
-use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_util::sync::CancellationToken;
 
 use crate::task::{Token, opt_token};
@@ -181,187 +176,9 @@ fn check_auth_token(headers: &HeaderMap, query: &[(String, String)], expected: &
     false
 }
 
-/// Server-side WebSocket connection with bounded inbound/outbound queues for backpressure.
-pub struct ServerWs {
-    out_tx: Arc<AsyncMutex<Option<mpsc::Sender<Message>>>>,
-    in_rx: Arc<AsyncMutex<mpsc::Receiver<Result<Message, String>>>>,
-    closed: Arc<std::sync::atomic::AtomicBool>,
-    cancel: CancellationToken,
-}
-
-impl ServerWs {
-    fn from_stream<S>(
-        ws: WebSocketStream<S>,
-        cancel: CancellationToken,
-        tasks: &ActiveTasks,
-        conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>,
-    ) -> Self
-    where
-        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + 'static,
-    {
-        let (mut sink, mut stream) = ws.split();
-        let (out_tx, mut out_rx) = mpsc::channel::<Message>(WS_QUEUE_CAPACITY);
-        let (in_tx, in_rx) = mpsc::channel::<Result<Message, String>>(WS_QUEUE_CAPACITY);
-        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let closed_w = closed.clone();
-        let closed_r = closed.clone();
-        let cancel_w = cancel.clone();
-        let cancel_r = cancel.clone();
-        let pong_tx = out_tx.clone();
-        let conn_permit_w = conn_permit.clone();
-
-        let w_handle = tokio::task::spawn_local(async move {
-            let _conn_permit = conn_permit_w;
-            loop {
-                let msg = tokio::select! {
-                    _ = cancel_w.cancelled() => break,
-                    m = out_rx.recv() => match m {
-                        Some(m) => m,
-                        None => break,
-                    }
-                };
-                let is_close = matches!(msg, Message::Close(_));
-                if sink.send(msg).await.is_err() || is_close {
-                    break;
-                }
-            }
-            closed_w.store(true, std::sync::atomic::Ordering::SeqCst);
-            cancel_w.cancel();
-            let _ = sink.close().await;
-        });
-        tasks.push(w_handle);
-
-        let r_handle = tokio::task::spawn_local(async move {
-            let _conn_permit = conn_permit;
-            loop {
-                let item = tokio::select! {
-                    _ = cancel_r.cancelled() => break,
-                    it = stream.next() => match it {
-                        Some(it) => it,
-                        None => break,
-                    }
-                };
-                match item {
-                    Ok(Message::Ping(p)) => {
-                        let _ = pong_tx.try_send(Message::Pong(p));
-                    }
-                    Ok(Message::Pong(_)) | Ok(Message::Frame(_)) => {}
-                    Ok(msg @ Message::Close(_)) => {
-                        let _ = in_tx.try_send(Ok(msg));
-                        break;
-                    }
-                    Ok(msg @ (Message::Text(_) | Message::Binary(_))) => {
-                        tokio::select! {
-                            _ = cancel_r.cancelled() => break,
-                            res = in_tx.send(Ok(msg)) => if res.is_err() { break; }
-                        }
-                    }
-                    Err(e) => {
-                        let _ = in_tx.try_send(Err(e.to_string()));
-                        break;
-                    }
-                }
-            }
-            closed_r.store(true, std::sync::atomic::Ordering::SeqCst);
-            cancel_r.cancel();
-        });
-        tasks.push(r_handle);
-
-        Self {
-            out_tx: Arc::new(AsyncMutex::new(Some(out_tx))),
-            in_rx: Arc::new(AsyncMutex::new(in_rx)),
-            closed,
-            cancel,
-        }
-    }
-}
-
-impl UserData for ServerWs {
-    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
-        m.add_async_method("send", |lua, this, (data, opts): (mlua::LuaString, Option<Table>)| async move {
-            let binary = opts.as_ref().and_then(|o| o.get::<Option<bool>>("binary").ok().flatten()).unwrap_or(false);
-            let msg = if binary {
-                Message::Binary(Bytes::copy_from_slice(&data.as_bytes()))
-            } else {
-                let text = data.to_str().map_err(|_| rt_err("websocket text must be valid UTF-8"))?;
-                Message::Text(text.to_owned().into())
-            };
-            let tx = {
-                let g = this.out_tx.lock().await;
-                g.clone()
-            };
-            let Some(tx) = tx else {
-                return Err(rt_err("transport: websocket is closed"));
-            };
-            let _ = lua;
-            tx.send(msg).await.map_err(|_| rt_err("transport: websocket is closed"))?;
-            Ok(())
-        });
-
-        m.add_async_method("recv", |lua, this, opts: Option<Table>| async move {
-            let idle = opts
-                .as_ref()
-                .and_then(|o| o.get::<Option<u64>>("idle_ms").ok().flatten())
-                .map(Duration::from_millis);
-            let tok: Option<CancellationToken> = opt_token(&opts);
-            let mut rx = this.in_rx.lock().await;
-            let item = tokio::select! {
-                m = rx.recv() => m,
-                _ = this.cancel.cancelled() => {
-                    this.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-                    return Ok((None::<mlua::LuaString>, Some("closed".to_string()), None::<bool>));
-                }
-                _ = async { match &tok { Some(t) => t.cancelled().await, None => std::future::pending().await } } => {
-                    return Err(rt_err("aborted"));
-                }
-                _ = async { match idle { Some(d) => tokio::time::sleep(d).await, None => std::future::pending().await } } => {
-                    return Err(rt_err("transport: idle timeout waiting for websocket"));
-                }
-            };
-            match item {
-                Some(Ok(Message::Text(t))) => {
-                    let s = lua.create_string(t.as_bytes())?;
-                    Ok((Some(s), None, Some(false)))
-                }
-                Some(Ok(Message::Binary(b))) => {
-                    let s = lua.create_string(&b)?;
-                    Ok((Some(s), None, Some(true)))
-                }
-                Some(Ok(Message::Close(frame))) => {
-                    this.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-                    let why = frame
-                        .map(|f| format!("closed ({}: {})", u16::from(f.code), f.reason))
-                        .unwrap_or_else(|| "closed".to_string());
-                    Ok((None, Some(why), None))
-                }
-                Some(Ok(_)) => Ok((None, Some("closed".to_string()), None)),
-                Some(Err(e)) => {
-                    this.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-                    Err(rt_err(format!("transport: websocket: {e}")))
-                }
-                None => {
-                    this.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-                    Ok((None, Some("closed".to_string()), None))
-                }
-            }
-        });
-
-        m.add_async_method("close", |_, this, opts: Option<Table>| async move {
-            this.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-            let tx = this.out_tx.lock().await.take();
-            if let Some(tx) = tx {
-                let code = opts.as_ref().and_then(|o| o.get::<Option<u16>>("code").ok().flatten()).unwrap_or(1000);
-                let reason =
-                    opts.as_ref().and_then(|o| o.get::<Option<String>>("reason").ok().flatten()).unwrap_or_default();
-                let frame = CloseFrame { code: CloseCode::from(code), reason: reason.into() };
-                let _ = tx.send(Message::Close(Some(frame))).await;
-            }
-            Ok(())
-        });
-
-        m.add_method("is_closed", |_, this, ()| Ok(this.closed.load(std::sync::atomic::Ordering::SeqCst)));
-    }
-}
+#[path = "http_serve_ws.rs"]
+mod ws;
+pub use ws::ServerWs;
 
 struct UpgradeState {
     on_upgrade: Option<OnUpgrade>,

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use mlua::ObjectLike;
@@ -855,6 +857,94 @@ async fn ws_full_recv_queue_disconnect_cancels() {
                 .await
                 .expect("WS req.cancel should be cancelled even when recv queue is full")
                 .unwrap();
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ws_capacity_plus_one_blocked_send_disconnect_releases_cancel_and_permit() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (cancelled_tx, mut cancelled_rx) = oneshot::channel::<()>();
+            let cancelled_tx = Arc::new(std::sync::Mutex::new(Some(cancelled_tx)));
+            lua.globals()
+                .set(
+                    "watch_ws_cancel",
+                    lua.create_function(move |_, tok: mlua::AnyUserData| {
+                        let t = tok.borrow::<crate::task::Token>()?.0.clone();
+                        let tx_arc = cancelled_tx.clone();
+                        tokio::task::spawn_local(async move {
+                            t.cancelled().await;
+                            if let Some(tx) = tx_arc.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                        });
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        max_connections = 1,
+                        handler = function(req)
+                            if req.path == "/ping" then
+                                return { status = 200, body = "ok" }
+                            end
+                            watch_ws_cancel(req.cancel)
+                            local ws, err = req:upgrade()
+                            assert(ws, err)
+                            req.cancel:wait()
+                            return nil
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+            assert_eq!(resp.status(), 101);
+
+            // Fill the inbound queue (64) plus 1 extra message (65th) without Lua draining.
+            for i in 0..=super::WS_QUEUE_CAPACITY {
+                ws.send(ClientWsMsg::Text(format!("msg-{i}").into())).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(cancelled_rx.try_recv().is_err(), "WS should still be open while 65th message blocks");
+
+            // Ping/Pong still works while the 65th message is blocked waiting for queue space.
+            ws.send(ClientWsMsg::Ping(b"alive".to_vec().into())).await.unwrap();
+            let pong = tokio::time::timeout(Duration::from_secs(1), ws.next())
+                .await
+                .expect("WS stream must still be polled while in_tx is full")
+                .unwrap()
+                .unwrap();
+            assert!(matches!(pong, ClientWsMsg::Pong(p) if p.as_ref() == b"alive"));
+
+            // Disconnect and assert both req.cancel and the max_connections=1 permit are released.
+            ws.close(None).await.unwrap();
+
+            tokio::time::timeout(Duration::from_secs(3), &mut cancelled_rx)
+                .await
+                .expect("WS req.cancel should be cancelled promptly after disconnect")
+                .unwrap();
+
+            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+                .await
+                .expect("conn_sem permit should be released promptly after WS disconnect")
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "ok");
 
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
