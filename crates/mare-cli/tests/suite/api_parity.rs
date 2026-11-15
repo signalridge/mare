@@ -667,8 +667,6 @@ const NOT_IN_PLUGIN_RUNTIME: &[(&str, &str)] = &[
 
 /// Declared primitives that exist only while init.lua runs (checked there below).
 const CONFIG_ONLY: &[&str] = &[
-    "mare.builtins.disable",
-    "mare.builtins.enable",
     "mare.command.alias",
     "mare.model",
     "mare.params",
