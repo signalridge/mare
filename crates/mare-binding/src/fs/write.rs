@@ -1,0 +1,512 @@
+//! Atomic, sandbox-anchored, and directory-synced file writes for `mare.fs`.
+
+use std::path::{Path, PathBuf};
+
+/// Writable roots of the calling tool's sandbox (SPEC §3.6 part 2.6): a policy-checked write is
+/// re-anchored to the root it was checked against when it actually happens.
+pub type Beneath = Option<Vec<PathBuf>>;
+
+/// The canonical writable root containing `path` and the path relative to it.
+fn anchor(roots: &[PathBuf], path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let real = crate::ossandbox::resolve(path);
+    roots
+        .iter()
+        .filter(|r| real.starts_with(r))
+        .max_by_key(|r| r.components().count())
+        .map(|r| (r.clone(), real.strip_prefix(r).unwrap_or(Path::new("")).to_path_buf()))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn open_beneath_fd(dir: i32, p: &Path, flags: i32, mode: u32) -> std::io::Result<std::os::fd::OwnedFd> {
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = flags as u64;
+    how.mode = mode as u64;
+    how.resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+    let fd = unsafe {
+        libc::syscall(libc::SYS_openat2, dir, c.as_ptr(), &how as *const libc::open_how, size_of::<libc::open_how>())
+    };
+    if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) }) }
+}
+
+/// Linux: perform the write relative to the writable root with `open_beneath_fd(RESOLVE_BENEATH |
+/// RESOLVE_NO_SYMLINKS)` — a directory or symlink swapped in between the policy check and the
+/// write can't redirect it outside the root. `None` when openat2 is unavailable (kernel < 5.6,
+/// or filtered): the caller falls back to the check-time guarantee (documented in SPEC §3.6).
+#[cfg(target_os = "linux")]
+fn write_beneath(
+    root: &Path,
+    rel: &Path,
+    data: &[u8],
+    append: bool,
+    atomic: bool,
+    create_new: bool,
+    mode: Option<u32>,
+) -> Option<std::io::Result<()>> {
+    use std::ffi::CString;
+    use std::io::Write;
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    let cs = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(std::io::Error::other);
+
+    let root_fd = match std::fs::File::open(root) {
+        Ok(f) => OwnedFd::from(f),
+        Err(e) => return Some(Err(e)),
+    };
+    let name = rel.file_name()?.to_owned();
+    let parent = rel.parent().unwrap_or(Path::new(""));
+    // the parent directory, beneath the root, creating missing components one by one
+    let dir = {
+        let mut cur = root_fd;
+        for comp in parent.components() {
+            let c = Path::new(comp.as_os_str());
+            let next = match open_beneath_fd(cur.as_raw_fd(), c, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+            {
+                Ok(fd) => fd,
+                Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => return None,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let cc = match cs(c) {
+                        Ok(cc) => cc,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    if unsafe { libc::mkdirat(cur.as_raw_fd(), cc.as_ptr(), 0o777) } != 0 {
+                        let e = std::io::Error::last_os_error();
+                        if e.kind() != std::io::ErrorKind::AlreadyExists {
+                            return Some(Err(e));
+                        }
+                    }
+                    match open_beneath_fd(cur.as_raw_fd(), c, libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC, 0) {
+                        Ok(fd) => fd,
+                        Err(e) => return Some(Err(e)),
+                    }
+                }
+                Err(e) => return Some(Err(e)),
+            };
+            cur = next;
+        }
+        // O_PATH can't be used as an *at() base for creation everywhere: reopen as a directory
+        match open_beneath_fd(cur.as_raw_fd(), Path::new("."), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+        {
+            Ok(fd) => fd,
+            Err(e) if e.raw_os_error() == Some(libc::ENOSYS) => return None,
+            Err(e) => return Some(Err(e)),
+        }
+    };
+    let perm = mode.unwrap_or(0o666);
+    let run = || -> std::io::Result<()> {
+        let name_p = Path::new(&name);
+        if atomic && !append {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let tmp = format!(
+                ".{}.tmp-{}-{}",
+                name.to_string_lossy(),
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            let tmp_p = Path::new(&tmp);
+            // private (0600) while being written; the final mode is applied before publishing
+            // (dsh fs-local fsio.ts)
+            let fd = open_beneath_fd(
+                dir.as_raw_fd(),
+                tmp_p,
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_CLOEXEC,
+                0o600,
+            )?;
+            let mut f = std::fs::File::from(fd);
+            let res = (|| {
+                f.write_all(data)?;
+                if let Some(m) = mode {
+                    unsafe { libc::fchmod(f.as_raw_fd(), m as libc::mode_t) };
+                } else if open_beneath_fd(dir.as_raw_fd(), name_p, libc::O_PATH | libc::O_CLOEXEC, 0).is_err() {
+                    // a new file: the usual default mode, not 0600
+                    let umask = unsafe { libc::umask(0o022) };
+                    unsafe { libc::umask(umask) };
+                    unsafe { libc::fchmod(f.as_raw_fd(), 0o666 & !umask) };
+                }
+                // replacing an existing file keeps its permissions (unless a mode was asked for)
+                if mode.is_none()
+                    && let Ok(existing) = open_beneath_fd(dir.as_raw_fd(), name_p, libc::O_PATH | libc::O_CLOEXEC, 0)
+                {
+                    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                    if unsafe { libc::fstat(existing.as_raw_fd(), &mut st) } == 0 {
+                        unsafe { libc::fchmod(f.as_raw_fd(), st.st_mode & 0o7777) };
+                    }
+                }
+                f.sync_all()
+            })();
+            drop(f);
+            let (tc, nc) = (cs(tmp_p)?, cs(name_p)?);
+            let res = res.and_then(|()| {
+                let rc = if create_new {
+                    unsafe { libc::linkat(dir.as_raw_fd(), tc.as_ptr(), dir.as_raw_fd(), nc.as_ptr(), 0) }
+                } else {
+                    unsafe { libc::renameat(dir.as_raw_fd(), tc.as_ptr(), dir.as_raw_fd(), nc.as_ptr()) }
+                };
+                if rc != 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+            });
+            if create_new || res.is_err() {
+                unsafe { libc::unlinkat(dir.as_raw_fd(), tc.as_ptr(), 0) };
+            }
+            return res;
+        }
+        let mut flags = libc::O_WRONLY | libc::O_CREAT | libc::O_CLOEXEC;
+        flags |= if create_new {
+            libc::O_EXCL
+        } else if append {
+            libc::O_APPEND
+        } else {
+            libc::O_TRUNC
+        };
+        let fd = open_beneath_fd(dir.as_raw_fd(), name_p, flags, perm)?;
+        let mut f = std::fs::File::from(fd);
+        if let Some(m) = mode {
+            unsafe { libc::fchmod(f.as_raw_fd(), m as libc::mode_t) };
+        }
+        f.write_all(data)
+    };
+    Some(run())
+}
+
+/// Write `data` to `path`. `atomic`: temp file + fsync + rename (readers never see a partial
+/// file; an existing file keeps its permissions). `create_new`: fail with `AlreadyExists` if the
+/// path exists — with `atomic`, the temp file is hard-linked into place so a file someone else
+/// created meanwhile is never clobbered.
+#[cfg(unix)]
+pub(crate) fn open_sync_directory(path: &Path, root: Option<&Path>) -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    #[cfg(not(target_os = "linux"))]
+    use std::os::fd::FromRawFd;
+    #[cfg(not(target_os = "linux"))]
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(root) = root else {
+        return std::fs::File::open(path);
+    };
+    let directory = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(root)?;
+    let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
+    #[cfg(target_os = "linux")]
+    {
+        let relative = if relative.as_os_str().is_empty() { Path::new(".") } else { relative };
+        open_beneath_fd(directory.as_raw_fd(), relative, libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC, 0)
+            .map(std::fs::File::from)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let mut directory = directory;
+        for component in relative.components() {
+            let name = std::ffi::CString::new(component.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
+            let fd = unsafe {
+                libc::openat(
+                    directory.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            directory = unsafe { std::fs::File::from_raw_fd(fd) };
+        }
+        Ok(directory)
+    }
+}
+
+/// Directory handles captured once and synced without reopening a replacement path.
+/// Callers may use the held leaf/parent handles for their own relative publication.
+pub(crate) struct DirectorySyncPlan {
+    #[cfg(unix)]
+    pub(crate) directories: Vec<(PathBuf, std::fs::File)>,
+}
+
+impl DirectorySyncPlan {
+    pub(crate) fn verify(&self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            for (path, handle) in &self.directories {
+                let held = handle.metadata()?;
+                let named = std::fs::symlink_metadata(path)?;
+                if !named.is_dir() || (held.dev(), held.ino()) != (named.dev(), named.ino()) {
+                    return Err(std::io::Error::other("directory identity changed before durable publication"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn sync(&self) -> std::io::Result<()> {
+        self.verify()?;
+        #[cfg(unix)]
+        for (_, handle) in &self.directories {
+            handle.sync_all()?;
+        }
+        self.verify()
+    }
+}
+
+/// Capture physical checked parents leaf-first through the caller's durable boundary.
+pub(crate) fn capture_directory_sync_plan(
+    path: &Path,
+    boundary: &Path,
+    beneath: &Beneath,
+) -> std::io::Result<DirectorySyncPlan> {
+    if !path.parent().is_some_and(|parent| parent.starts_with(boundary)) {
+        return Err(std::io::Error::other("sync boundary must be a parent directory"));
+    }
+    #[cfg(unix)]
+    {
+        let mut directories = Vec::new();
+        let root = match beneath {
+            Some(roots) => Some(
+                roots
+                    .iter()
+                    .filter(|root| path.starts_with(root) && boundary.starts_with(root))
+                    .max_by_key(|root| root.components().count())
+                    .ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "sync boundary is outside controlled roots",
+                        )
+                    })?
+                    .as_path(),
+            ),
+            None => None,
+        };
+        for directory in path.ancestors().skip(1) {
+            if !directory.as_os_str().is_empty() {
+                let handle = open_sync_directory(directory, root)?;
+                if !handle.metadata()?.is_dir() {
+                    return Err(std::io::Error::other("sync parent is not a directory"));
+                }
+                directories.push((directory.to_path_buf(), handle));
+            }
+            if directory == boundary {
+                break;
+            }
+        }
+
+        let plan = DirectorySyncPlan { directories };
+        plan.verify()?;
+        Ok(plan)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = beneath;
+        Ok(DirectorySyncPlan {})
+    }
+}
+
+pub(super) fn sync_parent_dirs(path: &Path, boundary: &Path, beneath: &Beneath) -> std::io::Result<()> {
+    capture_directory_sync_plan(path, boundary, beneath)?.sync()
+}
+
+#[derive(Default)]
+pub struct WriteOptions<'a> {
+    pub append: bool,
+    pub atomic: bool,
+    pub create_new: bool,
+    pub mode: Option<u32>,
+    pub sync_boundary: Option<&'a Path>,
+}
+
+pub fn write_file(path: &Path, data: &[u8], options: WriteOptions<'_>, beneath: &Beneath) -> std::io::Result<()> {
+    let WriteOptions { append, atomic, create_new, mode, sync_boundary } = options;
+    let physical = crate::ossandbox::resolve(path);
+    let boundary = match sync_boundary {
+        Some(boundary) => {
+            let boundary = crate::ossandbox::resolve(boundary);
+            if !physical.parent().is_some_and(|parent| parent.starts_with(&boundary)) {
+                return Err(std::io::Error::other("sync boundary must be a parent directory"));
+            }
+            if let Some(roots) = beneath
+                && !roots.iter().any(|root| physical.starts_with(root) && boundary.starts_with(root))
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "sync boundary is outside the write target's controlled root",
+                ));
+            }
+            boundary
+        }
+        None => physical
+            .ancestors()
+            .skip(1)
+            .find(|directory| directory.is_dir())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf(),
+    };
+    write_file_inner(path, data, append, atomic, create_new, mode, beneath)?;
+    if atomic && !append {
+        sync_parent_dirs(&physical, &boundary, beneath)?;
+    }
+    Ok(())
+}
+
+fn write_atomic_unanchored(
+    path: &Path,
+    data: &[u8],
+    create_new: bool,
+    mode: Option<u32>,
+    private: bool,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = private;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = path.with_file_name(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("mare"),
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    // dsh fs-local fsio.ts: the temp file is created exclusively and private (0600) so
+    // nobody can read or swap it while it is being written; the final mode (requested, or
+    // the replaced file's) is applied just before it is published by rename
+    let final_perms = match mode {
+        #[cfg(unix)]
+        Some(m) => {
+            use std::os::unix::fs::PermissionsExt;
+            Some(std::fs::Permissions::from_mode(m))
+        }
+        _ => std::fs::metadata(path).ok().map(|m| m.permissions()),
+    };
+    let mut oo = std::fs::OpenOptions::new();
+    oo.write(true).create_new(true);
+    #[cfg(unix)]
+    if final_perms.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        oo.mode(0o600);
+    }
+    #[cfg(windows)]
+    let mut f = if private { mare_shared::private::create_new(&tmp)? } else { oo.open(&tmp)? };
+    #[cfg(not(windows))]
+    let mut f = oo.open(&tmp)?;
+    let written = f.write_all(data).and_then(|()| f.sync_all());
+    let written = written.and_then(|()| match &final_perms {
+        Some(p) => f.set_permissions(p.clone()),
+        None => Ok(()),
+    });
+    drop(f);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if create_new {
+        // link fails if the target exists: no window where another creator's file is lost
+        let r = std::fs::hard_link(&tmp, path);
+        let _ = std::fs::remove_file(&tmp);
+        return r;
+    }
+    mare_shared::paths::rename_retry(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn write_file_inner(
+    path: &Path,
+    data: &[u8],
+    append: bool,
+    atomic: bool,
+    create_new: bool,
+    mode: Option<u32>,
+    beneath: &Beneath,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    // test-only fault injection (debug builds only; release ignores it):
+    // MARE_TEST_FS_FAULT=write-then-eio:<file name> writes half of the data to the target, then
+    // fails with EIO — a write that errored after changing the file (apply_patch's `unknown`)
+    #[cfg(debug_assertions)]
+    if let Ok(f) = std::env::var("MARE_TEST_FS_FAULT")
+        && let Some(name) = f.strip_prefix("write-then-eio:")
+        && path.file_name().is_some_and(|n| n == name)
+    {
+        std::fs::write(path, &data[..data.len() / 2])?;
+        return Err(std::io::Error::other("injected I/O error (MARE_TEST_FS_FAULT)"));
+    }
+    // act on the physical path the policy checked (symlinks resolved per component, `..` after
+    // them, as the kernel does — dsh fs-sandbox index.ts:148-175): `ws/link/..` can't be checked
+    // as `ws/` and then opened as link's parent, and a write through a link edits its target
+    let physical = crate::ossandbox::resolve(path);
+    let path: &Path = &physical;
+    if let Some(roots) = beneath {
+        match anchor(roots, path) {
+            Some((_root, _rel)) => {
+                #[cfg(target_os = "linux")]
+                if let Some(r) = write_beneath(&_root, &_rel, data, append, atomic, create_new, mode) {
+                    return r;
+                }
+            }
+            // checked as writable a moment ago, now resolves outside every root: swapped
+            None if !crate::ossandbox::resolve(path).starts_with("/dev") => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "sandbox: {} changed after the policy check (now outside the writable roots)",
+                        path.display()
+                    ),
+                ));
+            }
+            None => {}
+        }
+    }
+    // a private file (mode without group/other bits: auth.json, state, locks); Windows has no mode
+    // bits: such a file gets the private DACL instead (`mare_shared::private`), anything else
+    // inherits the directory's ACL
+    let private = mode.is_some_and(|m| m & 0o077 == 0);
+    if let Some(d) = path.parent()
+        && !d.exists()
+    {
+        // ... and private parent directories too (0700), whatever the umask; anything else uses
+        // the defaults
+        if private {
+            mare_shared::private::create_dir_all(d)?;
+        } else {
+            std::fs::create_dir_all(d)?;
+        }
+    }
+    if atomic && !append {
+        return write_atomic_unanchored(path, data, create_new, mode, private);
+    }
+    if create_new {
+        #[cfg(windows)]
+        if private {
+            return mare_shared::private::create_new(path)?.write_all(data);
+        }
+        let mut oo = std::fs::OpenOptions::new();
+        oo.write(true).create_new(true);
+        return oo.open(path)?.write_all(data);
+    }
+    #[cfg(unix)]
+    if let Some(m) = mode
+        && path.exists()
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(m))?;
+    }
+    // the chmod of an existing file
+    #[cfg(windows)]
+    if private && path.exists() {
+        mare_shared::private::restrict(path)?;
+    }
+    let mut oo = std::fs::OpenOptions::new();
+    oo.write(true).create(true);
+    if append {
+        oo.append(true);
+    } else {
+        oo.truncate(true);
+    }
+    #[cfg(unix)]
+    if let Some(m) = mode {
+        use std::os::unix::fs::OpenOptionsExt;
+        oo.mode(m);
+    }
+    #[cfg(windows)]
+    if private {
+        return mare_shared::private::open(&mut oo, path)?.write_all(data);
+    }
+    oo.open(path)?.write_all(data)
+}

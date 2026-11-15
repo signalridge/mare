@@ -1,0 +1,419 @@
+//! Lua bindings installation for `mare.fs`.
+
+use std::path::{Path, PathBuf};
+
+use mlua::{Lua, MultiValue, Table, Value};
+
+use mare_shared::lua::{nil_err, rt_err};
+
+use super::dir::{WalkOpts, build_glob, list_dir_entries, walk};
+use super::read::{read_capped, read_window, sniff_kind};
+use super::write::{Beneath, WriteOptions, write_file};
+use super::{mtime, resolve};
+
+pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
+    let t = lua.create_table()?;
+    install_path_ops(lua, &t, &cwd)?;
+    install_read_ops(lua, &t, &cwd)?;
+    install_write_ops(lua, &t, &cwd)?;
+    install_dir_ops(lua, &t, &cwd)?;
+    t.set("cwd", cwd.to_string_lossy().into_owned())?;
+    t.set("home", dirs::home_dir().map(|p| p.to_string_lossy().into_owned()))?;
+    t.set("sep", std::path::MAIN_SEPARATOR.to_string())?;
+    mare.set("fs", t)?;
+    Ok(())
+}
+
+fn install_path_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
+    let c = cwd.to_path_buf();
+    t.set("resolve", lua.create_function(move |_, p: String| Ok(resolve(&c, &p).to_string_lossy().into_owned()))?)?;
+    // relative(p) -> p without the cwd in front when it lies below it, else p as given (what
+    // tool results and views show; Windows spellings of the cwd fold to one: relpath.rs)
+    let base = cwd.to_string_lossy().into_owned();
+    t.set(
+        "relative",
+        lua.create_function(move |_, p: String| Ok(crate::relpath::relative_to(&p, &base).unwrap_or(p)))?,
+    )?;
+    // realpath(path) -> canonical path, or the absolute path when it doesn't exist yet
+    // (pi file-mutation-queue keys mutations of the same file by realpath)
+    let c = cwd.to_path_buf();
+    t.set(
+        "realpath",
+        lua.create_function(move |lua, p: String| {
+            let p = resolve(&c, &p);
+            crate::exec_ctx::check(lua, "read", &p.to_string_lossy())?;
+            Ok(dunce::canonicalize(&p).unwrap_or(p).to_string_lossy().into_owned())
+        })?,
+    )?;
+    let c = cwd.to_path_buf();
+    t.set(
+        "exists",
+        lua.create_function(move |lua, p: String| {
+            let path = resolve(&c, &p);
+            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+            Ok(path.exists())
+        })?,
+    )?;
+    // stat(path) -> {kind, size, mtime} | nil
+    let c = cwd.to_path_buf();
+    t.set(
+        "stat",
+        lua.create_function(move |lua, p: String| {
+            let path = resolve(&c, &p);
+            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+            let Ok(m) = std::fs::metadata(path) else { return Ok(None) };
+            let t = lua.create_table()?;
+            t.set(
+                "kind",
+                if m.is_dir() {
+                    "dir"
+                } else if m.is_file() {
+                    "file"
+                } else {
+                    "other"
+                },
+            )?;
+            t.set("size", m.len())?;
+            t.set("mtime", mtime(&m))?;
+            // Unix permission bits (e.g. credential files must not be group/other-readable)
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                t.set("mode", m.permissions().mode() & 0o7777)?;
+                // hard links to this file (edits of a linked file write in place to keep them)
+                t.set("nlink", std::os::unix::fs::MetadataExt::nlink(&m))?;
+            }
+            Ok(Some(t))
+        })?,
+    )?;
+    // identity(path) -> "dev:ino" (Windows "volume:index") | nil: one key per file however the path
+    // is spelled (read-before-edit records, file locks, the mutation queue — SPEC §8.1 part three)
+    let c = cwd.to_path_buf();
+    t.set(
+        "identity",
+        lua.create_function(move |lua, p: String| {
+            let path = resolve(&c, &p);
+            crate::exec_ctx::check(lua, "read", &path.to_string_lossy())?;
+            Ok(mare_store::file_identity(&path))
+        })?,
+    )?;
+    Ok(())
+}
+
+fn install_read_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
+    // read / write / list run on the blocking pool (async): large files never stall the
+    // single-threaded runtime. Call them from coroutines (all plugin code runs in one).
+    // read(path, {max_bytes}?) -> content | nil, err. With max_bytes the size is checked first
+    // and the read stops one byte past the cap, so a file that grows after the stat is still
+    // refused (dsh fsio.ts readWholeBytes, FS_TOO_LARGE); the error ends in "(too_large)".
+    let c = cwd.to_path_buf();
+    t.set(
+        "read",
+        lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
+            let path = resolve(&c, &p);
+            let denied = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
+            let max = opts.and_then(|o| o.get::<Option<u64>>("max_bytes").ok().flatten());
+            async move {
+                denied?;
+                let shown = p.clone();
+                // the room for the NUL an external string appends is made here, off the Lua thread
+                let r = tokio::task::spawn_blocking(move || {
+                    read_capped(&path, max, &shown).map(|mut b| {
+                        b.reserve_exact(1);
+                        b
+                    })
+                })
+                .await
+                .map_err(rt_err)?;
+                match r {
+                    // handed to Lua as is (Lua 5.5 external string), never copied on the Lua
+                    // thread: copying 128 MiB into fresh Lua memory stalled timers ~160 ms on
+                    // Windows, where first-touch page faults are slow
+                    Ok(b) => Ok(MultiValue::from_vec(vec![Value::String(lua.create_external_string(b)?)])),
+                    Err(e) => nil_err(&lua, e),
+                }
+            }
+        })?,
+    )?;
+    // read_window(path, {offset=1, limit, max_bytes?}) -> {lines, total, size, hash} | nil, err
+    // — streams the file line by line (dsh tool-fs read streams files ≥ 10 MiB): only the window
+    // is kept, the whole content is hashed (sha256 hex, same as mare.crypto.sha256) for the
+    // read-before-edit record; a line that isn't UTF-8 is a refusal ending in "(not_text)".
+    let c = cwd.to_path_buf();
+    t.set(
+        "read_window",
+        lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
+            let path = resolve(&c, &p);
+            let denied = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
+            let get = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<usize>>(k).ok().flatten());
+            let (offset, limit) = (get("offset").unwrap_or(1).max(1), get("limit").unwrap_or(usize::MAX));
+            async move {
+                denied?;
+                let shown = p.clone();
+                let r = tokio::task::spawn_blocking(move || read_window(&path, offset, limit, &shown))
+                    .await
+                    .map_err(rt_err)?;
+                match r {
+                    Ok((lines, total, size, hash)) => {
+                        let t = lua.create_table()?;
+                        t.set("lines", lines)?;
+                        t.set("total", total)?;
+                        t.set("size", size)?;
+                        t.set("hash", hash)?;
+                        Ok(MultiValue::from_vec(vec![Value::Table(t)]))
+                    }
+                    Err(e) => nil_err(&lua, e),
+                }
+            }
+        })?,
+    )?;
+    // sniff(path) -> {binary, kind, size}: a look at the first 8 KiB only (dsh fs read rejects
+    // binary files with their type and size; never loads a large binary to find out)
+    let c = cwd.to_path_buf();
+    t.set(
+        "sniff",
+        lua.create_async_function(move |lua, p: String| {
+            let path = resolve(&c, &p);
+            let denied = crate::exec_ctx::check(&lua, "read", &path.to_string_lossy());
+            async move {
+                denied?;
+                let (head, size) = tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<u8>, u64)> {
+                    use std::io::Read;
+                    let mut f = std::fs::File::open(&path)?;
+                    let size = f.metadata()?.len();
+                    let mut buf = vec![0u8; 8192];
+                    let n = f.read(&mut buf)?;
+                    buf.truncate(n);
+                    Ok((buf, size))
+                })
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)?;
+                let kind = sniff_kind(&head);
+                let binary = kind.is_some() || head.contains(&0);
+                let t = lua.create_table()?;
+                t.set("binary", binary)?;
+                t.set("kind", kind.unwrap_or(if binary { "binary data" } else { "text" }))?;
+                t.set("size", size)?;
+                Ok(t)
+            }
+        })?,
+    )?;
+    Ok(())
+}
+
+fn install_write_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
+    // write(path, data, {mode=0o600, append=false, atomic=false, create_new=false}) -> true | nil, err
+    // (creates parent dirs; atomic = write a temp file, fsync, rename — for credentials etc.)
+    let c = cwd.to_path_buf();
+    t.set(
+        "write",
+        lua.create_async_function(move |lua, (p, data, opts): (String, mlua::LuaString, Option<Table>)| {
+            let path = resolve(&c, &p);
+            let denied = crate::exec_ctx::check(&lua, "write", &path.to_string_lossy());
+            let data = data.as_bytes().to_vec();
+            let flag = |k: &str| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(false);
+            let (append, atomic, create_new) = (flag("append"), flag("atomic"), flag("create_new"));
+            let mode = opts.as_ref().and_then(|o| o.get::<Option<u32>>("mode").ok().flatten());
+            let sync_boundary = opts
+                .as_ref()
+                .map(|o| o.get::<Option<String>>("sync_boundary"))
+                .transpose()
+                .map(|boundary| boundary.flatten().map(|p| resolve(&c, &p)));
+            let boundary_denied = sync_boundary
+                .as_ref()
+                .ok()
+                .and_then(|boundary| boundary.as_ref())
+                .map(|boundary| crate::exec_ctx::check(&lua, "write", &boundary.to_string_lossy()))
+                .transpose();
+            // the roots the check was made against: the write is re-anchored to them
+            let beneath: Beneath = crate::exec_ctx::active(&lua).ok().flatten().map(|a| a.policy.writable.clone());
+            // inside a tool call: back up the original first (SPEC §5.4.1 snapshot journal)
+            let snap = crate::snapshot::in_tool(&lua);
+            async move {
+                denied?;
+                let sync_boundary = sync_boundary?;
+                boundary_denied?;
+                let r = tokio::task::spawn_blocking(move || {
+                    if let Some(s) = &snap {
+                        s.capture(&path);
+                    }
+                    let r = write_file(
+                        &path,
+                        &data,
+                        WriteOptions { append, atomic, create_new, mode, sync_boundary: sync_boundary.as_deref() },
+                        &beneath,
+                    );
+                    if r.is_ok()
+                        && let Some(s) = &snap
+                    {
+                        s.after(&path);
+                    }
+                    r
+                })
+                .await
+                .map_err(rt_err)?;
+                match r {
+                    Ok(()) => Ok(MultiValue::from_vec(vec![Value::Boolean(true)])),
+                    Err(e) => nil_err(&lua, e),
+                }
+            }
+        })?,
+    )?;
+    let c = cwd.to_path_buf();
+    t.set(
+        "mkdir",
+        lua.create_function(move |lua, p: String| {
+            let path = resolve(&c, &p);
+            crate::exec_ctx::check(lua, "write", &path.to_string_lossy())?;
+            std::fs::create_dir_all(path).map_err(rt_err)
+        })?,
+    )?;
+    let c = cwd.to_path_buf();
+    t.set(
+        "remove",
+        // async: removing a large tree must not block the Lua thread (SPEC §3.6 part five)
+        lua.create_async_function(move |lua, (p, recursive): (String, Option<bool>)| {
+            let path = resolve(&c, &p);
+            let checked = crate::exec_ctx::check(&lua, "write", &path.to_string_lossy());
+            let snap = crate::snapshot::in_tool(&lua);
+            async move {
+                checked?;
+                tokio::task::spawn_blocking(move || {
+                    if let Some(s) = &snap
+                        && path.is_file()
+                    {
+                        s.capture(&path);
+                    }
+                    if path.is_dir() {
+                        if recursive.unwrap_or(false) {
+                            std::fs::remove_dir_all(&path)
+                        } else {
+                            std::fs::remove_dir(&path)
+                        }
+                    } else {
+                        std::fs::remove_file(&path)
+                    }
+                })
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)
+            }
+        })?,
+    )?;
+    let c = cwd.to_path_buf();
+    t.set(
+        "rename",
+        lua.create_function(move |lua, (a, b): (String, String)| {
+            let (a, b) = (resolve(&c, &a), resolve(&c, &b));
+            // Moving an unreadable file to a readable location would expose its contents;
+            // snapshot capture also reads both paths before the rename.
+            crate::exec_ctx::check_all(lua, "read", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
+            crate::exec_ctx::check_all(lua, "write", [&*a.to_string_lossy(), &*b.to_string_lossy()])?;
+            let snap = crate::snapshot::in_tool(lua);
+            if let Some(s) = &snap {
+                s.capture(&a);
+                s.capture(&b);
+            }
+            std::fs::rename(&a, &b).map_err(rt_err)?;
+            if let Some(s) = &snap {
+                s.after(&a);
+                s.after(&b);
+            }
+            Ok(())
+        })?,
+    )?;
+    Ok(())
+}
+
+fn install_dir_ops(lua: &Lua, t: &Table, cwd: &Path) -> mlua::Result<()> {
+    // list(dir, {strict=false}) -> { {name, kind}, ... } sorted | nil, err (when strict)
+    let c = cwd.to_path_buf();
+    t.set(
+        "list",
+        lua.create_async_function(move |lua, (p, opts): (String, Option<Table>)| {
+            let dir = resolve(&c, &p);
+            let denied = crate::exec_ctx::check(&lua, "read", &dir.to_string_lossy());
+            let policy = crate::exec_ctx::active(&lua).map(|a| a.map(|a| a.policy));
+            let strict = opts
+                .as_ref()
+                .map(|o| o.get::<Option<bool>>("strict"))
+                .transpose()
+                .map(|v| v.flatten().unwrap_or(false));
+            async move {
+                denied?;
+                let policy = policy?;
+                let strict = strict?;
+                let r = tokio::task::spawn_blocking(move || list_dir_entries(&dir, policy.as_ref(), strict))
+                    .await
+                    .map_err(rt_err)?;
+                match r {
+                    Ok(mut v) => {
+                        v.sort();
+                        let t = lua.create_table()?;
+                        for (i, (n, d)) in v.into_iter().enumerate() {
+                            let e = lua.create_table()?;
+                            e.set("name", n)?;
+                            e.set("kind", if d { "dir" } else { "file" })?;
+                            t.set(i + 1, e)?;
+                        }
+                        Ok(MultiValue::from_vec(vec![Value::Table(t)]))
+                    }
+                    Err(e) => nil_err(&lua, e),
+                }
+            }
+        })?,
+    )?;
+    // walk(dir, {hidden, gitignore=true, max_depth, limit=20000, glob, dirs}) -> relative paths
+    let c = cwd.to_path_buf();
+    t.set(
+        "walk",
+        lua.create_async_function(move |lua, (p, opts): (Option<String>, Option<Table>)| {
+            let root = resolve(&c, p.as_deref().unwrap_or("."));
+            let denied = crate::exec_ctx::check(&lua, "read", &root.to_string_lossy());
+            let recursive = crate::exec_ctx::refuse_deny_read(&lua, "mare.fs.walk");
+            async move {
+                denied?;
+                recursive?;
+                let get_b =
+                    |k: &str, d: bool| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(d);
+                let globs: Option<Vec<String>> = match opts.as_ref().map(|o| o.get::<Value>("glob")).transpose()? {
+                    Some(Value::String(s)) => Some(vec![s.to_str()?.to_string()]),
+                    Some(Value::Table(t)) => Some(t.sequence_values::<String>().collect::<mlua::Result<_>>()?),
+                    _ => None,
+                };
+                let o = WalkOpts {
+                    hidden: get_b("hidden", false),
+                    gitignore: get_b("gitignore", true),
+                    dirs: get_b("dirs", false),
+                    max_depth: opts.as_ref().and_then(|o| o.get::<Option<usize>>("max_depth").ok().flatten()),
+                    limit: opts.as_ref().and_then(|o| o.get::<Option<usize>>("limit").ok().flatten()).unwrap_or(20000),
+                    glob: globs.map(|g| build_glob(&g)).transpose()?,
+                };
+                tokio::task::spawn_blocking(move || walk(&root, &o)).await.map_err(rt_err)
+            }
+        })?,
+    )?;
+    // index(dir, {hidden, gitignore=true, dirs, limit=50000}) -> an incrementally refreshed file
+    // list (`@` completion; crate::fileindex): idx:refresh{min_interval_ms} -> generation,
+    // idx:files() -> relative paths
+    let c = cwd.to_path_buf();
+    t.set(
+        "index",
+        lua.create_function(move |lua, (p, opts): (Option<String>, Option<Table>)| {
+            let root = resolve(&c, p.as_deref().unwrap_or("."));
+            crate::exec_ctx::check(lua, "read", &root.to_string_lossy())?;
+            crate::exec_ctx::refuse_deny_read(lua, "mare.fs.index")?;
+            let get_b =
+                |k: &str, d: bool| opts.as_ref().and_then(|o| o.get::<Option<bool>>(k).ok().flatten()).unwrap_or(d);
+            let o = crate::fileindex::Opts {
+                hidden: get_b("hidden", false),
+                gitignore: get_b("gitignore", true),
+                dirs: get_b("dirs", false),
+                limit: opts.as_ref().and_then(|o| o.get::<Option<usize>>("limit").ok().flatten()).unwrap_or(50000),
+            };
+            Ok(crate::fileindex::create(lua, root, o))
+        })?,
+    )?;
+    Ok(())
+}

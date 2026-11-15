@@ -1,0 +1,34 @@
+//! `mare.fs`: read/write, stat, list, walk (gitignore-aware), glob.
+
+use std::path::{Path, PathBuf};
+
+mod dir;
+mod lua_api;
+mod read;
+#[cfg(all(test, unix))]
+mod tests;
+mod write;
+
+pub use lua_api::install;
+pub use read::read_capped;
+#[cfg(target_os = "linux")]
+pub(crate) use write::open_beneath_fd;
+pub use write::{Beneath, WriteOptions, write_file};
+pub(crate) use write::{DirectorySyncPlan, capture_directory_sync_plan};
+
+pub fn resolve_path(cwd: &Path, p: &str) -> PathBuf {
+    resolve(cwd, p)
+}
+
+pub(super) fn resolve(cwd: &Path, p: &str) -> PathBuf {
+    let p = mare_shared::paths::expand(p);
+    if p.is_absolute() { p } else { cwd.join(p) }
+}
+
+pub(super) fn mtime(meta: &std::fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
