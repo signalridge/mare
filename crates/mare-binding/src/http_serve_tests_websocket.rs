@@ -317,6 +317,19 @@ async fn ws_slow_but_continuously_consuming_drains_all_frames() {
 
 #[tokio::test]
 async fn ws_last_frame_processing_over_20ms_not_aborted_before_next_recv() {
+    run_last_frame_processing_not_aborted(Some(500), 60).await;
+}
+
+/// FR5 review: handling the last frame for longer than the old fixed 500 ms window must not be
+/// interrupted under the default `close_grace_ms`; a genuinely stuck handler is still aborted by
+/// the grace timeout (`close_grace_ms_validation_and_timeout_aborts_stuck_ws_handler`).
+#[tokio::test]
+async fn ws_last_frame_processing_over_500ms_not_aborted_with_default_grace() {
+    run_last_frame_processing_not_aborted(None, 600).await;
+}
+
+async fn run_last_frame_processing_not_aborted(close_grace_ms: Option<u64>, process_ms: u64) {
+    let grace_opt = close_grace_ms.map(|ms| format!("close_grace_ms = {ms},")).unwrap_or_default();
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
@@ -366,9 +379,10 @@ async fn ws_last_frame_processing_over_20ms_not_aborted_before_next_recv() {
 
             let (srv, hooks) = start_serve_with_hooks(
                 &lua,
-                r#"
-                    {
-                        close_grace_ms = 500,
+                &format!(
+                    r#"
+                    {{
+                        {grace_opt}
                         handler = function(req)
                             local ws, err = req:upgrade()
                             assert(ws, err)
@@ -378,15 +392,16 @@ async fn ws_last_frame_processing_over_20ms_not_aborted_before_next_recv() {
                             req.cancel:wait()
                             local data, cerr = ws:recv()
                             assert(data == "last-frame", "expected last-frame, got: " .. tostring(cerr))
-                            -- Process last frame within close_grace_ms (500ms); must not be aborted before next recv().
-                            sleep_ms(60)
+                            -- Process last frame within close_grace_ms; must not be aborted before next recv().
+                            sleep_ms({process_ms})
                             local next_data, next_err = ws:recv()
                             assert(next_data == nil, "expected closed on next recv")
                             report_last_frame_done(data, next_err or "")
                             return nil
                         end
-                    }
-                "#,
+                    }}
+                "#
+                ),
             )
             .await;
 
@@ -404,9 +419,9 @@ async fn ws_last_frame_processing_over_20ms_not_aborted_before_next_recv() {
             hooks.fail_ws_writes.store(true, std::sync::atomic::Ordering::Release);
             let _ = trigger_send_tx.send(());
 
-            let (msg, why) = tokio::time::timeout(Duration::from_secs(3), done_rx)
+            let (msg, why) = tokio::time::timeout(Duration::from_secs(5), done_rx)
                 .await
-                .expect("last-frame processing >20ms must complete before next recv observes close")
+                .expect("last-frame processing must complete before next recv observes close")
                 .unwrap();
             assert_eq!(msg, "last-frame");
             assert!(why.contains("closed"), "unexpected close reason: {why}");
