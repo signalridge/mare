@@ -1,6 +1,7 @@
 //! Event dispatch: listeners and emit / bail / waterfall, fail-closed policy votes, services,
 //! frontend taps and slow-callback timing.
 
+pub mod contracts;
 pub(crate) mod events;
 mod policy;
 pub(crate) mod service_rpc;

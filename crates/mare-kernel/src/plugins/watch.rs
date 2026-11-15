@@ -90,6 +90,7 @@ impl Kernel {
                 disposed: false,
                 cancel: tokio_util::sync::CancellationToken::new(),
                 config: c.config.clone(),
+                registrations: Default::default(),
             };
             let scope = st.next_id;
             st.next_id += 1;

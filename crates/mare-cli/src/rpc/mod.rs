@@ -61,10 +61,26 @@ mod sandbox;
 mod serve;
 mod services;
 mod terminal;
-mod themes;
 mod web;
 
 pub use serve::{run, serve_peer};
+
+/// `mare rpc schema`: the protocol layer (Rust types) plus every remote method derived from the
+/// built-in service contracts (SPEC §5.8.1). No provider runs; the contracts are data.
+pub fn schema_text() -> Result<String> {
+    let lua = mlua::Lua::new();
+    let contracts: Value =
+        lua.load(mare_plugin::service_contracts_lua().as_ref()).set_name("@builtin/service-contracts").eval()?;
+    let mut catalog = proto::schema();
+    let methods = catalog["methods"].as_object_mut().ok_or_else(|| anyhow::anyhow!("schema has no methods"))?;
+    for (name, entry) in mare_kernel::contracts::rpc_methods(&lua, contracts)? {
+        anyhow::ensure!(!methods.contains_key(&name), "contract method `{name}` collides with a protocol method");
+        methods.insert(name, entry);
+    }
+    let mut text = serde_json::to_string_pretty(&catalog)?;
+    text.push('\n');
+    Ok(text)
+}
 
 tokio::task_local! {
     static REQUEST_CANCEL: tokio_util::sync::CancellationToken;

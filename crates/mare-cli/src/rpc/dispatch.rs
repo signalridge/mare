@@ -462,6 +462,19 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
     let host = &conn.host;
     let internal = |e: anyhow::Error| rpc_err(codes::INTERNAL_ERROR, e.to_string());
     let invalid = |e: String| rpc_err(codes::INVALID_PARAMS, e);
+    // Domain operations are derived from service contracts; the protocol layer knows no names.
+    if !ALL_METHODS.contains(&method)
+        && let Some((service, operation)) = method.split_once('.')
+        && conn.host.kernel.service_method(service, operation).is_some()
+    {
+        if !conn.initialized.get() {
+            return Err(rpc_err(codes::INVALID_REQUEST, "connection not initialized; call `initialize` first"));
+        }
+        let arguments = p.clone().unwrap_or_else(|| json!({}));
+        return super::services::call(conn, service, operation, arguments)
+            .await
+            .map_err(|(code, message)| rpc_err(code, message));
+    }
     // peer socket (SPEC §5.11): only the default methods unless the session allows more
     if !conn.allowed(method) {
         return Err(rpc_err(
@@ -477,11 +490,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
     if !conn.initialized.get() && !matches!(method, methods::INITIALIZE | methods::SHUTDOWN) {
         return Err(rpc_err(codes::INVALID_REQUEST, "connection not initialized; call `initialize` first"));
     }
-    if method.starts_with("theme.") {
-        return super::themes::handle(conn, method, p).await.map_err(|e| invalid(e.to_string()));
-    }
     match method {
-        methods::SERVICES_LIST | methods::SERVICES_CALL | methods::SERVICES_REGISTER | methods::SERVICES_UNREGISTER => {
+        methods::SERVICES_LIST
+        | methods::SERVICES_CALL
+        | methods::SERVICES_REGISTER
+        | methods::SERVICES_UNREGISTER
+        | methods::REGISTRATIONS_RELEASE => {
             super::services::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
         }
         methods::COMMANDS_REGISTER | methods::COMMANDS_LIST | methods::COMMANDS_UNREGISTER => {
@@ -541,7 +555,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 conn.cancel_pending(Some(methods::PROVIDER_STREAM), "providers capability withdrawn");
                 super::providers::withdraw_all(conn).await;
             }
-            let methods: Vec<String> = ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
+            let mut methods: Vec<String> =
+                ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect();
+            methods.extend(super::services::operations(conn));
             let video = supports_video(host);
             let realtime = supports_realtime(host);
             let r = proto::InitializeResult {
@@ -1154,7 +1170,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 pid: std::process::id(),
                 cwd: host.cwd.to_string_lossy().into_owned(),
                 version: env!("CARGO_PKG_VERSION").into(),
-                allowed: ALL_METHODS.iter().filter(|m| conn.allowed(m)).map(|s| s.to_string()).collect(),
+                allowed: ALL_METHODS
+                    .iter()
+                    .filter(|m| conn.allowed(m))
+                    .map(|s| s.to_string())
+                    .chain(super::services::operations(conn))
+                    .collect(),
                 delivery_modes: vec!["trigger_turn".into(), "queue_only".into()],
             };
             Ok(serde_json::to_value(info).unwrap_or(J::Null))

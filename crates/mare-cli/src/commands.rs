@@ -83,7 +83,7 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
         }
         Cmd::Peer { action: PeerCmd::Send { to, text } } => Ok(Some(crate::peer::send_cli(to.as_deref(), text).await?)),
         Cmd::Rpc { action: RpcCmd::Schema } => {
-            print!("{}", mare_protocol::schema_text());
+            print!("{}", crate::rpc::schema_text()?);
             Ok(Some(0))
         }
         Cmd::Askpass { prompt } => {

@@ -8,25 +8,23 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Kernel, ServiceContract};
 
-pub const SERVICE_SCHEMA_MAX_BYTES: usize = 64 * 1024;
+pub use super::contracts::SERVICE_SCHEMA_MAX_BYTES;
 
 #[derive(Clone)]
 pub(crate) struct ServiceMethod {
-    parameters: Json,
-    result: Json,
+    spec: super::contracts::MethodSpec,
     arguments: mare_shared::schema::Schema,
     response: mare_shared::schema::Schema,
     handler: Function,
     invoke: Function,
-    unconfined: bool,
 }
 
+/// The JSON adapters derived from a provider's contract when it registers.
 pub(crate) struct ServiceExports {
     methods: BTreeMap<String, ServiceMethod>,
 }
 
 pub(crate) struct ProvideOptions {
-    pub exports: Option<ServiceExports>,
     pub contract: Option<ServiceContract>,
 }
 
@@ -87,17 +85,10 @@ fn invalid(message: impl ToString) -> mlua::Error {
     mlua::Error::runtime(message.to_string())
 }
 
-pub(crate) fn identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value.as_bytes()[0].is_ascii_alphabetic()
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.:/".contains(&byte))
-}
-
 pub(crate) fn parse_options(lua: &mlua::Lua, name: &str, options: Option<Table>) -> mlua::Result<ProvideOptions> {
-    let Some(options) = options else { return Ok(ProvideOptions { exports: None, contract: None }) };
+    let Some(options) = options else { return Ok(ProvideOptions { contract: None }) };
     for key in options.clone().pairs::<String, Value>() {
-        if !matches!(key?.0.as_str(), "exports" | "contract") {
+        if key?.0.as_str() != "contract" {
             return Err(invalid("unknown service provide option"));
         }
     }
@@ -106,64 +97,31 @@ pub(crate) fn parse_options(lua: &mlua::Lua, name: &str, options: Option<Table>)
         Some(contract) => {
             let wrapper = lua.create_table()?;
             wrapper.set(name, contract)?;
-            super::services::parse_contracts(Value::Table(wrapper))?.remove(name)
+            super::contracts::parse_contracts(lua, Value::Table(wrapper))?.remove(name)
         }
     };
-    let exports = match options.get::<Option<Table>>("exports")? {
-        None => None,
-        Some(exports) => {
-            if !identifier(name) {
-                return Err(invalid("invalid exported service name"));
-            }
-            let mut methods = BTreeMap::new();
-            for row in exports.pairs::<String, Table>() {
-                let (method, definition) = row?;
-                if !identifier(&method) || methods.len() >= 64 {
-                    return Err(invalid("invalid service export name or method limit exceeded"));
-                }
-                for key in definition.clone().pairs::<String, Value>() {
-                    if !matches!(key?.0.as_str(), "parameters" | "result" | "handler" | "unconfined") {
-                        return Err(invalid("unknown service export field"));
-                    }
-                }
-                let parameters = mare_shared::lua::strict_lua_to_json(lua, definition.get("parameters")?)?;
-                let result = mare_shared::lua::strict_lua_to_json(lua, definition.get("result")?)?;
-                if parameters.to_string().len() > SERVICE_SCHEMA_MAX_BYTES
-                    || result.to_string().len() > SERVICE_SCHEMA_MAX_BYTES
-                {
-                    return Err(invalid("service schema exceeds 64 KiB"));
-                }
-                let arguments = mare_shared::schema::Schema::compile(parameters.clone()).map_err(invalid)?;
-                let response = mare_shared::schema::Schema::compile(json!({
-                    "type":"object", "properties":{"value":result.clone()}, "required":["value"],
-                    "additionalProperties":false
-                }))
-                .map_err(invalid)?;
-                let handler = definition.get::<Function>("handler")?;
-                let unconfined = definition.get::<Option<bool>>("unconfined")?.unwrap_or(false);
-                let invoke=lua.load("local bind,handler,implementation,caller,arguments=...;bind();return handler(implementation,caller,arguments)").into_function()?;
-                methods.insert(
-                    method,
-                    ServiceMethod { parameters, result, arguments, response, handler, invoke, unconfined },
-                );
-            }
-            if methods.is_empty() {
-                return Err(invalid("service exports must not be empty"));
-            }
-            Some(ServiceExports { methods })
-        }
-    };
-    Ok(ProvideOptions { exports, contract })
+    Ok(ProvideOptions { contract })
 }
 
 impl ServiceExports {
-    pub(crate) fn validate_contract(&self, contract: &ServiceContract) -> mlua::Result<()> {
-        for name in self.methods.keys() {
-            if !contract.required.contains(name) && !contract.optional.contains(name) {
-                return Err(invalid(format!("service export `{name}` is not declared in its contract")));
-            }
+    /// Derive one JSON adapter per remote contract method. The schemas were validated when the
+    /// contract was parsed; nothing here reads the provider implementation.
+    pub(crate) fn derive(lua: &Lua, contract: &ServiceContract) -> mlua::Result<Option<Self>> {
+        let mut methods = BTreeMap::new();
+        for (name, spec) in contract.methods.iter().filter(|(_, spec)| spec.remote()) {
+            let arguments = mare_shared::schema::Schema::compile(spec.params.clone()).map_err(invalid)?;
+            let response = mare_shared::schema::Schema::compile(super::contracts::result_wrapper(&spec.result))
+                .map_err(invalid)?;
+            let order = lua.create_sequence_from(spec.order.iter().map(String::as_str))?;
+            let handler: Function = lua.load(super::contracts::ADAPTER).set_name("=service-adapter").call((
+                name.as_str(),
+                order,
+                spec.rest,
+            ))?;
+            let invoke=lua.load("local bind,handler,implementation,caller,arguments=...;bind();return handler(implementation,caller,arguments)").into_function()?;
+            methods.insert(name.clone(), ServiceMethod { spec: spec.clone(), arguments, response, handler, invoke });
         }
-        Ok(())
+        Ok((!methods.is_empty()).then_some(Self { methods }))
     }
 }
 
@@ -189,6 +147,7 @@ impl Kernel {
     /// Fresh JSON descriptions of explicitly exported methods on the selected providers.
     /// This never executes provider code or infers an interface from implementation fields.
     pub fn service_exports(&self) -> Vec<Json> {
+        // The catalog is the contract itself; the adapters were derived from it.
         let state = self.st();
         let mut services = BTreeMap::new();
         for (name, entries) in &state.services {
@@ -197,17 +156,13 @@ impl Kernel {
                 continue;
             }
             let Some(exports) = &entry.exports else { continue };
-            let methods: BTreeMap<_, _> = exports
-                .methods
-                .iter()
-                .map(|(name, method)| {
-                    (
-                        name.clone(),
-                        json!({"parameters":method.parameters,"result":method.result,"unconfined":method.unconfined}),
-                    )
-                })
-                .collect();
-            services.insert(name.clone(), json!({"name":name,"methods":methods}));
+            let methods: BTreeMap<_, _> =
+                exports.methods.iter().map(|(name, method)| (name.clone(), method.spec.describe())).collect();
+            let mut service = json!({"name":name,"methods":methods});
+            if let Some(doc) = &entry.contract.doc {
+                service["doc"] = json!(doc);
+            }
+            services.insert(name.clone(), service);
         }
         services.into_values().collect()
     }
@@ -238,7 +193,7 @@ impl Kernel {
                 .ok_or(ServiceCallError::MethodUnavailable)?;
             (entry.value.clone(), definition.clone(), entry.lifetime.clone())
         };
-        self.check_service_scope(definition.unconfined)?;
+        self.check_service_scope(definition.spec.unconfined)?;
         definition.arguments.validate(&arguments).map_err(ServiceCallError::Arguments)?;
         let arguments = mare_shared::lua::json_to_lua_lossless(self.lua(), &arguments)?;
         let context = mare_shared::exec_ctx::current(self.lua());
@@ -255,15 +210,54 @@ impl Kernel {
             _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
             _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
             _ = provider_cancel.cancelled() => return Err(ServiceCallError::Unavailable),
-            result = definition.invoke.call_async::<Value>((bind,definition.handler,implementation,caller,arguments)) => result?,
+            result = definition.invoke.call_async::<Value>((bind,definition.handler,implementation,caller.clone(),arguments)) => result?,
         };
         if cancel.is_cancelled() || caller_cancel.is_cancelled() || provider_cancel.is_cancelled() {
             return Err(ServiceCallError::Cancelled);
         }
-        let result = mare_shared::lua::strict_lua_to_json(self.lua(), result)
-            .map_err(|error| ServiceCallError::Result(error.to_string()))?;
+        let result = if definition.spec.registration {
+            self.hold_registration(&caller, result)?
+        } else {
+            mare_shared::lua::strict_lua_to_json(self.lua(), result)
+                .map_err(|error| ServiceCallError::Result(error.to_string()))?
+        };
         definition.response.validate(&json!({"value":result})).map_err(ServiceCallError::Result)?;
         Ok(result)
+    }
+
+    /// The contract entry of a method the selected provider exports to JSON callers.
+    pub fn service_method(&self, name: &str, method: &str) -> Option<super::contracts::MethodSpec> {
+        let state = self.st();
+        let entry = state.services.get(name)?.iter().rev().find(|entry| !entry.lifetime.is_cancelled())?;
+        entry.exports.as_ref()?.methods.get(method).map(|method| method.spec.clone())
+    }
+
+    /// A JSON caller keeps a Lua disposer by id. It belongs to the caller's ctx: disposing the
+    /// ctx drops the handle (the provider releases the registration with its owner).
+    fn hold_registration(&self, caller: &AnyUserData, value: Value) -> Result<Json, ServiceCallError> {
+        let Value::Function(dispose) = value else {
+            return Err(ServiceCallError::Result("registration did not return a disposer".into()));
+        };
+        let (owner, _) = self.service_caller(caller)?;
+        let mut state = self.st();
+        let id = format!("registration-{}", state.next_id);
+        state.next_id += 1;
+        let context = state.ctxs.get_mut(&owner).ok_or(ServiceCallError::CallerDisposed)?;
+        context.registrations.insert(id.clone(), dispose);
+        Ok(json!({"registration_id": id}))
+    }
+
+    /// Release one registration held for `caller`. Unknown or foreign ids return false.
+    pub async fn release_registration(&self, caller: &AnyUserData, id: &str) -> Result<bool, ServiceCallError> {
+        let (owner, _) = self.service_caller(caller)?;
+        let dispose = self.st().ctxs.get_mut(&owner).and_then(|context| context.registrations.remove(id));
+        match dispose {
+            Some(dispose) => {
+                dispose.call_async::<Value>(()).await?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 
     /// Remove exactly one owned provide registration. An older disposer cannot remove its

@@ -24,7 +24,7 @@
 ---@field component mare.Node JSON-safe sample component, usable by Lua and RPC frontends
 ---@class mare.ThemeService
 local Theme = {}
----@return {name:string,label:string,variants:string[],origin:string}[] Sorted installed and registered themes
+---@return {data:{name:string,label:string,variants:string[],origin:string}[]} Sorted installed and registered themes
 function Theme:list() end
 ---@return mare.ThemeSnapshot
 function Theme:get() end
@@ -36,9 +36,6 @@ function Theme:inspect() end
 ---@param definition mare.ThemeDefinition
 ---@return fun() dispose
 function Theme:register(definition) end
----@param name string Must be owned by caller
----@return boolean
-function Theme:unregister(name) end
 --- Validate first, save atomically before publishing when requested; save errors preserve selection.
 ---@param name string
 ---@param opts? {save?:boolean} Default false: process-only. init.lua still wins on next startup.
@@ -55,6 +52,3 @@ function Theme:cancel_preview() end
 ---@param styles table<string,mare.Style>
 ---@return fun() dispose Old disposer cannot remove a replacement layer
 function Theme:override(id, styles) end
----@param id string Owned layer
----@return boolean
-function Theme:reset(id) end

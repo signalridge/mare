@@ -47,9 +47,11 @@ with tempfile.TemporaryDirectory(prefix="ms-", dir=Path.home() / ".cache") as di
     root = Path(directory)
     home = root / "home"
     (home / "config/plugins").mkdir(parents=True)
-    (home / "config/init.lua").write_text('mare.setup { peer = { allow = {"services.*","service:rpc-demo.echo","service:allowed.*","service-register:peer-demo"} } }\n')
+    (home / "config/init.lua").write_text('mare.setup { peer = { allow = {"services.*","rpc-demo.echo","service-register:peer-demo"} } }\n')
     (home / "config/plugins/service-probe.lua").write_text(r'''
-return {name="service-probe",provide={"lua-probe"},contracts={["lua-probe"]={required={"run"}}},apply=function(ctx)
+return {name="service-probe",provide={"lua-probe"},contracts={["lua-probe"]={methods={run={doc="probe",expose="both",
+    params={type="object",properties={text={type="string"},confined={type="boolean"}},required={"text"},additionalProperties=false},
+    order={"..."},result={type="string"}}}}},apply=function(ctx)
     local service={run=function(_,_,arguments)
         local function invoke()return ctx:inject("rpc-demo"):echo(arguments.text)end
         if arguments.confined then
@@ -57,10 +59,7 @@ return {name="service-probe",provide={"lua-probe"},contracts={["lua-probe"]={req
         end
         return invoke()
     end}
-    ctx:provide("lua-probe",service,{exports={run={
-        parameters={type="object",properties={text={type="string"},confined={type="boolean"}},required=mare.json.array({"text"}),additionalProperties=false},
-        result={type="string"},handler=function(value,caller,arguments)return value.run(value,caller,arguments)end
-    }}})
+    ctx:provide("lua-probe",service)
 end}
 ''')
     faux = root / "faux.json"
@@ -96,6 +95,7 @@ end}
         assert client.call("services.unregister", {"id": replacement["id"]})["removed"] is False
         for bad in [
             {"name": "_private", "methods": {"echo": echo}},
+            {"name": "allowed.private", "methods": {"echo": echo}},
             {"name": "bad-schema", "methods": {"echo": dict(echo, parameters={"type": "object", "bogus": True})}},
             {"name": "bad-order", "methods": {"echo": dict(echo, paramOrder=["missing"])}}]:
             refused(lambda bad=bad: client.call("services.register", bad))
@@ -145,12 +145,11 @@ end}
                 if reply.get("id") == 1:
                     return reply
         peer_call("initialize", {"protocolVersion": initialized["protocolVersion"], "capabilities": {"services": True}})
-        client.call("services.register", {"name":"allowed.private","methods":{"echo":echo}})
         listed = peer_call("services.list", {})["result"]
         assert [(row["name"], sorted(row["methods"])) for row in listed] == [("rpc-demo", ["echo"])]
         denied = peer_call("services.call", {"service": "rpc-demo", "method": "roundtrip", "arguments": {"value": "secret"}})
         assert "error" in denied
-        assert "error" in peer_call("services.call", {"service":"allowed.private","method":"echo","arguments":{"text":"not the allowed service"}})
+        assert "error" in peer_call("rpc-demo.roundtrip", {"value": "secret"}), "the direct route applies the same grant"
         assert peer_call("services.unregister", {"id": first["id"]})["result"]["removed"] is False
         peer_call("services.register", {"name": "peer-demo", "methods": {"echo": echo}})
         assert any(row["name"] == "peer-demo" for row in client.call("services.list"))

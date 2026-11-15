@@ -90,6 +90,10 @@ return function(D)
 				0
 			)
 		end
+		-- an interactive flow needs someone to answer: a frontend or an explicit key
+		if not (lio and (lio.key or lio.ask)) and mare.mode == "rpc" and not mare.ui.connected() then
+			error("interactive login requires a connected UI or an explicit key", 0)
+		end
 		p.login(llm.login_io(llm, caller, lio))
 		key_cache[name] = nil
 		ctx:emit("llm/providers-changed")
@@ -141,7 +145,11 @@ return function(D)
 		end
 		ctx:emit("llm/providers-changed")
 		ctx:emit("llm/logout", { provider = name, removed = res.removed })
-		return res
+		return {
+			removed = mare.json.array(res.removed),
+			warnings = mare.json.array(res.warnings),
+			kept = mare.json.array(res.kept),
+		}
 	end
 	--- providers with something stored in auth.json (the /logout picker)
 	function llm.logged_in(_, caller)

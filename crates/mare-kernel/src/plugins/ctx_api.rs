@@ -432,6 +432,7 @@ pub fn root_ctx(k: &Kernel) -> mlua::Result<AnyUserData> {
                 disposed: false,
                 cancel: tokio_util::sync::CancellationToken::new(),
                 config: None,
+                registrations: Default::default(),
             },
         );
         id

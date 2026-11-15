@@ -59,7 +59,7 @@ return {
 
 `ctx:provide` は、名前が `provide` にない場合、コントラクトが存在しない場合、必須のメソッドが欠けているか関数でない場合に、エラーを発生させます。サービスを取り下げる関数を返します。組み込みがすでに定義している名前のコントラクトを、再宣言することはできません。
 
-プラグインは、Lua の外の呼び出し元向けに、JSON のみのメソッドを公開することもできます。`ctx:provide` の第 3 引数として `{ exports = { name = { parameters = <JSON Schema>, result = <JSON Schema>, handler = fn } } }` を渡します。名前はコントラクトに含まれている必要があります。他のプラグインは `ctx:call_service(service, method, arguments)` でそれを呼び出します。
+コントラクトは Lua の外の呼び出し元にメソッドを公開することもできます。メソッドに `doc`、`params` と `result` の JSON Schema、位置引数の順序 `order`、`expose = "both"` を書くと、カーネルがコントラクトから JSON アダプタを派生し、そのメソッドは RPC メソッド `service.method` になります。他のプラグインは `ctx:call_service(service, method, arguments)` で呼び出します。
 
 ### 組み込みサービスを置き換える
 

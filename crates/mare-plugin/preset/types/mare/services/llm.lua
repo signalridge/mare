@@ -134,7 +134,7 @@ local LlmService = {}
 --- recoverable session-resume setters. These methods are called by the session plugin after
 --- publication; implementations must not mutate state while taking a snapshot.
 ---@return table
-function LlmService:_restore_snapshot() end
+function LlmService:restore_snapshot() end
 --- Required lifecycle fallback for a session model that cannot be restored.
 ---@return mare.Model|nil
 function LlmService:reset_session_model() end

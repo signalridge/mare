@@ -121,7 +121,7 @@ proc.wait()
 | 状态 | `state.get`、`status.get`、`models.list`、`command.run` `{text}` |
 | 选项 | `options.get` `{keys?, describe?}`、`options.set` `{values}`、`config.describe` `{keys?}` |
 | 扩展 | `events.subscribe` `{include?, exclude?}`、`tools.register` `{tools}`、`hooks.subscribe` `{hooks}` |
-| 服务 | `services.list`、`services.call`、`services.register`、`services.unregister` |
+| 服务 | `services.list`、`services.call`、`services.register`、`services.unregister`、`registrations.release`；契约中每个远程方法都以 `service.method` 提供（`theme.*`、`llm.*`、`usage.get`，见 `mare rpc schema`） |
 | 输出恢复 | `output.backends`、`output.spill`、`output.spillBytes`、`output.read`、`output.readBytes`、`output.release` |
 | 实时 | `realtime.start`、`realtime.append`、`realtime.stop` |
 | 生命周期 | `initialize`、`shutdown` |

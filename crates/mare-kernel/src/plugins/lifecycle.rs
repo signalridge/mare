@@ -68,6 +68,7 @@ impl Kernel {
                     disposed: false,
                     cancel: tokio_util::sync::CancellationToken::new(),
                     config: Some(cfg.clone()),
+                    registrations: Default::default(),
                 },
             );
             st.active.insert(d.name.clone(), id);

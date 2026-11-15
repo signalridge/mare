@@ -66,11 +66,15 @@ impl PluginSource {
     }
 }
 
-/// Methods declared for a service, independently of any implementation.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Methods declared for a service, independently of any implementation. A full contract
+/// (SPEC §5.8.1) carries one [`MethodSpec`] per method; the legacy name-only form leaves
+/// `methods` empty until its domain migrates.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct ServiceContract {
     pub required: Vec<String>,
     pub optional: Vec<String>,
+    pub doc: Option<String>,
+    pub methods: BTreeMap<String, crate::dispatch::contracts::MethodSpec>,
 }
 
 /// A loaded (evaluated) plugin definition.

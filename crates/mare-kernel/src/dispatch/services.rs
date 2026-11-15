@@ -1,6 +1,6 @@
 //! The service registry: provide / inject and the proxy prelude that resolves on every access.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use mlua::{Table, Value};
 
@@ -100,54 +100,7 @@ end
 return make_proxy, function(f) resolve = f end, agent_view
 "#;
 
-/// Read service contracts without inferring them from any provider implementation.
-pub(crate) fn parse_contracts(value: Value) -> mlua::Result<BTreeMap<String, ServiceContract>> {
-    let Value::Table(contracts) = value else {
-        return Err(mlua::Error::runtime("service contracts must be a table"));
-    };
-    let mut out = BTreeMap::new();
-    for entry in contracts.pairs::<String, Table>() {
-        let (name, contract) = entry?;
-        if name.is_empty() {
-            return Err(mlua::Error::runtime("service contract name is empty"));
-        }
-        for key in contract.clone().pairs::<String, Value>() {
-            let (key, _) = key?;
-            if key != "required" && key != "optional" {
-                return Err(mlua::Error::runtime(format!("service `{name}` contract has unknown field `{key}`")));
-            }
-        }
-        let list = |key: &str| -> mlua::Result<Vec<String>> {
-            let value: Value = contract.get(key)?;
-            match value {
-                Value::Nil => Ok(vec![]),
-                Value::Table(t) => {
-                    let count = t.clone().pairs::<Value, Value>().count();
-                    let methods = t.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
-                    if count != methods.len() {
-                        return Err(mlua::Error::runtime(format!(
-                            "service `{name}` contract `{key}` must be a dense list"
-                        )));
-                    }
-                    Ok(methods)
-                }
-                _ => Err(mlua::Error::runtime(format!("service `{name}` contract `{key}` must be a list"))),
-            }
-        };
-        let required = list("required")?;
-        let optional = list("optional")?;
-        let mut seen = BTreeSet::new();
-        for method in required.iter().chain(&optional) {
-            if method.is_empty() || !seen.insert(method) {
-                return Err(mlua::Error::runtime(format!(
-                    "service `{name}` contract has empty or duplicate method `{method}`"
-                )));
-            }
-        }
-        out.insert(name, ServiceContract { required, optional });
-    }
-    Ok(out)
-}
+pub(crate) use super::contracts::parse_contracts;
 
 impl Kernel {
     pub(crate) fn service_available(&self, name: &str) -> bool {
@@ -168,7 +121,7 @@ impl Kernel {
 
     /// Install built-in contracts before plugins start; they cannot be replaced by providers.
     pub fn install_service_contracts(&self, contracts: Table) -> mlua::Result<()> {
-        let contracts = parse_contracts(Value::Table(contracts))?;
+        let contracts = parse_contracts(self.lua(), Value::Table(contracts))?;
         let mut st = self.st();
         if !st.services.is_empty() || !st.contracts.is_empty() {
             return Err(mlua::Error::runtime("service contracts must be installed before services"));
@@ -224,6 +177,7 @@ impl Kernel {
             let same = |one: &ServiceContract, two: &ServiceContract| {
                 one.required.iter().collect::<BTreeSet<_>>() == two.required.iter().collect::<BTreeSet<_>>()
                     && one.optional.iter().collect::<BTreeSet<_>>() == two.optional.iter().collect::<BTreeSet<_>>()
+                    && one.methods == two.methods
             };
             let contract = match (declarations.as_slice(), options.contract.as_ref()) {
                 ([one], Some(proposed)) if !same(one, proposed) => {
@@ -246,9 +200,7 @@ impl Kernel {
                 return Err(mlua::Error::runtime(message));
             }
         };
-        if let Some(exports) = &options.exports {
-            exports.validate_contract(&contract)?;
-        }
+        let exports = super::service_rpc::ServiceExports::derive(self.lua(), &contract)?;
         // Table::get performs Lua indexing, including __index. Do not hold the kernel lock:
         // an __index function may call back into the kernel.
         let validate = || -> mlua::Result<()> {
@@ -293,7 +245,7 @@ impl Kernel {
                 value,
                 contract,
                 lifetime: tokio_util::sync::CancellationToken::new(),
-                exports: options.exports,
+                exports,
             },
         );
         drop(st);

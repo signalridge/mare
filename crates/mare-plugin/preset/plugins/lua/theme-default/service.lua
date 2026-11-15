@@ -365,7 +365,7 @@ return function(ctx, cfg, defaults)
 		table.sort(out, function(a, b)
 			return a.name < b.name
 		end)
-		return out
+		return { data = mare.json.array(out) }
 	end
 	function service.inspect()
 		local names = {}
@@ -473,25 +473,6 @@ return function(ctx, cfg, defaults)
 		caller:on_dispose(remove)
 		return remove
 	end
-	function service.unregister(_, caller, name)
-		local d = registry[name]
-		assert(d and d.owner == caller and d.origin == "plugin", "theme is not owned by this caller")
-		registry[name] = nil
-		if matches_name(preview, name) then
-			preview_owner = nil
-			preview = nil
-		end
-		if matches_name(preference(), name) then
-			mare.o.flavor = "auto"
-		end
-		for _, mode in ipairs({ "dark", "light" }) do
-			if matches_name(mare.o["flavor_" .. mode], name) then
-				mare.o["flavor_" .. mode] = mode
-			end
-		end
-		apply()
-		return true
-	end
 	function service.override(_, caller, id, value)
 		valid_name(id)
 		local old = layers[id]
@@ -509,13 +490,6 @@ return function(ctx, cfg, defaults)
 		caller:on_dispose(remove)
 		return remove
 	end
-	function service.reset(_, caller, id)
-		local l = layers[id]
-		assert(l and l.owner == caller, "override is not owned by caller")
-		layers[id] = nil
-		apply()
-		return true
-	end
 	ctx:on_dispose(function()
 		withdraw_icons()
 		for name in pairs(applied) do
@@ -526,7 +500,7 @@ return function(ctx, cfg, defaults)
 		end
 		mare.ui.syntax_theme(nil)
 	end)
-	ctx:provide("theme", service, { exports = require("theme-default.exports")() })
+	ctx:provide("theme", service)
 	-- Invalid startup config is reported, not silently represented as a successful choice.
 	local ok = pcall(resolved, preference())
 	if not ok then

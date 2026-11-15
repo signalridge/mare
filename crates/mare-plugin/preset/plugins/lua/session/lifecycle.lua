@@ -40,7 +40,7 @@ return function(D)
 	-- A setter error is recoverable only when the setter left its own observable state unchanged.
 	-- Its checked events happen after mutation, so a listener error must retain the poison barrier.
 	local function recoverable_llm_call(fn, ...)
-		local before = ctx.llm:_restore_snapshot()
+		local before = ctx.llm:restore_snapshot()
 		local result = table.pack(pcall(fn, ...))
 		local failure
 		if not result[1] then
@@ -52,7 +52,7 @@ return function(D)
 		else
 			return true, table.unpack(result, 2, result.n)
 		end
-		if not same_state(before, ctx.llm:_restore_snapshot()) then
+		if not same_state(before, ctx.llm:restore_snapshot()) then
 			error(tostring(failure), 0)
 		end
 		return false, failure

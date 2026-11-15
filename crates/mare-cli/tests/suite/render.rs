@@ -347,7 +347,7 @@ async fn theme_registry_preview_cancel_and_owned_layers() {
             local theme = C:inject("theme")
             assert(theme, "public theme contract available")
             local discovered = false
-            for _, d in ipairs(theme:list()) do if d.name == "custom syntax" then discovered = true end end
+            for _, d in ipairs(theme:list().data) do if d.name == "custom syntax" then discovered = true end end
             assert(discovered, "valid custom tmTheme discovered in public config directory")
             theme:preview("custom syntax")
             theme:cancel_preview()
@@ -377,7 +377,7 @@ async fn theme_registry_preview_cancel_and_owned_layers() {
             assert(theme:get().preference == "auto" and theme:get().active ~= "test-custom")
             assert(mare.ui.icon("file") ~= "F", "glyph replacement withdrawn with theme")
             assert(not pcall(function() theme:register({name="bad-syntax", palette={}, syntax="invalid xml"}) end))
-            for _, d in ipairs(theme:list()) do assert(d.name ~= "bad-syntax", "invalid theme was never published") end
+            for _, d in ipairs(theme:list().data) do assert(d.name ~= "bad-syntax", "invalid theme was never published") end
         "##).await;
         h.shutdown().await;
     }).await
@@ -393,7 +393,7 @@ async fn bundled_codex_themes_aliases_and_owned_icon_withdrawal() {
             local theme = C:inject("theme")
             local defaults = require("theme-default.defaults")
             local listed = {}
-            for _, d in ipairs(theme:list()) do
+            for _, d in ipairs(theme:list().data) do
                 listed[d.name] = d
             end
             for _, name in ipairs({
@@ -477,7 +477,7 @@ async fn codex_model_themes_accents_terminal_default_diff_and_custom_override() 
         exec(&h, r##"
             local theme = C:inject("theme")
             local listed = {}
-            for _, d in ipairs(theme:list()) do
+            for _, d in ipairs(theme:list().data) do
                 listed[d.name] = d
             end
             local expected_accents = {
@@ -520,7 +520,7 @@ async fn codex_model_themes_accents_terminal_default_diff_and_custom_override() 
         exec(&h2, r##"
             local theme = C:inject("theme")
             local after = {}
-            for _, d in ipairs(theme:list()) do
+            for _, d in ipairs(theme:list().data) do
                 after[d.name] = d
             end
             assert(after.ada and after.ada.origin == "user", "custom ada.tmTheme must take precedence")

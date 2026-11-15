@@ -428,9 +428,10 @@ fn builtin_llm_contract_covers_session_resume_fallbacks() {
     let lua = mlua::Lua::new();
     let contracts = lua.load(lua::service_contracts_lua().as_ref()).eval::<mlua::Table>().unwrap();
     let llm: mlua::Table = contracts.get("llm").unwrap();
-    let required: mlua::Table = llm.get("required").unwrap();
-    let methods: std::collections::HashSet<String> = required.sequence_values().map(Result::unwrap).collect();
-    for method in ["_restore_snapshot", "reset_session_model", "reset_session_effort"] {
-        assert!(methods.contains(method), "llm service contract must require {method}; found {methods:?}");
+    let methods: mlua::Table = llm.get("methods").unwrap();
+    for method in ["restore_snapshot", "reset_session_model", "reset_session_effort"] {
+        let spec: Option<mlua::Table> = methods.get(method).unwrap();
+        let spec = spec.unwrap_or_else(|| panic!("llm service contract must require {method}"));
+        assert!(!spec.get::<Option<bool>>("optional").unwrap().unwrap_or(false), "{method} must be required");
     }
 }

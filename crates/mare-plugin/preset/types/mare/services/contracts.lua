@@ -1,21 +1,158 @@
 ---@meta _
 -- Service contracts are independent of individual implementations. The kernel loads this
 -- manifest before plugins run and validates each provided implementation.
+--
+-- A full contract (SPEC 5.8.1) is `{ doc, methods = { name = spec } }`. Each spec: `doc`,
+-- `params` (JSON Schema, object root), `order` (positional Lua arguments; a trailing "..."
+-- collects the remaining parameters into the final opts table), `result` (JSON Schema),
+-- `expose` = lua (default) | spi | both | remote, `access` = primary (default) | peer,
+-- `scope` = host (default) | workspace | session, `registration` (Lua returns a disposer,
+-- JSON callers get {registration_id}), `optional`, `unconfined`. The kernel derives the Lua
+-- and RPC adapters from it. Name-only `{ required, optional }` lists are the form of domains
+-- that have not migrated yet.
+local function object(properties, required, open)
+	return {
+		type = "object",
+		properties = properties,
+		required = required,
+		additionalProperties = open or false,
+	}
+end
+local integer, number, string = { type = "integer" }, { type = "number" }, { type = "string" }
+local function list_of(items)
+	return object({ data = { type = "array", items = items }, next_cursor = string }, { "data" })
+end
+local usage_totals = object({
+	input = integer,
+	output = integer,
+	cache_read = integer,
+	cache_write = integer,
+	cost = number,
+	requests = integer,
+	subscription_requests = integer,
+	side_requests = integer,
+	last_context = integer,
+	last_cache_read = integer,
+}, {
+	"input",
+	"output",
+	"cache_read",
+	"cache_write",
+	"cost",
+	"requests",
+	"subscription_requests",
+	"side_requests",
+	"last_context",
+	"last_cache_read",
+})
+local boolean = { type = "boolean" }
+local function map(values)
+	return { type = "object", additionalProperties = values }
+end
+-- Theme styles: definitions accept the known attributes only; results carry what the UI reports.
+local theme_style = object({
+	fg = string,
+	bg = string,
+	bold = boolean,
+	dim = boolean,
+	italic = boolean,
+	underline = boolean,
+	strike = boolean,
+	reverse = boolean,
+})
+local theme_styles = map(theme_style)
+local appearance = { type = "string", enum = { "dark", "light" } }
+local theme_variant = object({ base = appearance, palette = map(string), styles = theme_styles, syntax = string })
+local theme_definition = object({
+	name = string,
+	label = string,
+	base = appearance,
+	palette = map(string),
+	styles = theme_styles,
+	syntax = string,
+	icons = map(string),
+	variants = object({ dark = theme_variant, light = theme_variant }, { "dark", "light" }),
+}, { "name" })
+local theme_snapshot = object({
+	preference = string,
+	active = string,
+	appearance = appearance,
+	dark = string,
+	light = string,
+	preview = string,
+	revision = integer,
+	styles = map({ type = "object" }),
+	syntax = string,
+	component = {},
+	icons = map(string),
+}, { "preference", "active", "appearance", "dark", "light", "revision", "styles", "component", "icons" })
+local theme_descriptor = object({
+	name = string,
+	label = string,
+	variants = { type = "array", items = appearance },
+	origin = string,
+}, { "name", "label", "variants", "origin" })
+-- A model descriptor (llm:capabilities): identity, abilities, route and parameters.
+local model = object({ ref = string, id = string, provider = string }, { "ref", "id", "provider" }, true)
+-- Provider snapshot from the llm/rate-limits event (primary?, secondary?, credits?, reached?, …)
+-- plus the time it arrived; the provider decides the other fields.
+local rate_limit = object({ at = number }, { "at" }, true)
 return {
 	["theme"] = {
-		required = {
-			"inspect",
-			"list",
-			"get",
-			"register",
-			"unregister",
-			"select",
-			"preview",
-			"cancel_preview",
-			"override",
-			"reset",
+		doc = "Replaceable theme service. All returned data is copied and JSON-safe.",
+		methods = {
+			list = {
+				doc = "Installed and registered themes, sorted by name.",
+				expose = "both",
+				access = "peer",
+				result = list_of(theme_descriptor),
+			},
+			get = { doc = "The active theme snapshot.", expose = "both", access = "peer", result = theme_snapshot },
+			inspect = { doc = "Builtin, dynamic, inactive and override-only style tokens." },
+			register = {
+				doc = "Register a theme owned by the caller. Duplicate or invalid definitions fail without "
+					.. "changing state; releasing the registration removes only it, and releasing the "
+					.. "selected theme restores auto.",
+				expose = "both",
+				access = "peer",
+				params = object({ definition = theme_definition }, { "definition" }),
+				order = { "definition" },
+				registration = true,
+			},
+			select = {
+				doc = "Validate, optionally save atomically, then publish the selection. save defaults to "
+					.. "false (process only); init.lua still wins on the next start.",
+				expose = "both",
+				access = "peer",
+				params = object({ name = string, save = boolean }, { "name" }),
+				order = { "name", "..." },
+				result = theme_snapshot,
+			},
+			preview = {
+				doc = "Preview a theme. Affects rendering only, never the preference; ends with its caller.",
+				expose = "both",
+				access = "peer",
+				params = object({ name = string }, { "name" }),
+				order = { "name" },
+				result = theme_snapshot,
+			},
+			cancel_preview = {
+				doc = "End the current preview.",
+				expose = "both",
+				access = "peer",
+				result = theme_snapshot,
+			},
+			override = {
+				doc = "An owned style layer; later layers win, config.theme and explicit ui.style win over "
+					.. "layers. Replacing a layer id keeps one layer; an older registration cannot remove "
+					.. "its replacement.",
+				expose = "both",
+				access = "peer",
+				params = object({ id = string, styles = theme_styles }, { "id", "styles" }),
+				order = { "id", "styles" },
+				registration = true,
+			},
 		},
-		optional = {},
 	},
 	["query"] = {
 		required = { "register", "providers", "supports", "call" },
@@ -97,75 +234,139 @@ return {
 		optional = {},
 	},
 	["llm"] = {
-		required = {
-			"register_provider",
-			"providers",
-			"provider",
-			"models",
-			"resolve",
-			"current",
-			"ready",
-			"prepare",
-			"set_model",
-			"_restore_snapshot",
-			"reset_session_model",
-			"reset_session_effort",
-			"effort",
-			"raw_effort",
-			"set_effort",
-			"clamp_effort",
-			"effort_options",
-			"define_params",
-			"param_list",
-			"resolve_params",
-			"apply_params",
-			"set_param",
-			"cycle_param",
-			"explain_params",
-			"explain_lines",
-			"route_of",
-			"register_wire",
-			"wire",
-			"describe_wire",
-			"wire_owner",
-			"remember_param",
-			"note_param",
-			"params_log",
-			"spawn_params",
-			"stream",
-			"classify",
-			"http_error",
-			"close_response",
-			"with_response",
-			"stream_error",
-			"transform_messages",
-			"fingerprint",
-			"invalidate_api_key",
-			"complete",
-			"supports_remote_compact",
-			"compact_remote",
-			"text_of",
-			"auth_get",
-			"auth_set",
-			"login",
-			"logout",
-			"logged_in",
-			"credential_sources",
-			"status_lines",
-			"has_credentials",
-			"alias_target",
-			"refresh_catalog",
-			"api_key",
-			"has_api_key",
-			"base_url",
-		},
-		optional = {
-			"cancel_side_requests",
-			"side_requests_pending",
-			"capabilities",
-			"auth_status",
-			"auth_login",
-			"auth_logout",
+		doc = "Models, providers, credentials and model requests.",
+		methods = {
+			list_models = {
+				doc = "Every visible model with its abilities, sorted by ref.",
+				expose = "both",
+				access = "peer",
+				result = list_of(model),
+			},
+			get_model = {
+				doc = "The session's current model.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				result = model,
+			},
+			set_model = {
+				doc = "Select a model after admitting its context budget; scope session keeps the default, "
+					.. "global (the default) also saves it. A compaction error keeps the old selection.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				params = object(
+					{ ref = string, scope = { type = "string", enum = { "session", "global" } } },
+					{ "ref" }
+				),
+				order = { "ref", "..." },
+				result = model,
+			},
+			set_effort = {
+				doc = "Set the reasoning effort of the current model. persistence session|global (default "
+					.. "global) decides whether it is remembered; scope names an override scope; also_global "
+					.. "updates the unscoped value as well.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				params = object({
+					effort = string,
+					persistence = { type = "string", enum = { "session", "global" } },
+					scope = string,
+					also_global = boolean,
+				}, { "effort" }),
+				order = { "effort", "..." },
+				result = object({}),
+			},
+			list_providers = {
+				doc = "Providers and their masked login state; never a secret value.",
+				expose = "both",
+				access = "peer",
+				result = list_of(object({}, nil, true)),
+			},
+			login = {
+				doc = "Run a provider's login. Without key the flow is interactive and needs a connected UI.",
+				expose = "both",
+				params = object({
+					provider = string,
+					method = { type = "string", enum = { "chatgpt", "device", "api_key", "auto" } },
+					key = string,
+				}, { "provider" }),
+				order = { "provider", "..." },
+				result = object({}),
+			},
+			logout = {
+				doc = "Remove every stored credential of a provider (revoked first where possible); kept "
+					.. "lists the environment and config sources that cannot be removed here.",
+				expose = "both",
+				params = object({ provider = string }, { "provider" }),
+				order = { "provider" },
+				result = object({
+					removed = { type = "array", items = string },
+					warnings = { type = "array", items = string },
+					kept = { type = "array", items = string },
+				}, { "removed", "warnings", "kept" }),
+			},
+			register_provider = {},
+			providers = {},
+			provider = {},
+			models = {},
+			resolve = {},
+			current = {},
+			ready = {},
+			prepare = {},
+			restore_snapshot = { doc = "Session state for resume fallbacks (provider plumbing).", expose = "spi" },
+			reset_session_model = {},
+			reset_session_effort = {},
+			effort = {},
+			raw_effort = {},
+			clamp_effort = {},
+			effort_options = {},
+			define_params = {},
+			param_list = {},
+			resolve_params = {},
+			apply_params = {},
+			set_param = {},
+			cycle_param = {},
+			explain_params = {},
+			explain_lines = {},
+			route_of = {},
+			register_wire = {},
+			wire = {},
+			describe_wire = {},
+			wire_owner = {},
+			remember_param = {},
+			note_param = {},
+			params_log = {},
+			spawn_params = {},
+			stream = {},
+			classify = {},
+			http_error = {},
+			close_response = {},
+			with_response = {},
+			stream_error = {},
+			transform_messages = {},
+			fingerprint = {},
+			invalidate_api_key = {},
+			complete = {},
+			supports_remote_compact = {},
+			compact_remote = {},
+			text_of = {},
+			auth_get = {},
+			auth_set = {},
+			logged_in = {},
+			credential_sources = {},
+			status_lines = {},
+			has_credentials = {},
+			alias_target = {},
+			refresh_catalog = {},
+			api_key = {},
+			has_api_key = {},
+			base_url = {},
+			cancel_side_requests = { optional = true },
+			side_requests_pending = { optional = true },
+			capabilities = { optional = true },
+			auth_status = { optional = true },
 		},
 	},
 	["mcp"] = {
@@ -305,5 +506,25 @@ return {
 		},
 	},
 	["update-check"] = { required = { "check" }, optional = {} },
-	["usage"] = { required = { "totals", "context_tokens", "set_context", "cost_text", "rate_limits" }, optional = {} },
+	["usage"] = {
+		doc = "Token and cost accounting of the session.",
+		methods = {
+			get = {
+				doc = "Totals, context tokens and rate limits of the session in one object.",
+				expose = "both",
+				access = "peer",
+				scope = "session",
+				result = object({
+					totals = usage_totals,
+					context_tokens = integer,
+					rate_limits = { type = "object", additionalProperties = rate_limit },
+				}, { "totals", "context_tokens", "rate_limits" }),
+			},
+			totals = { doc = "The session's totals: reset by a new session, recounted on resume." },
+			context_tokens = { doc = "Tokens occupying the context window after the last request." },
+			set_context = { doc = "Update the context token estimate and emit usage/changed." },
+			cost_text = { doc = 'Cost as text: "$0.1234", "subscription, not billed", or both.' },
+			rate_limits = { doc = "Latest subscription quota per provider (the llm/rate-limits event)." },
+		},
+	},
 }

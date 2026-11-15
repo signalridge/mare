@@ -277,37 +277,46 @@ Text APIs remain compatible: byte reads accept text handles; UTF-8 text reads re
 binary text. Disconnect/resume retain output; a fork's different owner cannot read it.
 
 
-### Generic JSON services
+### Service contracts and domain methods
 
-The existing service provider publishes explicit JSON exports; there is no provider-specific
-host dispatcher. services.list returns visible names and method parameters/result schemas
-plus unconfined metadata. services.call takes {service, method, arguments}; arguments are an
-object and the result is one JSON value, including explicit null. Unexported methods are
-unavailable. The existing bounded offline schema subset validates input before handler entry
-and validates output; unsupported keywords and opaque Lua values are errors.
+Domain methods come from service contracts (SPEC 5.8.1), not from per-domain RPC code. A
+contract method declares doc, params and result JSON Schemas, the positional Lua order (a
+trailing "..." collects the remaining parameters into the final opts table), expose
+(lua by default, spi, both, remote), access (primary by default, or peer) and scope (host,
+workspace or session). The kernel derives the JSON adapter from the contract; providers write
+no per-method handlers. Every both/remote method is an RPC method named service.method
+(theme.select, llm.set_model, usage.get) and is listed in mare rpc schema and
+initialize.capabilities.methods. Session-scoped methods take a required session_id naming an
+open session; there is no implicit current session on the wire.
 
-Lua uses ctx:provide(name, impl, {exports, contract?}) and ctx:call_service(name, method,
-arguments, {cancel?}). Each export supplies parameters, result and handler(impl, caller,
-arguments). Its provider owns positional-to-JSON adaptation and caller-owned resources.
-For example, preview a theme through services.call with service="theme", method="preview",
-arguments={name="dark"}. The same exact-registration disposer and with_service cleanup apply.
+Results follow the contract: lists are {data, next_cursor?}, a mutation returns the resource
+or {}, and a Lua `nil, message` is an error. A registering method (theme.register,
+theme.override) returns a disposer in Lua and {registration_id} to JSON callers;
+registrations.release {registration_id} releases it, and closing the connection releases all
+of them. Values that cannot be encoded fail the call.
+
+services.list returns each visible service's remote methods with their contract entries.
+services.call {service, method, arguments} reaches the same method through the same access,
+addressing and validation. Lua uses ctx:provide(name, impl, {contract?}) and
+ctx:call_service(name, method, arguments, {cancel?}).
 
 A host declares capabilities.services=true, then services.register {name, methods, replace?}.
-Each method declares parameters, result, paramOrder? and optional?. paramOrder names declared
-properties in positional Lua order. Replacement is explicit and retains the declared
-required/optional interface. Registration returns {id,name}; services.unregister {id} returns
-{removed} for that connection only. Reverse service.call carries registrationId, service,
-method, arguments and optional server-derived callerId. This ID is correlation, never a
-permission grant. Reply with the declared JSON result or a JSON-RPC error. A reply requires
+Service names are lowercase letters, digits, `_` and `-`. Each method declares parameters,
+result, paramOrder?, optional? and doc?. paramOrder names declared properties in positional
+Lua order; properties it leaves out travel in a trailing opts table. Replacement is explicit
+and retains the declared interface. Registration returns {id,name}; services.unregister {id}
+returns {removed} for that connection only. Reverse service.call carries registrationId,
+service, method, arguments and optional server-derived callerId. This ID is correlation, never
+a permission grant. Reply with the declared JSON result or a JSON-RPC error. A reply requires
 exactly one result/error; explicit result:null differs from a missing member.
 
-Peer access needs services.call/list permission plus service:<name>.<method>. Component
-punctuation is percent-escaped: service:theme.* cannot grant a separate theme.private
-service. Registration also requires service-register:<name> and the callback capability.
-None is a default peer permission. Remote code is unconfined and cannot bypass a local
-sandbox through a wrapper. Provider/caller disposal, capability withdrawal and disconnect
-cancel pending calls; late replies are ignored. $/cancelRequest {id} cancels the exact
-cooperative call on that connection, including its reverse callback wait.
+Peers: an access = primary method is never callable by a peer, whatever peer.allow says. An
+access = peer method is callable when peer.allow grants its name (theme.select, theme.*).
+Registering a service also requires service-register:<name> and the callback capability.
+Remote code is unconfined and cannot bypass a local sandbox through a wrapper.
+Provider/caller disposal, capability withdrawal and disconnect cancel pending calls; late
+replies are ignored. $/cancelRequest {id} cancels the exact cooperative call on that
+connection, including its reverse callback wait.
 
 Errors use -32602 for arguments, -32601 for unavailable methods, -32603 for handler/result
 failures, -32010 timeout, -32011 callback disconnect, -32012 confinement refusal and -32800

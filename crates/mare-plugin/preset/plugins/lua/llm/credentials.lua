@@ -233,5 +233,10 @@ return function(D)
 		}
 	end
 
+	--- list_providers() -> {data = masked login status per provider}
+	function llm.list_providers(self, caller)
+		return { data = self:auth_status(caller).providers }
+	end
+
 	return { auth_keys = auth_keys }
 end

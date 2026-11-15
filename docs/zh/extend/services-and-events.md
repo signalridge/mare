@@ -59,7 +59,7 @@ return {
 
 如果名称不在 `provide` 中、不存在契约，或缺少必需的方法或它不是函数，`ctx:provide` 会抛出错误。它返回一个撤回该服务的函数。内置插件已经定义过的名称，其契约不能被重新声明。
 
-插件还可以为 Lua 之外的调用方发布仅限 JSON 的方法。把 `{ exports = { name = { parameters = <JSON Schema>, result = <JSON Schema>, handler = fn } } }` 作为 `ctx:provide` 的第三个参数传入；这些名称必须在契约中。其他插件用 `ctx:call_service(service, method, arguments)` 调用。
+契约也可以把方法发布给 Lua 之外的调用方。给方法写上 `doc`、`params` 与 `result` 的 JSON Schema、位置参数顺序 `order` 和 `expose = "both"`；内核按契约派生 JSON 适配，该方法即成为 RPC 方法 `service.method`。其他插件用 `ctx:call_service(service, method, arguments)` 调用。
 
 ### 替换内置服务
 

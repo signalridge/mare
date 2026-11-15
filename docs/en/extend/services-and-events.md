@@ -59,7 +59,7 @@ return {
 
 `ctx:provide` raises an error if the name is not in `provide`, if no contract exists, or if a required method is missing or not a function. It returns a function that withdraws the service. A contract for a name the built-ins already define cannot be redeclared.
 
-A plugin can also publish JSON-only methods for callers outside Lua. Pass `{ exports = { name = { parameters = <JSON Schema>, result = <JSON Schema>, handler = fn } } }` as the third argument of `ctx:provide`; the names must be in the contract. Another plugin calls one with `ctx:call_service(service, method, arguments)`.
+A contract can also publish methods to callers outside Lua. Give a method `doc`, `params` and `result` JSON Schemas, the positional `order`, and `expose = "both"`; the kernel derives the JSON adapter from the contract, and the method becomes the RPC method `service.method`. Another plugin calls one with `ctx:call_service(service, method, arguments)`.
 
 ### Replace a built-in service
 

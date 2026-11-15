@@ -51,8 +51,6 @@ pub use sandbox::{
 mod schema;
 #[cfg(test)]
 mod tests;
-mod themes;
-pub use themes::*;
 
 pub use schema::{schema, schema_text, validate_schema_at};
 mod registrations;
@@ -235,6 +233,8 @@ pub mod methods {
     pub const SERVICES_REGISTER: &str = "services.register";
     pub const SERVICES_UNREGISTER: &str = "services.unregister";
     pub const SERVICE_CALL: &str = "service.call";
+    /// Release one registration returned to this connection (`{registration_id}`).
+    pub const REGISTRATIONS_RELEASE: &str = "registrations.release";
     pub const COMMANDS_REGISTER: &str = "commands.register";
     pub const COMMANDS_LIST: &str = "commands.list";
     pub const COMMANDS_UNREGISTER: &str = "commands.unregister";
@@ -266,16 +266,6 @@ pub mod methods {
     pub const STEER: &str = "steer";
     pub const FOLLOW_UP: &str = "follow_up";
     pub const ABORT: &str = "abort";
-    pub const THEME_LIST: &str = "theme.list";
-    pub const THEME_GET: &str = "theme.get";
-    pub const THEME_INSPECT: &str = "theme.inspect";
-    pub const THEME_SELECT: &str = "theme.select";
-    pub const THEME_PREVIEW: &str = "theme.preview";
-    pub const THEME_CANCEL_PREVIEW: &str = "theme.cancel_preview";
-    pub const THEME_REGISTER: &str = "theme.register";
-    pub const THEME_UNREGISTER: &str = "theme.unregister";
-    pub const THEME_OVERRIDE: &str = "theme.override";
-    pub const THEME_RESET: &str = "theme.reset";
     pub const OPTIONS_GET: &str = "options.get";
     pub const OPTIONS_SET: &str = "options.set";
     pub const CONFIG_DESCRIBE: &str = "config.describe";

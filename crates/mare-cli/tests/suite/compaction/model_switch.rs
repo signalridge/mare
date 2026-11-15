@@ -114,7 +114,7 @@ async fn failed_model_switch_discards_projected_prunes_and_preserves_model_conte
         "#,
         )
         .await;
-        let default_before: String = eval(&h, "return L:_restore_snapshot(nil).default_model").await;
+        let default_before: String = eval(&h, "return L:restore_snapshot(nil).default_model").await;
         let log_before = std::fs::read(&path).unwrap();
         let (ok, err): (bool, String) = eval(
             &h,
@@ -127,7 +127,7 @@ async fn failed_model_switch_discards_projected_prunes_and_preserves_model_conte
         assert!(!ok && err.contains("summary unavailable"), "{ok}: {err}");
         assert_eq!(eval::<String>(&h, "return L:current(nil).ref").await, "faux/echo");
         assert_eq!(eval::<String>(&h, "return L:effort(nil)").await, effort);
-        assert_eq!(eval::<String>(&h, "return L:_restore_snapshot(nil).default_model").await, default_before);
+        assert_eq!(eval::<String>(&h, "return L:restore_snapshot(nil).default_model").await, default_before);
         assert_eq!(eval::<String>(&h, "return mare.json.encode(L:recent(nil))").await, recent);
         assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await, before);
         assert_eq!(std::fs::read(&path).unwrap(), log_before, "failed admission must not persist prunes or a summary");
@@ -654,7 +654,7 @@ async fn failed_summary_persistence_preserves_the_model_defaults_and_live_contex
         h.prompt(&"ORIGINAL-DETAIL ".repeat(2000), json!({})).await.unwrap();
         let (state, context, path): (String, String, String) = eval(
             &h,
-            "return mare.json.encode(L:_restore_snapshot(nil)), mare.json.encode(A:messages(nil)), S:info(nil).path",
+            "return mare.json.encode(L:restore_snapshot(nil)), mare.json.encode(A:messages(nil)), S:info(nil).path",
         )
         .await;
         let (accepted, error): (bool, String) = eval(
@@ -669,7 +669,7 @@ async fn failed_summary_persistence_preserves_the_model_defaults_and_live_contex
         )
         .await;
         assert!(!accepted && error.contains("injected durable write failure"), "{accepted}: {error}");
-        assert_eq!(eval::<String>(&h, "return mare.json.encode(L:_restore_snapshot(nil))").await, state);
+        assert_eq!(eval::<String>(&h, "return mare.json.encode(L:restore_snapshot(nil))").await, state);
         assert_eq!(eval::<String>(&h, "return mare.json.encode(A:messages(nil))").await, context);
         let records: Vec<serde_json::Value> =
             std::fs::read_to_string(path).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();

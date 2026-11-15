@@ -231,7 +231,7 @@ return function(D)
 	-- Session restoration compares this exact mutable projection before and after a setter. If a
 	-- setter emits a failing listener after changing state, the caller must poison the committed
 	-- session; a pre-mutation error can safely fall back to the default.
-	function llm._restore_snapshot()
+	function llm.restore_snapshot()
 		return {
 			model = state.model,
 			default_model = state.default_model,
@@ -345,7 +345,8 @@ return function(D)
 		-- Public consumers get only the JSON model identity. Local listeners needing the executable
 		-- model data use the process-only `llm/model-changed` event above.
 		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
-		return m
+		-- the resource itself: the detached descriptor, never the executable model table
+		return self:capabilities(caller, m.ref)
 	end
 
 	--- recent() -> refs of recently chosen models, most recent first
@@ -465,7 +466,8 @@ return function(D)
 		-- Session restoration uses checked emission because this follows mutation in a committed
 		-- switch. A failing listener keeps the host's poison barrier intact.
 		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
-		return m
+		-- the resource itself: the detached descriptor, never the executable model table
+		return self:capabilities(caller, m.ref)
 	end
 	function llm.set_effort(self, caller, e, opts)
 		local save = resolve_save(opts, "persistence", "effort persistence")
@@ -688,6 +690,24 @@ return function(D)
 			default_effort = default_effort,
 			parameters = mare.json.array(parameters),
 		}
+	end
+
+	--- list_models() -> {data = descriptors}: every visible model, sorted by ref
+	function llm.list_models(self, caller)
+		local data = {}
+		for _, m in ipairs(self:models(caller)) do
+			data[#data + 1] = self:capabilities(caller, m)
+		end
+		return { data = mare.json.array(data) }
+	end
+
+	--- get_model() -> the descriptor of the session's current model
+	function llm.get_model(self, caller)
+		local descriptor, err = self:capabilities(caller)
+		if not descriptor then
+			error(err, 0)
+		end
+		return descriptor
 	end
 
 	return { provider_failure = provider_failure }

@@ -3,7 +3,7 @@ use crate::common::*;
 use serde_json::{Value, json};
 
 #[tokio::test]
-async fn c11_llm_and_usage_exports_discoverable_and_never_expose_raw_auth() {
+async fn c11_llm_and_usage_contracts_expose_only_remote_methods() {
     local(async {
         let env = TestEnv::new().await;
         let host = env.host().faux(json!([])).build().await;
@@ -12,17 +12,16 @@ async fn c11_llm_and_usage_exports_discoverable_and_never_expose_raw_auth() {
         let exports = host.kernel.service_exports();
         let llm = exports.iter().find(|e| e["name"] == "llm").expect("llm service exported");
         let llm_methods = llm["methods"].as_object().expect("llm methods object");
-        for name in ["capabilities", "set_model", "set_effort", "auth_status", "auth_login", "auth_logout"] {
-            assert!(llm_methods.contains_key(name), "missing llm export {name}");
-        }
-        assert!(!llm_methods.contains_key("auth_get"), "auth_get must never be exported");
-        assert!(!llm_methods.contains_key("auth_set"), "auth_set must never be exported");
+        let names: Vec<&str> = llm_methods.keys().map(String::as_str).collect();
+        // only the contract's remote methods; lua and spi methods (auth_get, auth_set, stream …) never are
+        assert_eq!(names, ["get_model", "list_models", "list_providers", "login", "logout", "set_effort", "set_model"]);
+        assert_eq!(llm_methods["login"]["access"], "primary", "credentials are never grantable to a peer");
+        assert_eq!(llm_methods["set_model"]["scope"], "session");
 
         let usage = exports.iter().find(|e| e["name"] == "usage").expect("usage service exported");
         let usage_methods = usage["methods"].as_object().expect("usage methods object");
-        for name in ["totals", "rate_limits", "cost_text"] {
-            assert!(usage_methods.contains_key(name), "missing usage export {name}");
-        }
+        assert_eq!(usage_methods.keys().collect::<Vec<_>>(), ["get"]);
+        assert!(usage_methods["get"]["parameters"]["required"].as_array().unwrap().contains(&json!("session_id")));
 
         host.shutdown().await;
     })
@@ -91,7 +90,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
 
         let cap_json: String = eval(
             &host,
-            r#"return mare.json.encode(C:call_service("llm", "capabilities", { ref = "probe/ready-model" }))"#,
+            r#"for _, m in ipairs(C:call_service("llm", "list_models", {}).data) do if m.ref == "probe/ready-model" then return mare.json.encode(m) end end"#,
         )
         .await;
         let cap: Value = serde_json::from_str(&cap_json).unwrap();
@@ -110,7 +109,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
 
         let down_json: String = eval(
             &host,
-            r#"return mare.json.encode(C:call_service("llm", "capabilities", { ref = "probe/down-model" }))"#,
+            r#"for _, m in ipairs(C:call_service("llm", "list_models", {}).data) do if m.ref == "probe/down-model" then return mare.json.encode(m) end end"#,
         )
         .await;
         let down: Value = serde_json::from_str(&down_json).unwrap();
@@ -119,7 +118,7 @@ async fn c11_capabilities_detach_param_functions_and_report_unavailable_models()
         assert_eq!(down["ready"], false);
 
         let unknown_ok: bool =
-            eval(&host, r#"return pcall(C.call_service, C, "llm", "capabilities", { ref = "nonexistent/missing" })"#)
+            eval(&host, r#"return pcall(C.call_service, C, "llm", "set_model", { ref = "nonexistent/missing" })"#)
                 .await;
         assert!(!unknown_ok, "unknown model ref must fail");
 
@@ -157,11 +156,12 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
             assert(not pcall(LLM.set_effort, LLM, nil, "low", { persistence = "invalid" }))
             assert(not pcall(LLM.set_effort, LLM, nil, "low", { persistence = "session", save = true }))
 
-            -- Session-scoped model & effort via C8 exports do not overwrite state.json defaults.
+            -- Session-scoped model & effort through the contract do not overwrite state.json defaults.
             local m_res = C:call_service("llm", "set_model", { ref = "probe/m2", scope = "session" })
-            assert(m_res.ref == "probe/m2" and m_res.scope == "session")
-            local e_res = C:call_service("llm", "set_effort", { effort = "low", scope = "session" })
-            assert(e_res.effort == "low" and e_res.scope == "session")
+            assert(m_res.ref == "probe/m2" and m_res.provider == "probe")
+            assert(next(C:call_service("llm", "set_effort", { effort = "low", persistence = "session" })) == nil)
+            assert(LLM:effort(nil) == "low")
+            assert(C:call_service("llm", "get_model", {}).ref == "probe/m2")
             "#,
         )
         .await;
@@ -184,9 +184,9 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
             &host,
             r#"
             local m_res = C:call_service("llm", "set_model", { ref = "probe/m2", scope = "global" })
-            assert(m_res.scope == "global")
-            local e_res = C:call_service("llm", "set_effort", { effort = "low", scope = "global" })
-            assert(e_res.effort == "low" and e_res.scope == "global")
+            assert(m_res.ref == "probe/m2")
+            C:call_service("llm", "set_effort", { effort = "low", persistence = "global" })
+            assert(LLM:effort(nil) == "low")
             "#,
         )
         .await;
@@ -208,7 +208,7 @@ async fn c11_scoped_model_and_effort_selection_validate_and_preserve_global_defa
 }
 
 #[tokio::test]
-async fn c11_auth_status_login_logout_and_usage_rate_limits_exports() {
+async fn c11_providers_login_logout_and_usage_through_contracts() {
     local(async {
         let env = TestEnv::new().await;
         let host = env.host().faux(json!([])).build().await;
@@ -232,46 +232,45 @@ async fn c11_auth_status_login_logout_and_usage_rate_limits_exports() {
                 stream = function() return { role = "assistant", content = {}, stop_reason = "stop" } end,
             })
 
-            local st0 = mare.json.encode(C:call_service("llm", "auth_status", { provider = "fakeauth" }))
+            local function status()
+                for _, p in ipairs(C:call_service("llm", "list_providers", {}).data) do
+                    if p.provider == "fakeauth" then return p end
+                end
+            end
+            local st0 = mare.json.encode(status())
             assert(not st0:find(fake_secret, 1, true))
 
-            local login_res = C:call_service("llm", "auth_login", {
+            local login_res = C:call_service("llm", "login", {
                 provider = "fakeauth",
                 method = "api_key",
                 key = fake_secret,
             })
-            assert(login_res.ok == true and login_res.status.logged_in == true)
-            local login_json = mare.json.encode(login_res)
-            assert(not login_json:find(fake_secret, 1, true), "auth_login leaked secret")
-            assert(login_res.status.account == "sk-…3210")
-
-            local st1_json = mare.json.encode(C:call_service("llm", "auth_status", { provider = "fakeauth" }))
-            assert(not st1_json:find(fake_secret, 1, true), "auth_status leaked secret")
+            assert(next(login_res) == nil)
+            local st1 = status()
+            assert(st1.logged_in == true and st1.account == "sk-…3210")
+            local st1_json = mare.json.encode(C:call_service("llm", "list_providers", {}))
+            assert(not st1_json:find(fake_secret, 1, true), "list_providers leaked secret")
 
             -- Interactive login without key in RPC mode without capabilities.ui must fail closed.
             local prev_mode = mare.mode
             mare.mode = "rpc"
-            local ok_rpc, err_rpc = pcall(C.call_service, C, "llm", "auth_login", { provider = "fakeauth" })
+            local ok_rpc, err_rpc = pcall(C.call_service, C, "llm", "login", { provider = "fakeauth" })
             mare.mode = prev_mode
-            assert(not ok_rpc and tostring(err_rpc):find("capabilities.ui", 1, true))
+            assert(not ok_rpc and tostring(err_rpc):find("connected UI", 1, true), tostring(err_rpc))
 
-            local out = C:call_service("llm", "auth_logout", { provider = "fakeauth" })
+            local out = C:call_service("llm", "logout", { provider = "fakeauth" })
             assert(#out.removed == 1 and out.removed[1] == "fakeauth")
-            local st2 = C:call_service("llm", "auth_status", { provider = "fakeauth" })
-            assert(st2.providers[1].logged_in == false)
+            assert(status().logged_in == false)
 
             -- Usage & rate_limits exports reflect session-owned usage state.
             C:emit("llm/rate-limits", {
                 provider = "fakeauth",
                 limits = { primary = { used_percent = 42, window_minutes = 60 }, credits = "unlimited" },
             })
-            local rl = C:call_service("usage", "rate_limits", { provider = "fakeauth" })
-            assert(rl.limits.fakeauth.primary.used_percent == 42)
-            assert(rl.limits.fakeauth.credits == "unlimited")
-            local tot = C:call_service("usage", "totals", {})
-            assert(tot.requests == 0)
-            local ct = C:call_service("usage", "cost_text", {})
-            assert(type(ct.text) == "string")
+            local usage = C:call_service("usage", "get", {})
+            assert(usage.rate_limits.fakeauth.primary.used_percent == 42)
+            assert(usage.rate_limits.fakeauth.credits == "unlimited")
+            assert(usage.totals.requests == 0 and usage.context_tokens == 0)
             "#,
         )
         .await;

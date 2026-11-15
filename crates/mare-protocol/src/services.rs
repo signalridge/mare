@@ -19,14 +19,28 @@ pub struct MethodSpec {
     pub param_order: Vec<String>,
     #[serde(default)]
     pub optional: bool,
+    #[serde(default)]
+    pub doc: String,
 }
 
+/// One contract method as callers see it (the runtime catalog, like `nvim_get_api_info`).
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct MethodInfo {
+    pub doc: String,
+    /// `both` or `remote`: only remotely callable methods are listed.
+    pub expose: String,
+    /// `primary` (never grantable to a peer) or `peer` (grantable by `peer.allow`).
+    pub access: String,
+    /// `host`, `workspace` or `session`; a session method takes a required `session_id`.
+    pub scope: String,
     pub parameters: Value,
+    /// Positional Lua arguments; a trailing `...` is the opts table of the remaining ones.
+    pub order: Vec<String>,
     pub result: Value,
-    #[serde(default)]
+    /// Lua gets a disposer; JSON callers get `{registration_id}` for `registrations.release`.
+    pub registration: bool,
+    pub optional: bool,
     pub unconfined: bool,
 }
 
@@ -34,7 +48,16 @@ pub struct MethodInfo {
 #[serde(deny_unknown_fields)]
 pub struct ServiceInfo {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
     pub methods: BTreeMap<String, MethodInfo>,
+}
+
+/// Release one registration this connection holds (`{}` also for an unknown id).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseParams {
+    pub registration_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]

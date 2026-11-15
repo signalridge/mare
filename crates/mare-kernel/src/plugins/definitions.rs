@@ -149,7 +149,7 @@ impl Kernel {
         let optional = list("optional")?;
         let contracts = match table.get::<Value>("contracts")? {
             Value::Nil => Default::default(),
-            value => crate::dispatch::services::parse_contracts(value)?,
+            value => crate::dispatch::services::parse_contracts(&self.0.lua, value)?,
         };
         for service in contracts.keys() {
             if self.st().contracts.contains_key(service) {

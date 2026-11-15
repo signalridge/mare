@@ -1,6 +1,4 @@
 //! One JSON bridge to the kernel service exports. No provider names belong here.
-use std::collections::BTreeSet;
-
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -8,13 +6,6 @@ use super::*;
 pub(super) struct Registration {
     remove: Function,
     cancel: CancellationToken,
-}
-
-fn identifier(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 128
-        && value.as_bytes()[0].is_ascii_alphabetic()
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_-.:/".contains(&byte))
 }
 
 pub(super) fn error(error: mare_kernel::ServiceCallError) -> (i64, String) {
@@ -43,22 +34,55 @@ pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
     }
 }
 
-fn allowed(conn: &Conn, service: &str, method: &str) -> bool {
-    // Components are escaped so `service:public.*` cannot also grant a different
-    // service named `public.private`. The separator is never part of a component.
-    let escape = |value: &str| {
-        value
-            .bytes()
-            .map(|byte| {
-                if byte.is_ascii_alphanumeric() || b"_-".contains(&byte) {
-                    char::from(byte).to_string()
-                } else {
-                    format!("%{byte:02X}")
-                }
-            })
-            .collect::<String>()
-    };
-    conn.allowed(&format!("service:{}.{}", escape(service), escape(method)))
+/// A contract method is callable by the primary connection. A peer may call it only when the
+/// contract says `access = "peer"` and the session grants the operation name; `primary`
+/// methods are never grantable by pattern.
+fn allowed(conn: &Conn, service: &str, method: &str, access: &str) -> bool {
+    conn.primary || (access == "peer" && conn.allowed(&format!("{service}.{method}")))
+}
+
+/// The remote operations this connection may call, as `service.method` names.
+pub(super) fn operations(conn: &Conn) -> Vec<String> {
+    let mut names = vec![];
+    for service in conn.host.kernel.service_exports() {
+        let name = service["name"].as_str().unwrap_or_default();
+        for (method, spec) in service["methods"].as_object().into_iter().flatten() {
+            if allowed(conn, name, method, spec["access"].as_str().unwrap_or_default()) {
+                names.push(format!("{name}.{method}"));
+            }
+        }
+    }
+    names
+}
+
+/// Call one contract method for a JSON caller. Both `service.method` and `services.call`
+/// arrive here, so they share access, addressing, validation and errors.
+pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut arguments: J) -> Result<J, (i64, String)> {
+    let invalid = |message: &str| (codes::INVALID_PARAMS, message.to_owned());
+    let spec = conn
+        .host
+        .kernel
+        .service_method(service, method)
+        .ok_or_else(|| (codes::METHOD_NOT_FOUND, format!("unknown method `{service}.{method}`")))?;
+    if !allowed(conn, service, method, spec.access_name()) {
+        return Err((codes::METHOD_NOT_FOUND, format!("`{service}.{method}` is not allowed on this connection")));
+    }
+    let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
+    if spec.scope == mare_kernel::contracts::Scope::Session {
+        // There is no current session on the wire: the caller names it, the host checks it.
+        let named = object.remove("session_id");
+        let named = named.as_ref().and_then(J::as_str).ok_or_else(|| invalid("session_id is required"))?;
+        let current = call_service(&conn.host, "session", "info", vec![]).await.ok();
+        let current = current.as_ref().and_then(|info| info.get("id")).and_then(J::as_str);
+        if current != Some(named) {
+            return Err((codes::INVALID_PARAMS, format!("session `{named}` is not open in this process")));
+        }
+    }
+    conn.host
+        .kernel
+        .call_service_export(conn.ctx.clone(), service, method, arguments, request_cancel())
+        .await
+        .map_err(error)
 }
 
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, (i64, String)> {
@@ -70,7 +94,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             for mut service in conn.host.kernel.service_exports() {
                 let name = service["name"].as_str().unwrap_or_default().to_owned();
                 if let Some(methods) = service["methods"].as_object_mut() {
-                    methods.retain(|method, _| allowed(conn, &name, method));
+                    methods.retain(|method, spec| {
+                        allowed(conn, &name, method, spec["access"].as_str().unwrap_or_default())
+                    });
                     if !methods.is_empty() {
                         list.push(service);
                     }
@@ -79,18 +105,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             Ok(json!(list))
         }
         methods::SERVICES_CALL => {
-            let call: proto::services::CallParams = params_req(params).map_err(invalid)?;
-            if !identifier(&call.service) || !identifier(&call.method) || !call.arguments.is_object() {
-                return Err(invalid("invalid service, method or arguments object".into()));
-            }
-            if !allowed(conn, &call.service, &call.method) {
-                return Err((codes::METHOD_NOT_FOUND, "service route is not allowed on this connection".into()));
-            }
-            conn.host
-                .kernel
-                .call_service_export(conn.ctx.clone(), &call.service, &call.method, call.arguments, request_cancel())
-                .await
-                .map_err(error)
+            let request: proto::services::CallParams = params_req(params).map_err(invalid)?;
+            call(conn, &request.service, &request.method, request.arguments).await
         }
         methods::SERVICES_REGISTER => {
             let definition: proto::services::RegisterParams = params_req(params).map_err(invalid)?;
@@ -110,6 +126,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
                 false
             };
             Ok(json!({"removed":removed}))
+        }
+        methods::REGISTRATIONS_RELEASE => {
+            let request: proto::services::ReleaseParams = params_req(params).map_err(invalid)?;
+            conn.host.kernel.release_registration(&conn.ctx, &request.registration_id).await.map_err(error)?;
+            Ok(json!({}))
         }
         _ => Err((codes::METHOD_NOT_FOUND, "unknown service operation".into())),
     }
@@ -168,12 +189,17 @@ impl RemoteMethod {
     }
 }
 
+/// A JSON caller's service becomes an ordinary provider with a full contract: the kernel
+/// derives its JSON adapter like any other, and Lua callers reach it positionally.
 async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) -> mlua::Result<J> {
     let invalid = mlua::Error::runtime;
     if !conn.caps.borrow().services {
         return Err(invalid("services callback capability is required"));
     }
-    if !identifier(&definition.name) || definition.methods.is_empty() || definition.methods.len() > 64 {
+    if !mare_kernel::contracts::service_name(&definition.name)
+        || definition.methods.is_empty()
+        || definition.methods.len() > 64
+    {
         return Err(invalid("invalid service name or method count"));
     }
     if !conn.allowed(&format!("service-register:{}", definition.name)) {
@@ -187,32 +213,22 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     }
     let lua = conn.host.lua();
     let implementation = lua.create_table()?;
-    let exports = lua.create_table()?;
-    let contract = lua.create_table()?;
-    let required = lua.create_table()?;
-    let optional = lua.create_table()?;
+    let methods = lua.create_table()?;
     let n = conn.next_id.get();
     conn.next_id.set(n + 1);
     let id = format!("service-{}-{n}", conn.ctx_id);
     let cancel = CancellationToken::new();
     for (name, spec) in &definition.methods {
-        if spec.parameters.to_string().len() > mare_kernel::SERVICE_SCHEMA_MAX_BYTES
-            || spec.result.to_string().len() > mare_kernel::SERVICE_SCHEMA_MAX_BYTES
-        {
-            return Err(invalid("service schema exceeds 64 KiB"));
-        }
-        if !identifier(name) || spec.param_order.len() > 64 {
+        if !mare_kernel::contracts::method_name(name) || spec.param_order.len() > 64 {
             return Err(invalid("invalid service method"));
         }
+        // Parameters the order does not place travel in the trailing opts table.
         let properties = spec.parameters.get("properties").and_then(J::as_object);
-        let mut seen = BTreeSet::new();
-        for argument in &spec.param_order {
-            if argument.is_empty()
-                || !seen.insert(argument)
-                || !properties.is_some_and(|properties| properties.contains_key(argument))
-            {
-                return Err(invalid("parameter order must name unique declared properties"));
-            }
+        let covered = properties.is_none_or(|properties| properties.keys().all(|key| spec.param_order.contains(key)))
+            && spec.parameters.get("additionalProperties") == Some(&J::Bool(false));
+        let mut order = spec.param_order.clone();
+        if !covered {
+            order.push(mare_kernel::contracts::REST.into());
         }
         let arguments = mare_shared::schema::Schema::compile(spec.parameters.clone()).map_err(mlua::Error::runtime)?;
         let response = mare_shared::schema::Schema::compile(json!({
@@ -228,46 +244,57 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
             response,
             cancel: cancel.clone(),
         };
-        let ordered = spec.param_order.clone();
-        let normal = remote.clone();
+        let positional = spec.param_order.clone();
+        let rest = !covered;
         implementation.set(
             name.as_str(),
             lua.create_async_function(move |lua, (_implementation, caller, args): (Value, Value, MultiValue)| {
-                let remote = normal.clone();
-                let order = ordered.clone();
+                let remote = remote.clone();
+                let order = positional.clone();
                 async move {
-                    if args.len() > order.len() {
+                    let limit = order.len() + usize::from(rest);
+                    if args.len() > limit {
                         return Err(mlua::Error::runtime("too many positional service arguments"));
                     }
                     let mut object = serde_json::Map::new();
                     for (index, value) in args.into_iter().enumerate() {
-                        if !value.is_nil() {
-                            object.insert(order[index].clone(), mare_shared::lua::strict_lua_to_json(&lua, value)?);
+                        if value.is_nil() {
+                            continue;
+                        }
+                        match order.get(index) {
+                            Some(key) => {
+                                object.insert(key.clone(), mare_shared::lua::strict_lua_to_json(&lua, value)?);
+                            }
+                            None => match mare_shared::lua::strict_lua_to_json(&lua, value)? {
+                                J::Object(options) => object.extend(options),
+                                _ => return Err(mlua::Error::runtime("service options must be a table")),
+                            },
                         }
                     }
                     remote.invoke(&lua, caller, J::Object(object)).await
                 }
             })?,
         )?;
-        let handler =
-            lua.create_async_function(move |lua, (_implementation, caller, args): (Value, Value, Value)| {
-                let remote = remote.clone();
-                async move { remote.invoke(&lua, caller, mare_shared::lua::strict_lua_to_json(&lua, args)?).await }
-            })?;
-        let export = lua.create_table()?;
-        export.set("parameters", mare_shared::lua::json_to_lua_lossless(lua, &spec.parameters)?)?;
-        export.set("result", mare_shared::lua::json_to_lua_lossless(lua, &spec.result)?)?;
-        export.set("handler", handler)?;
-        export.set("unconfined", true)?;
-        exports.set(name.as_str(), export)?;
-        let list = if spec.optional { &optional } else { &required };
-        list.raw_push(name.as_str())?;
+        let entry = lua.create_table()?;
+        let doc = if spec.doc.is_empty() {
+            format!("{}.{name}, provided by an RPC connection", definition.name)
+        } else {
+            spec.doc.clone()
+        };
+        entry.set("doc", doc)?;
+        entry.set("params", mare_shared::lua::json_to_lua_lossless(lua, &spec.parameters)?)?;
+        entry.set("result", mare_shared::lua::json_to_lua_lossless(lua, &spec.result)?)?;
+        entry.set("order", lua.create_sequence_from(order)?)?;
+        entry.set("expose", "both")?;
+        entry.set("access", "peer")?;
+        entry.set("unconfined", true)?;
+        entry.set("optional", spec.optional)?;
+        methods.set(name.as_str(), entry)?;
     }
-    contract.set("required", required)?;
-    contract.set("optional", optional)?;
+    let contract = lua.create_table()?;
+    contract.set("methods", methods)?;
     let options = lua.create_table()?;
     options.set("contract", contract)?;
-    options.set("exports", exports)?;
     let provide: Function = lua
         .load("local owner,name,implementation,options=...;return owner:provide(name,implementation,options)")
         .into_function()?;

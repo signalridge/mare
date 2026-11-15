@@ -13,7 +13,7 @@ return function(ctx, args)
 	local before = theme:get()
 	local names, items = { "auto" }, { { label = "auto", detail = "follow the terminal background" } }
 	local selected = before.preference == "auto" and 1 or nil
-	for _, d in ipairs(theme:list()) do
+	for _, d in ipairs(theme:list().data) do
 		names[#names + 1] = d.name
 		items[#items + 1] = { label = d.label, detail = d.name .. " · " .. d.origin }
 		if d.name == before.preference then

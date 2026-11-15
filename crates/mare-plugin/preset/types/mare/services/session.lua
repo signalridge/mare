@@ -267,6 +267,9 @@ function CompactService:offload_images(opts) end
 
 ---@class mare.UsageService
 local UsageService = {}
+--- Totals, context tokens and rate limits of the session in one detached object (RPC `usage.get`).
+---@return {totals: table, context_tokens: integer, rate_limits: table<string, table>}
+function UsageService:get() end
 --- The session's totals: reset by a new session, recounted from the session file on resume.
 ---@return {input: integer, output: integer, cache_read: integer, cache_write: integer, cost: number, requests: integer, subscription_requests: integer, side_requests: integer, last_context: integer, last_cache_read: integer}
 function UsageService:totals() end

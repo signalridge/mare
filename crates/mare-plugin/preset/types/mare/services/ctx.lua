@@ -171,25 +171,34 @@ function Ctx:waterfall(event, value, ...) end
 ---@return any
 function Ctx:waterfall_checked(event, value, ...) end
 --- Provide a service. Methods are called as impl.method(impl, caller_ctx, ...).
---- Options add explicitly declared JSON exports to this same provider registration.
---- A runtime contract must match an already declared contract; it cannot replace that ABI.
+--- The service contract (built in, declared by the plugin, or `opts.contract` for a new runtime
+--- service) is the interface: JSON callers reach its `both`/`remote` methods through adapters the
+--- kernel derives from it. A runtime contract must match an already declared one.
 ---@param name string
 ---@param impl table
 ---@param opts? mare.ServiceProvideOptions
 ---@return async fun():boolean remove idempotent, owned exact-registration withdrawal
 function Ctx:provide(name, impl, opts) end
 
----@class mare.ServiceExport
----@field parameters table JSON Schema with object root; the existing bounded schema subset
----@field result table JSON Schema for one JSON result value
----@field handler async fun(impl:table,caller:mare.Ctx,arguments:table):any returns JSON data only
+---@class mare.ServiceMethodSpec
+---@field doc? string required for remote methods
+---@field params? table JSON Schema with object root (default: no parameters)
+---@field order? string[] positional Lua arguments; a trailing "..." collects the rest into opts
+---@field result? table JSON Schema of the result (remote methods)
+---@field expose? "lua"|"spi"|"both"|"remote" default "lua"
+---@field access? "primary"|"peer" default "primary"; peer methods can be granted by peer.allow
+---@field scope? "host"|"workspace"|"session" default "host"; RPC session methods take session_id
+---@field registration? boolean Lua returns a disposer; JSON callers get {registration_id}
+---@field optional? boolean
 ---@field unconfined? boolean backend executes outside local confinement; active sandboxes refuse it
+---@class mare.ServiceContract
+---@field doc? string
+---@field methods table<string,mare.ServiceMethodSpec>
 ---@class mare.ServiceProvideOptions
----@field contract? {required:string[],optional?:string[]} explicit contract for a new runtime service
----@field exports? table<string,mare.ServiceExport> names must be declared by that contract
+---@field contract? mare.ServiceContract|{required:string[],optional?:string[]} explicit contract for a new runtime service
 
---- Invoke the selected provider's explicit JSON export. Same schema, caller ownership and
---- cancellation as RPC services.call. The inherited execution context is preserved; no grant
+--- Invoke a remote (`both`/`remote`) contract method of the selected provider with JSON
+--- arguments. Same schema, caller ownership and cancellation as RPC services.call. The inherited execution context is preserved; no grant
 --- is created. Provider/caller disposal cancels the call and closes its Lua coroutine.
 ---@async
 ---@param service string

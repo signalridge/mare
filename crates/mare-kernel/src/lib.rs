@@ -27,6 +27,7 @@ mod resources;
 mod source;
 
 pub use bytecode::{compile_cached, loader_prune, loader_prune_if_due, loader_prune_if_due_at, loader_reset};
+pub use dispatch::contracts;
 pub use dispatch::events::recent_events;
 pub use dispatch::service_rpc::{SERVICE_SCHEMA_MAX_BYTES, ServiceCallError};
 pub use dispatch::tap::{
@@ -96,6 +97,8 @@ struct CtxState {
     disposed: bool,
     cancel: tokio_util::sync::CancellationToken,
     config: Option<Table>,
+    /// disposers kept for JSON callers of registering service methods, by registration id
+    registrations: std::collections::BTreeMap<String, Function>,
 }
 
 #[derive(Default)]
