@@ -285,3 +285,96 @@ async fn archive_and_unarchive_recursively_update_child_agent_sessions() {
     })
     .await
 }
+
+/// When archiving or unarchiving a parent session fails on one child agent session,
+/// siblings still proceed (ref: dsh `packages/subagent/subagent/src/archive-admission.ts:45`),
+/// and the parent call returns a partial-failure result with `partial = true`, `failed_children`,
+/// and an explicit error string instead of silently succeeding.
+#[tokio::test]
+async fn archive_and_unarchive_report_partial_failure_when_child_fails() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        expose(&h);
+        let (arch_partial, arch_fail_id, arch_fail_err, arch_err_str, ok_child_archived, unarch_partial, unarch_fail_id, unarch_err_str, ok_child_unarchived): (
+            bool,
+            String,
+            String,
+            String,
+            bool,
+            bool,
+            String,
+            String,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+            local s = C.session:info()
+            C.session:record("sync-probe", { ok = true }, { sync = true })
+            s = C.session:info()
+
+            local function make_child(id, rel)
+                local path = string.gsub(s.path, "/[^/]+$", rel)
+                local cf = mare.store.open(path)
+                cf:append({
+                    type = "session",
+                    version = 2,
+                    id = id,
+                    parent_session = s.id,
+                    run_id = "run-1",
+                    label = id,
+                    cwd = mare.cwd,
+                }, { sync = true })
+                cf:append({ type = "message", message = { role = "user", content = "subtask" } }, { sync = true })
+                cf:close()
+                mare.store.index_append({ path = path })
+                return path
+            end
+
+            local fail_path = make_child("child-fail", "/agents/run-1/000-fail.jsonl")
+            local _ok_path = make_child("child-ok", "/agents/run-1/001-ok.jsonl")
+
+            local orig_open = mare.store.open
+            mare.store.open = function(path, opts)
+                if path == fail_path and type(opts) == "table" and opts.auxiliary then
+                    error("injected child archive failure")
+                end
+                return orig_open(path, opts)
+            end
+
+            local res, err = C.session:archive()
+            assert(res ~= nil, "parent archive must still return result table on child failure")
+            local ok_arch_rows = mare.store.index_read({ scope = "all", kind = "agent", id = "child-ok", archived = true })
+
+            local ures, uerr = C.session:unarchive(s.id)
+            mare.store.open = orig_open
+            assert(ures ~= nil, "parent unarchive must still return result table on child failure")
+            local ok_unarch_rows = mare.store.index_read({ scope = "all", kind = "agent", id = "child-ok", archived = false })
+
+            local af = type(res.failed_children) == "table" and res.failed_children[1] or {}
+            local uf = type(ures.failed_children) == "table" and ures.failed_children[1] or {}
+            return res.partial == true,
+                tostring(af.id or ""),
+                tostring(af.error or ""),
+                tostring(err or ""),
+                #ok_arch_rows == 1,
+                ures.partial == true,
+                tostring(uf.id or ""),
+                tostring(uerr or ""),
+                #ok_unarch_rows == 1
+            "#,
+        )
+        .await;
+        assert!(arch_partial, "archive must mark partial = true when a child fails");
+        assert_eq!(arch_fail_id, "child-fail");
+        assert!(arch_fail_err.contains("injected child archive failure"), "{arch_fail_err}");
+        assert!(arch_err_str.contains("child-fail") && arch_err_str.contains("injected child archive failure"), "{arch_err_str}");
+        assert!(ok_child_archived, "sibling child-ok must still be archived when child-fail fails");
+        assert!(unarch_partial, "unarchive must mark partial = true when a child fails");
+        assert_eq!(unarch_fail_id, "child-fail");
+        assert!(unarch_err_str.contains("injected child archive failure"), "{unarch_err_str}");
+        assert!(ok_child_unarchived, "sibling child-ok must still be unarchived when child-fail fails");
+        h.shutdown().await;
+    })
+    .await
+}

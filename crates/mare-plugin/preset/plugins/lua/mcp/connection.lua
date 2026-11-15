@@ -189,7 +189,7 @@ return function(D)
 					return client:call(t.name, a, {
 						timeout_ms = timeout,
 						tools_generation = generation,
-						on_progress = t_ctx and t_ctx.update and function(p)
+						progress = t_ctx and t_ctx.update and function(p)
 							local msg = p.message
 							if not msg or msg == "" then
 								if p.total then

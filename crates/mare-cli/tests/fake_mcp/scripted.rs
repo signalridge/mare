@@ -183,6 +183,22 @@ pub fn run(cfg_text: &str) {
                     }
                     continue;
                 }
+                "progress" => {
+                    if let Some(token) = p.get("_meta").and_then(|m| m.get("progressToken")).filter(|t| !t.is_null()) {
+                        print_line(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/progress",
+                            "params": {
+                                "progressToken": token,
+                                "progress": 1,
+                                "total": 2,
+                                "message": "step 1"
+                            }
+                        }));
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Some(json!({ "content": [{ "type": "text", "text": "progress-done" }] }))
+                }
                 "big" => Some(json!({
                     "content": [{ "type": "text", "text": format!("{}MIDDLE{}", "A".repeat(30000), "Z".repeat(30000)) },
                                 { "type": "resource_link", "uri": "mem://a", "name": "a" },

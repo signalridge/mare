@@ -109,7 +109,7 @@ impl UserData for McpClient {
                 _ => return Err(rt_err("MCP tool arguments must be an object")),
             };
             let expected = opts.as_ref().and_then(|o| o.get::<Option<u64>>("tools_generation").ok().flatten());
-            let on_progress = opts.as_ref().and_then(|o| o.get::<Option<mlua::Function>>("on_progress").ok().flatten());
+            let on_progress = opts.as_ref().and_then(|o| o.get::<Option<mlua::Function>>("progress").ok().flatten());
             let peer = this.0.peer(allow_reconnect(&lua)?).await.map_err(rt_err)?;
             let res = if let Some(f) = on_progress {
                 let (ptx, mut prx) = tokio::sync::mpsc::unbounded_channel::<conn::ProgressUpdate>();

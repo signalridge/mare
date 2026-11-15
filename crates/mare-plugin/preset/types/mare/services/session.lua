@@ -107,11 +107,11 @@ function SessionService:rename(name, opts) end
 function SessionService:label(label, opts) end
 --- Archive the current session (switching to a new one) or another session via `opts.session`.
 ---@param opts? {session?: string}
----@return {archived_id?: string, archived_path?: string, id?: string, generation?: string, path?: string, leaf?: string}|nil, string? err
+---@return {archived_id?: string, archived_path?: string, id?: string, generation?: string, path?: string, leaf?: string, partial?: boolean, failed_children?: {id?: string, path?: string, error: string}[]}|nil, string? err
 function SessionService:archive(opts) end
 --- Unarchive a session by id (prefix) or path.
 ---@param session string
----@return {id?: string, path?: string, archived: boolean}|nil, string? err
+---@return {id?: string, path?: string, archived: boolean, partial?: boolean, failed_children?: {id?: string, path?: string, error: string}[]}|nil, string? err
 function SessionService:unarchive(session) end
 --- Delete a session by id (prefix) or path (default: current session, switching to a new one first).
 ---@param session? string

@@ -123,3 +123,79 @@ async fn mcp_resource_errors_and_prompt_unregistration() {
     })
     .await
 }
+
+/// Real `notifications/progress` from an MCP server reaches both `client:call(..., { progress })`
+/// (matching the LuaLS `mare.McpCallOpts.progress` contract) and `t_ctx.update` on tool execution.
+/// Scenario ref: pi-mono `packages/mcp/test/client.test.ts:185-208`.
+#[tokio::test]
+async fn mcp_progress_notification_forwards_through_progress_option_and_tool_update() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "progress");
+        let entry = with(fake.entry(json!({ "tools": ["progress"] })), json!({ "tier": "direct" }));
+        let spec_json = entry.to_string();
+        let h = env.host().config(servers(json!({ "fake": entry }))).no_session().build().await;
+        expose(&h);
+        wait_until(15, "the progress tool", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__fake__progress') ~= nil").await }
+        })
+        .await;
+
+        let script = format!(
+            r#"
+            local direct_seen = {{}}
+            local spec = mare.json.decode({spec_lit})
+            spec.name = "direct-progress"
+            local client = mare.mcp.connect(spec)
+            local cres = client:call("progress", {{}}, {{
+                progress = function(p)
+                    direct_seen[#direct_seen + 1] = p
+                end,
+            }})
+            client:close()
+            assert(cres and cres.content and cres.content[1].text == "progress-done", "unexpected direct result")
+
+            local updates = {{}}
+            local tres = T:execute(nil, {{ id = "p1", name = "mcp__fake__progress", arguments = {{}} }}, {{
+                on_update = function(u)
+                    updates[#updates + 1] = u
+                end,
+            }})
+            assert(tres and not tres.is_error, "tool execution failed: " .. tostring(tres and tres.content))
+            return #direct_seen,
+                direct_seen[1] and direct_seen[1].progress or -1,
+                direct_seen[1] and direct_seen[1].total or -1,
+                direct_seen[1] and direct_seen[1].message or "",
+                #updates,
+                updates[1] and updates[1].progress or -1,
+                updates[1] and updates[1].total or -1,
+                updates[1] and updates[1].message or "",
+                updates[1] and updates[1].output or ""
+            "#,
+            spec_lit = serde_json::to_string(&spec_json).unwrap()
+        );
+        let (d_count, d_prog, d_total, d_msg, u_count, u_prog, u_total, u_msg, u_out): (
+            usize,
+            f64,
+            f64,
+            String,
+            usize,
+            f64,
+            f64,
+            String,
+            String,
+        ) = eval(&h, &script).await;
+        assert!(d_count >= 1, "client:call({{ progress }}) must receive notifications/progress");
+        assert_eq!(d_prog, 1.0);
+        assert_eq!(d_total, 2.0);
+        assert_eq!(d_msg, "step 1");
+        assert!(u_count >= 1, "tool update callback must receive progress via t_ctx.update");
+        assert_eq!(u_prog, 1.0);
+        assert_eq!(u_total, 2.0);
+        assert_eq!(u_msg, "step 1");
+        assert_eq!(u_out, "step 1");
+        h.shutdown().await;
+    })
+    .await
+}

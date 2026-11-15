@@ -385,7 +385,11 @@ return function(D)
 				return
 			end
 			ui.clear()
-			ui.notify("Archived " .. name .. " (/resume, Ctrl+A lists archived sessions)")
+			if err then
+				ui.notify("Archived " .. name .. " (" .. tostring(err) .. ")", "warning")
+			else
+				ui.notify("Archived " .. name .. " (/resume, Ctrl+A lists archived sessions)")
+			end
 		end,
 	})
 	reg("delete", {

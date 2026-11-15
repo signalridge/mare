@@ -72,9 +72,10 @@ return function(D)
 		return true
 	end
 
-	local function archive_children(parent_id, archived, ts)
+	local function archive_children(parent_id, archived, ts, failures)
+		failures = failures or {}
 		if type(parent_id) ~= "string" or parent_id == "" then
-			return
+			return failures
 		end
 		local ok, rows = pcall(mare.store.index_read, {
 			scope = "all",
@@ -83,17 +84,41 @@ return function(D)
 			parent = parent_id,
 		})
 		if not ok or type(rows) ~= "table" then
-			return
+			failures[#failures + 1] = {
+				id = parent_id,
+				error = type(rows) == "string" and rows or "failed to list child sessions",
+			}
+			ctx:log("warn", ("child session archive list (%s): %s"):format(tostring(parent_id), tostring(rows)))
+			return failures
 		end
 		for _, row in ipairs(rows) do
 			if type(row.path) == "string" and row.path ~= "" then
 				local aok, aerr = annotate(row.path, { type = "archive", archived = archived, timestamp = ts })
 				if not aok then
+					failures[#failures + 1] = {
+						id = row.id,
+						path = row.path,
+						error = tostring(aerr),
+					}
 					ctx:log("warn", ("child session archive (%s): %s"):format(tostring(row.id), tostring(aerr)))
 				end
-				archive_children(row.id, archived, ts)
+				archive_children(row.id, archived, ts, failures)
 			end
 		end
+		return failures
+	end
+
+	local function with_child_failures(res, failures, verb)
+		if #failures == 0 then
+			return res
+		end
+		res.partial = true
+		res.failed_children = failures
+		local parts = {}
+		for _, f in ipairs(failures) do
+			parts[#parts + 1] = ("%s (%s)"):format(tostring(f.id or f.path or "?"), tostring(f.error))
+		end
+		return res, ("%s parent, but %d child session(s) failed: %s"):format(verb, #failures, table.concat(parts, "; "))
 	end
 
 	local function delete_files(path, id)
@@ -177,15 +202,15 @@ return function(D)
 				if not ok then
 					return nil, err
 				end
-				archive_children(target.id, true, ts)
-				return {
+				local failures = archive_children(target.id, true, ts)
+				return with_child_failures({
 					archived_id = target.id,
 					archived_path = target.path,
 					id = S.id,
 					generation = S.generation,
 					path = S.path,
 					leaf = S.leaf,
-				}
+				}, failures, "archived")
 			end
 		end
 		if not S.path or not mare.fs.exists(S.path) or not S.file then
@@ -213,15 +238,15 @@ return function(D)
 		if not iok then
 			ctx:log("warn", "session index not updated: " .. tostring(ierr))
 		end
-		archive_children(prev_id, true, ts)
-		return {
+		local failures = archive_children(prev_id, true, ts)
+		return with_child_failures({
 			archived_id = prev_id,
 			archived_path = prev_path,
 			id = S.id,
 			generation = S.generation,
 			path = S.path,
 			leaf = S.leaf,
-		}
+		}, failures, "archived")
 	end
 
 	function session.unarchive(_, _, target_arg)
@@ -234,8 +259,8 @@ return function(D)
 		if not ok then
 			return nil, err
 		end
-		archive_children(target.id, false, ts)
-		return { id = target.id, path = target.path, archived = false }
+		local failures = archive_children(target.id, false, ts)
+		return with_child_failures({ id = target.id, path = target.path, archived = false }, failures, "unarchived")
 	end
 
 	function session.delete(_, _, target_arg)
