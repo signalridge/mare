@@ -39,6 +39,7 @@ struct AuthInner {
 
 pub(super) struct AuthState {
     source: TokenSource,
+    cookie_name: String,
     inner: Mutex<AuthInner>,
 }
 
@@ -90,21 +91,62 @@ fn ensure_private_parent(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Load the persisted host token at `path`, or create a new `0600` 32-byte random token if absent.
+fn try_publish_new_token(path: &Path, token: &str) -> Result<Option<String>, String> {
+    use std::io::Write;
+    let tmp = mare_shared::paths::temp_sibling(path);
+    let open_res = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)
+        }
+        #[cfg(windows)]
+        {
+            mare_shared::private::create_new(&tmp)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)
+        }
+    };
+    let mut file = open_res.map_err(|e| format!("cannot create temp token file {}: {e}", tmp.display()))?;
+    if let Err(e) = file.write_all(token.as_bytes()).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("cannot write temp token file {}: {e}", tmp.display()));
+    }
+    drop(file);
+    let link_res = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match link_res {
+        Ok(()) => Ok(Some(token.to_string())),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+        Err(e) => Err(format!("cannot publish token file {}: {e}", path.display())),
+    }
+}
+
+/// Load the persisted host token at `path`, or atomically create a new `0600` 32-byte random token
+/// if absent without overwriting a concurrent creator's token.
 pub fn ensure_host_token_at(path: &Path) -> Result<String, String> {
     ensure_private_parent(path)?;
-    match std::fs::read_to_string(path) {
-        Ok(raw) => {
-            let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                ensure_private_permissions(path, 0o600)?;
-                return Ok(trimmed.to_string());
+    for _ in 0..8 {
+        match std::fs::read_to_string(path) {
+            Ok(raw) => {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    ensure_private_permissions(path, 0o600)?;
+                    return Ok(trimmed.to_string());
+                }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot read token file {}: {e}", path.display())),
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("cannot read token file {}: {e}", path.display())),
+        let candidate = generate_token();
+        if let Some(published) = try_publish_new_token(path, &candidate)? {
+            return Ok(published);
+        }
     }
-    rotate_host_token_at(path)
+    read_runtime_token(path).ok_or_else(|| format!("cannot initialize token file {}", path.display()))
 }
 
 /// Generate and atomically persist a new `0600` 32-byte random host token at `path`.
@@ -116,8 +158,15 @@ pub fn rotate_host_token_at(path: &Path) -> Result<String, String> {
     Ok(token)
 }
 
-/// Rotate the default host runtime token file (`<state>/host/token`).
+/// Rotate the default host runtime token file (`<state>/host/token`), gated by `fs_host_protect`.
 pub fn rotate_host_token() -> Result<(), String> {
+    rotate_host_token_with_partial(false)
+}
+
+/// Rotate the default host runtime token file (`<state>/host/token`), allowing explicit
+/// `fs_host_protect` partial acceptance when the active sandbox backend cannot hide it.
+pub fn rotate_host_token_with_partial(accepted_partial: bool) -> Result<(), String> {
+    crate::ossandbox::protected::producer_gate(accepted_partial)?;
     rotate_host_token_at(&mare_shared::paths::host_token_file()).map(|_| ())
 }
 
@@ -132,7 +181,15 @@ impl AuthState {
             TokenSource::Static(t) => Some(t.clone()),
             TokenSource::RuntimeFile { path } => Some(ensure_host_token_at(path)?),
         };
-        Ok(Self { source, inner: Mutex::new(AuthInner { last_token: initial, ..Default::default() }) })
+        Ok(Self {
+            source,
+            cookie_name: SESSION_COOKIE_NAME.to_string(),
+            inner: Mutex::new(AuthInner { last_token: initial, ..Default::default() }),
+        })
+    }
+
+    pub(super) fn set_cookie_name(&mut self, name: String) {
+        self.cookie_name = name;
     }
 
     pub(super) fn is_enabled(&self) -> bool {
@@ -205,45 +262,34 @@ impl AuthState {
         };
 
         // 1. Authorization: Bearer <token>
+        let mut authed_via: Option<&'static str> = None;
         if let Some(auth) = headers.get(http::header::AUTHORIZATION).and_then(|v| v.to_str().ok()) {
             let trimmed = auth.trim();
             if trimmed.len() > 7
                 && trimmed[..7].eq_ignore_ascii_case("bearer ")
                 && ct_eq(trimmed[7..].trim().as_bytes(), expected.as_bytes())
             {
-                inner.failures.remove(&ip);
-                tracing::info!(
-                    target: "mare::http_auth",
-                    remote = %peer_addr,
-                    method = %method,
-                    path = %path,
-                    auth_method = "bearer",
-                    "http auth succeeded"
-                );
-                return AuthOutcome::Allowed;
+                authed_via = Some("bearer");
             }
         }
 
         // 2. x-mare-token: <token>
-        if let Some(tok) = headers.get("x-mare-token").and_then(|v| v.to_str().ok())
+        if authed_via.is_none()
+            && let Some(tok) = headers.get("x-mare-token").and_then(|v| v.to_str().ok())
             && ct_eq(tok.trim().as_bytes(), expected.as_bytes())
         {
-            inner.failures.remove(&ip);
-            tracing::info!(
-                target: "mare::http_auth",
-                remote = %peer_addr,
-                method = %method,
-                path = %path,
-                auth_method = "header",
-                "http auth succeeded"
-            );
-            return AuthOutcome::Allowed;
+            authed_via = Some("header");
         }
 
         // 3. In-memory HttpOnly session cookie
-        if let Some(session_id) = extract_session_cookie(headers)
+        if authed_via.is_none()
+            && let Some(session_id) = extract_session_cookie(headers, &self.cookie_name)
             && inner.sessions.iter().any(|s| ct_eq(s.as_bytes(), session_id.as_bytes()))
         {
+            authed_via = Some("cookie");
+        }
+
+        if let Some(via) = authed_via {
             inner.failures.remove(&ip);
             if *method == Method::GET && !is_ws_upgrade && query.iter().any(|(k, _)| k == "token") {
                 let location = strip_token_from_location(path, query);
@@ -252,7 +298,7 @@ impl AuthState {
                     remote = %peer_addr,
                     method = %method,
                     path = %path,
-                    auth_method = "cookie_token_strip",
+                    auth_method = %format!("{via}_token_strip"),
                     "http auth succeeded"
                 );
                 return AuthOutcome::Redirect(build_token_strip_redirect(&location, None));
@@ -262,7 +308,7 @@ impl AuthState {
                 remote = %peer_addr,
                 method = %method,
                 path = %path,
-                auth_method = "cookie",
+                auth_method = via,
                 "http auth succeeded"
             );
             return AuthOutcome::Allowed;
@@ -300,7 +346,10 @@ impl AuthState {
                         auth_method = "query_cookie_exchange",
                         "http auth succeeded"
                     );
-                    return AuthOutcome::Redirect(build_token_strip_redirect(&location, Some(&session_id)));
+                    return AuthOutcome::Redirect(build_token_strip_redirect(
+                        &location,
+                        Some((&self.cookie_name, &session_id)),
+                    ));
                 }
             }
             record_failure(&mut inner.failures, ip, now);
@@ -346,12 +395,12 @@ fn unauthorized_response() -> hyper::Response<ServeBody> {
     resp
 }
 
-fn extract_session_cookie(headers: &HeaderMap) -> Option<&str> {
+fn extract_session_cookie<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a str> {
     for val in headers.get_all(http::header::COOKIE) {
         let Ok(s) = val.to_str() else { continue };
         for segment in s.split(';') {
             let Some((name, value)) = segment.split_once('=') else { continue };
-            if name.trim() == SESSION_COOKIE_NAME {
+            if name.trim() == cookie_name {
                 let trimmed = value.trim();
                 if !trimmed.is_empty() {
                     return Some(trimmed);
@@ -372,7 +421,7 @@ fn strip_token_from_location(path: &str, query: &[(String, String)]) -> String {
     format!("{path}?{qs}")
 }
 
-fn build_token_strip_redirect(location: &str, session_id: Option<&str>) -> hyper::Response<ServeBody> {
+fn build_token_strip_redirect(location: &str, session: Option<(&str, &str)>) -> hyper::Response<ServeBody> {
     let mut builder = hyper::Response::builder()
         .status(StatusCode::SEE_OTHER)
         .header(http::header::CACHE_CONTROL, "no-store")
@@ -380,8 +429,8 @@ fn build_token_strip_redirect(location: &str, session_id: Option<&str>) -> hyper
     if let Ok(loc) = HeaderValue::from_str(location) {
         builder = builder.header(http::header::LOCATION, loc);
     }
-    if let Some(session_id) = session_id {
-        let cookie = format!("{SESSION_COOKIE_NAME}={session_id}; Path=/; HttpOnly; SameSite=Strict");
+    if let Some((cookie_name, session_id)) = session {
+        let cookie = format!("{cookie_name}={session_id}; Path=/; HttpOnly; SameSite=Strict");
         if let Ok(sc) = HeaderValue::from_str(&cookie) {
             builder = builder.header(http::header::SET_COOKIE, sc);
         }

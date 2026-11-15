@@ -73,9 +73,10 @@ impl Policy {
             }
             s.push_str(")\n");
         }
-        let token_file = mare_shared::paths::host_token_file();
-        let token_dir = token_file.parent().unwrap_or(&token_file);
-        let _ = writeln!(s, "(deny file-read* (subpath \"{}\"))", q(token_dir));
+        for entry in super::protected::host_protected() {
+            let resolved = crate::realpath::resolve(&entry.path);
+            let _ = writeln!(s, "(deny file-read* file-write* (subpath \"{}\"))", q(&resolved));
+        }
         s
     }
 }

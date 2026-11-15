@@ -127,7 +127,7 @@ pub fn rename_retry(from: &std::path::Path, to: &std::path::Path) -> std::io::Re
 
 /// Name for a temp file next to `path`: `.<name>.<random>.tmp`. A leading dot keeps it out of
 /// listings that skip hidden files; the `.tmp` suffix is what crash cleanups look for.
-fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
+pub fn temp_sibling(path: &std::path::Path) -> std::path::PathBuf {
     use std::hash::{BuildHasher, Hasher};
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     // RandomState is seeded from the OS RNG per process (and perturbed per instance)

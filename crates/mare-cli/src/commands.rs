@@ -75,8 +75,16 @@ pub(crate) async fn dispatch(cmd: &Cmd, cli: &Cli, cwd: &Path) -> Result<Option<
             let trusted = !cli.no_approve && (cli.approve || mare_config::trust::decision(cwd).unwrap_or(false));
             Ok(Some(crate::test_cmd::run(cwd, trusted, no_plugins, paths, filter.as_deref(), *update_snapshots).await?))
         }
-        Cmd::Token { action: TokenCmd::Rotate } => {
-            mare_binding::http_serve::rotate_host_token().map_err(anyhow::Error::msg)?;
+        Cmd::Token { action: TokenCmd::Rotate { accept_partial } } => {
+            let mut accepted_host_protect = false;
+            for name in accept_partial {
+                let caps = mare_binding::ossandbox::Cap::parse_accept(name).map_err(anyhow::Error::msg)?;
+                if caps.contains(&mare_binding::ossandbox::Cap::FsHostProtect) {
+                    accepted_host_protect = true;
+                }
+            }
+            mare_binding::http_serve::rotate_host_token_with_partial(accepted_host_protect)
+                .map_err(anyhow::Error::msg)?;
             println!("rotated host token");
             Ok(Some(0))
         }

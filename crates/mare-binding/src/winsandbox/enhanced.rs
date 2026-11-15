@@ -294,7 +294,14 @@ pub fn default_deny_read(home: &Path, local_appdata: Option<&Path>, appdata: Opt
 pub fn env_default_deny_read() -> Vec<PathBuf> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let home = env("USERPROFILE").or_else(|| env("HOME")).unwrap_or_default();
-    default_deny_read(&home, env("LOCALAPPDATA").as_deref(), env("APPDATA").as_deref())
+    let mut v = default_deny_read(&home, env("LOCALAPPDATA").as_deref(), env("APPDATA").as_deref());
+    for entry in crate::ossandbox::protected::host_protected() {
+        let key = path_key(&entry.path);
+        if !v.iter().any(|existing| path_key(existing) == key) {
+            v.push(entry.path);
+        }
+    }
+    v
 }
 
 /// Case-insensitive comparison key of a Windows path.
@@ -474,6 +481,24 @@ pub fn active_account(network_open: bool) -> Option<&'static Account> {
 pub fn user_deny_read_active() -> bool {
     match gate() {
         Gate::Full(s) => !s.user_deny_read(&env_default_deny_read()).is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether the active enhanced tier's setup ACE list covers every `Dir` entry with `Refuse`
+/// gap action in [`crate::ossandbox::protected::host_protected`].
+pub fn host_protect_covered() -> bool {
+    match gate() {
+        Gate::Full(s) => {
+            let covered: std::collections::HashSet<String> = s.deny_read.iter().map(|p| path_key(p)).collect();
+            crate::ossandbox::protected::host_protected()
+                .into_iter()
+                .filter(|e| {
+                    e.shape == crate::ossandbox::protected::HostShape::Dir
+                        && e.on_gap == crate::ossandbox::protected::GapAction::Refuse
+                })
+                .all(|e| covered.contains(&path_key(&e.path)))
+        }
         _ => false,
     }
 }

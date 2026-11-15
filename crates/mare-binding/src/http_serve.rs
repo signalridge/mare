@@ -142,25 +142,60 @@ pub fn is_loopback_host(host: &str) -> bool {
     trimmed.parse::<IpAddr>().is_ok_and(is_loopback_ip)
 }
 
+/// Parses and normalizes an HTTP `Host` header or `trusted_hosts` entry (`host` or `host:port`,
+/// with bracketed IPv6 support). Returns `(normalized_host, optional_port)`.
+pub(crate) fn parse_host_header(raw: &str) -> Option<(String, Option<u16>)> {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(|c| c.is_control() || c.is_whitespace()) || s.contains(['/', '@', '?', '#']) {
+        return None;
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        let (addr, after) = rest.split_once(']')?;
+        let port = if after.is_empty() {
+            None
+        } else {
+            let p = after.strip_prefix(':')?.parse::<u16>().ok()?;
+            Some(p)
+        };
+        let v6 = addr.parse::<Ipv6Addr>().ok()?;
+        return Some((v6.to_string(), port));
+    }
+    let (host_part, port) = match s.rsplit_once(':') {
+        Some((h, p)) => {
+            if h.contains(':') {
+                return None;
+            }
+            let port = p.parse::<u16>().ok()?;
+            (h, Some(port))
+        }
+        None => (s, None),
+    };
+    if host_part.is_empty() {
+        return None;
+    }
+    if let Ok(v4) = host_part.parse::<Ipv4Addr>() {
+        return Some((v4.to_string(), port));
+    }
+    Some((host_part.to_ascii_lowercase(), port))
+}
+
 /// Validates an HTTP `Host` header value (with optional `:port`) as a loopback name or IP.
 /// Rejects non-loopback hosts, malformed ports, and unbracketed IPv6 literals (DNS rebinding protection).
 pub fn is_valid_loopback_host_header(raw: &str) -> bool {
-    let s = raw.trim();
-    if let Some(rest) = s.strip_prefix('[') {
-        let Some((addr, after)) = rest.split_once(']') else {
-            return false;
-        };
-        if !after.is_empty() && after.strip_prefix(':').is_none_or(|p| p.parse::<u16>().is_err()) {
-            return false;
-        }
-        return addr.parse::<Ipv6Addr>().is_ok_and(|v6| is_loopback_ip(IpAddr::V6(v6)));
-    }
-    let host_part = match s.rsplit_once(':') {
-        Some((h, p)) if p.parse::<u16>().is_ok() => h,
-        Some(_) => return false,
-        None => s,
+    let Some((host, _)) = parse_host_header(raw) else {
+        return false;
     };
-    host_part.eq_ignore_ascii_case("localhost") || host_part.parse::<Ipv4Addr>().is_ok_and(|v4| v4.is_loopback())
+    is_loopback_host(&host)
+}
+
+fn is_valid_host_header(raw: &str, trusted_hosts: &[(String, Option<u16>)]) -> bool {
+    let Some((host, port)) = parse_host_header(raw) else {
+        return false;
+    };
+    if is_loopback_host(&host) {
+        return true;
+    }
+    trusted_hosts.iter().any(|(th, tp)| *th == host && (tp.is_none() || *tp == port))
 }
 
 #[derive(Clone, Default)]
@@ -201,7 +236,9 @@ mod req;
 #[path = "http_serve_ws.rs"]
 mod ws;
 use auth::{AuthOutcome, AuthState, TokenSource, validate_request_origin};
-pub use auth::{ensure_host_token_at, generate_token, rotate_host_token, rotate_host_token_at};
+pub use auth::{
+    ensure_host_token_at, generate_token, rotate_host_token, rotate_host_token_at, rotate_host_token_with_partial,
+};
 use req::{HttpRequest, ReqBodyState, UpgradeState, build_lua_response};
 pub use ws::ServerWs;
 
@@ -220,6 +257,7 @@ struct ServeCtx {
     handler: mlua::Function,
     auth: Arc<AuthState>,
     allowed_origins: Arc<Vec<String>>,
+    trusted_hosts: Arc<Vec<(String, Option<u16>)>>,
     max_body_bytes: usize,
     close_grace: std::time::Duration,
     body_stall: std::time::Duration,
@@ -316,6 +354,7 @@ async fn wait_handler_abort(
 
 fn validate_request_host<'a>(
     headers: &'a HeaderMap,
+    trusted_hosts: &[(String, Option<u16>)],
     peer_addr: SocketAddr,
     path: &str,
 ) -> Result<&'a str, Box<hyper::Response<ServeBody>>> {
@@ -332,7 +371,7 @@ fn validate_request_host<'a>(
         tracing::warn!(target: "mare::http_auth", remote = %peer_addr, path = %path, reason = "invalid_host", "http request rejected by host fence");
         return Err(Box::new(plain_status_response(StatusCode::FORBIDDEN, "invalid Host header")));
     };
-    if !is_valid_loopback_host_header(host_str) {
+    if !is_valid_host_header(host_str, trusted_hosts) {
         tracing::warn!(target: "mare::http_auth", remote = %peer_addr, path = %path, reason = "forbidden_host", "http request rejected by host fence");
         return Err(Box::new(plain_status_response(StatusCode::FORBIDDEN, "forbidden Host header")));
     }
@@ -361,7 +400,7 @@ async fn handle_http_request(
     conn_ctx: ConnCtx,
 ) -> Result<hyper::Response<ServeBody>, std::convert::Infallible> {
     let path = req.uri().path().to_string();
-    let host_str = match validate_request_host(req.headers(), conn_ctx.peer_addr, &path) {
+    let host_str = match validate_request_host(req.headers(), &ctx.trusted_hosts, conn_ctx.peer_addr, &path) {
         Ok(h) => h,
         Err(resp) => return Ok(*resp),
     };
@@ -910,12 +949,43 @@ where
         Err(msg) => return nil_err(&lua, msg),
     };
     let allowed_origins = opts.get::<Option<Vec<String>>>("allowed_origins")?.unwrap_or_default();
+    let raw_trusted_hosts = opts.get::<Option<Vec<String>>>("trusted_hosts")?.unwrap_or_default();
+    let mut trusted_hosts = Vec::with_capacity(raw_trusted_hosts.len());
+    for entry in raw_trusted_hosts {
+        let Some(parsed) = parse_host_header(&entry) else {
+            return nil_err(&lua, format!("trusted_hosts: invalid host entry '{entry}'"));
+        };
+        trusted_hosts.push(parsed);
+    }
+    let accept_partial = opts.get::<Option<Vec<String>>>("accept_partial")?.unwrap_or_default();
+    let mut accepted_host_protect = false;
+    for cap_name in &accept_partial {
+        match crate::ossandbox::Cap::parse_accept(cap_name) {
+            Ok(caps) => {
+                if caps.contains(&crate::ossandbox::Cap::FsHostProtect) {
+                    accepted_host_protect = true;
+                }
+            }
+            Err(msg) => return nil_err(&lua, msg),
+        }
+    }
+    if !accepted_host_protect
+        && let Some(policy) = crate::ossandbox::current(&lua)
+        && policy.accept_partial.contains(&crate::ossandbox::Cap::FsHostProtect)
+    {
+        accepted_host_protect = true;
+    }
     let token_source = match parse_token_source(&opts, default_token_path)? {
         Ok(src) => src,
         Err(msg) => return nil_err(&lua, msg),
     };
-    let auth = match AuthState::new(token_source) {
-        Ok(a) => Arc::new(a),
+    if matches!(token_source, TokenSource::RuntimeFile { .. })
+        && let Err(msg) = crate::ossandbox::protected::producer_gate(accepted_host_protect)
+    {
+        return nil_err(&lua, msg);
+    }
+    let mut auth = match AuthState::new(token_source) {
+        Ok(a) => a,
         Err(msg) => return nil_err(&lua, msg),
     };
 
@@ -930,6 +1000,8 @@ where
     if !is_loopback_ip(local_addr.ip()) {
         return nil_err(&lua, format!("mare.http.serve bound non-loopback address {}", local_addr.ip()));
     }
+    auth.set_cookie_name(format!("mare_session_{}", local_addr.port()));
+    let auth = Arc::new(auth);
 
     let mut ws_config = WebSocketConfig::default();
     ws_config.max_message_size = Some(ws_max_message_bytes);
@@ -946,6 +1018,7 @@ where
         handler,
         auth,
         allowed_origins: Arc::new(allowed_origins),
+        trusted_hosts: Arc::new(trusted_hosts),
         max_body_bytes,
         close_grace: std::time::Duration::from_millis(close_grace_ms),
         body_stall: std::time::Duration::from_millis(body_stall_ms),

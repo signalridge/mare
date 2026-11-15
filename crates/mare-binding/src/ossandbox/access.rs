@@ -8,17 +8,28 @@ use super::roots::{SYSTEM_READ_ROOTS, is_write_device};
 use super::{Backend, Denial, Network, Policy, SANDBOX_INSUFFICIENT, SANDBOX_UNAVAILABLE};
 use crate::realpath::{dangling_link, expand, path_within, resolve};
 
-fn is_protected_host_token_path(path: &Path) -> bool {
-    let token_file = mare_shared::paths::host_token_file();
-    let host_dir = token_file.parent().unwrap_or(&token_file);
-    let resolved_dir = resolve(host_dir);
+fn is_protected_host_token_path(path: &Path, include_ancestors: bool) -> bool {
+    if dangling_link(path) {
+        return true;
+    }
     let resolved_path = super::deny_path::access_path(path).unwrap_or_else(|| resolve(path));
-    path_within(&resolved_path, &resolved_dir) || path_within(&resolved_dir, &resolved_path)
+    super::protected::host_protected().into_iter().any(|entry| {
+        let resolved_entry = resolve(&entry.path);
+        match entry.shape {
+            super::protected::HostShape::Dir => {
+                path_within(&resolved_path, &resolved_entry)
+                    || (include_ancestors && path_within(&resolved_entry, &resolved_path))
+            }
+            super::protected::HostShape::File => {
+                resolved_path == resolved_entry || (include_ancestors && path_within(&resolved_entry, &resolved_path))
+            }
+        }
+    })
 }
 
 impl Policy {
     pub fn can_write_deny_read(&self, path: &Path) -> bool {
-        if is_protected_host_token_path(path) {
+        if is_protected_host_token_path(path, true) {
             return false;
         }
         if !self.deny_read.is_empty() {
@@ -62,7 +73,7 @@ impl Policy {
     }
 
     pub fn can_read(&self, path: &Path) -> bool {
-        if is_protected_host_token_path(path) {
+        if is_protected_host_token_path(path, false) {
             return false;
         }
         if !self.deny_read.is_empty() {

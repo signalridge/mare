@@ -230,7 +230,11 @@ pub(crate) enum Cmd {
 #[derive(Subcommand, Debug)]
 pub(crate) enum TokenCmd {
     /// Generate a new 32-byte host token (0600) and immediately invalidate the previous token
-    Rotate,
+    Rotate {
+        /// Accept missing sandbox protection explicitly (e.g. fs_host_protect)
+        #[arg(long)]
+        accept_partial: Vec<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]

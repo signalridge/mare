@@ -11,6 +11,8 @@ pub enum Cap {
     FsWrite,
     /// protected workspace metadata remains unwritable by confined processes
     FsProtect,
+    /// host runtime secret directories hidden from confined processes
+    FsHostProtect,
     /// network fully blocked by the kernel
     NetBlock,
     /// outbound connections only to mare's local proxy, enforced by the kernel
@@ -20,11 +22,12 @@ pub enum Cap {
 }
 
 impl Cap {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::FsRead,
         Self::FsDenyRead,
         Self::FsWrite,
         Self::FsProtect,
+        Self::FsHostProtect,
         Self::NetBlock,
         Self::NetProxy,
         Self::UnixSocket,
@@ -36,6 +39,7 @@ impl Cap {
             Self::FsDenyRead => "fs_deny_read",
             Self::FsWrite => "fs_write",
             Self::FsProtect => "fs_protect",
+            Self::FsHostProtect => "fs_host_protect",
             Self::NetBlock => "net_block",
             Self::NetProxy => "net_proxy",
             Self::UnixSocket => "unix_socket",
@@ -48,6 +52,7 @@ impl Cap {
             Self::FsDenyRead => "explicit denied-read paths hidden from processes",
             Self::FsWrite => "writes restricted to the writable roots",
             Self::FsProtect => "protected workspace metadata blocked from process writes",
+            Self::FsHostProtect => "host runtime secret directories hidden from confined processes",
             Self::NetBlock => "the network blocked by the kernel",
             Self::NetProxy => "connections forced through the filtering proxy (proxy variables alone don't count)",
             Self::UnixSocket => "Unix sockets (local daemons) blocked except the listed ones",
@@ -63,13 +68,14 @@ impl Cap {
             "fs_deny_read" => vec![Self::FsDenyRead],
             "write" | "fs_write" => vec![Self::FsWrite],
             "fs_protect" => vec![Self::FsProtect],
+            "fs_host_protect" => vec![Self::FsHostProtect],
             "net_block" => vec![Self::NetBlock],
             "net_proxy" => vec![Self::NetProxy],
             "unix_socket" | "unix" => vec![Self::UnixSocket],
             o => {
                 return Err(format!(
-                    "accept_partial: unknown capability `{o}` (fs_read, fs_deny_read, fs_write, fs_protect, net_block, net_proxy, unix_socket, \
-                     network)"
+                    "accept_partial: unknown capability `{o}` (fs_read, fs_deny_read, fs_write, fs_protect, \
+                     fs_host_protect, net_block, net_proxy, unix_socket, network)"
                 ));
             }
         })

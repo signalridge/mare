@@ -61,6 +61,7 @@ mod netns_inner;
 mod policy;
 mod prepared;
 mod prexec;
+pub mod protected;
 pub mod read_mask;
 mod report;
 mod roots;

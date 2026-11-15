@@ -104,12 +104,32 @@ impl Policy {
         if !self.deny_read.is_empty() {
             v.push(Cap::FsDenyRead);
         }
+        // R0-3: require `fs_host_protect` only when a registered Refuse-on-gap secret actually
+        // exists on disk AND this policy's own read allowlist does not already block it.
+        if super::protected::host_protected().iter().any(|entry| {
+            entry.on_gap == super::protected::GapAction::Refuse
+                && super::protected::secret_exists(entry)
+                && !self.read_allowlist_blocks(&entry.path)
+        }) {
+            v.push(Cap::FsHostProtect);
+        }
         if let Network::Proxy(np) = &self.network {
             v.push(if np.is_deny_all() { Cap::NetBlock } else { Cap::NetProxy });
             // a restricted network must not leak through local daemons' sockets
             v.push(Cap::UnixSocket);
         }
         v
+    }
+
+    fn read_allowlist_blocks(&self, path: &Path) -> bool {
+        if !self.restrict_read {
+            return false;
+        }
+        let resolved = resolve(path);
+        let allowed_by_roots =
+            self.read_roots().unwrap_or_default().iter().any(|r| resolved.starts_with(r) || r.starts_with(&resolved));
+        let allowed_by_sys = super::roots::SYSTEM_READ_ROOTS.iter().any(|r| resolved.starts_with(r));
+        !allowed_by_roots && !allowed_by_sys
     }
 
     /// Unix sockets reachable under this policy's restricted network: the listed ones plus the

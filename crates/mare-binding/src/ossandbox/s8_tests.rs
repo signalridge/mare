@@ -254,6 +254,7 @@ fn bwrap_masks_host_token_dir_even_when_token_created_after_start() {
     if backend() != Backend::Bwrap {
         return;
     }
+    assert!(Backend::Bwrap.caps().contains(&Cap::FsHostProtect), "bwrap must declare fs_host_protect after probe");
 
     struct EnvGuard(Option<std::ffi::OsString>);
     impl Drop for EnvGuard {
@@ -267,12 +268,19 @@ fn bwrap_masks_host_token_dir_even_when_token_created_after_start() {
         }
     }
 
-    let mare_home = tempfile::tempdir().unwrap();
     let ws = tempfile::tempdir().unwrap();
+    let mare_home = ws.path().join("mare-home");
+    std::fs::create_dir_all(&mare_home).unwrap();
     let _env_guard = EnvGuard(std::env::var_os("MARE_HOME"));
-    unsafe { std::env::set_var("MARE_HOME", mare_home.path()) };
+    unsafe { std::env::set_var("MARE_HOME", &mare_home) };
 
     let token_file = mare_shared::paths::host_token_file();
+    let host_dir = token_file.parent().unwrap().to_path_buf();
+    let temp_token_file = host_dir.join(".token.1234.tmp");
+    let state_dir = host_dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let control_file = state_dir.join("control.txt");
+    std::fs::write(&control_file, "control-visible").unwrap();
     assert!(!token_file.exists(), "token file must not exist before sandbox starts");
 
     let p = make(&Lua::new(), ws.path(), &[]).unwrap();
@@ -281,9 +289,11 @@ fn bwrap_masks_host_token_dir_even_when_token_created_after_start() {
         "--".into(),
         "/bin/sh".into(),
         "-c".into(),
-        "echo READY; read _; cat \"$1\" 2>&1".into(),
+        "echo READY; read _; echo CTRL=$(cat \"$1\" 2>&1); cat \"$2\" 2>&1 || echo TOK_DENIED; cat \"$3\" 2>&1 || echo TMP_DENIED".into(),
         "sh".into(),
+        control_file.to_string_lossy().into_owned(),
         token_file.to_string_lossy().into_owned(),
+        temp_token_file.to_string_lossy().into_owned(),
     ]);
 
     let mut child = Command::new("bwrap")
@@ -299,19 +309,131 @@ fn bwrap_masks_host_token_dir_even_when_token_created_after_start() {
     stdout.read_line(&mut ready).unwrap();
     assert_eq!(ready.trim(), "READY", "sandboxed process must start before token creation");
 
-    // Now create the token file on the host while the sandbox is already running.
+    // Now create the token file AND a rotation temp file on the host while the sandbox is running.
     std::fs::write(&token_file, "host-secret-created-after-sandbox-start").unwrap();
+    std::fs::write(&temp_token_file, "host-temp-secret-created-after-sandbox-start").unwrap();
 
-    // Release the sandboxed process to attempt reading the newly created token file.
+    // Release the sandboxed process to read the control file and attempt reading both secret files.
     child.stdin.take().unwrap().write_all(b"go\n").unwrap();
 
     let mut rest = String::new();
     std::io::Read::read_to_string(&mut stdout, &mut rest).unwrap();
-    let status = child.wait().unwrap();
+    let _status = child.wait().unwrap();
 
-    assert!(!status.success(), "sandboxed process must fail to read host token: stdout={rest:?}");
+    assert!(rest.contains("CTRL=control-visible"), "control file in bound workspace must be readable: {rest:?}");
+    assert!(rest.contains("TOK_DENIED"), "token file must be unreadable: {rest:?}");
+    assert!(rest.contains("TMP_DENIED"), "rotation temp file must be unreadable: {rest:?}");
     assert!(
         !rest.contains("host-secret-created-after-sandbox-start"),
         "sandboxed process leaked host token created after start: {rest:?}"
     );
+    assert!(
+        !rest.contains("host-temp-secret-created-after-sandbox-start"),
+        "sandboxed process leaked rotation temp token created after start: {rest:?}"
+    );
+}
+
+#[test]
+fn host_token_ancestors_are_readable_while_token_dir_and_files_are_unreadable() {
+    struct EnvGuard(Option<std::ffi::OsString>);
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.0 {
+                    Some(v) => std::env::set_var("MARE_HOME", v),
+                    None => std::env::remove_var("MARE_HOME"),
+                }
+            }
+        }
+    }
+
+    let ws = tempfile::tempdir().unwrap();
+    let mare_home = ws.path().join("mare-home");
+    std::fs::create_dir_all(&mare_home).unwrap();
+    let _env_guard = EnvGuard(std::env::var_os("MARE_HOME"));
+    unsafe { std::env::set_var("MARE_HOME", &mare_home) };
+
+    let token_file = mare_shared::paths::host_token_file();
+    let host_dir = token_file.parent().unwrap();
+    let state_dir = host_dir.parent().unwrap();
+    std::fs::create_dir_all(host_dir).unwrap();
+    std::fs::write(&token_file, "secret").unwrap();
+
+    let p = make(&Lua::new(), ws.path(), &[]).unwrap();
+    assert!(p.deny_read.is_empty(), "host token protection must not populate explicit deny_read");
+    assert!(p.can_read(ws.path()), "workspace ancestor of token dir must remain readable");
+    assert!(p.can_read(&mare_home), "MARE_HOME ancestor of token dir must remain readable");
+    assert!(p.can_read(state_dir), "state ancestor of token dir must remain readable");
+    assert!(!p.can_read(host_dir), "token dir itself must be unreadable");
+    assert!(!p.can_read(&token_file), "token file must be unreadable");
+    assert!(!p.can_read(&host_dir.join(".token.999.tmp")), "rotation temp file must be unreadable");
+    assert!(!p.can_write(ws.path()), "ancestor write/rename must remain blocked");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
+    const CHILD: &str = "MARE_TEST_LANDLOCK_HOST_PROTECT";
+    if let Ok(ws_str) = std::env::var(CHILD) {
+        let ws = std::path::PathBuf::from(ws_str);
+        let token_file = mare_shared::paths::host_token_file();
+        let p = make(&Lua::new(), &ws, &[]).unwrap().with_level(Level::ReadOnly).unwrap();
+
+        if backend() == Backend::None {
+            std::process::exit(0);
+        }
+        assert!(matches!(backend(), Backend::Landlock { .. }));
+        assert!(!backend().caps().contains(&Cap::FsHostProtect));
+
+        // 1. Token absent -> policy does not require fs_host_protect, spawn succeeds.
+        assert!(!token_file.exists());
+        assert!(!p.required().contains(&Cap::FsHostProtect));
+        assert!(Prepared::from_policy(p.clone(), &ws).is_ok());
+
+        // 2. Producer gate refuses creating token without explicit accept_partial.
+        let err = super::protected::producer_gate(false).unwrap_err();
+        assert!(err.contains("fs_host_protect"), "{err}");
+        assert!(super::protected::producer_gate(true).is_ok());
+
+        // 3. Once token exists, policy requires fs_host_protect and Landlock refuses unless accepted.
+        std::fs::create_dir_all(token_file.parent().unwrap()).unwrap();
+        std::fs::write(&token_file, "secret").unwrap();
+        assert!(p.required().contains(&Cap::FsHostProtect));
+        assert!(p.missing(Backend::WinAcl).contains(&Cap::FsHostProtect));
+        let err = Prepared::from_policy(p.clone(), &ws).err().unwrap().to_string();
+        assert!(err.contains("fs_host_protect"), "{err}");
+
+        let mut accepted = p.clone();
+        accepted.accept_partial.push(Cap::FsHostProtect);
+        let prepared = Prepared::from_policy(accepted, &ws).unwrap();
+        let lua = Lua::new();
+        let report = prepared.report(&lua).unwrap();
+        assert_eq!(report.get::<String>("enforcement").unwrap(), "partial");
+        assert!(
+            report
+                .get::<mlua::Table>("unavailable")
+                .unwrap()
+                .sequence_values::<String>()
+                .any(|v| v.unwrap() == "fs_host_protect")
+        );
+
+        // 4. Read-allowlist policy that does NOT include MARE_HOME does not require fs_host_protect.
+        let outside_ws = tempfile::tempdir().unwrap();
+        let mut restricted = make(&Lua::new(), outside_ws.path(), &[]).unwrap().with_level(Level::ReadOnly).unwrap();
+        restricted.restrict_read = true;
+        assert!(!restricted.required().contains(&Cap::FsHostProtect));
+        std::process::exit(0);
+    }
+
+    let ws = tempfile::tempdir().unwrap();
+    let mare_home = ws.path().join("mare-home");
+    std::fs::create_dir_all(&mare_home).unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "ossandbox::s8_tests::fs_host_protect_gates_landlock_and_winacl_when_token_exists"])
+        .env(CHILD, ws.path())
+        .env("MARE_SANDBOX_BACKEND", "landlock")
+        .env("MARE_HOME", &mare_home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "landlock child failed: {out:?}");
 }

@@ -27,6 +27,15 @@ async fn start_with_token_path(lua: &Lua, opts_expr: &str, token_path: PathBuf) 
     }
 }
 
+async fn start_server(lua: &Lua, opts_expr: &str) -> mlua::AnyUserData {
+    let opts: mlua::Table = lua.load(opts_expr).eval().unwrap();
+    let mv = super::serve(lua.clone(), opts).await.unwrap();
+    match mv.into_iter().next().unwrap() {
+        mlua::Value::UserData(ud) => ud,
+        other => panic!("expected HttpServer userdata, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn origin_and_sec_fetch_site_fence_blocks_cross_site_http_and_ws() {
     let local = tokio::task::LocalSet::new();
@@ -197,7 +206,9 @@ async fn runtime_token_persisted_0600_cookie_exchange_and_immediate_rotation() {
             assert_eq!(resp.headers().get("cache-control").unwrap().to_str().unwrap(), "no-store");
             assert_eq!(resp.headers().get("referrer-policy").unwrap().to_str().unwrap(), "no-referrer");
             let set_cookie = resp.headers().get("set-cookie").unwrap().to_str().unwrap().to_string();
-            assert!(set_cookie.starts_with("mare_session="), "{set_cookie}");
+            let port = addr.rsplit(':').next().unwrap();
+            let expected_prefix = format!("mare_session_{port}=");
+            assert!(set_cookie.starts_with(&expected_prefix), "{set_cookie}");
             assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
             assert!(set_cookie.contains("SameSite=Strict"), "{set_cookie}");
             let cookie_pair = set_cookie.split(';').next().unwrap().to_string();
@@ -551,4 +562,180 @@ fn host_token_path_is_protected_by_sandbox_policies() {
         win_defaults.iter().any(|p| p.ends_with("mare/host") || p.ends_with(r"mare\host")),
         "windows default_deny_read must include host token dir: {win_defaults:?}"
     );
+}
+
+#[tokio::test]
+async fn bearer_and_header_auth_strip_query_token_on_get() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let lua = Lua::new();
+            let srv = start_server(
+                &lua,
+                r#"{
+                    token = "sec-tok-strip",
+                    handler = function(req)
+                        return { status = 200, body = req.method .. ":" .. req.path }
+                    end
+                }"#,
+            )
+            .await;
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+            // Bearer + GET ?token=...&k=v -> 303 stripping token, keeping k=v
+            let resp = no_redirect
+                .get(format!("http://{addr}/app?token=sec-tok-strip&k=v"))
+                .header("authorization", "Bearer sec-tok-strip")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 303);
+            assert_eq!(resp.headers().get("location").unwrap().to_str().unwrap(), "/app?k=v");
+            assert_eq!(resp.headers().get("cache-control").unwrap().to_str().unwrap(), "no-store");
+            assert_eq!(resp.headers().get("referrer-policy").unwrap().to_str().unwrap(), "no-referrer");
+            assert!(resp.headers().get("set-cookie").is_none());
+
+            // x-mare-token + GET ?token=...&k=v -> 303 stripping token, keeping k=v
+            let resp = no_redirect
+                .get(format!("http://{addr}/app?k=v&token=sec-tok-strip"))
+                .header("x-mare-token", "sec-tok-strip")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 303);
+            assert_eq!(resp.headers().get("location").unwrap().to_str().unwrap(), "/app?k=v");
+            assert_eq!(resp.headers().get("cache-control").unwrap().to_str().unwrap(), "no-store");
+            assert_eq!(resp.headers().get("referrer-policy").unwrap().to_str().unwrap(), "no-referrer");
+            assert!(resp.headers().get("set-cookie").is_none());
+
+            // Non-GET (POST) with Bearer + ?token= is not redirected
+            let resp = no_redirect
+                .post(format!("http://{addr}/app?token=sec-tok-strip"))
+                .header("authorization", "Bearer sec-tok-strip")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "POST:/app");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn per_listener_cookie_names_do_not_collide_across_ports() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let lua = Lua::new();
+            let s1 = start_server(
+                &lua,
+                r#"{ token = "tok-one", handler = function() return { status = 200, body = "one" } end }"#,
+            )
+            .await;
+            let s2 = start_server(
+                &lua,
+                r#"{ token = "tok-two", handler = function() return { status = 200, body = "two" } end }"#,
+            )
+            .await;
+            let a1: String = s1.call_method("addr", ()).unwrap();
+            let a2: String = s2.call_method("addr", ()).unwrap();
+            let no_redirect = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+
+            let r1 = no_redirect.get(format!("http://{a1}/?token=tok-one")).send().await.unwrap();
+            assert_eq!(r1.status(), 303);
+            let c1 = r1.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+
+            let r2 = no_redirect.get(format!("http://{a2}/?token=tok-two")).send().await.unwrap();
+            assert_eq!(r2.status(), 303);
+            let c2 = r2.headers().get("set-cookie").unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+
+            assert_ne!(c1.split('=').next().unwrap(), c2.split('=').next().unwrap());
+            let jar = format!("{c1}; {c2}");
+
+            let ok1 = no_redirect.get(format!("http://{a1}/")).header("cookie", &jar).send().await.unwrap();
+            assert_eq!(ok1.status(), 200);
+            assert_eq!(ok1.text().await.unwrap(), "one");
+
+            let ok2 = no_redirect.get(format!("http://{a2}/")).header("cookie", &jar).send().await.unwrap();
+            assert_eq!(ok2.status(), 200);
+            assert_eq!(ok2.text().await.unwrap(), "two");
+
+            s1.call_async_method::<()>("close", ()).await.unwrap();
+            s2.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[test]
+fn concurrent_first_time_token_creation_agrees_on_winner() {
+    let dir = tempfile::tempdir().unwrap();
+    let token_path = dir.path().join("host/token");
+    let threads = 8;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(threads));
+    let results: Vec<String> = std::thread::scope(|sc| {
+        (0..threads)
+            .map(|_| {
+                let b = barrier.clone();
+                let p = token_path.clone();
+                sc.spawn(move || {
+                    b.wait();
+                    ensure_host_token_at(&p).unwrap()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect()
+    });
+    assert!(results.iter().all(|t| t == &results[0]), "all creators must agree on one token: {results:?}");
+    let disk = std::fs::read_to_string(&token_path).unwrap();
+    assert_eq!(disk.trim(), results[0]);
+    let leftover_temps: Vec<_> = std::fs::read_dir(token_path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftover_temps.is_empty(), "leftover temp files: {leftover_temps:?}");
+}
+
+#[tokio::test]
+async fn trusted_hosts_allows_normalized_proxy_host_and_rejects_untrusted() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let lua = Lua::new();
+            let srv = start_server(
+                &lua,
+                r#"{
+                    token = false,
+                    trusted_hosts = { "MARE.EXAMPLE", "api.internal:8443" },
+                    handler = function(req) return { status = 200, body = req.path } end
+                }"#,
+            )
+            .await;
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let client = reqwest::Client::new();
+
+            // Trusted host without port matches both bare and ported Host headers (case-insensitive).
+            let resp = client.get(format!("http://{addr}/ok")).header("host", "mare.example").send().await.unwrap();
+            assert_eq!(resp.status(), 200);
+            let resp =
+                client.get(format!("http://{addr}/ok")).header("host", "mare.example:9000").send().await.unwrap();
+            assert_eq!(resp.status(), 200);
+
+            // Trusted host with explicit port matches only that port.
+            let resp =
+                client.get(format!("http://{addr}/ok")).header("host", "api.internal:8443").send().await.unwrap();
+            assert_eq!(resp.status(), 200);
+            let resp =
+                client.get(format!("http://{addr}/ok")).header("host", "api.internal:9999").send().await.unwrap();
+            assert_eq!(resp.status(), 403);
+
+            // Untrusted host is still rejected.
+            let resp = client.get(format!("http://{addr}/no")).header("host", "evil.example").send().await.unwrap();
+            assert_eq!(resp.status(), 403);
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
 }

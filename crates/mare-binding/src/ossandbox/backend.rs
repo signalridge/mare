@@ -44,10 +44,20 @@ pub fn warm() {
 }
 
 /// The usable backend, probed once per process. `MARE_SANDBOX_BACKEND=none` forces "none"
-/// (to check the refusal path).
+/// (to check the refusal path); `MARE_SANDBOX_BACKEND=landlock` forces Landlock on Linux (tests).
 pub fn backend() -> Backend {
-    if std::env::var("MARE_SANDBOX_BACKEND").as_deref() == Ok("none") {
-        return Backend::None;
+    if let Ok(over) = std::env::var("MARE_SANDBOX_BACKEND") {
+        match over.as_str() {
+            "none" => return Backend::None,
+            #[cfg(target_os = "linux")]
+            "landlock" => {
+                return match landlock_abi() {
+                    Some(abi) => Backend::Landlock { partial: abi < 3 },
+                    None => Backend::None,
+                };
+            }
+            _ => {}
+        }
     }
     static B: OnceLock<Backend> = OnceLock::new();
     *B.get_or_init(<Sandbox as SandboxBackend>::probe)
@@ -75,19 +85,28 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
             };
             // the write allowlist profile is what backend() probed already
             caps.extend([FsWrite, FsProtect]);
-            // the three probes are independent processes: run them side by side (startup cost)
-            let (read, net, unix) = std::thread::scope(|sc| {
+            // the four probes are independent processes: run them side by side (startup cost)
+            let (read, host, net, unix) = std::thread::scope(|sc| {
                 let r = sc.spawn(|| ok("(version 1)(allow default)(deny file-read* (subpath \"/private/var/empty\"))"));
+                let h = sc.spawn(seatbelt_host_protect_probe);
                 let n = sc.spawn(|| {
                     ok("(version 1)(allow default)(deny network*)(allow network-outbound (remote ip \"localhost:9\"))")
                 });
                 let u = sc.spawn(|| {
                     ok("(version 1)(allow default)(deny network*)(allow network-outbound (remote unix-socket (path-literal \"/dev/null\")))")
                 });
-                (r.join().unwrap_or(false), n.join().unwrap_or(false), u.join().unwrap_or(false))
+                (
+                    r.join().unwrap_or(false),
+                    h.join().unwrap_or(false),
+                    n.join().unwrap_or(false),
+                    u.join().unwrap_or(false),
+                )
             });
             if read {
                 caps.push(FsRead);
+            }
+            if host {
+                caps.push(FsHostProtect);
             }
             if net {
                 caps.extend([NetBlock, NetProxy]);
@@ -99,8 +118,12 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
         #[cfg(target_os = "linux")]
         Backend::Bwrap => {
             caps.push(FsWrite);
-            if bwrap_protect_probe() {
+            let (protect_ok, host_protect_ok) = bwrap_protect_probe();
+            if protect_ok {
                 caps.push(FsProtect);
+            }
+            if host_protect_ok {
+                caps.push(FsHostProtect);
             }
             let mut args: Vec<&str> = BWRAP_BASE.to_vec();
             args.extend(["--unshare-net", "--", "true"]);
@@ -137,7 +160,12 @@ pub fn probe_caps(b: Backend) -> Vec<Cap> {
         Backend::WinAcl => caps.extend([FsWrite, UnixSocket]),
         // WFP's proxy port range is shared by the sandbox account, so a restricted call can
         // use another call's proxy. Do not claim per-call network isolation until R1 is fixed.
-        Backend::WinUser => caps.extend([FsRead, FsWrite, UnixSocket]),
+        Backend::WinUser => {
+            caps.extend([FsRead, FsWrite, UnixSocket]);
+            if crate::winsandbox_user::host_protect_covered() {
+                caps.push(FsHostProtect);
+            }
+        }
         #[allow(unreachable_patterns)]
         _ => {}
     }
@@ -150,20 +178,63 @@ type ProtectionProbeEntered = Box<dyn FnOnce(&std::path::Path) + Send>;
 #[cfg(all(test, target_os = "linux"))]
 static PROTECTION_PROBE_ENTERED: std::sync::Mutex<Option<ProtectionProbeEntered>> = std::sync::Mutex::new(None);
 
-/// Verify bubblewrap can mask a missing metadata directory without allowing writes through it.
-#[cfg(target_os = "linux")]
-fn bwrap_protect_probe() -> bool {
+#[cfg(unix)]
+fn seatbelt_host_protect_probe() -> bool {
     let Ok(dir) = tempfile::tempdir() else { return false };
+    let root = crate::realpath::resolve(dir.path());
+    let host_dir = root.join("host");
+    if std::fs::create_dir(&host_dir).is_err() {
+        return false;
+    }
+    let canary = host_dir.join("token");
+    let control = root.join("control");
+    if std::fs::write(&canary, "canary").is_err() || std::fs::write(&control, "ok").is_err() {
+        return false;
+    }
+    let q = |p: &std::path::Path| p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let profile = format!("(version 1)(allow default)(deny file-read* file-write* (subpath \"{}\"))", q(&host_dir));
+    std::process::Command::new(SEATBELT_EXEC)
+        .args([
+            "-p",
+            &profile,
+            "/bin/sh",
+            "-c",
+            "test \"$(cat \"$1\")\" = ok && ! cat \"$2\"",
+            "sh",
+            &control.to_string_lossy(),
+            &canary.to_string_lossy(),
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Verify bubblewrap can mask `.mare` (unwritable) and a host secret directory (unreadable
+/// canary while a sibling control file remains readable) in one probe invocation.
+#[cfg(target_os = "linux")]
+fn bwrap_protect_probe() -> (bool, bool) {
+    let Ok(dir) = tempfile::tempdir() else { return (false, false) };
     let root = dir.path().to_string_lossy().into_owned();
     let target = dir.path().join(".mare");
-    if std::fs::create_dir(&target).is_err() {
-        return false;
+    let host_dir = dir.path().join("host");
+    if std::fs::create_dir(&target).is_err() || std::fs::create_dir(&host_dir).is_err() {
+        return (false, false);
+    }
+    let canary = host_dir.join("token");
+    let control = dir.path().join("control");
+    if std::fs::write(&canary, "canary").is_err() || std::fs::write(&control, "ok").is_err() {
+        return (false, false);
     }
     #[cfg(test)]
     if let Some(entered) = PROTECTION_PROBE_ENTERED.lock().unwrap().take() {
         entered(dir.path());
     }
-    let target = target.to_string_lossy().into_owned();
+    let target_s = target.to_string_lossy().into_owned();
+    let host_s = host_dir.to_string_lossy().into_owned();
+    let control_s = control.to_string_lossy().into_owned();
+    let canary_s = canary.to_string_lossy().into_owned();
     let mut args: Vec<&str> = BWRAP_BASE.to_vec();
     args.extend([
         "--bind",
@@ -172,17 +243,26 @@ fn bwrap_protect_probe() -> bool {
         "--perms",
         "555",
         "--tmpfs",
-        &target,
+        &target_s,
         "--remount-ro",
-        &target,
+        &target_s,
+        "--perms",
+        "000",
+        "--tmpfs",
+        &host_s,
+        "--remount-ro",
+        &host_s,
         "--",
         "sh",
         "-c",
-        "test -d \"$1\" && ! touch \"$1/init.lua\"",
+        "test -d \"$1\" && ! touch \"$1/init.lua\" && test \"$(cat \"$2\")\" = ok && ! cat \"$3\"",
         "--",
-        &target,
+        &target_s,
+        &control_s,
+        &canary_s,
     ]);
-    run_ok("bwrap", &args, SocketBlock::default())
+    let ok = run_ok("bwrap", &args, SocketBlock::default());
+    (ok, ok)
 }
 
 /// Linux probe helper: run `prog args` with the seccomp socket filter (if any) applied in the
@@ -278,13 +358,27 @@ impl Policy {
         })
     }
 
+    pub(super) fn host_protect_unavailable(&self, backend: Backend) -> bool {
+        self.profile.is_some()
+            || (backend == Backend::Bwrap
+                && super::protected::host_protected().into_iter().any(|entry| {
+                    let resolved = crate::realpath::resolve(&entry.path);
+                    resolved.starts_with("/proc") || resolved.starts_with("/dev")
+                }))
+    }
+
     /// Required dimensions `backend` can't enforce.
     pub fn missing(&self, backend: Backend) -> Vec<Cap> {
         let have = backend.caps();
         let protect_unavailable = self.profile.is_some() || (backend == Backend::Bwrap && self.bwrap_metadata_gap());
+        let host_protect_unavailable = self.host_protect_unavailable(backend);
         self.required()
             .into_iter()
-            .filter(|c| !have.contains(c) || (*c == Cap::FsProtect && protect_unavailable))
+            .filter(|c| {
+                !have.contains(c)
+                    || (*c == Cap::FsProtect && protect_unavailable)
+                    || (*c == Cap::FsHostProtect && host_protect_unavailable)
+            })
             .collect()
     }
 }

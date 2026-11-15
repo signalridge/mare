@@ -81,9 +81,10 @@ impl Policy {
             let s = p.to_string_lossy().into_owned();
             a.extend(["--ro-bind".into(), s.clone(), s]);
         }
-        // Apply denies after every host bind and bridge mount. The capability remains partial:
-        // other mount aliases, concurrent replacement and the special mounts can expose data.
-        let mut covered: Vec<&Path> = Vec::new();
+        // Apply denies after every host bind and bridge mount. Also mask registered host secret
+        // paths from `protected::host_protected()` unconditionally so confined commands cannot
+        // read tokens even if generated after the sandbox starts.
+        let mut covered: Vec<PathBuf> = Vec::new();
         let mut entries: Vec<_> = self.deny_read.iter().collect();
         entries.sort_by_key(|d| d.target.components().count());
         for d in entries {
@@ -94,21 +95,33 @@ impl Policy {
             let s = p.to_string_lossy().into_owned();
             if d.is_dir == Some(true) {
                 a.extend(["--perms".into(), "000".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
-                covered.push(p);
+                covered.push(p.to_path_buf());
             } else if d.is_dir == Some(false) {
                 a.extend(["--ro-bind".into(), "/dev/null".into(), s]);
             }
         }
-        // Always mask the host runtime token directory unconditionally so confined commands cannot
-        // read the token even if it is generated after the sandbox starts.
-        let token_file = mare_shared::paths::host_token_file();
-        let host_dir = token_file.parent().unwrap_or(&token_file);
-        if !covered.iter().any(|parent| host_dir.starts_with(parent)) {
-            if !host_dir.exists() {
-                let _ = mare_shared::private::create_dir_all(host_dir);
+        for entry in super::protected::host_protected() {
+            if entry.shape == super::protected::HostShape::Dir && !entry.path.exists() {
+                let _ = mare_shared::private::create_dir_all(&entry.path);
             }
-            let s = host_dir.to_string_lossy().into_owned();
-            a.extend(["--perms".into(), "000".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
+            let resolved = crate::realpath::resolve(&entry.path);
+            if resolved.starts_with("/proc")
+                || resolved.starts_with("/dev")
+                || covered.iter().any(|parent| resolved.starts_with(parent))
+            {
+                continue;
+            }
+            let s = resolved.to_string_lossy().into_owned();
+            match entry.shape {
+                super::protected::HostShape::Dir => {
+                    a.extend(["--perms".into(), "000".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
+                    covered.push(resolved);
+                }
+                super::protected::HostShape::File if resolved.exists() => {
+                    a.extend(["--ro-bind".into(), "/dev/null".into(), s]);
+                }
+                super::protected::HostShape::File => {}
+            }
         }
         if masked {
             a.extend(crate::read_mask::BWRAP_SEAL.iter().map(|s| (*s).to_string()));

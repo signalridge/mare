@@ -386,11 +386,14 @@ impl Prepared {
         }
         let required_caps = policy.required_for_paths(&protected_paths);
         let available = backend.caps();
+        let host_protect_unavailable = policy.host_protect_unavailable(backend);
         let missing_caps: Vec<Cap> = required_caps
             .iter()
             .copied()
             .filter(|c| {
-                !available.contains(c) || (*c == Cap::FsProtect && (policy.profile.is_some() || protection_gap))
+                !available.contains(c)
+                    || (*c == Cap::FsProtect && (policy.profile.is_some() || protection_gap))
+                    || (*c == Cap::FsHostProtect && host_protect_unavailable)
             })
             .collect();
         check_supported(&policy, backend, &missing_caps)?;
@@ -686,6 +689,8 @@ fn check_supported(policy: &Policy, b: Backend, missing: &[Cap]) -> mlua::Result
                     ""
                 }
             )
+        } else if refused.contains(&Cap::FsHostProtect) {
+            "; delete the host token file (<state>/host/token) if unused, or accept fs_host_protect".to_string()
         } else {
             String::new()
         };
