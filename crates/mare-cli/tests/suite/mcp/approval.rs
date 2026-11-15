@@ -598,3 +598,62 @@ async fn mcp_overlay_of_enabled_or_required_invalidates_existing_approval() {
     })
     .await
 }
+
+/// Mutating `enabled`, `required`, or `description` individually inside an already-approved
+/// project overlay file (keeping the exact same overlay source path) invalidates the approval.
+#[tokio::test]
+async fn mcp_same_overlay_field_mutations_invalidate_existing_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "same-overlay-fields");
+        let entry = with(fake.entry(json!({})), json!({ "tier": "direct" }));
+        std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "proj": entry } }).to_string()).unwrap();
+        std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
+        let overlay_path = env.cwd.join(".mare/mcp.json");
+        std::fs::write(
+            &overlay_path,
+            json!({ "mcpServers": { "proj": { "required": false, "description": "v1" } } }).to_string(),
+        )
+        .unwrap();
+
+        let state = |h: std::sync::Arc<mare_host::Host>| async move {
+            eval::<String>(
+                &h,
+                r#"local req = { action = "list", lines = {}, code = 0 }
+                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+            )
+            .await
+        };
+
+        // Approve the server while the project overlay already exists.
+        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        expose(&h);
+        wait_until(15, "the approved overlaid server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+        })
+        .await;
+        h.shutdown().await;
+
+        // Mutate each field individually in the same overlay file (same overlay source path).
+        let mutations = [
+            ("enabled", json!({ "enabled": true, "required": false, "description": "v1" })),
+            ("required", json!({ "required": true, "description": "v1" })),
+            ("description", json!({ "required": false, "description": "v2" })),
+        ];
+        for (field, overlay) in mutations {
+            std::fs::write(&overlay_path, json!({ "mcpServers": { "proj": overlay } }).to_string()).unwrap();
+            let starts = fake.count("start");
+            let h = project_trusted(env.host().no_session()).build().await;
+            expose(&h);
+            let listing = state(h.clone()).await;
+            assert!(
+                listing.contains("needs_approval"),
+                "mutating {field} in same overlay reused old approval: {listing}"
+            );
+            assert_eq!(fake.count("start"), starts, "mutating {field} started server without re-approval");
+            h.shutdown().await;
+        }
+    })
+    .await
+}
