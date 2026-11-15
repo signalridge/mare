@@ -1360,13 +1360,13 @@ Result: `TerminalSignalResult`
 
 No parameters.
 
-Result: `object`
+Result: `mare.ThemeSnapshot`
 
 #### `theme.get`
 
 No parameters.
 
-Result: `object`
+Result: `mare.ThemeSnapshot`
 
 #### `theme.list`
 
@@ -1389,7 +1389,7 @@ Result: `object`
 |---|---|---|---|
 | `name` | `string` | yes |  |
 
-Result: `object`
+Result: `mare.ThemeSnapshot`
 
 #### `theme.register`
 
@@ -1406,7 +1406,7 @@ Result: `object`
 | `name` | `string` | yes |  |
 | `save` | `boolean` |  |  |
 
-Result: `object`
+Result: `mare.ThemeSnapshot`
 
 ### tools
 

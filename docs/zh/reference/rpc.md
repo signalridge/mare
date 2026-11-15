@@ -1360,13 +1360,13 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 
 无参数。
 
-结果: `object`
+结果: `mare.ThemeSnapshot`
 
 #### `theme.get`
 
 无参数。
 
-结果: `object`
+结果: `mare.ThemeSnapshot`
 
 #### `theme.list`
 
@@ -1389,7 +1389,7 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 |---|---|---|---|
 | `name` | `string` | 是 |  |
 
-结果: `object`
+结果: `mare.ThemeSnapshot`
 
 #### `theme.register`
 
@@ -1406,7 +1406,7 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 | `name` | `string` | 是 |  |
 | `save` | `boolean` |  |  |
 
-结果: `object`
+结果: `mare.ThemeSnapshot`
 
 ### tools
 

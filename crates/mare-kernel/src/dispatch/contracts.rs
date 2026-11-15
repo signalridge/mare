@@ -592,6 +592,16 @@ fn luals_type(schema: &Json) -> String {
     if let Some(Json::String(kind)) = schema.get("luals") {
         return wrap(kind);
     }
+    // a schema titled with a LuaLS class (`mare.ThemeSnapshot`) is that class, whose field
+    // types may say more than JSON can (mare.Style, mare.Node); `title` has no RPC meaning
+    if let Some(Json::String(title)) = schema.get("title")
+        && title.strip_prefix("mare.").is_some_and(|rest| {
+            rest.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    {
+        return title.clone();
+    }
     if let Some(values) = schema.get("enum").and_then(Json::as_array) {
         return values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("|");
     }

@@ -833,6 +833,51 @@ fn an_additional_properties_type_change_changes_the_generated_declaration() {
     assert_ne!(base, render("integer"), "an additionalProperties type change must show");
 }
 
+/// Counter-test: a schema titled with a LuaLS class (`title = "mare.X"`, a JSON Schema
+/// annotation with no RPC meaning) is declared as that class.
+#[test]
+fn a_titled_schema_is_declared_as_its_class() {
+    let render = |title: &str| {
+        render_method(&format!(
+            "result = {{ type = 'object', {title}properties = {{ a = {{ type = 'string' }} }}, additionalProperties = false }}"
+        ))
+    };
+    assert!(render("").contains("---@return {a?: string}"));
+    assert!(render("title = 'mare.Thing', ").contains("---@return mare.Thing"));
+}
+
+/// A schema titled with a LuaLS class and that class agree on the field names, so the class's
+/// richer field types (theme snapshot: styles as mare.Style, component as mare.Node) describe
+/// exactly what the method returns.
+#[test]
+fn titled_schemas_and_their_classes_have_the_same_fields() {
+    let field = regex::Regex::new(r"^---@field (\w+)\??\s").unwrap();
+    let class = regex::Regex::new(r"^---@class ([\w.]+)").unwrap();
+    let mut fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (_, text) in read_all("types") {
+        let mut current = None;
+        for line in text.lines() {
+            if let Some(c) = class.captures(line) {
+                current = Some(c[1].to_owned());
+            } else if let (Some(c), Some(name)) = (field.captures(line), &current) {
+                fields.entry(name.clone()).or_default().insert(c[1].to_owned());
+            } else if !line.starts_with("---") {
+                current = None;
+            }
+        }
+    }
+    let mut titled = 0;
+    for (service, contract) in contracts() {
+        for (method, spec) in &contract.methods {
+            let Some(title) = spec.result.get("title").and_then(Value::as_str) else { continue };
+            titled += 1;
+            let properties: BTreeSet<String> = spec.result["properties"].as_object().unwrap().keys().cloned().collect();
+            assert_eq!(fields.get(title), Some(&properties), "{service}.{method}: class {title} vs its schema");
+        }
+    }
+    assert!(titled >= 4, "theme get/select/preview/cancel_preview return a titled snapshot");
+}
+
 /// The Lua-only types the hand-written declarations had stay in the generated ones: login's
 /// callback signatures, the quota fields of rate limits.
 #[test]
@@ -846,6 +891,16 @@ fn generated_declarations_keep_lua_only_types() {
     ] {
         assert!(llm.contains(callback), "llm.gen.lua lost `{callback}`");
     }
+    let theme = std::fs::read_to_string(dir.join("theme.gen.lua")).unwrap();
+    for method in ["get", "select", "preview", "cancel_preview"] {
+        let declaration = theme.split("\nfunction M:").find(|d| d.starts_with(&format!("{method}("))).map(|_| ());
+        assert!(declaration.is_some(), "theme.gen.lua has no {method}");
+    }
+    assert_eq!(
+        theme.matches("---@return mare.ThemeSnapshot\n").count(),
+        4,
+        "theme snapshots keep their class: {theme}"
+    );
     let usage = std::fs::read_to_string(dir.join("usage.gen.lua")).unwrap();
     let window = "{reset_at?: number, used_percent: number, window_minutes?: number, [string]: any}";
     for field in [

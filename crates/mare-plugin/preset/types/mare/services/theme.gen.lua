@@ -6,11 +6,11 @@
 local M = {}
 
 --- End the current preview.
----@return {active: string, appearance: "dark"|"light", component: any, dark: string, icons: table<string, string>, light: string, preference: string, preview?: string, revision: integer, styles: table<string, table>, syntax?: string}
+---@return mare.ThemeSnapshot
 function M:cancel_preview() end
 
 --- The active theme snapshot.
----@return {active: string, appearance: "dark"|"light", component: any, dark: string, icons: table<string, string>, light: string, preference: string, preview?: string, revision: integer, styles: table<string, table>, syntax?: string}
+---@return mare.ThemeSnapshot
 function M:get() end
 
 --- Installed and registered themes, sorted by name.
@@ -25,7 +25,7 @@ function M:override(id, styles) end
 
 --- Preview a theme. Affects rendering only, never the preference; ends with its caller.
 ---@param name string
----@return {active: string, appearance: "dark"|"light", component: any, dark: string, icons: table<string, string>, light: string, preference: string, preview?: string, revision: integer, styles: table<string, table>, syntax?: string}
+---@return mare.ThemeSnapshot
 function M:preview(name) end
 
 --- Register a theme owned by the caller. Duplicate or invalid definitions fail without changing state; releasing the registration removes only it, and releasing the selected theme restores auto.
@@ -36,5 +36,5 @@ function M:register(definition) end
 --- Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start.
 ---@param name string
 ---@param opts? {save?: boolean}
----@return {active: string, appearance: "dark"|"light", component: any, dark: string, icons: table<string, string>, light: string, preference: string, preview?: string, revision: integer, styles: table<string, table>, syntax?: string}
+---@return mare.ThemeSnapshot
 function M:select(name, opts) end

@@ -87,6 +87,8 @@ local theme_snapshot = object({
 	component = {},
 	icons = map(string),
 }, { "preference", "active", "appearance", "dark", "light", "revision", "styles", "component", "icons" })
+-- Lua declares it as mare.ThemeSnapshot (styles as mare.Style, component as mare.Node)
+theme_snapshot.title = "mare.ThemeSnapshot"
 local theme_descriptor = object({
 	name = string,
 	label = string,

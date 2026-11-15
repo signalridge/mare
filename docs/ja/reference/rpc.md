@@ -1360,13 +1360,13 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 
 パラメーターなし。
 
-結果: `object`
+結果: `mare.ThemeSnapshot`
 
 #### `theme.get`
 
 パラメーターなし。
 
-結果: `object`
+結果: `mare.ThemeSnapshot`
 
 #### `theme.list`
 
@@ -1389,7 +1389,7 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 |---|---|---|---|
 | `name` | `string` | はい |  |
 
-結果: `object`
+結果: `mare.ThemeSnapshot`
 
 #### `theme.register`
 
@@ -1406,7 +1406,7 @@ Session-owned custom record write. Sync acknowledges fsync, not merely file crea
 | `name` | `string` | はい |  |
 | `save` | `boolean` |  |  |
 
-結果: `object`
+結果: `mare.ThemeSnapshot`
 
 ### tools
 
