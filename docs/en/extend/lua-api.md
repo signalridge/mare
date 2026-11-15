@@ -198,7 +198,7 @@ Defined in `types/mare/services/llm.gen.lua`, `types/mare/services/llm.lua`.
 
 | | |
 |---|---|
-| `ctx.llm:get_model()` | The session's current model. |
+| `ctx.llm:get_model(ref)` | The session's current model, or with ref any model the providers resolve (hidden ones and ids a provider serves without listing them included); never changes the selection. |
 | `ctx.llm:list_models()` | Every visible model with its abilities, sorted by ref. |
 | `ctx.llm:list_providers()` | Providers and their masked login state; never a secret value. |
 | `ctx.llm:login(provider, opts)` | Run a provider's login. Without key the flow is interactive and needs a connected UI; Lua callers may pass their own say/ask/choose functions. |
