@@ -396,17 +396,26 @@ def check_baseline_monotonicity(baseline: dict, base_baseline: dict) -> list[str
     return violations
 
 
-def load_base_baseline(root: Path, baseline_path: Path, base_ref: str | None = None) -> dict | None:
-    """Load baseline JSON from git merge-base with `base_ref` (or `main`), if available."""
+def resolve_base_baseline(
+    root: Path, baseline_path: Path, base_ref: str | None = None
+) -> tuple[dict | None, str | None]:
+    """Load baseline JSON from git merge-base with `base_ref` (or `main`).
+
+    Returns `(base_baseline, bootstrap_notice)`. When `merge_base` exists but has
+    no baseline file yet (initial RATCHET-UI merge), enters bootstrap mode and
+    returns `(None, bootstrap_notice)` so the current commit establishes the
+    initial baseline while subsequent commits can only shrink or keep counts.
+    """
     try:
         rel_path = baseline_path.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
         if base_ref is not None:
             raise ValueError(f"baseline path `{baseline_path}` is outside repo root `{root}`")
-        return None
+        return None, None
 
     candidates = (base_ref,) if base_ref is not None else ("main", "origin/main")
     merge_base: str | None = None
+    resolved_ref: str | None = None
     last_err = ""
     for ref in candidates:
         try:
@@ -419,17 +428,32 @@ def load_base_baseline(root: Path, baseline_path: Path, base_ref: str | None = N
         except FileNotFoundError:
             if base_ref is not None:
                 raise RuntimeError("git executable not found")
-            return None
+            return None, None
         if res.returncode == 0 and res.stdout.strip():
             merge_base = res.stdout.strip()
+            resolved_ref = ref
             break
         last_err = res.stderr.strip()
 
-    if merge_base is None:
+    if merge_base is None or resolved_ref is None:
         if base_ref is not None:
             detail = f": {last_err}" if last_err else ""
             raise RuntimeError(f"failed to resolve merge-base for `--base {base_ref}`{detail}")
-        return None
+        return None, None
+
+    exists_res = subprocess.run(
+        ["git", "-C", str(root), "cat-file", "-e", f"{merge_base}:{rel_path}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if exists_res.returncode != 0:
+        notice = (
+            f"bootstrap: `{rel_path}` not yet present in merge-base {merge_base[:8]} "
+            f"({resolved_ref}); current commit establishes the initial baseline "
+            "(subsequent commits may only shrink or keep counts, never increase)"
+        )
+        return None, notice
 
     show_res = subprocess.run(
         ["git", "-C", str(root), "show", f"{merge_base}:{rel_path}"],
@@ -438,8 +462,15 @@ def load_base_baseline(root: Path, baseline_path: Path, base_ref: str | None = N
         check=False,
     )
     if show_res.returncode != 0:
-        return None
-    return json.loads(show_res.stdout)
+        detail = f": {show_res.stderr.strip()}" if show_res.stderr.strip() else ""
+        raise RuntimeError(f"failed to read `{rel_path}` from merge-base {merge_base[:8]}{detail}")
+    return json.loads(show_res.stdout), None
+
+
+def load_base_baseline(root: Path, baseline_path: Path, base_ref: str | None = None) -> dict | None:
+    """Load baseline JSON from git merge-base with `base_ref` (or `main`), if available."""
+    base_baseline, _ = resolve_base_baseline(root, baseline_path, base_ref=base_ref)
+    return base_baseline
 
 
 def check_repo(root: Path, baseline: dict, base_baseline: dict | None = None) -> list[str]:
@@ -941,6 +972,61 @@ class UiRatchetSelfTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 load_base_baseline(repo, baseline_path, base_ref="nonexistent-ref")
 
+    def test_bootstrap_when_merge_base_lacks_baseline_and_rejects_subsequent_inflation(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+
+            def git(*args: str) -> None:
+                subprocess.run(
+                    ["git", "-C", str(repo), *args],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            git("init")
+            git("checkout", "-B", "main")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            git("add", ".")
+            git("commit", "-m", "main without baseline")
+
+            # Feature branch introduces initial baseline file while main lacks it.
+            git("checkout", "-b", "feat/bootstrap")
+            baseline_path = repo / ".config/ui_ratchet.json"
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            base = self._mini_baseline()
+            baseline_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "establish initial baseline")
+
+            loaded_base, bootstrap_notice = resolve_base_baseline(repo, baseline_path, base_ref="main")
+            self.assertIsNone(loaded_base)
+            self.assertIsNotNone(bootstrap_notice)
+            self.assertIn("bootstrap", bootstrap_notice.lower())
+            self.assertEqual(check_repo(repo, base, base_baseline=loaded_base), [])
+
+            # Merge into main; subsequent branch that inflates baseline must be rejected.
+            git("checkout", "main")
+            git("merge", "--no-ff", "feat/bootstrap", "-m", "merge initial baseline")
+            git("checkout", "-b", "feat/post-bootstrap-inflate")
+            keys_rs = repo / "crates/mare-cli/src/app/input/keys.rs"
+            keys_rs.write_text(
+                keys_rs.read_text() + "\nfn extra(k: KeyEvent) { let _ = k.code == KeyCode::F(12); }\n",
+                encoding="utf-8",
+            )
+            inflated = json.loads(json.dumps(base))
+            inflated["hardcoded_keys"]["max_keycode_by_file"]["crates/mare-cli/src/app/input/keys.rs"] = 2
+            baseline_path.write_text(json.dumps(inflated, indent=2), encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "inflate after bootstrap")
+
+            post_base, post_notice = resolve_base_baseline(repo, baseline_path, base_ref="main")
+            self.assertEqual(post_base, base)
+            self.assertIsNone(post_notice)
+            errs = check_repo(repo, inflated, base_baseline=post_base)
+            self.assertTrue(any("baseline-growth" in e and "keys.rs" in e for e in errs), errs)
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -965,16 +1051,18 @@ def main() -> int:
 
     baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
     try:
-        base_baseline = load_base_baseline(ROOT, args.baseline, args.base)
+        base_baseline, bootstrap_notice = resolve_base_baseline(ROOT, args.baseline, args.base)
     except (RuntimeError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
+    if bootstrap_notice is not None:
+        print(f"NOTICE: {bootstrap_notice}", file=sys.stderr)
     violations = check_repo(ROOT, baseline, base_baseline=base_baseline)
     if violations:
         for v in violations:
             print(f"ERROR: {v}", file=sys.stderr)
         return 1
-    print("ui ratchet: ok")
+    print("ui ratchet: ok (bootstrap)" if bootstrap_notice is not None else "ui ratchet: ok")
     return 0
 
 
