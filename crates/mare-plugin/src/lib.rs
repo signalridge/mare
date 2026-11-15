@@ -28,6 +28,9 @@ pub fn ui_shell() -> std::borrow::Cow<'static, str> {
 pub fn keymap_lua() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("keymap.lua")
 }
+pub fn test_lua() -> std::borrow::Cow<'static, str> {
+    mare_macro::preset_text!("test.lua")
+}
 pub fn news_text() -> std::borrow::Cow<'static, str> {
     mare_macro::preset_text!("NEWS.md")
 }
@@ -78,6 +81,7 @@ pub fn types_texts() -> Vec<(&'static str, std::borrow::Cow<'static, str>)> {
         ("mare/spill.lua", mare_macro::preset_text!("types/mare/spill.lua")),
         ("mare/state.lua", mare_macro::preset_text!("types/mare/state.lua")),
         ("mare/task.lua", mare_macro::preset_text!("types/mare/task.lua")),
+        ("mare/test.lua", mare_macro::preset_text!("types/mare/test.lua")),
         ("mare/text.lua", mare_macro::preset_text!("types/mare/text.lua")),
         ("mare/ui.lua", mare_macro::preset_text!("types/mare/ui.lua")),
         ("mare/workspace.lua", mare_macro::preset_text!("types/mare/workspace.lua")),
@@ -161,6 +165,11 @@ pub fn install(lua: &Lua, env: &Env) -> mlua::Result<Table> {
     lua.load(&*ui_components()).set_name("@preset/ui_components.lua").call::<()>(mare.clone())?;
     lua.load(&*ui_shell()).set_name("@preset/ui_shell.lua").call::<()>(mare.clone())?;
     lua.load(&*keymap_lua()).set_name("@preset/keymap.lua").call::<()>(mare.clone())?;
+    let (test_table, test_runner): (Table, mlua::Function) =
+        lua.load(&*test_lua()).set_name("@preset/test.lua").eval()?;
+    mare.set("test", test_table.clone())?;
+    lua.globals().get::<Table>("package")?.get::<Table>("loaded")?.set("mare.test", test_table)?;
+    lua.set_named_registry_value("mare_test_runner", test_runner)?;
     image::install(lua, &mare, env.cwd.clone())?;
     mare_binding::clipboard::install(lua, &mare, env.ui.clone())?;
     pty::install(lua, &mare, env.cwd.to_string_lossy().into_owned())?;
@@ -355,6 +364,50 @@ fn text_only_loaders(lua: &Lua) -> mlua::Result<()> {
     )
     .set_name("@core/dofile")
     .exec()
+}
+
+/// A single failed case in a `mare.test` spec file.
+#[derive(Debug, Clone)]
+pub struct SpecFailure {
+    pub name: String,
+    pub error: String,
+}
+
+/// Execution summary of one `*_spec.lua` file via [`run_spec`].
+#[derive(Debug, Clone)]
+pub struct SpecReport {
+    pub total: usize,
+    pub passed: usize,
+    pub failures: Vec<SpecFailure>,
+}
+
+/// Execute a single `mare.test` spec chunk in an isolated environment inside `lua`.
+///
+/// `name` is used as the Lua chunk name (`@{name}`), so syntax and runtime errors include the
+/// spec file path and line number.
+pub async fn run_spec(lua: &Lua, name: &str, source: &str) -> mlua::Result<SpecReport> {
+    let env = isolated_env(lua)?;
+    let chunk = match lua.load(source).set_name(format!("@{name}")).set_environment(env).into_function() {
+        Ok(f) => f,
+        Err(err) => {
+            return Ok(SpecReport {
+                total: 0,
+                passed: 0,
+                failures: vec![SpecFailure { name: "<syntax>".into(), error: err.to_string() }],
+            });
+        }
+    };
+    let runner: mlua::Function = lua.named_registry_value("mare_test_runner")?;
+    let result: Table = runner.call_async(chunk).await?;
+    let total: usize = result.get("total")?;
+    let passed: usize = result.get("passed")?;
+    let failures_tbl: Table = result.get("failures")?;
+    let mut failures = Vec::new();
+    for entry in failures_tbl.sequence_values::<Table>() {
+        let entry = entry?;
+        failures.push(SpecFailure { name: entry.get("name")?, error: entry.get("error")? });
+    }
+    Ok(SpecReport { total, passed, failures })
 }
 
 #[cfg(test)]

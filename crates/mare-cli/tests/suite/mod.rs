@@ -22,6 +22,8 @@ mod image_resources;
 mod kernel;
 mod live;
 mod login;
+mod lua_regressions;
+mod lua_specs;
 mod mcp;
 mod net;
 mod net_proxy_linux;

@@ -1015,6 +1015,30 @@
 | `mare.task.is_token(value)` |  |
 | `mare.task.yield()` |  |
 
+## mare.test
+
+定义于 `types/mare/test.lua`.
+
+| | |
+|---|---|
+| `mare.test.describe(name, fn)` | Group related spec cases under a named suite (may be nested). |
+| `mare.test.it(name, fn)` | Define a single spec test case. |
+| `mare.test.before_each(fn)` | Register a hook that runs before each test case in the current suite and its nested suites. |
+| `mare.test.after_each(fn)` | Register a hook that runs after each test case in the current suite and its nested suites. |
+
+## mare.test.expect
+
+定义于 `types/mare/test.lua`.
+
+| | |
+|---|---|
+| `mare.test.expect.eq(actual, expected, msg)` | Assert that `actual` equals `expected` (deep structural equality for tables). |
+| `mare.test.expect.ne(actual, unexpected, msg)` | Assert that `actual` does not equal `unexpected` (deep structural equality for tables). |
+| `mare.test.expect.truthy(value, msg)` | Assert that `value` is truthy (neither `nil` nor `false`). |
+| `mare.test.expect.falsy(value, msg)` | Assert that `value` is falsy (`nil` or `false`). |
+| `mare.test.expect.error(fn, pattern, msg)` | Assert that calling `fn` raises an error, optionally matching Lua pattern `pattern`. |
+| `mare.test.expect.match(str, pattern, msg)` | Assert that string `str` matches Lua pattern `pattern`. |
+
 ## mare.text
 
 定义于 `types/mare/text.lua`.

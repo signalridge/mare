@@ -489,6 +489,52 @@ def audit(name: str) -> int:
         return count
 
 
+def audit_specs() -> int:
+    tests_dir = PRESET / "tests"
+    if not tests_dir.is_dir():
+        return 0
+    specs = sorted(tests_dir.rglob("*_spec.lua"))
+    if not specs:
+        return 0
+    with tempfile.TemporaryDirectory(prefix="mare-public-api-specs-") as directory:
+        workspace = Path(directory) / "workspace"
+        workspace.mkdir(parents=True)
+        shutil.copytree(PRESET / "types", workspace / "types")
+        name_map: dict[str, Path] = {}
+        for spec in specs:
+            rel = spec.relative_to(tests_dir)
+            flat = "__".join(rel.parts)
+            (workspace / flat).write_text(spec.read_text())
+            name_map[flat] = spec
+        imports = module_violations(workspace, "__specs__")
+        reports = diagnose(workspace)
+        count = len(imports)
+        for error in imports:
+            source = name_map.get(str(error["file"]), PRESET / "tests" / error["file"])
+            print(
+                f"{source.relative_to(ROOT)}:{error['line']}:{error['column']}: "
+                f"public-module: {error['message']}"
+            )
+        for uri, diagnostics in sorted(reports.items()):
+            relative = Path(unquote(urlparse(uri).path)).relative_to(workspace)
+            if relative.parts[0] == "types":
+                source = PRESET / relative
+            else:
+                source = name_map.get(relative.as_posix(), PRESET / "tests" / relative)
+            for diagnostic in diagnostics:
+                if diagnostic["code"] not in BOUNDARY_DIAGNOSTICS:
+                    continue
+                start = diagnostic["range"]["start"]
+                line = start["line"] + 1
+                message = diagnostic["message"].replace("\n", " ")
+                print(
+                    f"{source.relative_to(ROOT)}:{line}:{start['character'] + 1}: "
+                    f"{diagnostic['code']}: {message}"
+                )
+                count += 1
+        return count
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -507,7 +553,11 @@ def main() -> int:
         path.stem for path in (PRESET / "plugins").glob("*.lua")
     )
     count = sum(audit(name) for name in names)
-    print(f"public Lua API: {count} diagnostics across {len(names)} builtin(s)")
+    spec_count = 0
+    if not args.plugin:
+        spec_count = audit_specs()
+        count += spec_count
+    print(f"public Lua API: {count} diagnostics across {len(names)} builtin(s) and preset/tests")
     return int(count != 0)
 
 

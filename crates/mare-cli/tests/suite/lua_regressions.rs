@@ -1,72 +1,61 @@
-#!/usr/bin/env python3
-"""Regression tests for Lua plugin fixes (LZ120, LZ133, LZ57) using mare-main + MARE_DEV_PLUGINS."""
-import json
-import os
-import subprocess
-import sys
-import tempfile
+//! Process-level Lua plugin regression tests migrated from `scripts/test_lua_regressions.py`.
+//! Each test drives a real `mare --rpc` child process through `initialize` and `shutdown`.
 
-MARE_BIN = os.environ.get("MARE_BIN", os.path.expanduser("~/.cache/mare-dev/bin/mare-main"))
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEV_PLUGINS = os.environ.get("MARE_DEV_PLUGINS", os.path.join(REPO_ROOT, "crates/mare-plugin/preset/plugins"))
+use std::io::BufReader;
+use std::process::{Command, Stdio};
 
+use serde_json::{Value, json};
 
-def run_mare_app_ready(plugin_code, faux_script=None):
-    with tempfile.TemporaryDirectory() as tmp:
-        home = os.path.join(tmp, "home")
-        cwd = os.path.join(tmp, "proj")
-        os.makedirs(os.path.join(cwd, ".mare", "plugins"), exist_ok=True)
-        os.makedirs(home, exist_ok=True)
-        out_path = os.path.join(tmp, "result.json")
-        plugin_code = plugin_code.replace("__OUT_PATH__", out_path)
-        with open(os.path.join(cwd, ".mare", "plugins", "repro.lua"), "w") as f:
-            f.write(plugin_code)
+use crate::common::{LineRpc, mare_bin};
 
-        env = os.environ.copy()
-        env["HOME"] = home
-        env["MARE_HOME"] = home
-        env["MARE_DEV_PLUGINS"] = DEV_PLUGINS
-        if faux_script is not None:
-            script_path = os.path.join(tmp, "faux.json")
-            with open(script_path, "w") as f:
-                json.dump(faux_script, f)
-            env["MARE_FAUX_SCRIPT"] = script_path
+fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let cwd = tmp.path().join("proj");
+    std::fs::create_dir_all(cwd.join(".mare/plugins")).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
 
-        proc = subprocess.Popen(
-            [MARE_BIN, "--rpc", "--approve", "-m", "faux/echo", "-C", cwd],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-        )
+    let out_path = tmp.path().join("result.json");
+    let out_escaped = out_path.to_str().unwrap().replace('\\', "\\\\");
+    let plugin_code = plugin_code.replace("__OUT_PATH__", &out_escaped);
+    std::fs::write(cwd.join(".mare/plugins/repro.lua"), plugin_code).unwrap();
 
-        def rpc_call(req_id, method, params=None):
-            msg = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}
-            proc.stdin.write(json.dumps(msg) + "\n")
-            proc.stdin.flush()
-            while True:
-                line = proc.stdout.readline()
-                if not line:
-                    raise RuntimeError(f"EOF waiting for {method}; stderr={proc.stderr.read()}")
-                obj = json.loads(line)
-                if obj.get("id") == req_id:
-                    return obj
+    let mut cmd = Command::new(mare_bin());
+    cmd.args(["--rpc", "--approve", "-m", "faux/echo", "-C", cwd.to_str().unwrap()])
+        .env("HOME", &home)
+        .env("MARE_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
-        init = rpc_call(1, "initialize", {})
-        assert "result" in init, init
-        rpc_call(2, "shutdown", {})
-        proc.stdin.close()
-        rc = proc.wait(timeout=15)
-        stderr = proc.stderr.read()
-        if not os.path.exists(out_path):
-            raise RuntimeError(f"missing {out_path}; rc={rc}; stderr={stderr}")
-        with open(out_path) as f:
-            return json.load(f), rc, stderr
+    if let Some(script) = faux_script {
+        let script_path = tmp.path().join("faux.json");
+        std::fs::write(&script_path, script.to_string()).unwrap();
+        cmd.env("MARE_FAUX_SCRIPT", &script_path);
+    }
 
+    let mut child = cmd.spawn().unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
 
-def test_lz120_subagent_utf8_cut():
-    plugin = r"""
+    let init = rpc.call("initialize", json!({}), |_| json!(null));
+    assert!(init.get("result").is_some(), "initialize failed: {init}");
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "shutdown failed: {shutdown}");
+
+    drop(rpc.w);
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "mare --rpc exited with {:?}; stderr={stderr}", out.status.code());
+    assert!(out_path.exists(), "missing output file {}; stderr={stderr}", out_path.display());
+
+    let raw = std::fs::read_to_string(&out_path).unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+#[test]
+fn lz120_subagent_utf8_cut() {
+    let plugin = r#"
 return {
 	name = "repro",
 	inject = { "agent", "tools" },
@@ -91,28 +80,30 @@ return {
 		end)
 	end,
 }
-"""
-    faux = [
+"#;
+    let long_utf8 = format!("{}中z", "a".repeat(4095));
+    let faux = json!([
         {
             "tool_calls": [
                 {
                     "id": "call_sub_1",
                     "name": "subagent",
-                    "arguments": {"prompt": "go", "wait": False},
+                    "arguments": { "prompt": "go", "wait": false }
                 }
             ]
         },
-        {"text": ("a" * 4095) + "中z"},
-        {"text": "parent-done"},
-        {"text": "after-notify"},
-    ]
-    res, rc, _ = run_mare_app_ready(plugin, faux_script=faux)
-    assert rc == 0 and res["ok"] is True and res["has_trunc"] is True, res
-    print("PASS test_lz120_subagent_utf8_cut:", res)
+        { "text": long_utf8 },
+        { "text": "parent-done" },
+        { "text": "after-notify" }
+    ]);
+    let res = run_mare_app_ready(plugin, Some(faux));
+    assert_eq!(res["ok"], json!(true), "{res}");
+    assert_eq!(res["has_trunc"], json!(true), "{res}");
+}
 
-
-def test_lz133_archive_rollback_on_write_failure():
-    plugin = r"""
+#[test]
+fn lz133_archive_rollback_on_write_failure() {
+    let plugin = r#"
 return {
 	name = "repro",
 	inject = { "session", "agent" },
@@ -140,14 +131,16 @@ return {
 		end)
 	end,
 }
-"""
-    res, rc, _ = run_mare_app_ready(plugin)
-    assert rc == 0 and res["res_nil"] and res["same_id"] and res["same_path"], res
-    print("PASS test_lz133_archive_rollback_on_write_failure:", res)
+"#;
+    let res = run_mare_app_ready(plugin, None);
+    assert_eq!(res["res_nil"], json!(true), "{res}");
+    assert_eq!(res["same_id"], json!(true), "{res}");
+    assert_eq!(res["same_path"], json!(true), "{res}");
+}
 
-
-def test_lz161_archive_rollback_bypasses_before_switch_policy():
-    plugin = r"""
+#[test]
+fn lz161_archive_rollback_bypasses_before_switch_policy() {
+    let plugin = r#"
 return {
 	name = "repro",
 	inject = { "session", "agent" },
@@ -182,14 +175,17 @@ return {
 		end)
 	end,
 }
-"""
-    res, rc, _ = run_mare_app_ready(plugin)
-    assert rc == 0 and res["res_nil"] and res["no_rollback_err"] and res["same_id"] and res["same_path"], res
-    print("PASS test_lz161_archive_rollback_bypasses_before_switch_policy:", res)
+"#;
+    let res = run_mare_app_ready(plugin, None);
+    assert_eq!(res["res_nil"], json!(true), "{res}");
+    assert_eq!(res["no_rollback_err"], json!(true), "{res}");
+    assert_eq!(res["same_id"], json!(true), "{res}");
+    assert_eq!(res["same_path"], json!(true), "{res}");
+}
 
-
-def test_lz57_handoff_recovery_tool_call_persisted_before_execution():
-    plugin = r"""
+#[test]
+fn lz57_handoff_recovery_tool_call_persisted_before_execution() {
+    let plugin = r#"
 return {
 	name = "repro",
 	inject = { "session", "agent" },
@@ -255,21 +251,18 @@ return {
 		end)
 	end,
 }
-"""
-    faux = [{"text": "resumed-after-tool-call"}]
-    res, rc, _ = run_mare_app_ready(plugin, faux_script=faux)
-    assert (
-        rc == 0
-        and res["ev_kind"] == "finished"
-        and res["last_status"] == "settled"
-        and res["msg_count"] == 4
-        and res["last_text"] == "resumed-after-tool-call"
-    ), res
-    print("PASS test_lz57_handoff_recovery_tool_call_persisted_before_execution:", res)
+"#;
+    let faux = json!([{ "text": "resumed-after-tool-call" }]);
+    let res = run_mare_app_ready(plugin, Some(faux));
+    assert_eq!(res["ev_kind"], json!("finished"), "{res}");
+    assert_eq!(res["last_status"], json!("settled"), "{res}");
+    assert_eq!(res["msg_count"], json!(4), "{res}");
+    assert_eq!(res["last_text"], json!("resumed-after-tool-call"), "{res}");
+}
 
-
-def test_lz57_handoff_recovery_interrupted_assistant_not_settled():
-    plugin = r"""
+#[test]
+fn lz57_handoff_recovery_interrupted_assistant_not_settled() {
+    let plugin = r#"
 return {
 	name = "repro",
 	inject = { "session", "agent" },
@@ -331,16 +324,8 @@ return {
 		end)
 	end,
 }
-"""
-    res, rc, _ = run_mare_app_ready(plugin)
-    assert rc == 0 and res["ev_kind"] == "failed" and res["last_status"] == "failed", res
-    print("PASS test_lz57_handoff_recovery_interrupted_assistant_not_settled:", res)
-
-
-if __name__ == "__main__":
-    test_lz120_subagent_utf8_cut()
-    test_lz133_archive_rollback_on_write_failure()
-    test_lz161_archive_rollback_bypasses_before_switch_policy()
-    test_lz57_handoff_recovery_tool_call_persisted_before_execution()
-    test_lz57_handoff_recovery_interrupted_assistant_not_settled()
-    print("ALL 5 REGRESSION TESTS PASSED")
+"#;
+    let res = run_mare_app_ready(plugin, None);
+    assert_eq!(res["ev_kind"], json!("failed"), "{res}");
+    assert_eq!(res["last_status"], json!("failed"), "{res}");
+}
