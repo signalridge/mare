@@ -6,6 +6,9 @@
 //! touch the environment, so both runners stay correct.
 #![allow(dead_code)]
 
+mod pty;
+pub use pty::{MareCmd, PtySession, render_screen, tail};
+
 use std::fmt::Write as _;
 use std::future::Future;
 use std::path::{Path, PathBuf};
