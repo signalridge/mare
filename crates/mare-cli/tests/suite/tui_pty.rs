@@ -37,8 +37,18 @@ struct Pty {
     #[cfg(unix)]
     stop: Arc<AtomicBool>,
     reader: Option<std::thread::JoinHandle<()>>,
+    ready_file: PathBuf,
     home: tempfile::TempDir,
     _work: tempfile::TempDir,
+}
+
+fn poll_until(secs: u64, on_timeout: impl FnOnce() -> String, mut cond: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while !cond() {
+        assert!(Instant::now() < end, "{}", on_timeout());
+        // sleep-ok: polling interval for PTY output and child state
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 impl Pty {
@@ -58,11 +68,13 @@ impl Pty {
         let home = tempfile::tempdir().unwrap();
         let work = tempfile::tempdir().unwrap();
         let cfg = home.path().join("config");
+        let ready_file = home.path().join("ui-ready");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(
             cfg.join("init.lua"),
             format!(
-                "mare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\nmare.plugin(\"provider-faux\", {{ script_json = [==[{script}]==] }})\n{init_tail}"
+                "mare.setup {{ model = \"faux/echo\", logo = false, {setup} }}\nmare.plugin(\"provider-faux\", {{ script_json = [==[{script}]==] }}); mare.on(\"ui/ready\", function() mare.fs.write([==[{ready}]==], \"ready\") end)\n{init_tail}",
+                ready = ready_file.display()
             ),
         )
         .unwrap();
@@ -143,6 +155,7 @@ impl Pty {
             #[cfg(unix)]
             stop,
             reader: Some(reader_thread),
+            ready_file,
             home,
             _work: work,
         }
@@ -153,11 +166,17 @@ impl Pty {
     }
 
     fn wait_for(&self, what: &str, f: impl Fn(&str) -> bool) {
-        let end = Instant::now() + Duration::from_secs(60);
-        while !f(&self.text()) {
-            assert!(Instant::now() < end, "timed out waiting for {what}; output tail: {:?}", tail(&self.text(), 600));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        poll_until(
+            60,
+            || format!("timed out waiting for {what}; output tail: {:?}", tail(&self.text(), 600)),
+            || f(&self.text()),
+        );
+    }
+
+    /// Wait for `ui/ready` (startup settled) and the rendered input box.
+    fn wait_ready(&self) {
+        self.wait_for("the ui/ready event", |_| self.ready_file.exists());
+        self.wait_for("the input box", |s| s.contains(INPUT_BOX));
     }
 
     /// Type `text` and press Enter until `sent` shows: Enter while startup is still in progress
@@ -173,6 +192,7 @@ impl Pty {
                 if sent(&self.text()) {
                     return;
                 }
+                // sleep-ok: polling interval between startup-submit retries
                 std::thread::sleep(Duration::from_millis(20));
             }
             assert!(Instant::now() < end, "timed out waiting for {what}; output tail: {:?}", tail(&self.text(), 600));
@@ -248,6 +268,7 @@ impl Pty {
                 }
                 panic!("mare did not exit; output tail: {:?}", tail(&self.text(), 600));
             }
+            // sleep-ok: polling interval waiting for child exit
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -300,18 +321,16 @@ fn quitting_restores_the_terminal() {
     // Unix: a shell owns the tty and records `stty -a` after mare exits (Windows has no stty: its
     // console mode restore is covered by `mare-tui` unit tests)
     let mut p = Pty::start(json!([]), cfg!(unix));
-    p.wait_for("the input box", |s| s.contains(INPUT_BOX));
+    p.wait_ready();
     let startup = p.text();
     p.send(b"\x04"); // Ctrl+D on an empty input quits
     p.wait_exit(15);
     // the shell recorded the tty state after mare exited: cooked again
     #[cfg(unix)]
     {
-        let end = Instant::now() + Duration::from_secs(WAIT_SECS);
-        while !stty_file(p.home.path()).exists() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let stty = std::fs::read_to_string(stty_file(p.home.path())).unwrap_or_default();
+        let stty_path = stty_file(p.home.path());
+        poll_until(WAIT_SECS, || format!("timed out waiting for {}", stty_path.display()), || stty_path.exists());
+        let stty = std::fs::read_to_string(stty_path).unwrap_or_default();
         let flags: Vec<&str> = stty.split_whitespace().collect();
         assert!(flags.contains(&"icanon") && flags.contains(&"echo"), "tty left in raw mode: {stty}");
     }
@@ -334,7 +353,7 @@ fn quitting_restores_the_terminal() {
 #[test]
 fn a_hangup_exits_with_the_session_on_disk() {
     let mut p = Pty::start(json!([{ "text": "remember this answer" }]), false);
-    p.wait_for("the input box", |s| s.contains(INPUT_BOX));
+    p.wait_ready();
     p.prompt("keep me", "the answer", |s| s.contains("remember this answer"));
     p.hang_up();
     let _ = p.wait_exit(15);
@@ -353,7 +372,7 @@ fn a_hangup_exits_with_the_session_on_disk() {
 fn ctrl_c_interrupts_the_turn_then_quits() {
     let slow = "z".repeat(3000);
     let mut p = Pty::start(json!([{ "text": slow, "delay_ms": 20 }]), false);
-    p.wait_for("the input box", |s| s.contains(INPUT_BOX));
+    p.wait_ready();
     p.prompt("go slowly", "streaming", |s| s.contains("zzzzzzzz"));
     // first level: interrupts the turn — the stream stops — and mare keeps running
     p.send(b"\x03");
@@ -361,6 +380,7 @@ fn ctrl_c_interrupts_the_turn_then_quits() {
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         let a = zs(&p.text());
+        // sleep-ok: stability window verifying z-stream stopped after Ctrl+C
         std::thread::sleep(Duration::from_millis(400));
         if zs(&p.text()) == a {
             break;
@@ -398,7 +418,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
         false,
         "plugins = { tools = { shell_session = \"fresh\" }, permissions = { preset = \"full-access\", untrusted_preset = \"full-access\" } }",
     );
-    p.wait_for("the input box", |s| s.contains(INPUT_BOX));
+    p.wait_ready();
     p.prompt("go", "the command", |s| screen(s).contains("SLEEPPID="));
     let end = Instant::now() + Duration::from_secs(60);
     let pid = loop {
@@ -412,6 +432,7 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
             break pid;
         }
         assert!(Instant::now() < end, "the command never started; screen:\n{}", screen(&p.text()));
+        // sleep-ok: polling interval waiting for SLEEPPID in PTY screen
         std::thread::sleep(Duration::from_millis(20));
     };
     // SAFETY: probing a pid with signal 0 sends nothing. A killed process whose new parent
@@ -428,22 +449,20 @@ fn a_second_ctrl_c_while_stopping_sigkills_the_process_group() {
     assert!(alive(pid), "INT and TERM are ignored: still running");
     let forced = Instant::now();
     p.send(b"\x03");
-    while alive(pid) {
-        assert!(
-            forced.elapsed() < Duration::from_secs(5),
-            "the second Ctrl+C didn't SIGKILL the group; output tail: {:?}",
-            tail(&p.text(), 600)
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    poll_until(
+        5,
+        || format!("the second Ctrl+C didn't SIGKILL the group; output tail: {:?}", tail(&p.text(), 600)),
+        || !alive(pid),
+    );
+    let _ = forced;
     assert!(p.running(), "forcing the stop doesn't quit");
     // the killed job is reaped asynchronously: until then it still counts as running and Ctrl+D
     // rightly asks "exit and stop it?" — quit once the stopping state is over
-    let end = Instant::now() + Duration::from_secs(WAIT_SECS);
-    while screen(&p.text()).contains("Ctrl+C again to force") {
-        assert!(Instant::now() < end, "the stop never finished; screen:\n{}", screen(&p.text()));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    poll_until(
+        WAIT_SECS,
+        || format!("the stop never finished; screen:\n{}", screen(&p.text())),
+        || !screen(&p.text()).contains("Ctrl+C again to force"),
+    );
     p.send(b"\x04");
     p.wait_exit(15);
 }
@@ -566,6 +585,7 @@ fn a_terminal_gone_without_sighup_still_exits() {
             let _ = child.0.kill();
             panic!("mare kept running after its terminal closed without a SIGHUP");
         }
+        // sleep-ok: polling interval waiting for child exit after PTY close
         std::thread::sleep(Duration::from_millis(50));
     }
 }
@@ -583,10 +603,11 @@ fn a_broken_init_lua_asks_before_the_ui() {
     assert!(!shown.contains("Ask mare anything"), "the dialog comes before the main UI");
     p.send(b"3");
     p.wait_for("the main UI", |s| s.contains("Ask mare anything"));
+    p.wait_ready();
     p.prompt("hello", "the config refusal and restored draft", |s| config_refusal_restored(&screen(s)));
     // the refused text is back in the input box: one Ctrl+C clears it, two more quit
     p.send(b"\x03");
-    std::thread::sleep(Duration::from_millis(200));
+    p.wait_for("the cleared input box", |s| !screen(s).contains("│ ❯ hello "));
     p.send(b"\x03\x03");
     p.wait_exit(15);
 
@@ -630,6 +651,7 @@ fn the_config_error_dialog_opens_the_editor_and_rechecks() {
     p.wait_for("the dialog", |s| s.contains("Config error"));
     p.send(b"\r");
     p.wait_for("the main UI", |s| s.contains("Ask mare anything"));
+    p.wait_ready();
     p.prompt("hello", "the answer", |s| s.contains("fixed and answered"));
     p.send(b"\x03\x03");
     p.wait_exit(15);

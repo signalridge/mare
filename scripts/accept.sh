@@ -340,6 +340,15 @@ case "$(uname -s)" in
 		;;
 esac
 
+step "new sleeps selftest" python3 scripts/check_new_sleeps.py --self-test
+if [ -e .git ]; then
+	case "$(uname -s)" in
+		MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "new sleeps" "Unix git diff gate only" ;;
+		*) step "new sleeps" python3 scripts/check_new_sleeps.py ;;
+	esac
+else
+	skip "new sleeps" "no .git"
+fi
 step "temporary-file cleanup" check_tmp_leaks
 
 if [ -n "$steps_filter" ] && [ ! -s "$table" ]; then

@@ -44,6 +44,10 @@ class AcceptanceTempTests(unittest.TestCase):
                     shutil.copyfile(
                         Path(__file__).with_name("accept.sh"), scripts / "accept.sh"
                     )
+                    shutil.copyfile(
+                        Path(__file__).with_name("check_new_sleeps.py"),
+                        scripts / "check_new_sleeps.py",
+                    )
                     (scripts / "check_test_flags.sh").write_text("exit 0\n")
                     commands = root / "bin"
                     commands.mkdir()
