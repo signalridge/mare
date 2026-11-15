@@ -1,5 +1,7 @@
 -- llm.login: login / logout flows, login I/O and the `mare login` CLI (login/cli);
 -- part of the `llm` plugin (plugins/llm.lua), loaded at the start of its apply (SPEC §3.2.1).
+local lib = require("mare_lib")
+
 return function(D)
 	local ctx = D.ctx
 	local providers, llm = D.providers, D.llm
@@ -63,7 +65,7 @@ return function(D)
 		local key = lio.key or lio.ask(title or (name .. " API key"), { secret = true })
 		key = key and key:match("^%s*(.-)%s*$")
 		if not key or key == "" then
-			error("no API key given", 0)
+			lib.fail("llm.login_failed", "no API key given")
 		end
 		llm.auth_set(llm, caller, name, { type = "api_key", key = key })
 		llm.invalidate_api_key(llm, caller, name)
@@ -74,7 +76,8 @@ return function(D)
 	function llm.login(_, caller, name, lio)
 		local p = providers[name]
 		if not (p and p.login) then
-			error(
+			lib.fail(
+				"llm.unknown_provider",
 				("%s has no login (known: %s)"):format(
 					tostring(name),
 					(function()
@@ -86,15 +89,20 @@ return function(D)
 						end
 						return table.concat(n, ", ")
 					end)()
-				),
-				0
+				)
 			)
 		end
 		-- an interactive flow needs someone to answer: a frontend or an explicit key
 		if not (lio and (lio.key or lio.ask)) and mare.mode == "rpc" and not mare.ui.connected() then
-			error("interactive login requires a connected UI or an explicit key", 0)
+			lib.fail("llm.needs_ui", "interactive login requires a connected UI or an explicit key")
 		end
-		p.login(llm.login_io(llm, caller, lio))
+		local logged_in, failure = pcall(p.login, llm.login_io(llm, caller, lio))
+		if not logged_in then
+			if type(failure) == "table" and type(failure.code) == "string" then
+				error(failure, 0)
+			end
+			lib.fail("llm.login_failed", tostring(failure))
+		end
 		key_cache[name] = nil
 		ctx:emit("llm/providers-changed")
 		ctx:emit("llm/login", { provider = name })

@@ -255,13 +255,13 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
     assert!(res["error"].is_null(), "{ok}");
     assert_eq!(res["structured"], json!({ "answer": "ok", "count": 5 }), "{ok}");
 
-    // Reusing `requestId` with a different `outputSchema` triggers REQUEST_ID_CONFLICT (-32003).
+    // Reusing `requestId` with a different `outputSchema` triggers `request_id_conflict`.
     let conflict = c.call(
         "prompt",
         json!({ "text": "hi", "outputSchema": { "type": "object" }, "requestId": "req-1", "wait": true }),
         |_| json!(null),
     );
-    assert_eq!(conflict["error"]["code"], -32003, "{conflict}");
+    assert_eq!(conflict["error"]["data"]["code"], "request_id_conflict", "{conflict}");
 
     // Output violating schema fails with `error_kind == "invalid_output"`.
     let failed = c.call("prompt", json!({ "text": "hi", "outputSchema": schema, "wait": true }), |_| json!(null));

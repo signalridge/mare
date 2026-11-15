@@ -199,25 +199,84 @@ pub struct RpcError {
     pub data: Option<Value>,
 }
 
-/// Standard JSON-RPC error codes (+ mare-specific ones in the -32000 range).
+/// JSON-RPC error numbers (SPEC 5.8.1): the standard five, `-32800` for cancellation and
+/// `-32000` for everything else. What an error is says `error.data.code`, from
+/// [`ErrorCode`](errors::CORE); `error.data.data` holds the code's additional data.
 pub mod codes {
     pub const PARSE_ERROR: i64 = -32700;
     pub const INVALID_REQUEST: i64 = -32600;
     pub const METHOD_NOT_FOUND: i64 = -32601;
     pub const INVALID_PARAMS: i64 = -32602;
     pub const INTERNAL_ERROR: i64 = -32603;
-    /// the agent is busy and the request can't be queued
-    pub const BUSY: i64 = -32001;
-    /// unsupported protocol major version
-    pub const UNSUPPORTED_VERSION: i64 = -32002;
-    /// `prompt` reused a `requestId` with different content
-    pub const REQUEST_ID_CONFLICT: i64 = -32003;
-    /// requested capability or media type has no supporting backend/model
-    pub const UNSUPPORTED: i64 = -32004;
-    pub const SERVICE_TIMEOUT: i64 = -32010;
-    pub const SERVICE_DISCONNECTED: i64 = -32011;
-    pub const SERVICE_DENIED: i64 = -32012;
-    pub const SERVICE_CANCELLED: i64 = -32800;
+    pub const SERVER_ERROR: i64 = -32000;
+    pub const CANCELLED: i64 = -32800;
+}
+
+/// The error vocabulary shared by Lua error values and RPC `error.data.code` (`ErrorCode`).
+pub mod errors {
+    pub use mare_shared::errors::*;
+}
+
+impl RpcError {
+    /// An error with a vocabulary code: its JSON-RPC number follows from the code.
+    pub fn coded(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: errors::rpc_number(code),
+            message: message.into(),
+            data: Some(serde_json::json!({ "code": code })),
+        }
+    }
+    /// The same error carrying the code's additional data (`error.data.data`).
+    pub fn with_data(mut self, data: Value) -> Self {
+        if let Some(Value::Object(object)) = &mut self.data {
+            object.insert("data".into(), data);
+        }
+        self
+    }
+    /// The vocabulary code of this error (`error.data.code`).
+    pub fn error_code(&self) -> Option<&str> {
+        self.data.as_ref()?.get("code")?.as_str()
+    }
+    /// Every error sent has `data.code` and the number that code implies. A call site that
+    /// gave only a number gets the code that number stands for; other fields it put in `data`
+    /// move under `data.data`.
+    pub fn normalized(self) -> Self {
+        let mut object = match self.data {
+            Some(Value::Object(object)) => object,
+            Some(other) => serde_json::Map::from_iter([("data".to_owned(), other)]),
+            None => serde_json::Map::new(),
+        };
+        let code = match object.remove("code") {
+            Some(Value::String(code)) => code,
+            _ => match self.code {
+                codes::PARSE_ERROR => "parse_error",
+                codes::INVALID_REQUEST => "invalid_request",
+                codes::METHOD_NOT_FOUND => "method_not_found",
+                codes::INVALID_PARAMS => "invalid_arguments",
+                codes::CANCELLED => "cancelled",
+                _ => "internal",
+            }
+            .to_owned(),
+        };
+        // the code's data as given; an older call site's other `data` fields join it
+        let inner = match (object.remove("data"), object.is_empty()) {
+            (inner, true) => inner,
+            (Some(Value::Object(mut inner)), false) => {
+                inner.extend(object);
+                Some(Value::Object(inner))
+            }
+            (None, false) => Some(Value::Object(object)),
+            (Some(other), false) => {
+                object.insert("data".to_owned(), other);
+                Some(Value::Object(object))
+            }
+        };
+        let mut data = serde_json::Map::from_iter([("code".to_owned(), Value::String(code.clone()))]);
+        if let Some(inner) = inner {
+            data.insert("data".to_owned(), inner);
+        }
+        Self { code: errors::rpc_number(&code), message: self.message, data: Some(Value::Object(data)) }
+    }
 }
 
 impl Message {
@@ -248,7 +307,7 @@ impl Message {
         Self::rpc_error(id, RpcError { code, message: message.into(), data: None })
     }
     pub fn rpc_error(id: Option<RequestId>, error: RpcError) -> Self {
-        Self { jsonrpc: JSONRPC.into(), id, method: None, params: None, result: None, error: Some(error) }
+        Self { jsonrpc: JSONRPC.into(), id, method: None, params: None, result: None, error: Some(error.normalized()) }
     }
 }
 

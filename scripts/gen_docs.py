@@ -118,6 +118,11 @@ STRINGS = {
         "ja": "コールバック（mare → クライアントへのリクエスト）",
     },
     "rpc.errors": {"en": "Error codes", "zh": "错误码", "ja": "エラーコード"},
+    "rpc.errors_intro": {
+        "en": "An error's `data.code` says what failed and `data.data` carries its additional data. A service's own codes are `<service>.<name>`, declared by its contract (`services.list` shows them); anything else is `internal`.",
+        "zh": "错误的 `data.code` 说明出了什么错，`data.data` 是附加数据。服务自己的错误码写作 `<服务>.<名字>`，由服务契约声明（`services.list` 会列出）；其余一律为 `internal`。",
+        "ja": "エラーの `data.code` は何が失敗したかを、`data.data` は追加データを表します。サービス独自のコードは `<サービス>.<名前>` で、サービスの契約が宣言します（`services.list` に表示）。それ以外はすべて `internal` です。",
+    },
     "rpc.cols": {
         "en": ("Field", "Type", "Required", "Description"),
         "zh": ("字段", "类型", "必填", "说明"),
@@ -618,9 +623,16 @@ def gen_rpc(catalog: dict, lang: str) -> str:
         out += [f"## {STRINGS[section][lang]}", ""]
         for name in sorted(catalog.get(key, {})):
             out += rpc_entry(catalog, name, catalog[key][name], lang, "###")
-    out += [f"## {STRINGS['rpc.errors'][lang]}", "", "| code | name |", "|---|---|"]
-    for name, code in sorted(catalog.get("errors", {}).items(), key=lambda kv: -kv[1]):
-        out.append(f"| `{code}` | `{name}` |")
+    out += [
+        f"## {STRINGS['rpc.errors'][lang]}",
+        "",
+        STRINGS["rpc.errors_intro"][lang],
+        "",
+        "| `data.code` | number | meaning |",
+        "|---|---|---|",
+    ]
+    for name, entry in catalog.get("errors", {}).items():
+        out.append(f"| `{name}` | `{entry['number']}` | {cell(entry['meaning'])} |")
     return "\n".join(out).rstrip() + "\n"
 
 

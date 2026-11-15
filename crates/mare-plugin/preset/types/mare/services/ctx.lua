@@ -197,9 +197,11 @@ function Ctx:provide(name, impl, opts) end
 ---@field registration? boolean Lua returns a disposer; JSON callers get {registration_id}
 ---@field optional? boolean
 ---@field unconfined? boolean backend executes outside local confinement; active sandboxes refuse it
+---@field errors? string[] names of the service errors (the contract's `errors`) this method raises; default: any of them
 ---@class mare.ServiceContract
 ---@field doc? string
 ---@field methods table<string,mare.ServiceMethodSpec>
+---@field errors? table<string,{doc: string, data?: table}> the service's own errors, name -> meaning and the JSON Schema of their data; raised as `<service>.<name>`
 ---@class mare.ServiceProvideOptions
 ---@field contract? mare.ServiceContract|{required:string[],optional?:string[]} explicit contract for a new runtime service
 

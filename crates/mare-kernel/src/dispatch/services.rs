@@ -80,15 +80,10 @@ end
 -- Run an admitted call and settle its result under the guard.
 local function finish(g, fn, cur, caller, ...)
   if g == nil then return fn(cur, caller, ...) end
-  -- the provider's own errors become error values too (a value it raised passes unchanged)
+  -- the provider's own errors become error values too: core and declared codes keep their
+  -- data, anything else is a bounded `internal` (SPEC 5.8.1)
   local r = table.pack(pcall(fn, cur, caller, ...))
-  if not r[1] then
-    local e = r[2]
-    if type(e) ~= "table" then
-      e = setmetatable({ code = "failed", message = tostring(e) }, ERROR)
-    end
-    error(e, 3)
-  end
+  if not r[1] then error(g.fail(r[2]), 3) end
   if not g.typed then return table.unpack(r, 2, r.n) end
   local value, failure = g.leave(table.pack(table.unpack(r, 2, r.n)))
   if failure ~= nil then error(failure, 3) end
@@ -286,6 +281,7 @@ impl Kernel {
                 one.required.iter().collect::<BTreeSet<_>>() == two.required.iter().collect::<BTreeSet<_>>()
                     && one.optional.iter().collect::<BTreeSet<_>>() == two.optional.iter().collect::<BTreeSet<_>>()
                     && one.methods == two.methods
+                    && one.errors == two.errors
             };
             let contract = match (declarations.as_slice(), options.contract.as_ref()) {
                 ([one], Some(proposed)) if !same(one, proposed) => {

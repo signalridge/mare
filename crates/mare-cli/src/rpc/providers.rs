@@ -92,25 +92,25 @@ pub(super) fn handle_stream_delta(conn: &Conn, params: proto::ProviderStreamDelt
     }
 }
 
-pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, (i64, String)> {
-    let invalid = |message: String| (codes::INVALID_PARAMS, message);
+pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, (&'static str, String)> {
+    let invalid = |message: String| ("invalid_arguments", message);
     match method {
         methods::PROVIDERS_REGISTER => {
             let def: proto::ProviderRegisterParams = params_req(params).map_err(invalid)?;
-            register(conn, def).await.map_err(|e| (codes::INVALID_PARAMS, e.to_string()))
+            register(conn, def).await.map_err(|e| ("invalid_arguments", e.to_string()))
         }
         methods::PROVIDERS_UNREGISTER => {
             let req: proto::ProviderUnregisterParams = params_req(params).map_err(invalid)?;
             let registration = conn.provider_registrations.borrow_mut().remove(&req.id);
             let removed = if let Some(registration) = registration {
                 registration.cancel.cancel();
-                registration.remove.call_async::<bool>(()).await.map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
+                registration.remove.call_async::<bool>(()).await.map_err(|e| ("internal", e.to_string()))?
             } else {
                 false
             };
             Ok(json!({ "removed": removed }))
         }
-        _ => Err((codes::METHOD_NOT_FOUND, "unknown provider operation".into())),
+        _ => Err(("method_not_found", "unknown provider operation".into())),
     }
 }
 

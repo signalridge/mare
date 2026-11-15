@@ -1,0 +1,112 @@
+//! The error vocabulary (SPEC 5.8.1, "错误"): one string code space for Lua error values and
+//! RPC `error.data.code`. Core codes are listed here; a service's own codes are declared by its
+//! contract (`errors`) and written `<service>.<name>`. Every other error becomes `internal`.
+
+/// Core codes, with what each means. `mare-protocol` re-exports this list as its `ErrorCode`
+/// catalog; the state namespace codes share the space.
+pub const CORE: &[(&str, &str)] = &[
+    ("parse_error", "the message is not valid JSON"),
+    ("invalid_request", "the message is not a valid request"),
+    ("method_not_found", "no such method, or it is not exported to this caller"),
+    ("invalid_arguments", "the arguments do not match the method's schema"),
+    ("invalid_result", "the provider's result does not match the method's schema"),
+    ("internal", "an unexpected failure; the message is bounded and carries no raw error value"),
+    ("cancelled", "cancelled by the caller, an owner release or a shutdown"),
+    ("timed_out", "a deadline passed before the work finished"),
+    ("disconnected", "the connection that implements or awaits the call went away"),
+    ("rejected", "a remote implementation refused the call"),
+    ("denied", "not allowed for the connection this work runs for"),
+    ("unavailable", "the service or its provider is not available"),
+    ("unknown_session", "no session with that id"),
+    ("stale_session", "the session changed since the id was obtained"),
+    ("overloaded", "admission refused before the work started; try again later"),
+    ("busy", "the target cannot take the request now and it cannot be queued"),
+    ("unsupported", "no backend or model supports the requested capability"),
+    ("unsupported_version", "the protocol major version is not supported"),
+    ("request_id_conflict", "a request id was reused with different content"),
+    // the state namespace (mare-protocol StateErrorCode)
+    ("invalid_namespace", "the state namespace name is not valid"),
+    ("invalid_value", "the state value is not valid"),
+    ("read_only", "the state namespace is read-only here"),
+    ("lock_timeout", "the state lock was not acquired in time"),
+    ("corrupt", "the stored state cannot be read"),
+    ("revision_exhausted", "the state revision counter is exhausted"),
+    ("io", "the state could not be read or written"),
+    ("unknown_state", "the state outcome is unknown"),
+];
+
+/// The longest error message passed on, in bytes; longer ones are cut at a character boundary.
+pub const MESSAGE_LIMIT: usize = 1024;
+
+/// JSON-RPC numbers: the five standard ones, `-32800` for cancellation (mare convention) and
+/// `-32000` for everything else (SPEC 5.8.1).
+pub const SERVER_ERROR: i64 = -32000;
+
+pub fn is_core(code: &str) -> bool {
+    CORE.iter().any(|(name, _)| *name == code)
+}
+
+/// The JSON-RPC number of a code.
+pub fn rpc_number(code: &str) -> i64 {
+    match code {
+        "parse_error" => -32700,
+        "invalid_request" => -32600,
+        "method_not_found" => -32601,
+        "invalid_arguments" => -32602,
+        "internal" => -32603,
+        "cancelled" => -32800,
+        _ => SERVER_ERROR,
+    }
+}
+
+/// A valid name for a declared service error: lowercase snake_case.
+pub fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// `<service>.<name>` of a declared service error.
+pub fn domain_code(service: &str, name: &str) -> String {
+    format!("{service}.{name}")
+}
+
+/// A message cut to [`MESSAGE_LIMIT`] bytes (first line only for an `internal` error, where the
+/// rest is usually a traceback).
+pub fn bounded(message: &str) -> String {
+    let mut end = message.len().min(MESSAGE_LIMIT);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    message[..end].to_owned()
+}
+
+/// The message of an `internal` error made from an arbitrary failure: its first line, bounded,
+/// without mlua's `runtime error: ` prefixes.
+pub fn internal_message(text: &str) -> String {
+    let mut first = text.lines().next().unwrap_or_default();
+    while let Some(rest) = first.strip_prefix("runtime error: ") {
+        first = rest;
+    }
+    bounded(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_are_the_standard_five_cancellation_and_server_error() {
+        let numbers: std::collections::BTreeSet<i64> = CORE.iter().map(|(code, _)| rpc_number(code)).collect();
+        assert_eq!(numbers, [-32800, -32700, -32603, -32602, -32601, -32600, -32000].into_iter().collect());
+        assert_eq!(rpc_number("theme.not_found"), SERVER_ERROR);
+    }
+
+    #[test]
+    fn messages_are_bounded_at_a_character_boundary() {
+        let long = "é".repeat(MESSAGE_LIMIT);
+        let cut = bounded(&long);
+        assert!(cut.len() <= MESSAGE_LIMIT && cut.chars().all(|c| c == 'é'));
+        assert_eq!(internal_message("runtime error: boom\nstack traceback:\n\t..."), "boom");
+    }
+}

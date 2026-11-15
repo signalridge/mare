@@ -47,6 +47,13 @@ function M.guard_tool_declarations(body) end
 ---@return string|nil err
 function M.parse_args(raw) end
 
+--- Raise a coded error value `{code, message, data?}` (mare.Error) for a service contract: a core
+--- code or one the service declares (`<service>.<name>`). Prints as `code: message`.
+---@param code string
+---@param message string
+---@param data? any JSON data the code's declaration describes
+function M.fail(code, message, data) end
+
 --- `try again in 1.5s` / `in 20ms` / `in 2 seconds` in a rate-limit message → milliseconds.
 ---@param message any
 ---@return integer|nil

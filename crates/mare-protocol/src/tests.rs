@@ -109,7 +109,7 @@ fn schema_includes_realtime_video_and_capabilities() {
         assert!(cat["methods"][method].is_object(), "missing method {method} in schema");
     }
     assert!(cat["notifications"][methods::REALTIME_AUDIO_DELTA].is_object());
-    assert_eq!(cat["errors"]["unsupported"], codes::UNSUPPORTED);
+    assert_eq!(cat["errors"]["unsupported"]["number"], codes::SERVER_ERROR);
     let server_caps = &cat["methods"]["initialize"]["result"]["$defs"]["ServerCapabilities"]["properties"];
     assert!(server_caps["video"].is_object());
     assert!(server_caps["realtime"].is_object());
@@ -134,4 +134,29 @@ fn envelope_schema_pins_the_version_and_requires_an_id_on_errors() {
     assert_eq!(envelope["properties"]["jsonrpc"]["const"], "2.0", "{envelope}");
     assert_eq!(envelope["if"]["required"], serde_json::json!(["error"]), "{envelope}");
     assert_eq!(envelope["then"]["required"], serde_json::json!(["id"]), "{envelope}");
+}
+
+/// Every error sent carries `data.code`, and its number follows from that code (SPEC 5.8.1):
+/// a call site that gave only a number gets the code it stands for; its other `data` fields
+/// move under `data.data`.
+#[test]
+fn every_sent_error_has_a_vocabulary_code() {
+    let sent = |error: RpcError| {
+        serde_json::to_value(Message::rpc_error(Some(RequestId::Number(1)), error)).unwrap()["error"].clone()
+    };
+    let plain = sent(RpcError { code: codes::INVALID_PARAMS, message: "bad".into(), data: None });
+    assert_eq!(plain, serde_json::json!({ "code": -32602, "message": "bad", "data": { "code": "invalid_arguments" } }));
+    let extra = sent(RpcError {
+        code: codes::INTERNAL_ERROR,
+        message: "x".into(),
+        data: Some(serde_json::json!({ "path": "/p" })),
+    });
+    assert_eq!(extra["data"], serde_json::json!({ "code": "internal", "data": { "path": "/p" } }));
+    let coded = sent(RpcError::coded("busy", "full").with_data(serde_json::json!([1])));
+    assert_eq!(
+        coded,
+        serde_json::json!({ "code": -32000, "message": "full", "data": { "code": "busy", "data": [1] } })
+    );
+    assert_eq!(sent(RpcError::coded("cancelled", "c"))["code"], -32800);
+    assert_eq!(sent(RpcError::coded("theme.not_found", "n"))["code"], -32000);
 }

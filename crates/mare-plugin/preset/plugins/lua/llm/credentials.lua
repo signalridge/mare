@@ -1,5 +1,7 @@
 -- llm.credentials: credential sources, login hints, login status and status lines;
 -- part of the `llm` plugin (plugins/llm.lua), loaded at the start of its apply (SPEC §3.2.1).
+local lib = require("mare_lib")
+
 return function(D)
 	local providers, state, llm = D.providers, D.state, D.llm
 	local read_auth = D.auth_store.read_auth
@@ -198,7 +200,7 @@ return function(D)
 	--- auth_status(provider?) -> JSON-safe masked credential status without secrets
 	function llm.auth_status(self, caller, provider_name)
 		if provider_name ~= nil and (type(provider_name) ~= "string" or provider_name == "") then
-			error("provider must be a non-empty string", 0)
+			lib.fail("invalid_arguments", "provider must be a non-empty string")
 		end
 		local rows = {}
 		local matched = false
@@ -224,7 +226,7 @@ return function(D)
 			end
 		end
 		if provider_name ~= nil and not matched then
-			error("unknown provider: " .. provider_name, 0)
+			lib.fail("llm.unknown_provider", "unknown provider: " .. provider_name)
 		end
 		return {
 			providers = mare.json.array(rows),

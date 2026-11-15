@@ -32,7 +32,7 @@ fn prompt_request_ids_are_idempotent() {
     assert_eq!(again["result"]["turnId"], turn, "{again}");
     assert_eq!(again["result"]["duplicate"], true, "{again}");
     let conflict = c.call("prompt", json!({ "text": "something else", "requestId": "r1" }), |_| json!(null));
-    assert_eq!(conflict["error"]["code"], -32003, "{conflict}");
+    assert_eq!(conflict["error"]["data"]["code"], "request_id_conflict", "{conflict}");
     // a new id starts a new turn
     let other = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r2" }), |_| json!(null));
     assert_ne!(other["result"]["turnId"], turn, "{other}");
@@ -89,7 +89,7 @@ fn prompt_request_id_survives_session_switch_a_b_a() {
 
     let conflict_a =
         c.call("prompt", json!({ "text": "changed A", "wait": true, "requestId": "r-aba" }), |_| json!(null));
-    assert_eq!(conflict_a["error"]["code"], -32003, "{conflict_a}");
+    assert_eq!(conflict_a["error"]["data"]["code"], "request_id_conflict", "{conflict_a}");
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();

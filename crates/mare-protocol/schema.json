@@ -19909,18 +19909,113 @@
     ]
   },
   "errors": {
-    "parseError": -32700,
-    "invalidRequest": -32600,
-    "methodNotFound": -32601,
-    "invalidParams": -32602,
-    "internalError": -32603,
-    "busy": -32001,
-    "unsupportedVersion": -32002,
-    "requestIdConflict": -32003,
-    "unsupported": -32004,
-    "serviceTimeout": -32010,
-    "serviceDisconnected": -32011,
-    "serviceDenied": -32012,
-    "serviceCancelled": -32800
+    "parse_error": {
+      "number": -32700,
+      "meaning": "the message is not valid JSON"
+    },
+    "invalid_request": {
+      "number": -32600,
+      "meaning": "the message is not a valid request"
+    },
+    "method_not_found": {
+      "number": -32601,
+      "meaning": "no such method, or it is not exported to this caller"
+    },
+    "invalid_arguments": {
+      "number": -32602,
+      "meaning": "the arguments do not match the method's schema"
+    },
+    "invalid_result": {
+      "number": -32000,
+      "meaning": "the provider's result does not match the method's schema"
+    },
+    "internal": {
+      "number": -32603,
+      "meaning": "an unexpected failure; the message is bounded and carries no raw error value"
+    },
+    "cancelled": {
+      "number": -32800,
+      "meaning": "cancelled by the caller, an owner release or a shutdown"
+    },
+    "timed_out": {
+      "number": -32000,
+      "meaning": "a deadline passed before the work finished"
+    },
+    "disconnected": {
+      "number": -32000,
+      "meaning": "the connection that implements or awaits the call went away"
+    },
+    "rejected": {
+      "number": -32000,
+      "meaning": "a remote implementation refused the call"
+    },
+    "denied": {
+      "number": -32000,
+      "meaning": "not allowed for the connection this work runs for"
+    },
+    "unavailable": {
+      "number": -32000,
+      "meaning": "the service or its provider is not available"
+    },
+    "unknown_session": {
+      "number": -32000,
+      "meaning": "no session with that id"
+    },
+    "stale_session": {
+      "number": -32000,
+      "meaning": "the session changed since the id was obtained"
+    },
+    "overloaded": {
+      "number": -32000,
+      "meaning": "admission refused before the work started; try again later"
+    },
+    "busy": {
+      "number": -32000,
+      "meaning": "the target cannot take the request now and it cannot be queued"
+    },
+    "unsupported": {
+      "number": -32000,
+      "meaning": "no backend or model supports the requested capability"
+    },
+    "unsupported_version": {
+      "number": -32000,
+      "meaning": "the protocol major version is not supported"
+    },
+    "request_id_conflict": {
+      "number": -32000,
+      "meaning": "a request id was reused with different content"
+    },
+    "invalid_namespace": {
+      "number": -32000,
+      "meaning": "the state namespace name is not valid"
+    },
+    "invalid_value": {
+      "number": -32000,
+      "meaning": "the state value is not valid"
+    },
+    "read_only": {
+      "number": -32000,
+      "meaning": "the state namespace is read-only here"
+    },
+    "lock_timeout": {
+      "number": -32000,
+      "meaning": "the state lock was not acquired in time"
+    },
+    "corrupt": {
+      "number": -32000,
+      "meaning": "the stored state cannot be read"
+    },
+    "revision_exhausted": {
+      "number": -32000,
+      "meaning": "the state revision counter is exhausted"
+    },
+    "io": {
+      "number": -32000,
+      "meaning": "the state could not be read or written"
+    },
+    "unknown_state": {
+      "number": -32000,
+      "meaning": "the state outcome is unknown"
+    }
   }
 }

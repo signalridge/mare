@@ -53,7 +53,7 @@ pub(crate) const MAX_LINE: usize = 64 * 1024 * 1024;
 /// of the user can't make the session buffer 64 MiB per line.
 pub(crate) const PEER_MAX_LINE: usize = 1024 * 1024;
 
-/// Requests handled concurrently; more are refused with -32001 (Codex error_code.rs:7 overloaded).
+/// Requests handled concurrently; more are refused with `overloaded` (Codex error_code.rs:7).
 const MAX_INFLIGHT: usize = 256;
 
 /// What reading one line produced.
@@ -413,10 +413,12 @@ async fn serve_inner<R, W>(
                     continue;
                 }
                 if conn.inflight.get() >= MAX_INFLIGHT {
-                    conn.send(&Message::error(
+                    conn.send(&Message::rpc_error(
                         Some(id),
-                        codes::BUSY,
-                        format!("server overloaded: {MAX_INFLIGHT} requests in flight; retry later"),
+                        proto::RpcError::coded(
+                            "overloaded",
+                            format!("server overloaded: {MAX_INFLIGHT} requests in flight; retry later"),
+                        ),
                     ));
                     continue;
                 }
@@ -962,7 +964,7 @@ pub(super) mod tests {
                     let (id, req) = call("initialize", json!({"protocolVersion": bad_version}));
                     rpc_send(&mut cw, req).await;
                     let msg = read_reply(&mut cr, id).await;
-                    assert_eq!(msg["error"]["code"], codes::UNSUPPORTED_VERSION, "{bad_version}: {msg}");
+                    assert_eq!(msg["error"]["data"]["code"], "unsupported_version", "{bad_version}: {msg}");
 
                     // Connection stays uninitialized after a rejected initialize.
                     let (id, req) = call("options.get", json!({}));
@@ -1262,7 +1264,7 @@ pub(super) mod tests {
                 )
                 .await;
                 let conflict = rpc_read_reply(&mut cr2, 3).await;
-                assert_eq!(conflict["error"]["code"], -32003, "{conflict}");
+                assert_eq!(conflict["error"]["data"]["code"], "request_id_conflict", "{conflict}");
 
                 drop(cw2);
                 drop(cr2);

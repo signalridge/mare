@@ -12,7 +12,7 @@ read/write lines gets what an SDK would offer — custom tools, hooks, UI callba
   entry is extracted. RPC field names are camelCase; event payloads use their documented names.
 - **Versioning**: `major.minor` (two non-negative integers separated by `.`). New optional fields,
   methods and events bump the minor; removals or renames bump the major. `initialize` rejects a
-  malformed version or a different explicit major with `-32002`; omitting `protocolVersion` selects
+  malformed version or a different explicit major with `unsupported_version`; omitting `protocolVersion` selects
   the server's current 2.3 contract and is not 1.x negotiation. Requests other than `initialize`
   and `shutdown` are rejected (`-32600`) until an `initialize` handshake succeeds on that
   connection (including after a rejected `initialize`).
@@ -57,7 +57,7 @@ Interactive sessions (and `--rpc`/headless runs started with `--peer`) also list
   clients can't reach newer sessions.
 - **Bounded input.** A request line on the peer socket is at most 1 MiB (longer lines are
   skipped and answered with `-32600`); at most 32 inbound messages wait for the user at once,
-  more are refused with `-32001` until some are answered.
+  more are refused with `busy` until some are answered.
 
 - **Default methods only.** A peer may call `initialize`, `peer.info`,
   `status.get`, `peer.message`, `peer.notify_when_idle` and `shutdown` (which ends only that
@@ -132,7 +132,7 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | method | params | notes |
 |---|---|---|
 | `session.new` / `session.resume` / `session.fork` / `session.list` | `{}` / `{session}` / `{beforeEntry?}` / `{all?}` | session management; new/resume/fork return `{id?, path?, name?, generation?}` |
-| `prompt` | `{text, attachments?: [{kind?: "file"\|"image"\|"video", path?, data?, mime?, url?, name?}], content?: [ContentPart], wait?, requestId?, outputSchema?}` | returns `{started, queued, turnId?, result?}`; `outputSchema` (a JSON Schema, checked up front: `-32602` if malformed or the agent is busy) is passed to the provider and the final answer is parsed and validated: `result.structured` on success, `error_kind: "invalid_output"` on failure; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`). Video/audio attachments or content parts are explicitly rejected with `-32004` (`unsupported`) when no capable backend/model is available. `requestId` makes it idempotent per session: a repeat with the same id and content returns the first answer (`turnId`, `duplicate: true`, no `result`) without starting another turn; the same id with different content fails with `-32003`; an empty id or one over 1024 UTF-8 bytes is rejected with `-32602` before anything runs |
+| `prompt` | `{text, attachments?: [{kind?: "file"\|"image"\|"video", path?, data?, mime?, url?, name?}], content?: [ContentPart], wait?, requestId?, outputSchema?}` | returns `{started, queued, turnId?, result?}`; `outputSchema` (a JSON Schema, checked up front: `-32602` if malformed or the agent is busy) is passed to the provider and the final answer is parsed and validated: `result.structured` on success, `error_kind: "invalid_output"` on failure; `wait: true` answers after the turn; while busy the prompt is queued as a follow-up (`queued: true`, no `turnId`). Video/audio attachments or content parts are explicitly rejected with `unsupported` (`unsupported`) when no capable backend/model is available. `requestId` makes it idempotent per session: a repeat with the same id and content returns the first answer (`turnId`, `duplicate: true`, no `result`) without starting another turn; the same id with different content fails with `request_id_conflict`; an empty id or one over 1024 UTF-8 bytes is rejected with `-32602` before anything runs |
 | `prompt.try` | `{text, sessionId, generation, attachments?: [{path? \| data?, mime?}], options?: {system?, tools?, source?}}` | atomic idle admission; starts a turn immediately when idle and `{sessionId, generation}` match (`{status: "started", turn_id}`), or rejects without enqueueing (`status: "busy" \| "stale" \| "rejected"`, `error?`) |
 | `session.messages` | `{}` | `{messages}`: the model-visible conversation |
 | `session.entries` | `{}` | `{entries, leaf?}`: every session entry (tree: `id` / `parent`) |
@@ -160,9 +160,9 @@ human approval deadline in milliseconds. When omitted, approvals have no deadlin
 | `tools.unregister` | `{ids: [string]}` | revoke host tools registered on this connection; returns `{ok, removed}` |
 | `hooks.subscribe` | `{hooks: [{event, mode: "emit"\|"bail"\|"waterfall"\|"policy", priority?}]}` | atomic batch subscription to kernel events; policy subscriptions require `capabilities.hooks=true`; every event dispatched through `ctx:policy` / `Kernel::policy` invokes the callback as `policy` (fail-closed), regardless of subscription mode or event name; returns `{ok, ids}` |
 | `hooks.unsubscribe` | `{ids: [string]}` | revoke hook subscriptions registered on this connection; returns `{ok, removed}` |
-| `realtime.start` | `{model?, outputModality?: "audio"\|"text", voice?, transport?, instructions?}` | start a realtime audio session; returns `-32004` (`{"kind":"unsupported","capability":"realtime"}`) when no realtime audio backend is available |
-| `realtime.append` | `{sessionId?, audio?: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}, text?}` | append audio/text to a realtime session; returns `-32004` when no realtime audio backend is available |
-| `realtime.stop` | `{sessionId?, reason?}` | stop a realtime audio session; returns `-32004` (`{"kind":"unsupported","capability":"realtime"}`) when no realtime audio backend is available |
+| `realtime.start` | `{model?, outputModality?: "audio"\|"text", voice?, transport?, instructions?}` | start a realtime audio session; returns `unsupported` (`data.data.capability` = `"realtime"`) when no realtime audio backend is available |
+| `realtime.append` | `{sessionId?, audio?: {data, sampleRate, numChannels, format?, samplesPerChannel?, itemId?}, text?}` | append audio/text to a realtime session; returns `unsupported` when no realtime audio backend is available |
+| `realtime.stop` | `{sessionId?, reason?}` | stop a realtime audio session; returns `unsupported` (`data.data.capability` = `"realtime"`) when no realtime audio backend is available |
 | `fs.read` / `fs.write` | `{path, maxBytes?}` / `{path, dataBase64, atomic?, createNew?}` | policy-constrained file read/write (enforces active sandbox + `deny_read`, `RESOLVE_BENEATH`, and active snapshot capture) |
 | `fs.list` / `fs.stat` | `{path}` | policy-constrained directory listing (filtered by `can_read`) and file metadata (`isFile`, `isDirectory`, `size`, `createdAtMs`, `modifiedAtMs`, `mode?`, `nlink?`) |
 | `fs.watch` / `fs.unwatch` | `{path}` / `{watchId}` | connection-scoped policy-filtered file/tree watching (`{watchId, path, truncated?}`; `truncated: true` if >8192 readable entries; includes `.git` unless denied by `can_read`; `fs/changed` notifications; cleaned up on disconnect) |
@@ -250,12 +250,15 @@ shared session.
 
 ## Errors
 
-Standard JSON-RPC codes (`-32700` parse, `-32600` invalid request, including calls before a
-successful `initialize`, `-32601` unknown method,
-`-32602` invalid params, `-32603` internal; also a method not allowed on the peer socket) plus
-`-32001` busy, `-32002` unsupported protocol version, `-32003` a `prompt` `requestId` reused
-with different content, and `-32004` unsupported capability or media input (no supporting
-backend/model).
+Every error carries `error.data.code`, a name from the vocabulary Lua error values use, and
+`error.data.data` for that code's additional data (SPEC 5.8.1). The number only groups codes: the
+five standard JSON-RPC numbers (`-32700` parse_error, `-32600` invalid_request, including calls
+before a successful `initialize`, `-32601` method_not_found, also a method not allowed on the
+peer socket, `-32602` invalid_arguments, `-32603` internal), `-32800` cancelled, and `-32000`
+for every other code: `overloaded`, `busy`, `unsupported_version`, `request_id_conflict`,
+`unsupported` (`data.data.capability`), `timed_out`, `disconnected`, `denied`, `rejected`, the
+state namespace codes, and a service's own `<service>.<name>` codes. `mare rpc schema` lists them
+under `errors`.
 
 ### Recoverable output
 
@@ -345,9 +348,11 @@ Provider/caller disposal, capability withdrawal and disconnect cancel pending ca
 replies are ignored. $/cancelRequest {id} cancels the exact cooperative call on that
 connection, including its reverse callback wait.
 
-Errors use -32602 for arguments, -32601 for unavailable methods, -32603 for handler/result
-failures, -32010 timeout, -32011 callback disconnect, -32012 confinement refusal and -32800
-cancellation. Completed side effects are not rolled back. Reply loss is an unknown outcome,
+Errors are `invalid_arguments` for arguments, `method_not_found` for unavailable methods,
+`invalid_result` for results, `timed_out`, `disconnected`, `denied` (confinement or access) and
+`cancelled`. A provider's error keeps its code and `data` when the code is a core code or one its
+contract declares (`errors`, shown by `services.list`); anything else is `internal` with a
+bounded message and no raw error value. Completed side effects are not rolled back. Reply loss is an unknown outcome,
 never an automatic retry. A wire request ID is not a durable operation identity.
 
 ### Fenced-code presentations

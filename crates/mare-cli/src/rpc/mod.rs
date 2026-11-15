@@ -385,6 +385,15 @@ impl Conn {
             Some(Ok(Err(error))) => {
                 if self.closed.get() {
                     Err(mare_kernel::ServiceCallError::CallbackDisconnected)
+                } else if let Some(code) = error.error_code().map(str::to_owned) {
+                    // a coded error from the remote implementation: checked against the
+                    // contract like any provider error (a code it does not declare is `internal`)
+                    let data = error.data.as_ref().and_then(|data| data.get("data")).cloned();
+                    Err(mare_kernel::ServiceCallError::Coded(mare_kernel::ErrorValue {
+                        code,
+                        message: mare_shared::errors::bounded(&error.message),
+                        data,
+                    }))
                 } else {
                     Err(mare_kernel::ServiceCallError::CallbackRejected(error.message))
                 }

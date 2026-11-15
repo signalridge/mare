@@ -27,12 +27,12 @@ pub(super) fn check_policy(
     op: &str,
     path: &Path,
     cwd: &Path,
-) -> Result<(), (i64, String)> {
+) -> Result<(), (&'static str, String)> {
     let Some(policy) = policy else { return Ok(()) };
     policy.check(op, &path.to_string_lossy(), cwd).map_err(|d| {
         let marker = policy.denial_marker(&d);
         let detail = d.path.as_deref().unwrap_or("");
-        (codes::INVALID_PARAMS, if detail.is_empty() { marker } else { format!("{marker}: {detail}") })
+        ("invalid_arguments", if detail.is_empty() { marker } else { format!("{marker}: {detail}") })
     })
 }
 
@@ -159,8 +159,8 @@ fn diff_snapshots(prev: &BTreeMap<PathBuf, EntryMeta>, next: &BTreeMap<PathBuf, 
     changed
 }
 
-pub(super) async fn handle_read(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::FsReadParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_read(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::FsReadParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let path = resolve_path(&conn.host.cwd, &req.path);
     let policy = active_policy(&conn.host);
     check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)?;
@@ -170,16 +170,16 @@ pub(super) async fn handle_read(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i6
     let max = req.max_bytes;
     let bytes = tokio::task::spawn_blocking(move || read_capped(&physical, max, &shown))
         .await
-        .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
-        .map_err(|e| (codes::INVALID_PARAMS, format!("fs.read `{}`: {e}", req.path)))?;
+        .map_err(|e| ("internal", e.to_string()))?
+        .map_err(|e| ("invalid_arguments", format!("fs.read `{}`: {e}", req.path)))?;
     let res = proto::FsReadResult { data_base64: STANDARD.encode(&bytes) };
     Ok(serde_json::to_value(res).unwrap_or(J::Null))
 }
 
-pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::FsWriteParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::FsWriteParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let bytes =
-        STANDARD.decode(&req.data_base64).map_err(|e| (codes::INVALID_PARAMS, format!("invalid dataBase64: {e}")))?;
+        STANDARD.decode(&req.data_base64).map_err(|e| ("invalid_arguments", format!("invalid dataBase64: {e}")))?;
     let path = resolve_path(&conn.host.cwd, &req.path);
     let policy = active_policy(&conn.host);
     check_policy(policy.as_ref(), "write", &path, &conn.host.cwd)?;
@@ -195,14 +195,14 @@ pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         Ok::<(), std::io::Error>(())
     })
     .await
-    .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
-    .map_err(|e| (codes::INVALID_PARAMS, format!("fs.write `{}`: {e}", req.path)))?;
+    .map_err(|e| ("internal", e.to_string()))?
+    .map_err(|e| ("invalid_arguments", format!("fs.write `{}`: {e}", req.path)))?;
     conn.watch_wake.notify_waiters();
     Ok(serde_json::to_value(proto::FsWriteResult {}).unwrap_or(J::Null))
 }
 
-pub(super) async fn handle_list(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::FsListParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_list(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::FsListParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let dir = resolve_path(&conn.host.cwd, &req.path);
     let policy = active_policy(&conn.host);
     check_policy(policy.as_ref(), "read", &dir, &conn.host.cwd)?;
@@ -229,13 +229,13 @@ pub(super) async fn handle_list(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i6
         Ok(out)
     })
     .await
-    .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
-    .map_err(|e| (codes::INVALID_PARAMS, format!("fs.list `{}`: {e}", req.path)))?;
+    .map_err(|e| ("internal", e.to_string()))?
+    .map_err(|e| ("invalid_arguments", format!("fs.list `{}`: {e}", req.path)))?;
     Ok(serde_json::to_value(proto::FsListResult { entries }).unwrap_or(J::Null))
 }
 
-pub(super) async fn handle_stat(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::FsStatParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_stat(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::FsStatParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let path = resolve_path(&conn.host.cwd, &req.path);
     let policy = active_policy(&conn.host);
     check_policy(policy.as_ref(), "read", &path, &conn.host.cwd)?;
@@ -261,17 +261,17 @@ pub(super) async fn handle_stat(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i6
         })
     })
     .await
-    .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
-    .map_err(|e| (codes::INVALID_PARAMS, format!("fs.stat `{}`: {e}", req.path)))?;
+    .map_err(|e| ("internal", e.to_string()))?
+    .map_err(|e| ("invalid_arguments", format!("fs.stat `{}`: {e}", req.path)))?;
     Ok(serde_json::to_value(res).unwrap_or(J::Null))
 }
 
-pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::FsWatchParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::FsWatchParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let active = conn.fs_watches.borrow().len() + conn.fs_watches_reserved.get();
     if active >= MAX_WATCHES_PER_CONN {
         return Err((
-            codes::BUSY,
+            "busy",
             format!(
                 "too many active filesystem watches ({MAX_WATCHES_PER_CONN} max per connection); unwatch one first"
             ),
@@ -295,10 +295,10 @@ pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
     let policy_snap = policy.clone();
     let initial = tokio::task::spawn_blocking(move || snapshot_tree(&watch_target, policy_snap.as_ref()))
         .await
-        .map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?
-        .map_err(|e| (codes::INVALID_PARAMS, format!("fs.watch `{}`: {e}", req.path)))?;
+        .map_err(|e| ("internal", e.to_string()))?
+        .map_err(|e| ("invalid_arguments", format!("fs.watch `{}`: {e}", req.path)))?;
     if conn.closed.get() {
-        return Err((codes::INTERNAL_ERROR, "connection closed".into()));
+        return Err(("internal", "connection closed".into()));
     }
     let watch_id = uuid::Uuid::new_v4().to_string();
     let watch_path = physical.to_string_lossy().into_owned();
@@ -348,8 +348,8 @@ pub(super) async fn handle_watch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         .unwrap_or(J::Null))
 }
 
-pub(super) async fn handle_unwatch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::FsUnwatchParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_unwatch(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::FsUnwatchParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let handle = conn.fs_watches.borrow_mut().remove(&req.watch_id);
     if let Some(handle) = handle {
         handle.abort();

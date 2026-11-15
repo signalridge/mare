@@ -15,11 +15,7 @@ fn rpc_err(code: i64, message: impl Into<String>) -> proto::RpcError {
 }
 
 fn unsupported(capability: &str, message: impl Into<String>) -> proto::RpcError {
-    proto::RpcError {
-        code: codes::UNSUPPORTED,
-        message: message.into(),
-        data: Some(json!({ "kind": "unsupported", "capability": capability })),
-    }
+    proto::RpcError::coded("unsupported", message).with_data(json!({ "capability": capability }))
 }
 
 fn supports_video(_host: &Host) -> bool {
@@ -37,9 +33,11 @@ const MAX_ATTACHMENT_BYTES: u64 = 32 * 1024 * 1024;
 fn check_read_policy(host: &Host, raw_path: &str) -> Result<std::path::PathBuf, proto::RpcError> {
     let path = mare_binding::fs::resolve_path(&host.cwd, raw_path);
     let policy = super::fs_rpc::active_policy(host);
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &path, &host.cwd).map_err(|(c, m)| rpc_err(c, m))?;
+    super::fs_rpc::check_policy(policy.as_ref(), "read", &path, &host.cwd)
+        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
     let physical = mare_binding::ossandbox::resolve(&path);
-    super::fs_rpc::check_policy(policy.as_ref(), "read", &physical, &host.cwd).map_err(|(c, m)| rpc_err(c, m))?;
+    super::fs_rpc::check_policy(policy.as_ref(), "read", &physical, &host.cwd)
+        .map_err(|(c, m)| proto::RpcError::coded(c, m))?;
     Ok(physical)
 }
 
@@ -497,16 +495,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::COMMANDS_REGISTER | methods::COMMANDS_LIST | methods::COMMANDS_UNREGISTER => {
             super::commands::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
         }
-        methods::PROVIDERS_REGISTER | methods::PROVIDERS_UNREGISTER => {
-            super::providers::handle(conn, method, p).await.map_err(|(code, message)| rpc_err(code, message))
-        }
+        methods::PROVIDERS_REGISTER | methods::PROVIDERS_UNREGISTER => super::providers::handle(conn, method, p)
+            .await
+            .map_err(|(code, message)| proto::RpcError::coded(code, message)),
         methods::INITIALIZE => {
             let ip: proto::InitializeParams = params(p).map_err(invalid)?;
             if let Some(v) = &ip.protocol_version
                 && !proto::compatible(v)
             {
-                return Err(rpc_err(
-                    codes::UNSUPPORTED_VERSION,
+                return Err(proto::RpcError::coded(
+                    "unsupported_version",
                     format!("protocol {v} is not supported (server speaks {})", proto::PROTOCOL_VERSION),
                 ));
             }
@@ -761,8 +759,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     drop(content);
                     if let Some((prev_fp, prev)) = PROMPT_REQUESTS.with(|m| m.borrow_mut().get(&sid, rid)) {
                         if prev_fp != fingerprint {
-                            return Err(rpc_err(
-                                codes::REQUEST_ID_CONFLICT,
+                            return Err(proto::RpcError::coded(
+                                "request_id_conflict",
                                 format!("requestId {rid:?} was already used for a different prompt"),
                             ));
                         }
@@ -852,7 +850,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let mut reply = host.abort_with_inputs_for(ap.request_id.as_deref()).await.map_err(|e| {
                 let msg = e.to_string();
                 if let Some(rest) = msg.strip_prefix("REQUEST_ID_CONFLICT: ") {
-                    rpc_err(codes::REQUEST_ID_CONFLICT, rest.to_string())
+                    proto::RpcError::coded("request_id_conflict", rest.to_string())
                 } else {
                     internal(e)
                 }
@@ -1204,7 +1202,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::PEER_MESSAGE => {
             let mp: proto::PeerMessageParams = params_req(p).map_err(invalid)?;
             let notify_when_idle = mp.notify_when_idle;
-            let status = inbound_message(conn, mp).await.map_err(|(code, message)| rpc_err(code, message))?;
+            let status =
+                inbound_message(conn, mp).await.map_err(|(code, message)| proto::RpcError::coded(code, message))?;
             // Invalid/refused messages must not leave an idle subscription behind.
             if notify_when_idle {
                 conn.idle_waiters.set(conn.idle_waiters.get().saturating_add(1));
@@ -1213,11 +1212,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::PEER_IDLE_SUBSCRIBE => {
             let params: proto::PeerIdleSubscribeParams = params_req(p).map_err(invalid)?;
-            inbound::subscribe_idle(conn, params).await.map_err(|(code, message)| rpc_err(code, message))
+            inbound::subscribe_idle(conn, params).await.map_err(|(code, message)| proto::RpcError::coded(code, message))
         }
         methods::PEER_IDLE_UNSUBSCRIBE => {
             let params: proto::PeerIdleUnsubscribeParams = params_req(p).map_err(invalid)?;
-            inbound::unsubscribe_idle(conn, params).map_err(|(code, message)| rpc_err(code, message))
+            inbound::unsubscribe_idle(conn, params).map_err(|(code, message)| proto::RpcError::coded(code, message))
         }
         methods::PEER_NOTIFY_WHEN_IDLE => {
             conn.idle_waiters.set(conn.idle_waiters.get() + 1);
@@ -1259,16 +1258,18 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 .await
                 .map_err(internal)
         }
-        methods::FS_READ => fs_rpc::handle_read(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::FS_WRITE => fs_rpc::handle_write(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::FS_LIST => fs_rpc::handle_list(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::FS_STAT => fs_rpc::handle_stat(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::PROCESS_SPAWN => proc_rpc::handle_spawn(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::PROCESS_WRITE => proc_rpc::handle_write(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::PROCESS_KILL => proc_rpc::handle_kill(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
-        methods::PROCESS_RESIZE => proc_rpc::handle_resize(conn, p).await.map_err(|(c, m)| rpc_err(c, m)),
+        methods::FS_READ => fs_rpc::handle_read(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
+        methods::FS_WRITE => fs_rpc::handle_write(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
+        methods::FS_LIST => fs_rpc::handle_list(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
+        methods::FS_STAT => fs_rpc::handle_stat(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
+        methods::FS_WATCH => fs_rpc::handle_watch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
+        methods::FS_UNWATCH => fs_rpc::handle_unwatch(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
+        methods::PROCESS_SPAWN => proc_rpc::handle_spawn(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
+        methods::PROCESS_WRITE => proc_rpc::handle_write(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
+        methods::PROCESS_KILL => proc_rpc::handle_kill(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m)),
+        methods::PROCESS_RESIZE => {
+            proc_rpc::handle_resize(conn, p).await.map_err(|(c, m)| proto::RpcError::coded(c, m))
+        }
         methods::PACKAGES_STATUS => super::packages::packages_status(host, p).await.map_err(|(c, m)| rpc_err(c, m)),
         methods::PACKAGES_INSTALL => super::packages::packages_action(host, super::packages::PkgOp::Install, p)
             .await

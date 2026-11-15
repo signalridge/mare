@@ -114,20 +114,20 @@ async fn pump_pipe(
     }
 }
 
-pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::ProcessSpawnParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::ProcessSpawnParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     if req.process_handle.is_empty() {
-        return Err((codes::INVALID_PARAMS, "processHandle must not be empty".into()));
+        return Err(("invalid_arguments", "processHandle must not be empty".into()));
     }
     if req.command.is_empty() {
-        return Err((codes::INVALID_PARAMS, "command must not be empty".into()));
+        return Err(("invalid_arguments", "command must not be empty".into()));
     }
     if conn.procs.borrow().contains_key(&req.process_handle) {
-        return Err((codes::INVALID_PARAMS, format!("processHandle `{}` is already active", req.process_handle)));
+        return Err(("invalid_arguments", format!("processHandle `{}` is already active", req.process_handle)));
     }
     if conn.procs.borrow().len() >= MAX_PROCS_PER_CONN {
         return Err((
-            codes::BUSY,
+            "busy",
             format!(
                 "too many active processes ({MAX_PROCS_PER_CONN} max per connection); kill or wait for one to exit"
             ),
@@ -137,7 +137,7 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
     let policy = active_policy(&conn.host);
     check_policy(policy.as_ref(), "read", &cwd, &conn.host.cwd)?;
     if !cwd.is_dir() {
-        return Err((codes::INVALID_PARAMS, format!("cwd `{}` is not a directory", cwd.display())));
+        return Err(("invalid_arguments", format!("cwd `{}` is not a directory", cwd.display())));
     }
     let cwd_str = cwd.to_string_lossy().into_owned();
     let prog = &req.command[0];
@@ -151,7 +151,7 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         let size = req.size.unwrap_or(proto::ProcessTerminalSize { rows: 24, cols: 80 });
         let pty_proc = Arc::new(
             pty::Pty::spawn_confined(prog, args, &cwd_str, &env, size.cols, size.rows, policy, owner, approver)
-                .map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?,
+                .map_err(|e| ("invalid_arguments", e.to_string()))?,
         );
         let pty_task = pty_proc.clone();
         let p_conn = conn.clone();
@@ -178,7 +178,7 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         conn.procs.borrow_mut().insert(handle.clone(), ProcEntry::Pty { pty: pty_proc, task });
     } else {
         let mut raw = proc::spawn_confined(prog, args, &cwd_str, &env, true, policy, owner, approver)
-            .map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+            .map_err(|e| ("invalid_arguments", e.to_string()))?;
         let pid = raw.pid;
         #[cfg(test)]
         if let Some(p) = pid {
@@ -229,12 +229,12 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
     Ok(serde_json::to_value(proto::ProcessSpawnResult { process_handle: handle }).unwrap_or(J::Null))
 }
 
-pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::ProcessWriteParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::ProcessWriteParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let bytes = if req.data_base64.is_empty() {
         Vec::new()
     } else {
-        STANDARD.decode(&req.data_base64).map_err(|e| (codes::INVALID_PARAMS, format!("invalid dataBase64: {e}")))?
+        STANDARD.decode(&req.data_base64).map_err(|e| ("invalid_arguments", format!("invalid dataBase64: {e}")))?
     };
     enum Target {
         Piped(Arc<AsyncMutex<Option<ChildStdin>>>),
@@ -244,7 +244,7 @@ pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         let procs = conn.procs.borrow();
         let entry = procs
             .get(&req.process_handle)
-            .ok_or_else(|| (codes::INVALID_PARAMS, format!("unknown processHandle `{}`", req.process_handle)))?;
+            .ok_or_else(|| ("invalid_arguments", format!("unknown processHandle `{}`", req.process_handle)))?;
         match entry {
             ProcEntry::Piped { stdin, .. } => Target::Piped(stdin.clone()),
             ProcEntry::Pty { pty, .. } => Target::Pty(pty.clone()),
@@ -255,10 +255,10 @@ pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
             let mut guard = stdin.lock().await;
             if !bytes.is_empty() {
                 let Some(w) = guard.as_mut() else {
-                    return Err((codes::INVALID_PARAMS, "stdin is closed".into()));
+                    return Err(("invalid_arguments", "stdin is closed".into()));
                 };
-                w.write_all(&bytes).await.map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
-                w.flush().await.map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+                w.write_all(&bytes).await.map_err(|e| ("invalid_arguments", e.to_string()))?;
+                w.flush().await.map_err(|e| ("invalid_arguments", e.to_string()))?;
             }
             if req.close_stdin {
                 guard.take();
@@ -266,41 +266,41 @@ pub(super) async fn handle_write(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i
         }
         Target::Pty(pty) => {
             if req.close_stdin {
-                return Err((codes::INVALID_PARAMS, "cannot close stdin on a PTY process".into()));
+                return Err(("invalid_arguments", "cannot close stdin on a PTY process".into()));
             }
             if !bytes.is_empty() {
-                pty.write(&bytes).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+                pty.write(&bytes).map_err(|e| ("invalid_arguments", e.to_string()))?;
             }
         }
     }
     Ok(serde_json::to_value(proto::ProcessWriteResult {}).unwrap_or(J::Null))
 }
 
-pub(super) async fn handle_kill(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::ProcessKillParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_kill(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::ProcessKillParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let mut procs = conn.procs.borrow_mut();
     let entry = procs
         .get_mut(&req.process_handle)
-        .ok_or_else(|| (codes::INVALID_PARAMS, format!("unknown processHandle `{}`", req.process_handle)))?;
+        .ok_or_else(|| ("invalid_arguments", format!("unknown processHandle `{}`", req.process_handle)))?;
     entry.kill();
     Ok(serde_json::to_value(proto::ProcessKillResult {}).unwrap_or(J::Null))
 }
 
-pub(super) async fn handle_resize(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (i64, String)> {
-    let req: proto::ProcessResizeParams = params_req(p).map_err(|e| (codes::INVALID_PARAMS, e))?;
+pub(super) async fn handle_resize(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&'static str, String)> {
+    let req: proto::ProcessResizeParams = params_req(p).map_err(|e| ("invalid_arguments", e))?;
     let pty = {
         let procs = conn.procs.borrow();
         let entry = procs
             .get(&req.process_handle)
-            .ok_or_else(|| (codes::INVALID_PARAMS, format!("unknown processHandle `{}`", req.process_handle)))?;
+            .ok_or_else(|| ("invalid_arguments", format!("unknown processHandle `{}`", req.process_handle)))?;
         match entry {
             ProcEntry::Pty { pty, .. } => pty.clone(),
             ProcEntry::Piped { .. } => {
-                return Err((codes::INVALID_PARAMS, "process was not started with tty=true".into()));
+                return Err(("invalid_arguments", "process was not started with tty=true".into()));
             }
         }
     };
-    pty.resize(req.size.cols, req.size.rows).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+    pty.resize(req.size.cols, req.size.rows).map_err(|e| ("invalid_arguments", e.to_string()))?;
     Ok(serde_json::to_value(proto::ProcessResizeResult {}).unwrap_or(J::Null))
 }
 

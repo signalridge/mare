@@ -237,7 +237,7 @@ return function(ctx, cfg, defaults)
 		end
 		local def = lookup(name)
 		if not def then
-			error("unknown theme: " .. tostring(name))
+			require("mare_lib").fail("theme.unknown_theme", "unknown theme: " .. tostring(name))
 		end
 		return def, def.variants[appearance] or def.variants.dark or def.variants.light
 	end

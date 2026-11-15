@@ -69,6 +69,17 @@ pub struct MethodSpec {
     /// with its LuaLS function type. They have no wire form: JSON callers never send them, the
     /// proxy does not encode them.
     pub callbacks: BTreeMap<String, String>,
+    /// The service errors this method raises (names in the contract's `errors`); `None` when
+    /// the method does not say, then any of them.
+    pub errors: Option<Vec<String>>,
+}
+
+/// One of a service's own errors (`errors = { name = { doc, data? } }`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErrorSpec {
+    pub doc: String,
+    /// JSON Schema of the error's `data`; without one the error carries no data.
+    pub data: Option<Json>,
 }
 
 /// May work done for a restricted caller (a peer's request) call `method`? Default deny: a
@@ -255,6 +266,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
                 | "optional"
                 | "authorizes"
                 | "callbacks"
+                | "errors"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
@@ -386,6 +398,15 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     if !callbacks.is_empty() && !rest {
         return Err(error(service, format!("`{method}` callbacks are fields of the trailing opts (`...`)")));
     }
+    let errors = match table.get::<Value>("errors")? {
+        Value::Nil => None,
+        Value::Table(list) => Some(
+            list.sequence_values::<String>()
+                .collect::<mlua::Result<Vec<_>>>()
+                .map_err(|_| error(service, format!("`{method}` errors lists the service error names it raises")))?,
+        ),
+        _ => return Err(error(service, format!("`{method}` errors lists the service error names it raises"))),
+    };
     Ok(MethodSpec {
         doc,
         expose,
@@ -400,7 +421,69 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         typed,
         authorizes,
         callbacks,
+        errors,
     })
+}
+
+/// The service's own error codes, `<service>.<name>` → `{doc, data?}` (`services.list`).
+pub fn declared_errors(service: &str, contract: &ServiceContract) -> BTreeMap<String, Json> {
+    contract
+        .errors
+        .iter()
+        .map(|(name, spec)| {
+            let mut entry = json!({ "doc": spec.doc });
+            if let Some(data) = &spec.data {
+                entry["data"] = data.clone();
+            }
+            (mare_shared::errors::domain_code(service, name), entry)
+        })
+        .collect()
+}
+
+/// The service errors `method` may raise, by name: its own list, or every one.
+pub fn method_errors(contract: &ServiceContract, method: &str) -> BTreeMap<String, ErrorSpec> {
+    let listed = contract.methods.get(method).and_then(|spec| spec.errors.as_ref());
+    contract
+        .errors
+        .iter()
+        .filter(|(name, _)| listed.is_none_or(|list| list.contains(name)))
+        .map(|(name, spec)| (name.clone(), spec.clone()))
+        .collect()
+}
+
+/// `errors = { name = { doc = "what it means", data = <JSON Schema>? } }`: the service's own
+/// codes, raised as `<service>.<name>`.
+fn parse_errors(lua: &Lua, service: &str, value: Value) -> mlua::Result<BTreeMap<String, ErrorSpec>> {
+    let shape = || error(service, "`errors` maps each error name to `{ doc = ..., data = <schema>? }`");
+    let table = match value {
+        Value::Nil => return Ok(BTreeMap::new()),
+        Value::Table(table) => table,
+        _ => return Err(shape()),
+    };
+    let mut errors = BTreeMap::new();
+    for row in table.pairs::<Value, Value>() {
+        let (Value::String(key), Value::Table(entry)) = row? else { return Err(shape()) };
+        let key = key.to_str()?.to_owned();
+        if !mare_shared::errors::valid_name(&key) {
+            return Err(error(service, format!("error name `{key}` is not lowercase snake_case")));
+        }
+        for field in entry.clone().pairs::<Value, Value>() {
+            if !matches!(&field?.0, Value::String(name) if name == "doc" || name == "data") {
+                return Err(shape());
+            }
+        }
+        let Value::String(doc) = entry.get::<Value>("doc")? else { return Err(shape()) };
+        let data = match entry.get::<Value>("data")? {
+            Value::Nil => None,
+            schema => {
+                let schema = mare_shared::lua::strict_lua_to_json(lua, schema)?;
+                compile(service, &format!("error `{key}` data"), &schema)?;
+                Some(schema)
+            }
+        };
+        errors.insert(key, ErrorSpec { doc: doc.to_str()?.to_owned(), data });
+    }
+    Ok(errors)
 }
 
 fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceContract> {
@@ -410,7 +493,7 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
         }
         for key in contract.clone().pairs::<String, Value>() {
             let key = key?.0;
-            if key != "doc" && key != "methods" {
+            if key != "doc" && key != "methods" && key != "errors" {
                 return Err(error(name, format!("unknown field `{key}`")));
             }
         }
@@ -422,6 +505,15 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             }
             let spec = parse_method(lua, name, &method, table)?;
             methods.insert(method, spec);
+        }
+        let errors = parse_errors(lua, name, contract.get("errors")?)?;
+        for (method, spec) in &methods {
+            if let Some(unknown) = spec.errors.iter().flatten().find(|listed| !errors.contains_key(*listed)) {
+                return Err(error(
+                    name,
+                    format!("`{method}` lists error `{unknown}`, which `errors` does not declare"),
+                ));
+            }
         }
         for (method, spec) in &methods {
             if let Some(target) = &spec.authorizes
@@ -436,6 +528,7 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             optional: optional.into_iter().map(|(name, _)| name.clone()).collect(),
             doc: contract.get("doc")?,
             methods,
+            errors,
         });
     }
     for key in contract.clone().pairs::<String, Value>() {
@@ -466,7 +559,7 @@ fn parse_one(lua: &Lua, name: &str, contract: Table) -> mlua::Result<ServiceCont
             return Err(error(name, format!("empty or duplicate method `{method}`")));
         }
     }
-    Ok(ServiceContract { required, optional, doc: None, methods: BTreeMap::new() })
+    Ok(ServiceContract { required, optional, doc: None, methods: BTreeMap::new(), errors: BTreeMap::new() })
 }
 
 /// Read service contracts without inferring them from any provider implementation.

@@ -32,6 +32,12 @@ fn contract_methods_session_addressing_and_indirect_peer_authorization() {
 
 #[cfg(unix)]
 #[test]
+fn structured_errors_reach_lua_and_rpc_callers_as_one_value() {
+    python_helper("errors_rpc.py");
+}
+
+#[cfg(unix)]
+#[test]
 fn theme_rpc_lifecycle_and_faux_continuity() {
     python_helper("themes_rpc.py");
 }
@@ -250,7 +256,7 @@ fn rpc_realtime_and_video_report_unsupported_capabilities_and_errors() {
         assert!(schema["methods"][m].is_object(), "schema missing {m}");
     }
     assert!(schema["notifications"]["realtime.audio_delta"].is_object());
-    assert_eq!(schema["errors"]["unsupported"], -32004);
+    assert_eq!(schema["errors"]["unsupported"]["number"], -32000);
 
     let mut child = Command::new(mare_bin())
         .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
@@ -283,9 +289,9 @@ fn rpc_realtime_and_video_report_unsupported_capabilities_and_errors() {
         ("realtime.stop", json!({ "sessionId": "rt-1" })),
     ] {
         let res = rpc.call(method, params, |_| json!(null));
-        assert_eq!(res["error"]["code"], -32004, "{method}: {res}");
-        assert_eq!(res["error"]["data"]["kind"], "unsupported", "{method}: {res}");
-        assert_eq!(res["error"]["data"]["capability"], "realtime", "{method}: {res}");
+        assert_eq!(res["error"]["data"]["code"], "unsupported", "{method}: {res}");
+        assert_eq!(res["error"]["data"]["code"], "unsupported", "{method}: {res}");
+        assert_eq!(res["error"]["data"]["data"]["capability"], "realtime", "{method}: {res}");
         assert!(
             res["error"]["message"].as_str().unwrap_or("").to_lowercase().contains("unsupported"),
             "{method}: {res}"
@@ -298,9 +304,9 @@ fn rpc_realtime_and_video_report_unsupported_capabilities_and_errors() {
         json!({ "text": "watch", "attachments": [], "content": [{ "type": "video", "url": "https://example.com/clip.mp4" }] }),
     ] {
         let res = rpc.call("prompt", payload.clone(), |_| json!(null));
-        assert_eq!(res["error"]["code"], -32004, "{payload}: {res}");
-        assert_eq!(res["error"]["data"]["kind"], "unsupported", "{payload}: {res}");
-        assert_eq!(res["error"]["data"]["capability"], "video", "{payload}: {res}");
+        assert_eq!(res["error"]["data"]["code"], "unsupported", "{payload}: {res}");
+        assert_eq!(res["error"]["data"]["code"], "unsupported", "{payload}: {res}");
+        assert_eq!(res["error"]["data"]["data"]["capability"], "video", "{payload}: {res}");
     }
 
     let ok = rpc.call("prompt", json!({ "text": "hello", "wait": true }), |_| json!(null));
@@ -364,9 +370,8 @@ return {
         json!({ "text": "watch", "content": [{ "type": "video", "url": "https://example.com/clip.mp4" }] }),
         |_| json!(null),
     );
-    assert_eq!(res["error"]["code"], -32004, "{res}");
-    assert_eq!(res["error"]["data"]["kind"], "unsupported", "{res}");
-    assert_eq!(res["error"]["data"]["capability"], "video", "{res}");
+    assert_eq!(res["error"]["data"]["code"], "unsupported", "{res}");
+    assert_eq!(res["error"]["data"]["data"]["capability"], "video", "{res}");
 
     rpc.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();

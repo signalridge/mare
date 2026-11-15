@@ -96,7 +96,7 @@ proc.wait()
 
 | 参数 | 含义 |
 |---|---|
-| `protocolVersion` | `major.minor`。格式错误的值或不同的主版本会以 `-32002` 失败。省略则选用服务器当前的版本（见 [RPC 参考](../reference/rpc.md)）。 |
+| `protocolVersion` | `major.minor`。格式错误的值或不同的主版本会以 `unsupported_version` 失败。省略则选用服务器当前的版本（见 [RPC 参考](../reference/rpc.md)）。 |
 | `client` | `{name, version?}`，仅供参考。 |
 | `capabilities` | 你会回答的回调：`tools`、`hooks`、`ui`、`approvals`、`services`。默认全部为 `false`。mare 绝不会发送你没有声明的回调。 |
 | `callbackTimeoutMs` | 普通回调的期限。默认 30000。 |
@@ -133,8 +133,8 @@ proc.wait()
 
 - 不带 `wait` 时，响应立即到达，你通过 `event` 通知跟踪进度。带 `wait: true` 时，响应在这一轮结束后到达，`result` 包含 `{text, messages, usage, error?}`。
 - 如果智能体正忙，提示词会作为后续消息排队：`queued: true`，没有 `turnId`。
-- `attachments` 的条目是 `{kind?, path?, data?, mime?, url?, name?}`，`kind` 为 `file`、`image`、`video` 之一。没有可用的相应模型时，视频或音频输入会以 `-32004` 失败。
-- `requestId` 使调用在每个会话内幂等。用相同内容重复使用它，会返回第一次的 `turnId` 并带有 `duplicate: true`，且不启动新的一轮。同一个 id 搭配不同内容会以 `-32003` 失败。空 id 或超过 1024 个 UTF-8 字节的 id 会在执行任何操作前以 `-32602` 拒绝。
+- `attachments` 的条目是 `{kind?, path?, data?, mime?, url?, name?}`，`kind` 为 `file`、`image`、`video` 之一。没有可用的相应模型时，视频或音频输入会以 `unsupported` 失败。
+- `requestId` 使调用在每个会话内幂等。用相同内容重复使用它，会返回第一次的 `turnId` 并带有 `duplicate: true`，且不启动新的一轮。同一个 id 搭配不同内容会以 `request_id_conflict` 失败。空 id 或超过 1024 个 UTF-8 字节的 id 会在执行任何操作前以 `-32602` 拒绝。
 
 `steer` 把文本注入正在运行的这一轮。`follow_up` 把它排队，在这一轮之后处理。`abort` 中断这一轮并取消任何待处理的 `tool.call`。
 
@@ -218,18 +218,22 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 ## 错误
 
-| 代码 | 含义 |
-|---|---|
-| `-32700` | 解析错误。 |
-| `-32600` | 无效请求：也包括在 `initialize` 之前的调用、重复的进行中 id，或超出大小限制的行。 |
-| `-32601` | 未知方法，或对等套接字上不允许的方法。 |
-| `-32602` | 参数无效。 |
-| `-32603` | 内部错误。 |
-| `-32001` | 繁忙：进行中的请求超过 256 个，或对等入站队列已满。 |
-| `-32002` | 不支持的协议版本。 |
-| `-32003` | `prompt` 的 `requestId` 被不同内容重复使用。 |
-| `-32004` | 不支持的能力或媒体输入（没有相应的后端或模型）。 |
-| `-32010`、`-32011`、`-32012`、`-32800` | 服务调用超时、回调断开、限制性拒绝、取消。 |
+每个错误都有 `error.data.code`，取自与 Lua 错误值共用的同一套词表；`error.data.data` 是该码的附加数据。数字只做分组：JSON-RPC 标准的五个、取消用 `-32800`，其余一律 `-32000`。服务自己的码写作 `<服务>.<名字>`，由服务契约声明，`services.list` 会列出；未声明或无法编码的错误是 `internal`，消息有长度上限。完整列表见 [RPC 参考](../reference/rpc.md)。
+
+| `data.code` | 数字 | 含义 |
+|---|---|---|
+| `parse_error` | `-32700` | 解析错误。 |
+| `invalid_request` | `-32600` | 无效请求：也包括 `initialize` 之前的调用、重复的进行中 id、超长的行。 |
+| `method_not_found` | `-32601` | 未知方法，或 peer socket 上不允许的方法。 |
+| `invalid_arguments` | `-32602` | 参数无效。 |
+| `internal` | `-32603` | 内部错误；消息有长度上限，不带原始错误值。 |
+| `cancelled` | `-32800` | 已取消（`$/cancelRequest`、归属释放、关闭）。 |
+| `overloaded` | `-32000` | 进行中的请求超过 256 个。 |
+| `busy` | `-32000` | 某项每连接上限已满，或 peer 入站队列已满。 |
+| `unsupported_version` | `-32000` | 不支持的协议版本。 |
+| `request_id_conflict` | `-32000` | `prompt` 的 `requestId` 被不同内容重复使用。 |
+| `unsupported` | `-32000` | 不支持的能力或媒体输入；`data.data.capability` 说明是哪一项。 |
+| `timed_out`、`disconnected`、`denied`、`rejected` | `-32000` | 服务调用超时、回调断开、对本连接不允许、远端实现拒绝。 |
 
 ## 限制
 

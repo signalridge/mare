@@ -185,6 +185,7 @@ local rate_limit = object({
 return {
 	["theme"] = {
 		doc = "Replaceable theme service. All returned data is copied and JSON-safe.",
+		errors = { unknown_theme = { doc = "no installed or registered theme has that name" } },
 		methods = {
 			list = {
 				doc = "Installed and registered themes, sorted by name.",
@@ -212,6 +213,7 @@ return {
 				params = object({ name = string, save = boolean }, { "name" }),
 				order = { "name", "..." },
 				result = theme_snapshot,
+				errors = { "unknown_theme" },
 			},
 			preview = {
 				doc = "Preview a theme. Affects rendering only, never the preference; ends with its caller.",
@@ -220,6 +222,7 @@ return {
 				params = object({ name = string }, { "name" }),
 				order = { "name" },
 				result = theme_snapshot,
+				errors = { "unknown_theme" },
 			},
 			cancel_preview = {
 				doc = "End the current preview.",
@@ -319,6 +322,18 @@ return {
 	},
 	["llm"] = {
 		doc = "Models, providers, credentials and model requests.",
+		errors = {
+			unknown_model = { doc = "no model with that ref or alias" },
+			model_unavailable = {
+				doc = "the model exists but cannot be selected now (not ready, or a listener such as "
+					.. "compaction refused the switch); the message says why",
+			},
+			no_effort = { doc = "no model is selected, or it has no reasoning effort parameter" },
+			unknown_effort = { doc = "the effort is not a level or option of the current model" },
+			unknown_provider = { doc = "no provider with that name, or it has no login" },
+			needs_ui = { doc = "an interactive login needs a connected UI or an explicit key" },
+			login_failed = { doc = "the login did not complete; the message says why" },
+		},
 		methods = {
 			list_models = {
 				doc = "Every visible model with its abilities, sorted by ref.",
@@ -353,6 +368,7 @@ return {
 				),
 				order = { "ref", "..." },
 				result = model,
+				errors = { "unknown_model", "model_unavailable" },
 			},
 			set_effort = {
 				doc = "Set the reasoning effort of the current model. persistence session|global (default "
@@ -370,6 +386,7 @@ return {
 				}, { "effort" }),
 				order = { "effort", "..." },
 				result = object({}),
+				errors = { "no_effort", "unknown_effort" },
 			},
 			list_providers = {
 				doc = "Providers and their masked login state; never a secret value.",
@@ -394,6 +411,7 @@ return {
 				}, { "provider" }),
 				order = { "provider", "..." },
 				result = object({}),
+				errors = { "unknown_provider", "needs_ui", "login_failed" },
 			},
 			logout = {
 				doc = "Remove every stored credential of a provider (revoked first where possible); kept "
@@ -406,6 +424,7 @@ return {
 					warnings = { type = "array", items = string },
 					kept = { type = "array", items = string },
 				}, { "removed", "warnings", "kept" }),
+				errors = { "unknown_provider" },
 			},
 			-- Internal methods: default access primary, so work done for a peer cannot call them;
 			-- plain reads without secrets or side effects are marked access = "peer".
@@ -436,11 +455,13 @@ return {
 				doc = "set_model with history restoration flags (provider plumbing).",
 				expose = "spi",
 				authorizes = "set_model",
+				errors = { "unknown_model", "model_unavailable" },
 			},
 			select_effort = {
 				doc = "set_effort with history restoration flags (provider plumbing).",
 				expose = "spi",
 				authorizes = "set_effort",
+				errors = { "no_effort", "unknown_effort" },
 			},
 			reset_session_model = {
 				doc = "Fallback to the default model when a session model cannot be restored.",

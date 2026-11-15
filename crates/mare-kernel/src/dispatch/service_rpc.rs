@@ -48,100 +48,7 @@ impl Drop for CallBinding {
     }
 }
 
-#[derive(Clone, Debug)]
-pub enum ServiceCallError {
-    Unavailable,
-    MethodUnavailable,
-    CallerDisposed,
-    Cancelled,
-    Arguments(String),
-    Result(String),
-    Handler(String),
-    CallbackTimeout,
-    CallbackDisconnected,
-    CallbackRejected(String),
-    Unconfined,
-    /// The connection this work acts for may not perform the operation.
-    Denied,
-    /// An error value `{code, message}` raised by a contract guard below this call.
-    Coded(&'static str, String),
-}
-
-/// The error vocabulary (SPEC 5.8.1 part two): `error.data.code` over RPC, `code` of a Lua
-/// error value.
-pub const ERROR_CODES: &[&str] = &[
-    "invalid_arguments",
-    "invalid_result",
-    "method_not_found",
-    "unavailable",
-    "cancelled",
-    "timeout",
-    "disconnected",
-    "rejected",
-    "denied",
-    "failed",
-    "unknown_session",
-    "stale_session",
-];
-
-impl ServiceCallError {
-    /// The stable error code (RPC `error.data.code`); the message is for people.
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::Unavailable => "unavailable",
-            Self::MethodUnavailable => "method_not_found",
-            Self::CallerDisposed | Self::Cancelled => "cancelled",
-            Self::Arguments(_) => "invalid_arguments",
-            Self::Result(_) => "invalid_result",
-            Self::Handler(_) => "failed",
-            Self::CallbackTimeout => "timeout",
-            Self::CallbackDisconnected => "disconnected",
-            Self::CallbackRejected(_) => "rejected",
-            Self::Unconfined | Self::Denied => "denied",
-            Self::Coded(code, _) => code,
-        }
-    }
-}
-impl std::fmt::Display for ServiceCallError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unavailable => formatter.write_str("service provider is unavailable"),
-            Self::MethodUnavailable => formatter.write_str("service method is not exported"),
-            Self::CallerDisposed => formatter.write_str("service caller is disposed"),
-            Self::Cancelled => formatter.write_str("service call was cancelled"),
-            Self::Arguments(message) => write!(formatter, "invalid service arguments: {message}"),
-            Self::Result(message) => write!(formatter, "invalid service result: {message}"),
-            Self::Handler(message) => write!(formatter, "service handler failed: {message}"),
-            Self::CallbackTimeout => formatter.write_str("service callback timed out"),
-            Self::CallbackDisconnected => formatter.write_str("service callback disconnected"),
-            Self::CallbackRejected(message) => write!(formatter, "service callback rejected: {message}"),
-            Self::Unconfined => formatter.write_str("unconfined service backend is unavailable inside a sandbox"),
-            Self::Denied => formatter.write_str("operation is not allowed for the connection this runs for"),
-            Self::Coded(_, message) => formatter.write_str(message),
-        }
-    }
-}
-impl std::error::Error for ServiceCallError {}
-impl From<mlua::Error> for ServiceCallError {
-    fn from(error: mlua::Error) -> Self {
-        if let Some(known) = error.downcast_ref::<Self>() {
-            return known.clone();
-        }
-        // an error value's string form is `code: message`; keep its code across the boundary
-        let text = error.to_string();
-        let first = text.lines().next().unwrap_or_default();
-        let mut message = first;
-        while let Some(rest) = message.strip_prefix("runtime error: ") {
-            message = rest;
-        }
-        for code in ERROR_CODES {
-            if let Some(rest) = message.strip_prefix(code).and_then(|rest| rest.strip_prefix(": ")) {
-                return Self::Coded(code, rest.to_owned());
-            }
-        }
-        Self::Handler(text)
-    }
-}
+pub use super::service_error::{ErrorValue, ServiceCallError};
 
 fn invalid(message: impl ToString) -> mlua::Error {
     mlua::Error::runtime(message.to_string())
@@ -186,13 +93,16 @@ impl ServiceExports {
                 spec.rest,
                 settle.clone(),
             ))?;
-            let invoke=lua.load("local bind,handler,implementation,caller,arguments=...;bind();return handler(implementation,caller,arguments)").into_function()?;
+            // pcall keeps the raised value itself (a coded table) for settle_error
+            let invoke = lua
+                .load("local bind,handler,implementation,caller,arguments=...;bind();return pcall(handler,implementation,caller,arguments)")
+                .into_function()?;
             methods.insert(method.clone(), ServiceMethod { spec: spec.clone(), arguments, response, handler, invoke });
         }
         let failure = failure_metatable(lua)?;
         let mut guards = BTreeMap::new();
         for method in contract.methods.keys() {
-            guards.insert(method.clone(), guard(lua, name, method, contract, methods.get(method), &settle, &failure)?);
+            guards.insert(method.clone(), guard(lua, name, method, contract, methods.get(method), &failure)?);
         }
         Ok(Some(Self { methods, guards }))
     }
@@ -205,11 +115,10 @@ fn implemented(entry: &crate::ServiceEntry, method: &str) -> bool {
     entry.implemented.contains(method)
 }
 
-/// Errors a guard raises are values `{code, message}` (SPEC 5.8.1 part two) that print as the
-/// message.
+/// Errors a guard raises are values `{code, message, data?}` (SPEC 5.8.1) that print as
+/// `code: message`.
 fn failure_metatable(lua: &Lua) -> mlua::Result<Table> {
     let meta = lua.create_table()?;
-    // printed as `code: message`, so the code survives a boundary that only keeps strings
     meta.set(
         "__tostring",
         lua.create_function(|_, error: Table| {
@@ -237,7 +146,6 @@ fn guard(
     method: &str,
     contract: &ServiceContract,
     typed: Option<&ServiceMethod>,
-    settle: &Function,
     meta: &Table,
 ) -> mlua::Result<Table> {
     let spec = &contract.methods[method];
@@ -275,19 +183,50 @@ fn guard(
             Ok(Value::Nil)
         })?,
     )?;
+    {
+        // the error a Lua caller catches for a raised value (SPEC 5.8.1): core and declared
+        // codes keep their data, anything else is a bounded `internal`
+        let (service, method_name, errors, meta) =
+            (service.to_owned(), method.to_owned(), super::contracts::method_errors(contract, method), meta.clone());
+        guard.set(
+            "fail",
+            lua.create_function(move |lua, raised: Value| {
+                // an error table without a code is a provider's own shape that predates the
+                // vocabulary (llm.stream's {kind, status, ...}): in-process callers read it as
+                // it is until its domain declares codes; JSON callers get `internal`
+                if let Value::Table(table) = &raised
+                    && !matches!(table.raw_get::<Value>("code"), Ok(Value::String(_)))
+                {
+                    return Ok(raised);
+                }
+                let error = super::service_error::settle_error(lua, &service, &method_name, &errors, raised);
+                super::service_error::lua_error(lua, &meta, &error)
+            })?,
+        )?;
+    }
     if let Some(definition) = typed {
-        let (registration, response, settle, meta) =
-            (definition.spec.registration, definition.response.clone(), settle.clone(), meta.clone());
+        let (registration, response, meta) = (definition.spec.registration, definition.response.clone(), meta.clone());
+        let (service, method_name, errors) =
+            (service.to_owned(), method.to_owned(), super::contracts::method_errors(contract, method));
         guard.set(
             "leave",
             lua.create_function(move |lua, packed: Table| {
-                let value = match settle.call::<Value>((label.as_str(), packed)) {
-                    Ok(value) => value,
-                    // a provider's own error value passes through unchanged
-                    Err(mlua::Error::RuntimeError(message)) => {
-                        return Ok((Value::Nil, failure(lua, &meta, "failed", message)?));
+                // what SETTLE does for JSON callers, keeping a raised error value as it is
+                let value = if packed.get::<i64>("n")? == 0 {
+                    Value::Table(lua.create_table()?)
+                } else {
+                    match (packed.get::<Value>(1)?, packed.get::<Value>(2)?) {
+                        (Value::Nil, Value::Nil) => {
+                            let error = ServiceCallError::coded("invalid_result", format!("{label}: returned nil"));
+                            return Ok((Value::Nil, super::service_error::lua_error(lua, &meta, &error)?));
+                        }
+                        (Value::Nil, raised) => {
+                            let error =
+                                super::service_error::settle_error(lua, &service, &method_name, &errors, raised);
+                            return Ok((Value::Nil, super::service_error::lua_error(lua, &meta, &error)?));
+                        }
+                        (value, _) => value,
                     }
-                    Err(error) => return Err(error),
                 };
                 if registration {
                     return match value {
@@ -350,6 +289,7 @@ impl Kernel {
                 continue;
             }
             let Some(exports) = &entry.exports else { continue };
+            let entry_name = name.clone();
             let methods: BTreeMap<_, _> = exports
                 .methods
                 .iter()
@@ -357,12 +297,22 @@ impl Kernel {
                 .map(|(name, method)| {
                     let mut item = method.spec.describe();
                     item["unconfined"] = json!(entry.unconfined);
+                    let errors: Vec<String> = super::contracts::method_errors(&entry.contract, name)
+                        .keys()
+                        .map(|error| mare_shared::errors::domain_code(&entry_name, error))
+                        .collect();
+                    if !errors.is_empty() {
+                        item["errors"] = json!(errors);
+                    }
                     (name.clone(), item)
                 })
                 .collect();
             let mut service = json!({"name":name,"methods":methods});
             if let Some(doc) = &entry.contract.doc {
                 service["doc"] = json!(doc);
+            }
+            if !entry.contract.errors.is_empty() {
+                service["errors"] = json!(super::contracts::declared_errors(name, &entry.contract));
             }
             services.insert(name.clone(), service);
         }
@@ -381,7 +331,7 @@ impl Kernel {
     ) -> Result<Json, ServiceCallError> {
         mare_shared::session_barrier::check_unpoisoned(self.lua())?;
         let (_, caller_cancel) = self.service_caller(&caller)?;
-        let (implementation, definition, provider_cancel, unconfined) = {
+        let (implementation, definition, provider_cancel, unconfined, errors) = {
             let state = self.st();
             let entry = state
                 .services
@@ -394,7 +344,13 @@ impl Kernel {
                 .and_then(|exports| exports.methods.get(method))
                 .filter(|definition| definition.spec.remote() && implemented(entry, method))
                 .ok_or(ServiceCallError::MethodUnavailable)?;
-            (entry.value.clone(), definition.clone(), entry.lifetime.clone(), entry.unconfined)
+            (
+                entry.value.clone(),
+                definition.clone(),
+                entry.lifetime.clone(),
+                entry.unconfined,
+                super::contracts::method_errors(&entry.contract, method),
+            )
         };
         self.check_service_scope(unconfined)?;
         if !mare_shared::authority::permits(name, method, definition.spec.access_name()) {
@@ -416,7 +372,13 @@ impl Kernel {
             _ = cancel.cancelled() => return Err(ServiceCallError::Cancelled),
             _ = caller_cancel.cancelled() => return Err(ServiceCallError::CallerDisposed),
             _ = provider_cancel.cancelled() => return Err(ServiceCallError::Unavailable),
-            result = mare_shared::lua::call_async::<Value>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller.clone(),arguments)) => result?,
+            result = mare_shared::lua::call_async::<(bool, Value)>(self.lua(), &definition.invoke, (bind,definition.handler,implementation,caller.clone(),arguments)) => result?,
+        };
+        let result = match result {
+            (true, value) => value,
+            (false, raised) => {
+                return Err(super::service_error::settle_error(self.lua(), name, method, &errors, raised));
+            }
         };
         if cancel.is_cancelled() || caller_cancel.is_cancelled() || provider_cancel.is_cancelled() {
             return Err(ServiceCallError::Cancelled);

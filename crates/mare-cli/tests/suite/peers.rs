@@ -794,7 +794,8 @@ fn peer_requires_successful_initialize_before_business_methods() {
         assert_eq!(err_code(&c.call(method, params, |_| json!(null))), -32600, "{method}");
     }
     for bad in ["1.7", "2", "2.invalid"] {
-        assert_eq!(err_code(&c.call("initialize", json!({"protocolVersion": bad}), |_| json!(null))), -32002, "{bad}");
+        let refused = c.call("initialize", json!({"protocolVersion": bad}), |_| json!(null));
+        assert_eq!(refused["error"]["data"]["code"], "unsupported_version", "{bad}: {refused}");
         assert_eq!(err_code(&c.call("peer.info", json!({}), |_| json!(null))), -32600, "after {bad}");
     }
     let ok = c.call("initialize", json!({"protocolVersion": "2.0"}), |_| json!(null));

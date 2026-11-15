@@ -61,8 +61,11 @@ async fn service_exports_validate_arguments_results_and_exact_registration_dispo
             local o=C:call_service('shape-probe','opts',{a='x',b='y'})
             assert(o.a=='x' and o.b=='y')
             assert(C:call_service('shape-probe','opts',{a='x'}).b=='none')
+            -- nil + a plain message is an error; undeclared, it is `internal` (in-process callers
+            -- also see the original; RPC callers do not, see errors_rpc.py)
             local ok,err=pcall(C.call_service,C,'shape-probe','fail',{})
-            assert(not ok and tostring(err):find('expected failure',1,true),tostring(err))
+            -- (ctx:call_service raises the error as a value printing `code: message`)
+            assert(not ok and tostring(err):find('internal: shape-probe.fail failed: expected failure',1,true),tostring(err))
             assert(next(C:call_service('shape-probe','void',{}))==nil)
             local reg=C:call_service('shape-probe','reg',{})
             assert(type(reg.registration_id)=='string' and not released)
@@ -345,7 +348,9 @@ async fn spi_setters_need_the_public_operation_and_share_its_constraints() {
             r#"
             local select = L.select_model
             L.select_model = function(self, caller, ref, opts)
-                if ref == 'faux/echo2' then error('model refused by the provider', 0) end
+                if ref == 'faux/echo2' then
+                    error({ code = 'llm.model_unavailable', message = 'model refused by the provider' }, 0)
+                end
                 return select(self, caller, ref, opts)
             end
             local ok, err = pcall(P.set_model, P, 'faux/echo2', {save = false})
@@ -457,7 +462,9 @@ async fn a_replacement_provider_constrains_the_public_setter_and_restoration_ali
             local builtin = L
             local replacement = setmetatable({
                 select_model = function(self, caller, ref, opts)
-                    if ref == 'faux/echo2' then error('faux/echo2 is not offered here', 0) end
+                    if ref == 'faux/echo2' then
+                        error({ code = 'llm.model_unavailable', message = 'faux/echo2 is not offered here' }, 0)
+                    end
                     return builtin.select_model(self, caller, ref, opts)
                 end,
             }, { __index = builtin })

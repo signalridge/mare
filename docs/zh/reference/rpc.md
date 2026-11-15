@@ -1954,18 +1954,34 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 
 ## 错误码
 
-| code | name |
-|---|---|
-| `-32001` | `busy` |
-| `-32002` | `unsupportedVersion` |
-| `-32003` | `requestIdConflict` |
-| `-32004` | `unsupported` |
-| `-32010` | `serviceTimeout` |
-| `-32011` | `serviceDisconnected` |
-| `-32012` | `serviceDenied` |
-| `-32600` | `invalidRequest` |
-| `-32601` | `methodNotFound` |
-| `-32602` | `invalidParams` |
-| `-32603` | `internalError` |
-| `-32700` | `parseError` |
-| `-32800` | `serviceCancelled` |
+错误的 `data.code` 说明出了什么错，`data.data` 是附加数据。服务自己的错误码写作 `<服务>.<名字>`，由服务契约声明（`services.list` 会列出）；其余一律为 `internal`。
+
+| `data.code` | number | meaning |
+|---|---|---|
+| `parse_error` | `-32700` | the message is not valid JSON |
+| `invalid_request` | `-32600` | the message is not a valid request |
+| `method_not_found` | `-32601` | no such method, or it is not exported to this caller |
+| `invalid_arguments` | `-32602` | the arguments do not match the method's schema |
+| `invalid_result` | `-32000` | the provider's result does not match the method's schema |
+| `internal` | `-32603` | an unexpected failure; the message is bounded and carries no raw error value |
+| `cancelled` | `-32800` | cancelled by the caller, an owner release or a shutdown |
+| `timed_out` | `-32000` | a deadline passed before the work finished |
+| `disconnected` | `-32000` | the connection that implements or awaits the call went away |
+| `rejected` | `-32000` | a remote implementation refused the call |
+| `denied` | `-32000` | not allowed for the connection this work runs for |
+| `unavailable` | `-32000` | the service or its provider is not available |
+| `unknown_session` | `-32000` | no session with that id |
+| `stale_session` | `-32000` | the session changed since the id was obtained |
+| `overloaded` | `-32000` | admission refused before the work started; try again later |
+| `busy` | `-32000` | the target cannot take the request now and it cannot be queued |
+| `unsupported` | `-32000` | no backend or model supports the requested capability |
+| `unsupported_version` | `-32000` | the protocol major version is not supported |
+| `request_id_conflict` | `-32000` | a request id was reused with different content |
+| `invalid_namespace` | `-32000` | the state namespace name is not valid |
+| `invalid_value` | `-32000` | the state value is not valid |
+| `read_only` | `-32000` | the state namespace is read-only here |
+| `lock_timeout` | `-32000` | the state lock was not acquired in time |
+| `corrupt` | `-32000` | the stored state cannot be read |
+| `revision_exhausted` | `-32000` | the state revision counter is exhausted |
+| `io` | `-32000` | the state could not be read or written |
+| `unknown_state` | `-32000` | the state outcome is unknown |

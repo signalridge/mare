@@ -267,11 +267,11 @@ return function(D)
 		if opts and opts[field] ~= nil then
 			local v = opts[field]
 			if v ~= "session" and v ~= "global" then
-				error(label .. " must be 'session' or 'global'", 0)
+				lib.fail("invalid_arguments", label .. " must be 'session' or 'global'")
 			end
 			local save = v == "global"
 			if opts.save ~= nil and opts.save ~= save then
-				error("conflicting " .. label .. " and save options", 0)
+				lib.fail("invalid_arguments", "conflicting " .. label .. " and save options")
 			end
 			return save
 		end
@@ -289,11 +289,13 @@ return function(D)
 		end
 		local m = self:resolve(caller, ref)
 		if not m then
-			error("unknown model: " .. tostring(ref))
+			lib.fail("llm.unknown_model", "unknown model: " .. tostring(ref))
 		end
 		local commit
 		local pinned = (mare.config.model_alias_params or {})[ref]
-		ctx:emit_checked_local("llm/model-changing", {
+		-- a listener refusing the switch (context budget, compaction) is an expected outcome the
+		-- caller sees as llm.model_unavailable; a coded error passes as it is
+		local admitted, refusal = pcall(ctx.emit_checked_local, ctx, "llm/model-changing", {
 			previous = self:current(caller),
 			model = m,
 			effort = self:clamp_effort(caller, m, pinned and pinned.effort),
@@ -306,6 +308,12 @@ return function(D)
 				commit = fn
 			end,
 		})
+		if not admitted then
+			if type(refusal) == "table" and type(refusal.code) == "string" then
+				error(refusal, 0)
+			end
+			lib.fail("llm.model_unavailable", ("%s was refused: %s"):format(m.ref, tostring(refusal)))
+		end
 		if commit then
 			commit(function()
 				state.model = m.ref
@@ -343,11 +351,11 @@ return function(D)
 	function llm.set_model(self, caller, ref, opts)
 		local m = self:resolve(caller, ref)
 		if not m then
-			error("unknown model: " .. tostring(ref), 0)
+			lib.fail("llm.unknown_model", "unknown model: " .. tostring(ref))
 		end
 		local descriptor, err = self:capabilities(caller, m)
 		if not descriptor then
-			error(err, 0)
+			lib.fail("llm.model_unavailable", tostring(err))
 		end
 		-- the result is encoded and checked against the contract before anything changes
 		ctx:validate("llm", "set_model", descriptor)
@@ -480,20 +488,20 @@ return function(D)
 		local save = resolve_save(opts, "persistence", "effort persistence")
 		local m = self:current(caller)
 		if not m then
-			error("no model selected")
+			lib.fail("llm.no_effort", "no model selected")
 		end
 		local d = params.defs(m).effort
 		if not d then
-			error(m.ref .. " has no effort parameter")
+			lib.fail("llm.no_effort", m.ref .. " has no effort parameter")
 		end
 		local valid = EFFORT_INDEX[e] or params.known_option("effort", e) or d.index[e] ~= nil
 		if not valid then
-			error("unknown effort: " .. tostring(e))
+			lib.fail("llm.unknown_effort", "unknown effort: " .. tostring(e))
 		end
 		local scope = opts and opts.scope
 		if scope ~= nil then
 			if type(scope) ~= "string" or scope == "" then
-				error("effort scope must be a non-empty string")
+				lib.fail("invalid_arguments", "effort scope must be a non-empty string")
 			end
 			state.scoped_params[scope] = state.scoped_params[scope] or {}
 			state.scoped_params[scope][m.ref] = state.scoped_params[scope][m.ref] or {}

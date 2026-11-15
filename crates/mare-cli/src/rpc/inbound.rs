@@ -19,11 +19,11 @@ fn display_str(s: Option<&str>, max: usize) -> Option<String> {
 pub(super) async fn inbound_message(
     conn: &Rc<Conn>,
     mp: proto::PeerMessageParams,
-) -> Result<proto::PeerMessageResult, (i64, String)> {
+) -> Result<proto::PeerMessageResult, (&'static str, String)> {
     let host = conn.host.clone();
     // invalid fields are refused, never treated as a normal message
     if mp.text.trim().is_empty() {
-        return Err((codes::INVALID_PARAMS, "`text` must not be empty".into()));
+        return Err(("invalid_arguments", "`text` must not be empty".into()));
     }
     let (name, pid) = if conn.primary {
         // the session's own stdio frontend
@@ -38,13 +38,13 @@ pub(super) async fn inbound_message(
         });
         if let Some(cred) = conn.peer_pid {
             if mp.from.pid.is_some_and(|p| p != cred) {
-                return Err((codes::INVALID_PARAMS, "`from.pid` disagrees with the connection's credentials".into()));
+                return Err(("invalid_arguments", "`from.pid` disagrees with the connection's credentials".into()));
             }
             if let Some(e) = &entry
                 && e.get("pid").and_then(J::as_u64) != Some(cred as u64)
             {
                 return Err((
-                    codes::INVALID_PARAMS,
+                    "invalid_arguments",
                     "`from.name` is a registered session the connecting process is not".into(),
                 ));
             }
@@ -69,7 +69,7 @@ pub(super) async fn inbound_message(
     // held messages wait for the user: a bounded number at a time, so a peer can't pile up
     // prompts (or tasks) without limit
     if HELD.get() >= MAX_HELD {
-        return Err((codes::BUSY, format!("{MAX_HELD} messages are already waiting for the user; retry later")));
+        return Err(("busy", format!("{MAX_HELD} messages are already waiting for the user; retry later")));
     }
     let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
     let payload = serde_json::json!({
@@ -130,7 +130,7 @@ pub(super) async fn inbound_message(
 }
 
 /// Most inbound peer messages held for the user at once (per process); more are refused with
-/// -32001 until some are answered.
+/// `busy` until some are answered.
 const MAX_HELD: usize = 32;
 thread_local! {
     static HELD: Cell<usize> = const { Cell::new(0) };
@@ -189,10 +189,10 @@ fn valid_subscription_id(id: &str) -> bool {
 pub(super) async fn subscribe_idle(
     conn: &Rc<Conn>,
     params: proto::PeerIdleSubscribeParams,
-) -> Result<J, (i64, String)> {
+) -> Result<J, (&'static str, String)> {
     if !valid_subscription_id(&params.subscription_id) {
         return Err((
-            codes::INVALID_PARAMS,
+            "invalid_arguments",
             "subscriptionId must contain 1..64 ASCII letters, digits, underscores or hyphens".into(),
         ));
     }
@@ -209,7 +209,7 @@ pub(super) async fn subscribe_idle(
         if !subscriptions.contains(&params.subscription_id)
             && subscriptions.len() + conn.idle_retired.borrow().len() >= 128
         {
-            return Err((codes::BUSY, "Connection idle subscription limit reached".into()));
+            return Err(("busy", "Connection idle subscription limit reached".into()));
         }
         !subscriptions.insert(params.subscription_id.clone())
     };
@@ -220,7 +220,7 @@ pub(super) async fn subscribe_idle(
             Err(error) => {
                 conn.idle_subscriptions.borrow_mut().remove(&params.subscription_id);
                 conn.idle_retired.borrow_mut().insert(params.subscription_id.clone());
-                return Err((codes::INTERNAL_ERROR, error.to_string()));
+                return Err(("internal", error.to_string()));
             }
         }
     }
@@ -233,15 +233,18 @@ pub(super) async fn subscribe_idle(
     .unwrap())
 }
 
-pub(super) fn unsubscribe_idle(conn: &Conn, params: proto::PeerIdleUnsubscribeParams) -> Result<J, (i64, String)> {
+pub(super) fn unsubscribe_idle(
+    conn: &Conn,
+    params: proto::PeerIdleUnsubscribeParams,
+) -> Result<J, (&'static str, String)> {
     if !valid_subscription_id(&params.subscription_id) {
-        return Err((codes::INVALID_PARAMS, "Invalid subscriptionId".into()));
+        return Err(("invalid_arguments", "Invalid subscriptionId".into()));
     }
     if !conn.idle_subscriptions.borrow().contains(&params.subscription_id)
         && !conn.idle_retired.borrow().contains(&params.subscription_id)
         && conn.idle_subscriptions.borrow().len() + conn.idle_retired.borrow().len() >= 128
     {
-        return Err((codes::BUSY, "Connection idle subscription identity limit reached".into()));
+        return Err(("busy", "Connection idle subscription identity limit reached".into()));
     }
     let removed = conn.idle_subscriptions.borrow_mut().remove(&params.subscription_id);
     // Retire even unknown ids: an unsubscribe overtaking subscribe cannot resurrect it.

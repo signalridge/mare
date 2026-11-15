@@ -42,8 +42,8 @@ use crate::{
     ToolsUnregisterResult, TryPromptParams, TryPromptResult, UiConfirmParams, UiConfirmResult, UiEditorConfigParams,
     UiEditorHintParams, UiEditorParams, UiEditorResult, UiInputParams, UiInputResult, UiNotifyParams,
     UiQuestionsParams, UiQuestionsResult, UiSelectCloseParams, UiSelectHighlightParams, UiSelectHighlightResult,
-    UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams, codes,
-    events, headless, methods, mutation, services,
+    UiSelectParams, UiSelectResult, UiSelectUpdateParams, UiSetEditorParams, UiStatusParams, UiWidgetParams, events,
+    headless, methods, mutation, services,
 };
 use schemars::JsonSchema;
 use serde_json::Value;
@@ -278,21 +278,10 @@ pub fn schema() -> Value {
             "settled": s::<headless::Settled>(),
             "publicEvents": headless::PUBLIC_EVENTS,
         },
-        "errors": {
-            "parseError": codes::PARSE_ERROR,
-            "invalidRequest": codes::INVALID_REQUEST,
-            "methodNotFound": codes::METHOD_NOT_FOUND,
-            "invalidParams": codes::INVALID_PARAMS,
-            "internalError": codes::INTERNAL_ERROR,
-            "busy": codes::BUSY,
-            "unsupportedVersion": codes::UNSUPPORTED_VERSION,
-            "requestIdConflict": codes::REQUEST_ID_CONFLICT,
-            "unsupported": codes::UNSUPPORTED,
-            "serviceTimeout": codes::SERVICE_TIMEOUT,
-            "serviceDisconnected": codes::SERVICE_DISCONNECTED,
-            "serviceDenied": codes::SERVICE_DENIED,
-            "serviceCancelled": codes::SERVICE_CANCELLED,
-        },
+        "errors": crate::errors::CORE
+            .iter()
+            .map(|(code, meaning)| (code.to_string(), serde_json::json!({ "number": crate::errors::rpc_number(code), "meaning": meaning })))
+            .collect::<serde_json::Map<_, _>>(),
     });
     catalog["methods"].as_object_mut().unwrap().extend(crate::peer_client::schema_methods());
     crate::web::extend_schema(&mut catalog);

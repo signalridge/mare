@@ -8,31 +8,18 @@ pub(super) struct Registration {
     cancel: CancellationToken,
 }
 
-/// A service error on the wire: the JSON-RPC class code, the message, and the stable
-/// `data.code` from the same vocabulary as the kernel.
+/// A service error on the wire (SPEC 5.8.1): the number follows from the code, `data.code` is
+/// the code a Lua caller sees, `data.data` the code's additional data.
 pub(super) fn error(error: mare_kernel::ServiceCallError) -> proto::RpcError {
-    use mare_kernel::ServiceCallError as E;
-    let code = match &error {
-        E::Arguments(_) => codes::INVALID_PARAMS,
-        E::Unavailable | E::MethodUnavailable => codes::METHOD_NOT_FOUND,
-        E::Cancelled | E::CallerDisposed => codes::SERVICE_CANCELLED,
-        E::CallbackTimeout => codes::SERVICE_TIMEOUT,
-        E::CallbackDisconnected => codes::SERVICE_DISCONNECTED,
-        E::Unconfined | E::Denied => codes::SERVICE_DENIED,
-        E::Result(_) | E::Handler(_) | E::CallbackRejected(_) => codes::INTERNAL_ERROR,
-        E::Coded(code, _) => match *code {
-            "denied" => codes::SERVICE_DENIED,
-            "invalid_arguments" | "unknown_session" | "stale_session" => codes::INVALID_PARAMS,
-            "method_not_found" | "unavailable" => codes::METHOD_NOT_FOUND,
-            "cancelled" => codes::SERVICE_CANCELLED,
-            _ => codes::INTERNAL_ERROR,
-        },
-    };
-    failure(code, error.code(), error.to_string())
+    let wire = proto::RpcError::coded(error.code(), error.public_message());
+    match error.data() {
+        Some(data) => wire.with_data(data.clone()),
+        None => wire,
+    }
 }
 
-fn failure(code: i64, kind: &str, message: impl Into<String>) -> proto::RpcError {
-    proto::RpcError { code, message: message.into(), data: Some(json!({"code": kind})) }
+fn failure(kind: &str, message: impl Into<String>) -> proto::RpcError {
+    proto::RpcError::coded(kind, message)
 }
 
 pub(super) async fn withdraw_all(conn: &Rc<Conn>) {
@@ -88,16 +75,14 @@ pub(super) fn operations(conn: &Conn) -> Vec<String> {
 /// Call one contract method for a JSON caller. Both `service.method` and `services.call`
 /// arrive here, so they share access, addressing, validation and errors.
 pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut arguments: J) -> Result<J, proto::RpcError> {
-    let invalid = |message: &str| failure(codes::INVALID_PARAMS, "invalid_arguments", message);
-    let spec = conn.host.kernel.service_method(service, method).ok_or_else(|| {
-        failure(codes::METHOD_NOT_FOUND, "method_not_found", format!("unknown method `{service}.{method}`"))
-    })?;
+    let invalid = |message: &str| failure("invalid_arguments", message);
+    let spec = conn
+        .host
+        .kernel
+        .service_method(service, method)
+        .ok_or_else(|| failure("method_not_found", format!("unknown method `{service}.{method}`")))?;
     if !allowed(conn, service, method, spec.access_name()) {
-        return Err(failure(
-            codes::METHOD_NOT_FOUND,
-            "denied",
-            format!("`{service}.{method}` is not allowed on this connection"),
-        ));
+        return Err(failure("denied", format!("`{service}.{method}` is not allowed on this connection")));
     }
     let object = arguments.as_object_mut().ok_or_else(|| invalid("arguments must be an object"))?;
     if spec.scope != mare_kernel::contracts::Scope::Session {
@@ -113,8 +98,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     // so it never acts on or reports another session (a racing switch is refused, retry).
     let named = object.remove("session_id");
     let named = named.as_ref().and_then(J::as_str).ok_or_else(|| invalid("session_id is required"))?.to_owned();
-    let unknown =
-        || failure(codes::INVALID_PARAMS, "unknown_session", format!("session `{named}` is not open in this process"));
+    let unknown = || failure("unknown_session", format!("session `{named}` is not open in this process"));
     // hold first, then read the instance: no switch can fall between the check and the call
     let hold = SessionHold::take(conn)?;
     let instance = open_session(conn).await;
@@ -127,11 +111,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     drop(hold);
     let value = value?;
     if after != instance {
-        return Err(failure(
-            codes::INVALID_PARAMS,
-            "stale_session",
-            format!("session `{named}` changed while `{service}.{method}` ran"),
-        ));
+        return Err(failure("stale_session", format!("session `{named}` changed while `{service}.{method}` ran")));
     }
     Ok(value)
 }
@@ -141,7 +121,7 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
 struct SessionHold(Option<Function>);
 impl SessionHold {
     fn take(conn: &Conn) -> Result<Self, proto::RpcError> {
-        let unavailable = |why: String| failure(codes::METHOD_NOT_FOUND, "unavailable", why);
+        let unavailable = |why: String| failure("unavailable", why);
         let session = conn
             .host
             .service_table("session")
@@ -151,7 +131,7 @@ impl SessionHold {
             .map_err(|_| unavailable("the session service cannot bind a call to its session (no `hold`)".into()))?;
         hold.call::<Function>((session, conn.ctx.clone()))
             .map(|release| Self(Some(release)))
-            .map_err(|e| failure(codes::INVALID_PARAMS, "stale_session", e.to_string()))
+            .map_err(|e| failure("stale_session", e.to_string()))
     }
 }
 impl Drop for SessionHold {
@@ -176,7 +156,7 @@ async fn open_session(conn: &Conn) -> Option<(String, String)> {
     Some((id, generation))
 }
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, proto::RpcError> {
-    let invalid = |message: String| failure(codes::INVALID_PARAMS, "invalid_arguments", message);
+    let invalid = |message: String| failure("invalid_arguments", message);
     match method {
         methods::SERVICES_LIST => {
             let _: proto::EmptyParams = super::params(params).map_err(invalid)?;
@@ -207,11 +187,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             let registration = conn.service_registrations.borrow_mut().remove(&request.id);
             let removed = if let Some(registration) = registration {
                 registration.cancel.cancel();
-                registration
-                    .remove
-                    .call_async::<bool>(())
-                    .await
-                    .map_err(|error| failure(codes::INTERNAL_ERROR, "failed", error.to_string()))?
+                registration.remove.call_async::<bool>(()).await.map_err(|error| {
+                    // the original stays in the log (SPEC 5.8.1)
+                    tracing::warn!("services.unregister: {error}");
+                    failure("internal", "services.unregister failed (details are in the log)")
+                })?
             } else {
                 false
             };
@@ -222,7 +202,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) ->
             conn.host.kernel.release_registration(&conn.ctx, &request.registration_id).await.map_err(error)?;
             Ok(json!({}))
         }
-        _ => Err(failure(codes::METHOD_NOT_FOUND, "method_not_found", "unknown service operation")),
+        _ => Err(failure("method_not_found", "unknown service operation")),
     }
 }
 

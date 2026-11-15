@@ -96,7 +96,7 @@ Requests from mare (callbacks) carry an `id` and a `method`; your client must an
 
 | Param | Meaning |
 |---|---|
-| `protocolVersion` | `major.minor`. A malformed value or a different major fails with `-32002`. Omitting it selects the server's current version (see the [RPC reference](../reference/rpc.md)). |
+| `protocolVersion` | `major.minor`. A malformed value or a different major fails with `unsupported_version`. Omitting it selects the server's current version (see the [RPC reference](../reference/rpc.md)). |
 | `client` | `{name, version?}`, informational. |
 | `capabilities` | The callbacks you answer: `tools`, `hooks`, `ui`, `approvals`, `services`. All default to `false`. mare never sends a callback you did not declare. |
 | `callbackTimeoutMs` | Deadline for ordinary callbacks. Default 30000. |
@@ -133,8 +133,8 @@ Minor versions add optional fields, methods and events. Removing or renaming som
 
 - Without `wait`, the response arrives at once and you follow progress through `event` notifications. With `wait: true`, it arrives after the turn and `result` holds `{text, messages, usage, error?}`.
 - If the agent is busy, the prompt is queued as a follow-up: `queued: true` and no `turnId`.
-- `attachments` items are `{kind?, path?, data?, mime?, url?, name?}` with `kind` one of `file`, `image`, `video`. Video or audio input fails with `-32004` when no capable model is available.
-- `requestId` makes the call idempotent per session. Repeating it with the same content returns the first `turnId` with `duplicate: true` and starts no turn. The same id with different content fails with `-32003`. An empty id, or one longer than 1024 UTF-8 bytes, is rejected with `-32602` before anything runs.
+- `attachments` items are `{kind?, path?, data?, mime?, url?, name?}` with `kind` one of `file`, `image`, `video`. Video or audio input fails with `unsupported` when no capable model is available.
+- `requestId` makes the call idempotent per session. Repeating it with the same content returns the first `turnId` with `duplicate: true` and starts no turn. The same id with different content fails with `request_id_conflict`. An empty id, or one longer than 1024 UTF-8 bytes, is rejected with `-32602` before anything runs.
 
 `steer` injects text into the running turn. `follow_up` queues it for after the turn. `abort` interrupts the turn and cancels any pending `tool.call`.
 
@@ -218,18 +218,22 @@ By default `event` carries the same public events as `mare --json` (see [JSON ev
 
 ## Errors
 
-| Code | Meaning |
-|---|---|
-| `-32700` | Parse error. |
-| `-32600` | Invalid request: also a call before `initialize`, a duplicate in-flight id, or a line over the size limit. |
-| `-32601` | Unknown method, or a method not allowed on a peer socket. |
-| `-32602` | Invalid params. |
-| `-32603` | Internal error. |
-| `-32001` | Busy: more than 256 requests in flight, or the peer inbound queue is full. |
-| `-32002` | Unsupported protocol version. |
-| `-32003` | A `prompt` `requestId` was reused with different content. |
-| `-32004` | Unsupported capability or media input (no backend or model for it). |
-| `-32010`, `-32011`, `-32012`, `-32800` | Service call timeout, callback disconnect, confinement refusal, cancellation. |
+Every error has `error.data.code`, a name from one vocabulary shared with Lua error values; `error.data.data` carries that code's additional data. The number only groups them: the five standard JSON-RPC numbers, `-32800` for cancellation and `-32000` for everything else. A service's own codes are `<service>.<name>`, declared by its contract and listed by `services.list`; an undeclared or unencodable error is `internal` with a bounded message. The full list is in the [RPC reference](../reference/rpc.md#error-codes).
+
+| `data.code` | Number | Meaning |
+|---|---|---|
+| `parse_error` | `-32700` | Parse error. |
+| `invalid_request` | `-32600` | Invalid request: also a call before `initialize`, a duplicate in-flight id, or a line over the size limit. |
+| `method_not_found` | `-32601` | Unknown method, or a method not allowed on a peer socket. |
+| `invalid_arguments` | `-32602` | Invalid params. |
+| `internal` | `-32603` | Internal error; the message is bounded and carries no raw error value. |
+| `cancelled` | `-32800` | Cancelled (`$/cancelRequest`, owner release, shutdown). |
+| `overloaded` | `-32000` | More than 256 requests in flight. |
+| `busy` | `-32000` | A per-connection limit or the peer inbound queue is full. |
+| `unsupported_version` | `-32000` | Unsupported protocol version. |
+| `request_id_conflict` | `-32000` | A `prompt` `requestId` was reused with different content. |
+| `unsupported` | `-32000` | Unsupported capability or media input; `data.data.capability` names it. |
+| `timed_out`, `disconnected`, `denied`, `rejected` | `-32000` | Service call timeout, callback disconnect, refusal for this connection, a remote implementation's refusal. |
 
 ## Limits
 

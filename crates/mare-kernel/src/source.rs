@@ -75,6 +75,9 @@ pub struct ServiceContract {
     pub optional: Vec<String>,
     pub doc: Option<String>,
     pub methods: BTreeMap<String, crate::dispatch::contracts::MethodSpec>,
+    /// The service's own error codes (`errors = { name = "doc" }`), raised as `<service>.<name>`
+    /// (SPEC 5.8.1); full contracts only.
+    pub errors: BTreeMap<String, crate::dispatch::contracts::ErrorSpec>,
 }
 
 /// A loaded (evaluated) plugin definition.

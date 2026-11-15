@@ -86,3 +86,12 @@ function ReviewService:run(target) end
 ---@async
 ---@param only? string
 function ReviewService:viewer(only) end
+
+--- The error a caller of a contract method catches (SPEC 5.8.1): `code` is a core code
+--- (`invalid_arguments`, `denied`, `timed_out`, `internal`, ...) or a declared `<service>.<name>`;
+--- `data` is that code's additional data. A provider raises such a table (or returns `nil, it`);
+--- anything else reaches callers as `internal` with a bounded message. Prints as `code: message`.
+---@class mare.Error
+---@field code string
+---@field message string
+---@field data? any

@@ -87,7 +87,7 @@ async fn rpc_process_spawn_enforces_per_conn_limit_and_cleans_up_on_exit_and_dis
             )
             .await;
             req_id += 1;
-            assert_eq!(over["error"]["code"], codes::BUSY, "{over}");
+            assert_eq!(over["error"]["data"]["code"], "busy", "{over}");
             assert_eq!(active_proc_count(), MAX_PROCS_PER_CONN);
 
             // Kill one process and wait for its `process/exited` notification; slot must be freed.
@@ -167,7 +167,7 @@ async fn rpc_fs_watch_enforces_per_conn_limit_and_cleans_up_on_unwatch_and_disco
             // Exceeding the per-connection limit must be rejected with BUSY.
             let over = call_rpc(&mut cw, &mut cr, req_id, "fs.watch", json!({"path": "."})).await;
             req_id += 1;
-            assert_eq!(over["error"]["code"], codes::BUSY, "{over}");
+            assert_eq!(over["error"]["data"]["code"], "busy", "{over}");
             assert_eq!(active_watch_count(), MAX_WATCHES_PER_CONN);
 
             // Unwatching one releases its slot so a new watch succeeds.

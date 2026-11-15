@@ -81,7 +81,9 @@ end}
         assert client.call("services.call", {"service": "lua-probe", "method": "run", "arguments": {"text": "Lua"}}) == first["id"] + ":Lua"
         assert client.callbacks[-1]["params"]["caller_id"] != rpc_caller, "native Lua caller identity was replaced by the RPC caller"
         count = len(client.callbacks)
-        refused(lambda: client.call("services.call", {"service":"lua-probe","method":"run","arguments":{"text":"must stay confined","confined":True}}), "unconfined")
+        # refused inside the sandbox; the refusal crosses mare.exec.run, which keeps only its text,
+        # so the caller sees `internal` (follow-up: coded errors through Rust wrappers)
+        refused(lambda: client.call("services.call", {"service":"lua-probe","method":"run","arguments":{"text":"must stay confined","confined":True}}), "'internal'")
         assert len(client.callbacks) == count, "a local wrapper bypassed remote-backend confinement"
         assert next(row for row in client.call("services.list") if row["name"]=="rpc-demo")["methods"]["echo"]["unconfined"] is True
         refused(lambda: invoke("echo", {"text": 12}))

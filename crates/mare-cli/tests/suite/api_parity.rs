@@ -567,6 +567,36 @@ fn every_class_of_a_service_declares_its_contract() {
     assert_eq!(problems, ["m.list is not declared on A or an internal class extending it"]);
 }
 
+/// A contract's `errors` define the service's own codes (`name = { doc, data? }`, data a JSON
+/// Schema), raised as `<service>.<name>`; a method's `errors` lists the ones it raises.
+#[test]
+fn contract_errors_are_declared_names() {
+    let parse = |errors: &str, method: &str| {
+        let lua = mlua::Lua::new();
+        let value: mlua::Value = lua
+            .load(format!("return {{ s = {{ errors = {errors}, methods = {{ f = {{ doc = 'f'{method} }} }} }} }}"))
+            .eval()
+            .unwrap();
+        mare_kernel::contracts::parse_contracts(&lua, value)
+    };
+    let good = "{ not_found = { doc = 'no such thing', data = { type = 'object' } }, busy = { doc = 'later' } }";
+    let contracts = parse(good, ", errors = { 'busy' }").unwrap();
+    let declared = mare_kernel::contracts::declared_errors("s", &contracts["s"]);
+    assert_eq!(declared["s.not_found"], json!({ "doc": "no such thing", "data": { "type": "object" } }));
+    assert_eq!(declared["s.busy"], json!({ "doc": "later" }));
+    for bad in [
+        "{ NotFound = { doc = 'x' } }",
+        "{ ['not-found'] = { doc = 'x' } }",
+        "{ not_found = 'x' }",
+        "{ not_found = { doc = 'x', data = { type = 'nope' } } }",
+        "{ not_found = { doc = 'x', extra = 1 } }",
+        "'x'",
+    ] {
+        assert!(parse(bad, "").is_err(), "{bad} was accepted");
+    }
+    assert!(parse(good, ", errors = { 'missing' }").is_err(), "a method listed an undeclared error");
+}
+
 /// Counter-test: two services with a same-named spi method; dropping one service's declaration
 /// must fail even though the other service still declares the name.
 #[test]

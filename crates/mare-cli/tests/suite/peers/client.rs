@@ -168,7 +168,7 @@ fn named_idle_identity_limit_is_bounded_and_disconnect_releases_the_namespace() 
         assert_eq!(response["result"]["active"], true, "{response}");
     }
     let overflow = c.call("peer.idle_subscribe", json!({"subscriptionId":"overflow"}), |_| json!(null));
-    assert_eq!(err_code(&overflow), -32001, "{overflow}");
+    assert_eq!(overflow["error"]["data"]["code"], "busy", "{overflow}");
     drop(c);
     let mut fresh = s.peer();
     let response = fresh.call("peer.idle_subscribe", json!({"subscriptionId":"sub-0"}), |_| json!(null));

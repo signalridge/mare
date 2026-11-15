@@ -482,7 +482,7 @@ def main():
 
         for bad_version in ("1.7", "2", "2.invalid", "2.0.1", "", " 2.0"):
             err = c.call_error("initialize", {"protocolVersion": bad_version})
-            assert err["code"] == -32002, (bad_version, err)
+            assert err["data"]["code"] == "unsupported_version", (bad_version, err)
             for method, params in pre_init_calls[:3]:
                 after = c.call_error(method, params)
                 assert after["code"] == -32600, (bad_version, method, after)
@@ -512,7 +512,7 @@ def main():
             ("realtime.stop", {"sessionId": "rt-1"}),
         ):
             err = c.call_error(method, params)
-            assert err["code"] == -32004 and err["data"] == {"kind": "unsupported", "capability": "realtime"}, (method, err)
+            assert err["code"] == -32000 and err["data"] == {"code": "unsupported", "data": {"capability": "realtime"}}, (method, err)
             assert "unsupported" in err["message"].lower(), (method, err)
 
         for payload in (
@@ -521,7 +521,7 @@ def main():
             {"text": "watch", "content": [{"type": "video", "url": "https://example.com/clip.mp4"}]},
         ):
             err = c.call_error("prompt", payload)
-            assert err["code"] == -32004 and err["data"] == {"kind": "unsupported", "capability": "video"}, (payload, err)
+            assert err["code"] == -32000 and err["data"] == {"code": "unsupported", "data": {"capability": "video"}}, (payload, err)
             assert "unsupported" in err["message"].lower(), (payload, err)
 
         # Provider hooks carry credentials and cannot be forwarded to an RPC host.
