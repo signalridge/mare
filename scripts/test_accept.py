@@ -961,27 +961,114 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 self.assertIn(": PARTIAL", out_allowed)
                 self.assertNotIn(": PASS", out_allowed)
     def test_release_mode_runs_three_steps_and_labels_report(self):
+        repo_root = Path(__file__).resolve().parent.parent
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             scripts = root / "scripts"
             scripts.mkdir()
-            shutil.copyfile(Path(__file__).with_name("accept.sh"), scripts / "accept.sh")
-            (scripts / "check_test_flags.sh").write_text("exit 0\n")
-            for py_stub in (
+            for name in (
+                "accept.sh",
                 "check_seams.py",
                 "check_file_size.py",
                 "check_spec_rules.py",
             ):
-                (scripts / py_stub).write_text("import sys; sys.exit(0)\n")
+                shutil.copyfile(Path(__file__).with_name(name), scripts / name)
+            (scripts / "check_test_flags.sh").write_text("exit 0\n")
+
+            (root / ".config").mkdir()
+            (root / ".config" / "seams.toml").write_text(
+                '[[seam]]\nenv_var = "MARE_TEST_OK"\n'
+                'file = "crates/a/src/ok.rs"\nsymbol = "f"\ncondition = "#[cfg(debug_assertions)]"\n\n'
+                '[faux]\nfile = "crates/p/src/loader.rs"\nsymbol = "FAUX"\n'
+                'condition = "debug_assertions or feature = \\"faux\\""\n',
+                encoding="utf-8",
+            )
+            (root / ".config" / "file-size.toml").write_text(
+                "[limits]\nrs_max = 1000\nlua_max = 800\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "a" / "src").mkdir(parents=True)
+            (root / "crates" / "a" / "src" / "ok.rs").write_text(
+                "fn f() {\n    #[cfg(debug_assertions)]\n"
+                '    let _ = std::env::var("MARE_TEST_OK");\n}\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "p" / "src").mkdir(parents=True)
+            (root / "crates" / "p" / "src" / "loader.rs").write_text(
+                '#[cfg(all(not(debug_assertions), feature = "faux"))]\n'
+                "const FAUX: usize = 1;\n",
+                encoding="utf-8",
+            )
+            shutil.copyfile(repo_root / "SPEC.md", root / "SPEC.md")
+            (root / ".github" / "workflows").mkdir(parents=True)
+            shutil.copyfile(
+                repo_root / ".github" / "workflows" / "release.yml",
+                root / ".github" / "workflows" / "release.yml",
+            )
+
             commands = root / "bin"
             commands.mkdir()
-            for name in ("cargo", "cargo-nextest", "cargo-deny", "stylua", "python3"):
+            for name in ("cargo-nextest", "cargo-deny", "stylua"):
                 command = commands / name
                 command.write_text(
                     "#!/bin/sh\n"
                     'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
                 )
                 command.chmod(0o755)
+
+            # Real python3 wrapper: skip recursive test_accept / PTY / lua-public-api
+            # tests, but execute the real check_seams / check_file_size / check_spec_rules!
+            py_cmd = commands / "python3"
+            py_cmd.write_text(
+                f"#!/bin/sh\n"
+                'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+                'case "$1" in\n'
+                '  scripts/test_accept.py|crates/mare-cli/tests/test_pty_cleanup.py|scripts/check_lua_public_api.py) exit 0 ;;\n'
+                f'  *) exec "{sys.executable}" "$@" ;;\n'
+                "esac\n"
+            )
+            py_cmd.chmod(0o755)
+
+            mock_bin_template = f"""#!{sys.executable}
+import base64, json, os, pathlib, sys
+faux_enabled = __FAUX_ENABLED__
+if "-p" in sys.argv:
+    if faux_enabled:
+        print("echo: hi")
+        sys.exit(0)
+    print("error: unknown model: faux/echo", file=sys.stderr)
+    sys.exit(1)
+if "--rpc" in sys.argv:
+    if "--no-session" not in sys.argv and os.environ.get("MARE_PROBE_OUT"):
+        pathlib.Path(os.environ["MARE_PROBE_OUT"]).write_text(
+            "ok=false;method=;error=native clipboard: unavailable; OSC 52 fallback: no terminal\\n",
+            encoding="utf-8",
+        )
+    for line in sys.stdin:
+        req = json.loads(line)
+        m = req.get("method")
+        if m == "fs.write":
+            raw = base64.b64decode(req["params"]["dataBase64"])
+            pathlib.Path(req["params"]["path"]).write_bytes(raw)
+        print(json.dumps({{"jsonrpc": "2.0", "id": req["id"], "result": {{}}}}))
+"""
+            cargo_cmd = commands / "cargo"
+            cargo_cmd.write_text(
+                f"#!{sys.executable}\n"
+                "import os, pathlib, sys\n"
+                'log = pathlib.Path(os.environ["COMMAND_LOG"])\n'
+                'with log.open("a", encoding="utf-8") as fh:\n'
+                '    fh.write(" ".join(sys.argv[1:]) + "\\n")\n'
+                'if len(sys.argv) >= 2 and sys.argv[1] == "build":\n'
+                '    out = pathlib.Path(os.environ["CARGO_TARGET_DIR"]) / "release" / ("mare.exe" if os.name == "nt" else "mare")\n'
+                "    out.parent.mkdir(parents=True, exist_ok=True)\n"
+                '    faux = "--features" in sys.argv and "faux" in sys.argv\n'
+                f"    tmpl = {mock_bin_template!r}\n"
+                '    out.write_text(tmpl.replace("__FAUX_ENABLED__", "True" if faux else "False"), encoding="utf-8")\n'
+                "    out.chmod(0o755)\n"
+            )
+            cargo_cmd.chmod(0o755)
+
             env = dict(
                 os.environ,
                 HOME=shell_path(root / "home"),
@@ -998,14 +1085,17 @@ class AcceptanceCounterProofTests(unittest.TestCase):
                 env=env,
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=30,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("(release): PASS", result.stdout)
             for step_name in (
+                "seam inventory",
+                "file size",
                 "release tests compile",
                 "release seams inert",
                 "release faux absent",
+                "spec rules",
             ):
                 self.assertIn(f"| {step_name} | pass |", result.stdout)
             invocations = (root / "commands").read_text().splitlines()

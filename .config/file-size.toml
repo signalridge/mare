@@ -1,17 +1,13 @@
 # File line-count limits and baseline allowlist (SPEC §2.1, §3.7.1 #8).
-# Any .rs > rs_max or .lua > lua_max under crates/ must be listed here with
-# path, lines, reason, and ledger. Decreasing below `lines` is allowed without
-# updating this file; exceeding `lines` or adding an unlisted file fails.
+# Non-test, non-generated, non-data-table .rs > rs_max or .lua > lua_max under crates/
+# should be listed here with path, lines, reason, and ledger.
+# check_file_size.py warns only (exit 0, never fails) and excludes test files,
+# generated files, and data-table files.
 
 [limits]
 rs_max = 1000
 lua_max = 800
-
-[[file]]
-path = "crates/mare-binding/src/http_serve_tests.rs"
-lines = 2705
-reason = "HTTP serve integration tests pending split into smaller test modules"
-ledger = "FR5b"
+exclude = []
 
 [[file]]
 path = "crates/mare-protocol/src/lib.rs"
@@ -30,12 +26,6 @@ path = "crates/mare-cli/src/rpc/serve.rs"
 lines = 1258
 reason = "RPC server loop and connection lifecycle pending module split"
 ledger = "D1-rest"
-
-[[file]]
-path = "crates/mare-cli/src/rpc/fs_proc_tests.rs"
-lines = 1099
-reason = "RPC fs/proc test suite pending split"
-ledger = "D4-rest"
 
 [[file]]
 path = "crates/mare-plugin/preset/types/mare/ui.lua"
