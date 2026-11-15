@@ -43,7 +43,9 @@ pub async fn run(opts: HostOptions, initial: Option<String>) -> Result<i32> {
     let input = tokio::io::BufReader::new(tokio::io::stdin());
     let mut out = std::io::stdout();
     let code = drive(host.clone(), ui, rx, input, &mut out, initial, true).await;
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(4), host.shutdown()).await;
+    crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
+    host.shutdown().await;
+    crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
     Ok(code)
 }
 

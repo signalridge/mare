@@ -95,6 +95,8 @@ pub fn checked_token(opts: &Table) -> mlua::Result<Option<CancellationToken>> {
 
 pub struct Sender(mpsc::UnboundedSender<Value>);
 pub struct Receiver(AsyncMutex<mpsc::UnboundedReceiver<Value>>);
+pub struct BoundedSender(mpsc::Sender<Value>);
+pub struct BoundedReceiver(AsyncMutex<mpsc::Receiver<Value>>);
 
 impl UserData for Sender {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
@@ -104,6 +106,33 @@ impl UserData for Sender {
 }
 
 impl UserData for Receiver {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_async_method("recv", |_, this, ()| async move { Ok(this.0.lock().await.recv().await) });
+        m.add_method("try_recv", |_, this, ()| match this.0.try_lock() {
+            Ok(mut rx) => Ok(rx.try_recv().ok()),
+            Err(_) => Ok(None),
+        });
+        m.add_method("close", |_, this, ()| {
+            if let Ok(mut rx) = this.0.try_lock() {
+                rx.close();
+            }
+            Ok(())
+        });
+    }
+}
+
+impl UserData for BoundedSender {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_async_method("send", |_, this, v: Value| {
+            let tx = this.0.clone();
+            async move { Ok(tx.send(v).await.is_ok()) }
+        });
+        m.add_method("try_send", |_, this, v: Value| Ok(this.0.try_send(v).is_ok()));
+        m.add_method("is_closed", |_, this, ()| Ok(this.0.is_closed()));
+    }
+}
+
+impl UserData for BoundedReceiver {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_async_method("recv", |_, this, ()| async move { Ok(this.0.lock().await.recv().await) });
         m.add_method("try_recv", |_, this, ()| match this.0.try_lock() {
@@ -206,9 +235,19 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
     )?;
     t.set(
         "channel",
-        lua.create_function(|_, ()| {
-            let (tx, rx) = mpsc::unbounded_channel();
-            Ok((Sender(tx), Receiver(AsyncMutex::new(rx))))
+        lua.create_function(|lua, cap: Option<i64>| match cap {
+            None => {
+                let (tx, rx) = mpsc::unbounded_channel();
+                Ok((lua.create_userdata(Sender(tx))?, lua.create_userdata(Receiver(AsyncMutex::new(rx)))?))
+            }
+            Some(c) if c > 0 => {
+                let (tx, rx) = mpsc::channel(c as usize);
+                Ok((
+                    lua.create_userdata(BoundedSender(tx))?,
+                    lua.create_userdata(BoundedReceiver(AsyncMutex::new(rx)))?,
+                ))
+            }
+            Some(_) => Err(mlua::Error::runtime("mare.task.channel: capacity must be a positive integer")),
         })?,
     )?;
     t.set("token", lua.create_function(|_, ()| Ok(Token(CancellationToken::new())))?)?;

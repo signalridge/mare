@@ -45,7 +45,7 @@ impl Host {
     /// `allow_session` / `allow_amend` are cached per session and host:port (Codex
     /// `HostApprovalKey`); every outcome is reported as `net/approval-result`.
     pub(crate) fn install_net_approver(self: &Arc<Self>) {
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<mare_binding::netproxy::NetAsk>();
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<mare_binding::netproxy::NetAsk>(256);
         mare_binding::netproxy::set_approver(self.lua(), Some(mare_binding::netproxy::NetApprover::new(tx)));
         let weak = Arc::downgrade(self);
         tokio::task::spawn_local(async move {

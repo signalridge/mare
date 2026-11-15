@@ -204,6 +204,12 @@ mare.options = mare.options
 			default = 30000,
 			desc = "default timeout for policy/rewrite listeners without explicit timeout_ms (ms)",
 		},
+		shutdown_grace_ms = {
+			type = "number",
+			luals_type = "integer",
+			default = 4000,
+			desc = "grace period (ms) for cooperative tasks during host shutdown before process-tree termination",
+		},
 		slow_callback_ms = {
 			type = "number",
 			default = 2,

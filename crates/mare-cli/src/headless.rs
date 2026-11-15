@@ -233,11 +233,10 @@ pub async fn run(
                 eprintln!(
                     "mare: --timeout reached — cancelling the turn; output may be incomplete if the reader is blocked"
                 );
-                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                    let _ = host.abort().await;
-                    host.shutdown().await;
-                })
-                .await;
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), host.abort()).await;
+                crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
+                host.shutdown().await;
+                crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
                 if json {
                     write_line(&output, "turn.failed", json!({"error":"timeout; event delivery interrupted"})).await;
                     write_line(

@@ -310,8 +310,9 @@ async fn shutdown(app: &mut App, host: &Arc<Host>, guard: TermGuard) {
     let hint = resume_hint(host).await;
     drop(guard);
     let h2 = host.clone();
-    // plugins' exit hooks get up to 2s each during app/shutdown; leave them room
-    let _ = tokio::time::timeout(Duration::from_secs(4), async move { h2.shutdown().await }).await;
+    crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::HostShutdown);
+    h2.shutdown().await;
+    crate::signals::set_shutdown_stage(crate::signals::ShutdownStage::RuntimeDrain);
     if let Some(h) = hint {
         println!("{h}");
     }

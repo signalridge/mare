@@ -55,8 +55,9 @@ function Receiver:recv() end
 function Receiver:try_recv() end
 function Receiver:close() end
 
+---@param capacity? integer optional positive capacity for a bounded channel
 ---@return mare.Sender, mare.Receiver
-function mare.task.channel() end
+function mare.task.channel(capacity) end
 ---@return mare.Token
 function mare.task.token() end
 --- Run functions concurrently; abort losing branches and wait for their Lua tasks to finish

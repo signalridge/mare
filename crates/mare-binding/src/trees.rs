@@ -59,6 +59,87 @@ pub fn end_all(lua: &Lua) {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn proc_stat_state_and_pgrp(pid: u32) -> Option<(char, i32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (_, rest) = stat.rsplit_once(')')?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    let _ppid = fields.next()?;
+    let pgrp = fields.next()?.parse::<i32>().ok()?;
+    Some((state, pgrp))
+}
+
+#[cfg(target_os = "linux")]
+fn tree_has_live_member(pid: u32) -> bool {
+    if !platform::tree_alive(Some(pid)) {
+        return false;
+    }
+    if let Some((state, _)) = proc_stat_state_and_pgrp(pid)
+        && state != 'Z'
+    {
+        return true;
+    }
+    let target_pgrp = pid as i32;
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+        let Ok(other_pid) = name.parse::<u32>() else { continue };
+        if other_pid == pid {
+            continue;
+        }
+        if let Some((state, pgrp)) = proc_stat_state_and_pgrp(other_pid)
+            && pgrp == target_pgrp
+            && state != 'Z'
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tree_has_live_member(pid: u32) -> bool {
+    platform::tree_alive(Some(pid))
+}
+
+async fn stop_registered_tree(pid: u32) -> Option<u32> {
+    if !tree_has_live_member(pid) {
+        return None;
+    }
+    platform::signal_tree(Some(pid), Signal::Term);
+    let grace_deadline = tokio::time::Instant::now() + super::proc::STOP_GRACE;
+    while tree_has_live_member(pid) && tokio::time::Instant::now() < grace_deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if tree_has_live_member(pid) {
+        platform::signal_tree(Some(pid), Signal::Kill);
+        let reap_deadline = tokio::time::Instant::now() + super::proc::REAP_TIMEOUT;
+        while tree_has_live_member(pid) && tokio::time::Instant::now() < reap_deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    let confirm_deadline = tokio::time::Instant::now() + super::proc::REAP_TIMEOUT;
+    while tree_has_live_member(pid) && tokio::time::Instant::now() < confirm_deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    if tree_has_live_member(pid) { Some(pid) } else { None }
+}
+
+/// Gracefully stop every process tree `lua` started using the `proc/mod.rs` sequence
+/// (`STOP_GRACE` SIGTERM -> `SIGKILL` -> `REAP_TIMEOUT` confirm), returning PIDs whose
+/// exit could not be confirmed (`stop_unconfirmed`).
+pub async fn end_all_graceful(lua: &Lua) -> Vec<u32> {
+    let Some(owner) = lua.app_data_ref::<Owner>().map(|o| o.clone()) else {
+        return Vec::new();
+    };
+    let pids: Vec<u32> = owner.0.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    let results = futures_util::future::join_all(pids.into_iter().map(stop_registered_tree)).await;
+    results.into_iter().flatten().collect()
+}
+
 // ---- trees still running, ended when mare exits -------------------------------------------
 static LIVE: Mutex<Option<HashSet<u32>>> = Mutex::new(None);
 static STOPPING: AtomicBool = AtomicBool::new(false);

@@ -3,7 +3,7 @@
 //! Unix: SIGTERM / SIGHUP. Windows: console close, Ctrl+Break, logoff and system shutdown.
 //! Interrupts (SIGINT / Ctrl+C) that cancel a turn come through [`Interrupts`].
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 /// dsh's process-shutdown.ts: a signal gets five seconds for normal teardown, then the process
@@ -16,6 +16,30 @@ static NATIVE_SIGNALS: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static FORCE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static SIGNAL_EPOCH: AtomicUsize = AtomicUsize::new(0);
+static SHUTDOWN_STAGE: AtomicU8 = AtomicU8::new(0);
+
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShutdownStage {
+    Running = 0,
+    StopAccepting = 1,
+    HostShutdown = 2,
+    RuntimeDrain = 3,
+}
+
+pub fn set_shutdown_stage(stage: ShutdownStage) {
+    SHUTDOWN_STAGE.store(stage as u8, Ordering::SeqCst);
+}
+
+fn skipped_steps_from(stage: u8) -> &'static [&'static str] {
+    match stage {
+        0 => &["stop_accepting", "cancel_root_and_cooperative_grace", "process_trees", "runtime_drain"],
+        1 => &["cancel_root_and_cooperative_grace", "process_trees", "runtime_drain"],
+        2 => &["cooperative_grace_or_process_trees", "runtime_drain"],
+        3 => &["runtime_drain"],
+        _ => &[],
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShutdownAction {
@@ -50,6 +74,12 @@ impl ShutdownDeadline {
 /// blocked terminal write cannot keep shutdown alive.
 pub fn begin_forceable_shutdown(code: i32) {
     EXIT_CODE.store(code, Ordering::SeqCst);
+    let _ = SHUTDOWN_STAGE.compare_exchange(
+        ShutdownStage::Running as u8,
+        ShutdownStage::StopAccepting as u8,
+        Ordering::SeqCst,
+        Ordering::SeqCst,
+    );
     match on_signal(&DRAINING) {
         ShutdownAction::ForceExit => force_exit_now(code),
         ShutdownAction::BeginDrain => {
@@ -149,6 +179,9 @@ pub fn finish_process(code: i32) -> ! {
 /// Force exit after process-tree cleanup, without flushing stdio or waiting for Tokio.
 /// This is never called in a native signal callback because tree cleanup takes locks.
 pub fn force_exit_now(code: i32) -> ! {
+    let stage = SHUTDOWN_STAGE.load(Ordering::SeqCst);
+    let skipped = skipped_steps_from(stage);
+    tracing::warn!(code, stage, skipped = ?skipped, "forced exit: skipping remaining shutdown steps");
     mare_binding::trees::force_cleanup();
     let code = forced_exit_code(code);
     #[cfg(unix)]

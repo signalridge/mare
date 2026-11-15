@@ -39,6 +39,7 @@
 ---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config }
 ---@field public_events? table extra event names (or prefix*) added to the public headless/RPC event stream
 ---@field reduce_motion? boolean no spinner animation or other motion: static status text instead (SPEC §6.5)
+---@field shutdown_grace_ms? integer grace period (ms) for cooperative tasks during host shutdown before process-tree termination
 ---@field slow_callback_ms? number Lua callback busy-time threshold in ms for slow-callback warnings and /profile callback timing aggregation
 ---@field slow_callback_record_ms? number Lua callback busy-time threshold in ms above which individual slow callbacks are recorded in /profile
 ---@field slow_callback_table_rows? integer maximum number of (plugin, event) rows shown in the /profile callback timing table

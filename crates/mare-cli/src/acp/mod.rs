@@ -83,7 +83,7 @@ enum Req {
         text: String,
         images: Vec<J>,
         content: Vec<J>,
-        updates: mpsc::UnboundedSender<J>,
+        updates: mpsc::Sender<J>,
         reply: oneshot::Sender<Result<String, AcpErr>>,
     },
     Cancel {
@@ -109,7 +109,7 @@ where
 }
 
 /// Protocol side (separate thread, Send world).
-async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<()> {
+async fn serve(tx: mpsc::Sender<Req>) -> agent_client_protocol::Result<()> {
     let tx_new = tx.clone();
     let tx_resume = tx.clone();
     let tx_list = tx.clone();
@@ -147,13 +147,15 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
         .on_receive_request(
             async move |req: NewSessionRequest, responder, conn| {
                 let (rtx, rrx) = oneshot::channel();
-                let _ = tx_new.send(Req::NewSession {
-                    cwd: req.cwd,
-                    additional_directories: req.additional_directories,
-                    mcp_servers: req.mcp_servers,
-                    conn,
-                    reply: rtx,
-                });
+                let _ = tx_new
+                    .send(Req::NewSession {
+                        cwd: req.cwd,
+                        additional_directories: req.additional_directories,
+                        mcp_servers: req.mcp_servers,
+                        conn,
+                        reply: rtx,
+                    })
+                    .await;
                 match rrx.await {
                     Ok(Ok((id, opts))) => responder.respond(NewSessionResponse::new(id).config_options(opts)),
                     Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
@@ -165,14 +167,16 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
         .on_receive_request(
             async move |req: ResumeSessionRequest, responder, conn| {
                 let (rtx, rrx) = oneshot::channel();
-                let _ = tx_resume.send(Req::ResumeSession {
-                    session_id: req.session_id.to_string(),
-                    cwd: req.cwd,
-                    additional_directories: req.additional_directories,
-                    mcp_servers: req.mcp_servers,
-                    conn,
-                    reply: rtx,
-                });
+                let _ = tx_resume
+                    .send(Req::ResumeSession {
+                        session_id: req.session_id.to_string(),
+                        cwd: req.cwd,
+                        additional_directories: req.additional_directories,
+                        mcp_servers: req.mcp_servers,
+                        conn,
+                        reply: rtx,
+                    })
+                    .await;
                 match rrx.await {
                     Ok(Ok(opts)) => responder.respond(ResumeSessionResponse::new().config_options(opts)),
                     Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
@@ -184,7 +188,7 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
         .on_receive_request(
             async move |req: ListSessionsRequest, responder, _conn| {
                 let (rtx, rrx) = oneshot::channel();
-                let _ = tx_list.send(Req::ListSessions { cwd: req.cwd, cursor: req.cursor, reply: rtx });
+                let _ = tx_list.send(Req::ListSessions { cwd: req.cwd, cursor: req.cursor, reply: rtx }).await;
                 match rrx.await {
                     Ok(res) => send_reply(responder, res),
                     Err(_) => channel_closed(responder),
@@ -195,7 +199,7 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
         .on_receive_request(
             async move |req: CloseSessionRequest, responder, _conn| {
                 let (rtx, rrx) = oneshot::channel();
-                let _ = tx_close.send(Req::CloseSession { session: req.session_id.to_string(), reply: rtx });
+                let _ = tx_close.send(Req::CloseSession { session: req.session_id.to_string(), reply: rtx }).await;
                 // the connection dispatches incoming messages one handler at a time: await the
                 // close result in a separate task so slow session shutdown never blocks other
                 // sessions' requests or approval replies
@@ -213,12 +217,14 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
         .on_receive_request(
             async move |req: SetSessionConfigOptionRequest, responder, _conn| {
                 let (rtx, rrx) = oneshot::channel();
-                let _ = tx_cfg.send(Req::SetConfigOption {
-                    session: req.session_id.to_string(),
-                    config_id: req.config_id.to_string(),
-                    value: req.value,
-                    reply: rtx,
-                });
+                let _ = tx_cfg
+                    .send(Req::SetConfigOption {
+                        session: req.session_id.to_string(),
+                        config_id: req.config_id.to_string(),
+                        value: req.value,
+                        reply: rtx,
+                    })
+                    .await;
                 // the connection dispatches incoming messages one handler at a time: await the
                 // result in a separate task so a slow config switch (e.g. compaction on model
                 // change) never blocks other sessions' requests, approvals, or cancel
@@ -240,16 +246,18 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
                     Err(msg) => return responder.respond_with_error(AcpErr::InvalidParams(msg).into_rpc()),
                 };
                 let session = req.session_id.to_string();
-                let (utx, mut urx) = mpsc::unbounded_channel::<J>();
+                let (utx, mut urx) = mpsc::channel::<J>(mare_kernel::TAP_CAPACITY);
                 let (rtx, mut rrx) = oneshot::channel();
-                let _ = tx_prompt.send(Req::Prompt {
-                    session: session.clone(),
-                    text: extracted.text,
-                    images: extracted.images,
-                    content: extracted.content,
-                    updates: utx,
-                    reply: rtx,
-                });
+                let _ = tx_prompt
+                    .send(Req::Prompt {
+                        session: session.clone(),
+                        text: extracted.text,
+                        images: extracted.images,
+                        content: extracted.content,
+                        updates: utx,
+                        reply: rtx,
+                    })
+                    .await;
                 // the connection dispatches incoming messages one handler at a time: run the turn in
                 // its own task so `session/cancel` (and other requests) are handled meanwhile
                 tokio::spawn(async move {
@@ -289,7 +297,7 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
         )
         .on_receive_notification(
             async move |n: CancelNotification, _conn| {
-                let _ = tx_cancel.send(Req::Cancel { session: n.session_id.to_string() });
+                let _ = tx_cancel.send(Req::Cancel { session: n.session_id.to_string() }).await;
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
@@ -423,7 +431,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
             return Ok(2);
         }
     }
-    let (tx, mut rx) = mpsc::unbounded_channel::<Req>();
+    let (tx, mut rx) = mpsc::channel::<Req>(256);
     let proto = std::thread::Builder::new().name("mare-acp".into()).spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("acp runtime");
         if let Err(e) = rt.block_on(serve(tx)) {
@@ -595,7 +603,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     let fwd = tokio::spawn(async move {
                         while let Some(ev) = erx.recv().await {
                             if let Some(u) = to_update(&ev.name, &ev.payload) {
-                                let _ = updates.send(u);
+                                let _ = updates.send(u).await;
                             }
                         }
                     });

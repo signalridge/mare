@@ -237,7 +237,7 @@ impl<T: rmcp::transport::Transport<RoleClient>> rmcp::transport::Transport<RoleC
 #[derive(Clone)]
 pub(crate) struct Handler {
     pub(super) server: Arc<str>,
-    pub(super) tx: mpsc::UnboundedSender<Event>,
+    pub(super) tx: mpsc::Sender<Event>,
     pub(super) pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
     pub(super) next_id: Arc<AtomicU64>,
     pub(super) roots: Arc<Vec<Root>>,
@@ -273,11 +273,13 @@ impl Handler {
         tokio::spawn(async move {
             tokio::time::sleep(DEBOUNCE).await;
             if gens[kind].load(Ordering::SeqCst) == g {
-                let _ = tx.send(match kind {
-                    0 => Event::ToolsChanged,
-                    1 => Event::PromptsChanged,
-                    _ => Event::ResourcesChanged,
-                });
+                let _ = tx
+                    .send(match kind {
+                        0 => Event::ToolsChanged,
+                        1 => Event::PromptsChanged,
+                        _ => Event::ResourcesChanged,
+                    })
+                    .await;
             }
         });
     }
@@ -318,7 +320,11 @@ impl ClientHandler for Handler {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
         let _pending = PendingElicitation { pending: self.pending.clone(), id };
         let params = serde_json::to_value(&request).unwrap_or_default();
-        if self.tx.send(Event::Elicit { id, params, cancel: cancelled.clone() }).is_err() {
+        let send_res = tokio::select! {
+            res = self.tx.send(Event::Elicit { id, params, cancel: cancelled.clone() }) => res,
+            _ = cancelled.cancelled() => return cancel().map_err(|e| McpError::internal_error(e.to_string(), None)),
+        };
+        if send_res.is_err() {
             return cancel().map_err(|e| McpError::internal_error(e.to_string(), None));
         }
         let answer = tokio::select! {

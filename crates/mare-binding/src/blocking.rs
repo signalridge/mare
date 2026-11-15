@@ -27,6 +27,12 @@ impl Scope {
         }))
     }
 
+    pub fn close(&self) -> bool {
+        let tracker = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        tracker.close();
+        !tracker.is_empty()
+    }
+
     pub async fn close_and_wait(&self) {
         let tracker = {
             let tracker = self.0.lock().unwrap_or_else(|error| error.into_inner());
@@ -48,6 +54,11 @@ pub fn scope(lua: &Lua) -> Scope {
 
 pub fn spawn<R: Send + 'static>(lua: &Lua, work: impl FnOnce() -> R + Send + 'static) -> mlua::Result<JoinHandle<R>> {
     scope(lua).spawn(work)
+}
+
+/// Stop new submissions and return whether any previously submitted blocking work is still running.
+pub fn close(lua: &Lua) -> bool {
+    scope(lua).close()
 }
 
 /// Stop new submissions, then wait for work already submitted by this host to finish.

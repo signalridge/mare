@@ -25,6 +25,7 @@ mod live;
 mod login;
 mod lua_regressions;
 mod lua_specs;
+mod m8_cancel_and_queues;
 mod m8_savefail;
 mod mare_test_cli;
 mod mcp;

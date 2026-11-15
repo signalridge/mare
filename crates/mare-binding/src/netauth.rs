@@ -48,10 +48,10 @@ pub struct NetAsk {
 /// Per-session network approver handle, stored in the originating session's Lua `app_data`
 /// and explicitly delegated to child agents or captured by tool invocations.
 #[derive(Clone)]
-pub struct NetApprover(tokio::sync::mpsc::UnboundedSender<NetAsk>);
+pub struct NetApprover(tokio::sync::mpsc::Sender<NetAsk>);
 
 impl NetApprover {
-    pub fn new(tx: tokio::sync::mpsc::UnboundedSender<NetAsk>) -> Self {
+    pub fn new(tx: tokio::sync::mpsc::Sender<NetAsk>) -> Self {
         Self(tx)
     }
 }
@@ -78,7 +78,7 @@ pub fn approver(lua: &Lua) -> Option<NetApprover> {
 async fn ask_approver(approver: Option<&NetApprover>, host: &str, port: u16) -> bool {
     let Some(approver) = approver else { return false };
     let (reply, rx) = tokio::sync::oneshot::channel();
-    if approver.0.send(NetAsk { host: host.to_string(), port, reply }).is_err() {
+    if approver.0.send(NetAsk { host: host.to_string(), port, reply }).await.is_err() {
         return false;
     }
     rx.await.unwrap_or(false)

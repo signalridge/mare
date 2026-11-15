@@ -77,6 +77,10 @@ impl Scope {
             Reservation { parent: self.clone() },
         ))
     }
+    pub(crate) fn active_count(&self) -> usize {
+        *self.state.lock().unwrap()
+    }
+
     pub(crate) async fn drain(&self) {
         // Serialize cancellation against admission before observing pending children.
         {

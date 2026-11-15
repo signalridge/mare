@@ -36,6 +36,7 @@ pub const CORE_OPTIONS: &[&str] = &[
     "providers",
     "public_events",
     "reduce_motion",
+    "shutdown_grace_ms",
     "slow_callback_ms",
     "slow_callback_record_ms",
     "slow_callback_table_rows",

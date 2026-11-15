@@ -48,11 +48,13 @@ pub(crate) struct ProgressUpdate {
     pub message: Option<String>,
 }
 
+const EVENT_CAPACITY: usize = 256;
+
 pub(crate) struct Inner {
     pub spec: Spec,
     conn: Mutex<Conn>,
-    tx: mpsc::UnboundedSender<Event>,
-    rx: Mutex<mpsc::UnboundedReceiver<Event>>,
+    tx: mpsc::Sender<Event>,
+    rx: Mutex<mpsc::Receiver<Event>>,
     pending: Arc<StdMutex<HashMap<u64, oneshot::Sender<serde_json::Value>>>>,
     next_id: Arc<AtomicU64>,
     gens: Arc<[AtomicU64; 3]>,
@@ -70,7 +72,7 @@ pub(crate) struct Inner {
 
 impl Inner {
     pub(crate) fn new(spec: Spec, owner: Option<crate::trees::Owner>) -> Arc<Self> {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(EVENT_CAPACITY);
         let (progress, _) = broadcast::channel(PROGRESS_CAPACITY);
         Arc::new(Self {
             spec,
@@ -205,7 +207,7 @@ impl Inner {
         }
         self.open(&mut conn).await.map_err(|e| redact_str(&e))?;
         if had {
-            let _ = self.tx.send(Event::Reconnected);
+            let _ = self.tx.send(Event::Reconnected).await;
         }
         Ok(conn.svc.as_ref().map(|s| s.peer().clone()).expect("connected"))
     }
@@ -219,7 +221,7 @@ impl Inner {
         }
         self.teardown(&mut conn).await;
         self.open(&mut conn).await.map_err(|e| redact_str(&e))?;
-        let _ = self.tx.send(Event::Reconnected);
+        let _ = self.tx.send(Event::Reconnected).await;
         Ok(())
     }
 

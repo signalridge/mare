@@ -155,4 +155,24 @@ impl Host {
         let prev = std::mem::replace(&mut *self.session_cancel.borrow_mut(), next);
         prev.cancel();
     }
+
+    /// Cooperative shutdown grace period (`shutdown_grace_ms`, default 4000 ms).
+    pub fn shutdown_grace(&self) -> std::time::Duration {
+        let ms = self.config().get("shutdown_grace_ms").and_then(|v| v.as_u64()).unwrap_or(4000);
+        std::time::Duration::from_millis(ms)
+    }
+}
+
+/// Outcome of [`Host::shutdown_report`]: any cooperative tasks or process trees whose stop
+/// could not be confirmed are reported rather than claimed cleaned up.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ShutdownReport {
+    pub unconfirmed_tasks: Vec<&'static str>,
+    pub unconfirmed_trees: Vec<u32>,
+}
+
+impl ShutdownReport {
+    pub fn stop_unconfirmed(&self) -> bool {
+        !self.unconfirmed_tasks.is_empty() || !self.unconfirmed_trees.is_empty()
+    }
 }
