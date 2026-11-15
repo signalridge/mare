@@ -35,29 +35,32 @@ async fn image_reference_repairs_partial_objects_and_refuses_real_attachment_wri
 #[tokio::test]
 async fn full_attachment_digest_keeps_colliding_short_prefixes_as_distinct_objects() {
     local(async {
+        // Two real inputs whose SHA-256 digests share the 10-hex prefix `869e226e41` (found by a
+        // birthday search): a short-prefix object name would merge them, the full digest must not.
+        // Real digests (no mocked mare.crypto.sha256) so restart-time content verification of
+        // attachment objects (store/attachments.rs) checks the same identities the writer used.
+        const FIRST:&str="MARE-OBJ-2458626";
+        const SECOND:&str="MARE-OBJ-2559885";
+        const FIRST_SHA:&str="869e226e4129f6fb6aff5ebd351b84dfe50a053ce78626c4172294d0ee85cb56";
+        const SECOND_SHA:&str="869e226e41fd1c42fa4341c913e4089a6d70f1be2d28c9367402244a648f9b4b";
+        assert_eq!(FIRST_SHA[..10],SECOND_SHA[..10],"the samples must collide on the short prefix");
         let env=TestEnv::new().await;
         let h=env.host().faux(json!([{"text":"first"},{"text":"second"}])).build().await;
         expose(&h);
-        exec(&h,r#"
-            local digest=mare.crypto.sha256
-            mare.crypto.sha256=function(bytes)
-                if bytes=='FIRST-OBJECT' then return string.rep('0',16)..string.rep('a',48) end
-                if bytes=='SECOND-OBJECT' then return string.rep('0',16)..string.rep('b',48) end
-                return digest(bytes)
-            end
-        "#).await;
-        for bytes in ["FIRST-OBJECT","SECOND-OBJECT"] {
+        for (bytes,sha) in [(FIRST,FIRST_SHA),(SECOND,SECOND_SHA)] {
             global(&h,"OBJECT_BYTES",bytes.to_owned());
+            let actual:String=eval(&h,"return mare.crypto.sha256(OBJECT_BYTES)").await;
+            assert_eq!(actual,sha,"sample digest");
             let image:String=eval(&h,"return mare.crypto.base64_encode(OBJECT_BYTES)").await;
             let result=h.prompt(bytes,json!({"images":[{"type":"image","mime":"image/png","data":image}]})).await.unwrap();
             assert!(result["error"].is_null(),"{result}");
         }
         let path:String=eval(&h,"return S:info(nil).path").await;
         let objects=std::path::PathBuf::from(path.trim_end_matches(".jsonl").to_owned()+".attachments");
-        let first=format!("{}{}.png","0".repeat(16),"a".repeat(48));
-        let second=format!("{}{}.png","0".repeat(16),"b".repeat(48));
-        assert_eq!(std::fs::read(objects.join(&first)).unwrap(),b"FIRST-OBJECT");
-        assert_eq!(std::fs::read(objects.join(&second)).unwrap(),b"SECOND-OBJECT");
+        let first=format!("{FIRST_SHA}.png");
+        let second=format!("{SECOND_SHA}.png");
+        assert_eq!(std::fs::read(objects.join(&first)).unwrap(),FIRST.as_bytes());
+        assert_eq!(std::fs::read(objects.join(&second)).unwrap(),SECOND.as_bytes());
         let raw=std::fs::read_to_string(&path).unwrap();
         let names:Vec<String>=raw.lines().map(|line|serde_json::from_str::<serde_json::Value>(line).unwrap())
             .filter(|entry|entry["type"]=="message" && entry["message"]["role"]=="user")
@@ -67,8 +70,8 @@ async fn full_attachment_digest_keeps_colliding_short_prefixes_as_distinct_objec
         h.shutdown().await;
         let h=env.host().resume().build().await;
         expose(&h);
-        let count:i64=eval(&h,"local n=0;for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then assert(b.data and #b.data>0);n=n+1 end end end;return n").await;
-        assert_eq!(count,2,"both older image references survive the deliberate short-prefix collision and restart");
+        let data:Vec<String>=eval(&h,"local out={};for _,m in ipairs(A:messages(nil)) do for _,b in ipairs(m.content or {}) do if b.type=='image' then out[#out+1]=mare.crypto.base64_decode(b.data) end end end;return out").await;
+        assert_eq!(data,vec![FIRST.to_owned(),SECOND.to_owned()],"both image references survive the short-prefix collision and restart with their own bytes");
         h.shutdown().await;
     }).await
 }
