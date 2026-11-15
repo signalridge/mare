@@ -2067,6 +2067,7 @@ dependencies = [
  "sha2 0.11.1",
  "shlex",
  "similar 3.2.1",
+ "subtle",
  "syntect",
  "tempfile",
  "tokio",
