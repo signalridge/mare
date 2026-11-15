@@ -464,6 +464,21 @@ function M.classify(message, code, status, err)
 	return e
 end
 
+local TEXT_PART_SEP = "\n\n"
+
+local function append_non_empty_part(parts, text)
+	if type(text) ~= "string" or text == "" then
+		return 0
+	end
+	local sep_len = 0
+	if #parts > 0 then
+		parts[#parts + 1] = TEXT_PART_SEP
+		sep_len = #TEXT_PART_SEP
+	end
+	parts[#parts + 1] = text
+	return sep_len
+end
+
 --- Streaming state machine: feed SSE events, get the final assistant message.
 function M.new_parser(sink)
 	local stream = require("mare_lib")
@@ -480,7 +495,7 @@ function M.new_parser(sink)
 		end
 		local key = tostring(d.item_id or "") .. ":" .. tostring(d.content_index or 0)
 		if has_text_part and (need_part_sep or (last_text_key ~= nil and last_text_key ~= key)) then
-			sink({ type = "text_delta", delta = "\n\n" })
+			sink({ type = "text_delta", delta = TEXT_PART_SEP })
 		end
 		has_text_part = true
 		need_part_sep = false
@@ -567,11 +582,8 @@ function M.new_parser(sink)
 				local parts, citations, annotations, offset = {}, {}, {}, 0
 				for _, c in ipairs(item.content or {}) do
 					if c.type == "output_text" then
-						if #parts > 0 then
-							offset = offset + 2
-						end
 						local t = c.text or ""
-						parts[#parts + 1] = t
+						offset = offset + append_non_empty_part(parts, t)
 						if type(c.annotations) == "table" then
 							for _, ann in ipairs(c.annotations) do
 								if type(ann) == "table" then
@@ -597,15 +609,11 @@ function M.new_parser(sink)
 						end
 						offset = offset + #t
 					elseif c.type == "refusal" then
-						if #parts > 0 then
-							offset = offset + 2
-						end
 						local r = c.refusal or ""
-						parts[#parts + 1] = r
-						offset = offset + #r
+						offset = offset + append_non_empty_part(parts, r) + #r
 					end
 				end
-				local block = { type = "text", text = table.concat(parts, "\n\n") }
+				local block = { type = "text", text = table.concat(parts) }
 				if #annotations > 0 then
 					block.annotations = annotations
 				end

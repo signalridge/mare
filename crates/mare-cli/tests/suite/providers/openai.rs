@@ -594,3 +594,140 @@ async fn openai_responses_sse_preserves_newlines_and_content_parts() {
     })
     .await
 }
+
+/// Regression: empty `output_text` parts at the start, middle, or end of a message must not
+/// introduce stray `\n\n` separators or shift annotation offsets in either streaming or final
+/// `output_item.done` results (self-written).
+#[tokio::test]
+async fn openai_responses_sse_ignores_empty_content_parts() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+
+        let sse_empty_around = [
+            ev(
+                "response.output_item.added",
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "id": "msg_empty_1", "type": "message", "role": "assistant", "status": "in_progress", "content": [] }
+                }),
+            ),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_empty_1", "output_index": 0, "content_index": 0, "delta": "" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_empty_1", "output_index": 0, "content_index": 0, "part": { "type": "output_text", "text": "" } })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_empty_1", "output_index": 0, "content_index": 1, "delta": "alpha" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_empty_1", "output_index": 0, "content_index": 1, "part": { "type": "output_text", "text": "alpha" } })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_empty_1", "output_index": 0, "content_index": 2, "delta": "" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_empty_1", "output_index": 0, "content_index": 2, "part": { "type": "output_text", "text": "" } })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_empty_1", "output_index": 0, "content_index": 3, "delta": "beta" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_empty_1", "output_index": 0, "content_index": 3, "part": { "type": "output_text", "text": "beta" } })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_empty_1", "output_index": 0, "content_index": 4, "delta": "" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_empty_1", "output_index": 0, "content_index": 4, "part": { "type": "output_text", "text": "" } })),
+            ev(
+                "response.output_item.done",
+                json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": {
+                        "id": "msg_empty_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            { "type": "output_text", "text": "", "annotations": [] },
+                            {
+                                "type": "output_text",
+                                "text": "alpha",
+                                "annotations": [{ "type": "url_citation", "url": "https://a.example", "title": "A", "start_index": 0, "end_index": 5 }]
+                            },
+                            { "type": "output_text", "text": "", "annotations": [] },
+                            {
+                                "type": "output_text",
+                                "text": "beta",
+                                "annotations": [{ "type": "url_citation", "url": "https://b.example", "title": "B", "start_index": 0, "end_index": 4 }]
+                            },
+                            { "type": "output_text", "text": "", "annotations": [] }
+                        ]
+                    }
+                }),
+            ),
+            ev("response.completed", json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 5, "output_tokens": 5 } } })),
+        ]
+        .concat();
+
+        let sse_empty_only = [
+            ev(
+                "response.output_item.added",
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "id": "msg_empty_2", "type": "message", "role": "assistant", "status": "in_progress", "content": [] }
+                }),
+            ),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_empty_2", "output_index": 0, "content_index": 0, "delta": "" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_empty_2", "output_index": 0, "content_index": 0, "part": { "type": "output_text", "text": "" } })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_empty_2", "output_index": 0, "content_index": 1, "delta": "" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_empty_2", "output_index": 0, "content_index": 1, "part": { "type": "output_text", "text": "" } })),
+            ev(
+                "response.output_item.done",
+                json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": {
+                        "id": "msg_empty_2",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            { "type": "output_text", "text": "", "annotations": [] },
+                            { "type": "output_text", "text": "", "annotations": [] }
+                        ]
+                    }
+                }),
+            ),
+            ev("response.completed", json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 2, "output_tokens": 0 } } })),
+        ]
+        .concat();
+
+        server.route("/openai", vec![Resp::sse(sse_empty_around), Resp::sse(sse_empty_only)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let out_json: String = eval(
+            &h,
+            r#"
+            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local function run_one()
+                local chunks = {}
+                local msg = LLM:stream(nil, {
+                    model = oa, system = "S",
+                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                }, function(e)
+                    if e.type == "text_delta" then
+                        chunks[#chunks + 1] = e.delta
+                    end
+                end)
+                return {
+                    streamed = table.concat(chunks),
+                    final = LLM:text_of(nil, msg),
+                    annotations = msg.content[1] and msg.content[1].annotations or nil,
+                }
+            end
+            return mare.json.encode({ r1 = run_one(), r2 = run_one() })
+            "#,
+        )
+        .await;
+        let out: Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(out["r1"]["streamed"], "alpha\n\nbeta");
+        assert_eq!(out["r1"]["final"], "alpha\n\nbeta");
+        let anns = out["r1"]["annotations"].as_array().unwrap();
+        assert_eq!(anns.len(), 2);
+        assert_eq!(anns[0]["start_index"], 0);
+        assert_eq!(anns[0]["end_index"], 5);
+        assert_eq!(anns[1]["start_index"], 7);
+        assert_eq!(anns[1]["end_index"], 11);
+        assert_eq!(out["r2"]["streamed"], "");
+        assert_eq!(out["r2"]["final"], "");
+
+        h.shutdown().await;
+    })
+    .await
+}
