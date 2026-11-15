@@ -138,13 +138,22 @@ return function(D)
 		if reason ~= "auto" and reason ~= "overflow" and ctx.agent and ctx.agent:busy() then
 			return nil, "agent is busy"
 		end
-		S.busy = true
-		S.token = opts.cancel or mare.task.token()
-		local busy_guard <close> = setmetatable({}, {
-			__close = function()
+		local my_token = opts.cancel or mare.task.token()
+		local released = false
+		local function release_admission()
+			if released then
+				return
+			end
+			released = true
+			if S.token == my_token then
 				S.token = nil
-				S.busy = false
-			end,
+			end
+			S.busy = false
+		end
+		S.busy = true
+		S.token = my_token
+		local busy_guard <close> = setmetatable({}, {
+			__close = release_admission,
 		})
 		local model = S.target_model or ctx.llm:current()
 		local limit, cerr = threshold(model)
@@ -153,10 +162,12 @@ return function(D)
 		end
 		local before = measure()
 		local handled = ctx:bail("compact/before", { reason = reason, tokens = before, threshold = limit })
-		if handled == false then
-			return nil, "compaction cancelled by a plugin"
-		elseif handled ~= nil then
-			return true
+		if not my_token:is_cancelled() then
+			if handled == false then
+				return nil, "compaction cancelled by a plugin"
+			elseif handled ~= nil then
+				return true
+			end
 		end
 		local st = {
 			reason = reason,
@@ -166,11 +177,19 @@ return function(D)
 		}
 		local did, summarized, errs = false, false, {}
 		local ok, perr = pcall(function()
+			if my_token:is_cancelled() then
+				errs[#errs + 1] = "cancelled"
+				return
+			end
 			for _, name in ipairs(cfg.stages) do
 				local fn = stages[name]
 				if fn then
 					local tb = measure()
 					ctx:emit("compact/stage", { stage = name, phase = "before", tokens = tb })
+					if my_token:is_cancelled() then
+						errs[#errs + 1] = "cancelled"
+						break
+					end
 					local good, why = fn(st)
 					local ta = measure()
 					ctx:emit("compact/stage", {
@@ -208,7 +227,9 @@ return function(D)
 		-- Esc / Ctrl+C (SPEC §6.8.1 row 9): the session stays as it was and nothing is reported
 		-- as an error
 		local cancelled = S.token:is_cancelled() and not (S.transaction and S.transaction.committed)
-		S.token = nil
+		if S.token == my_token then
+			S.token = nil
+		end
 		if not ok then
 			if mare.task.session_error() then
 				S.busy = false
@@ -295,7 +316,7 @@ return function(D)
 			})
 			ctx.agent:halt(text)
 		end
-		S.busy = false
+		release_admission()
 		ctx:emit("compact/end", {
 			summary = st.summary,
 			tokens_before = before,

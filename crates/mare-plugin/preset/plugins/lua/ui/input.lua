@@ -77,6 +77,18 @@ return function(D)
 		return ok
 	end
 
+	local function submit_prompt(text, ev)
+		ctx:spawn(function()
+			local res = ctx.agent:prompt(text, { images = ev.images, image_markers = ev.image_markers })
+			if type(res) == "table" and res.error then
+				ui.notify(res.error, "warning")
+				if mare.ui.connected() and type(text) == "string" and text ~= "" then
+					mare.ui.set_editor(text, { prepend = true, images = ev.images, image_markers = ev.image_markers })
+				end
+			end
+		end)
+	end
+
 	ctx:on("input/submit", function(ev)
 		if ev.handled or not ctx.agent then
 			return
@@ -92,9 +104,7 @@ return function(D)
 			queue_input("follow_up", ev)
 			return
 		end
-		ctx:spawn(function()
-			ctx.agent:prompt(text, { images = ev.images, image_markers = ev.image_markers })
-		end)
+		submit_prompt(text, ev)
 	end, { priority = -100 })
 
 	-- steer: inject into the running turn (delivered after the current tool calls)
@@ -105,9 +115,7 @@ return function(D)
 		if ctx.agent:busy() then
 			queue_input("steer", ev)
 		else
-			ctx:spawn(function()
-				ctx.agent:prompt(ev.text, { images = ev.images, image_markers = ev.image_markers })
-			end)
+			submit_prompt(ev.text, ev)
 		end
 	end)
 
@@ -119,9 +127,7 @@ return function(D)
 		if ctx.agent:busy() then
 			queue_input("follow_up", ev)
 		else
-			ctx:spawn(function()
-				ctx.agent:prompt(ev.text, { images = ev.images, image_markers = ev.image_markers })
-			end)
+			submit_prompt(ev.text, ev)
 		end
 	end)
 

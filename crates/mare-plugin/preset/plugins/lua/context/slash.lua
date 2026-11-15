@@ -104,17 +104,23 @@ return function(D)
 			end
 			local desc = type(fm.description) == "string" and fm.description ~= "" and fm.description
 				or (body:match("^%s*([^\n]+)") or tp.name)
+			local function run_prompt(text)
+				if not ctx.agent then
+					return
+				end
+				ctx:spawn(function()
+					local res = ctx.agent:prompt(text)
+					if type(res) == "table" and res.error then
+						ui.notify(res.error, "warning")
+					end
+				end)
+			end
 			ctx.commands:register(tp.name, {
 				description = mare.text.trunc_width(one_line(desc), 60),
 				-- Claude Code `argument-hint`: shown dim after the name in the `/` menu
 				args = type(fm["argument-hint"]) == "string" and fm["argument-hint"] or nil,
 				run = function(args)
-					if ctx.agent then
-						local filled = expand_template(body, args)
-						ctx:spawn(function()
-							ctx.agent:prompt(filled)
-						end)
-					end
+					run_prompt(expand_template(body, args))
 				end,
 			})
 			::continue::
@@ -137,7 +143,10 @@ return function(D)
 					end
 					if ctx.agent then
 						ctx:spawn(function()
-							ctx.agent:prompt(text)
+							local res = ctx.agent:prompt(text)
+							if type(res) == "table" and res.error then
+								ui.notify(res.error, "warning")
+							end
 						end)
 					end
 				end,
