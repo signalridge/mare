@@ -68,6 +68,31 @@ async fn rig(events: Option<serde_json::Value>) -> Rig {
     Rig { host, server, cr, cw, _dir: dir }
 }
 
+/// A background client's read: no deadline (the test bounds the request), `None` at EOF.
+async fn read_until_eof(cr: &mut Reader) -> Option<serde_json::Value> {
+    let mut line = String::new();
+    (cr.read_line(&mut line).await.unwrap() > 0).then(|| serde_json::from_str(&line).unwrap())
+}
+
+/// Send `state.get` and read until its reply; `stream.failed`, EOF or a timeout fail the test.
+async fn stream_intact_through_reply(cr: &mut Reader, cw: &mut Writer) {
+    rpc_send(cw, json!({"jsonrpc":"2.0","id":"barrier","method":methods::STATE_GET,"params":{}})).await;
+    let read = async {
+        loop {
+            let mut line = String::new();
+            let n = cr.read_line(&mut line).await.unwrap();
+            assert!(n > 0, "EOF before the barrier reply: the event stream was closed");
+            let msg: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_ne!(msg["method"], methods::STREAM_FAILED, "{msg}");
+            if msg["id"] == "barrier" {
+                assert!(msg["error"].is_null(), "{msg}");
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), read).await.expect("no barrier reply");
+}
+
 async fn finish(host: Arc<Host>, server: tokio::task::JoinHandle<()>) {
     server.abort();
     let _ = server.await;
@@ -146,7 +171,7 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
             let client = tokio::task::spawn_local(async move {
                 let (mut hooks, mut events) = (Vec::new(), Vec::new());
                 while hooks.len() < 2 || events.iter().filter(|e: &&String| e.starts_with("request/build")).count() < 2 {
-                    let msg = rpc_read(&mut cr).await;
+                    let msg = read_until_eof(&mut cr).await.expect("EOF while the request runs");
                     assert_ne!(msg["method"], methods::STREAM_FAILED, "{msg}");
                     if msg["method"] == methods::HOOK_CALL && msg["params"]["event"] == "request/build" {
                         let mut req = msg["params"]["args"][0].clone();
@@ -174,12 +199,17 @@ async fn rpc_request_build_preserves_model_functional_rules_and_streams_events()
             let seen: Vec<String> = host.lua().load("return SEEN").eval().unwrap();
             assert_eq!(seen, vec!["primary:rpc-edited-primary", "fallback:rpc-edited-fallback"]);
             assert!(host.kernel.problems().is_empty(), "{:?}", host.kernel.problems());
-            let (hooks, events, _cr, _cw) = tokio::time::timeout(std::time::Duration::from_secs(30), client).await.unwrap().unwrap();
+            let (hooks, events, mut cr, mut cw) =
+                tokio::time::timeout(std::time::Duration::from_secs(30), client).await.unwrap().unwrap();
             assert_eq!(hooks, vec!["primary", "fallback"]);
             assert_eq!(
                 events,
                 vec![r#"request/prepare:"primary""#, r#"request/build:"primary""#, r#"request/build:"fallback""#],
             );
+            // Barrier: every reply waits until the events queued before it are delivered
+            // (`flush_events`), and a failed stream sends `stream.failed` and never this reply.
+            // So everything the finished request queued (agent/end included) is read up to here.
+            stream_intact_through_reply(&mut cr, &mut cw).await;
             finish(host, server).await;
         })
         .await;
@@ -229,8 +259,7 @@ async fn rpc_request_build_conversion_failure_stops_primary_and_fallback_request
                 let Rig { host, server, mut cr, mut cw, _dir } = rig;
                 // answers every hook call unchanged; a call never sent never gets answered
                 let client = tokio::task::spawn_local(async move {
-                    loop {
-                        let msg = rpc_read(&mut cr).await;
+                    while let Some(msg) = read_until_eof(&mut cr).await {
                         if msg["method"] == methods::HOOK_CALL {
                             let value = msg["params"]["args"][0].clone();
                             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":value}})).await;
@@ -285,8 +314,7 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
             let hook_calls = std::rc::Rc::new(std::cell::Cell::new(0));
             let calls = hook_calls.clone();
             let primary = tokio::task::spawn_local(async move {
-                loop {
-                    let msg = rpc_read(&mut cr).await;
+                while let Some(msg) = read_until_eof(&mut cr).await {
                     if msg["method"] == methods::HOOK_CALL {
                         calls.set(calls.get() + 1);
                         let value = msg["params"]["args"][0].clone();
@@ -320,12 +348,16 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
                        "params":{"text":"go","wait":true,"outputSchema":schema}}),
             )
             .await;
-            let reply = loop {
-                let msg = rpc_read(&mut pr).await;
-                if msg["id"] == 2 {
-                    break msg;
+            let reply = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                loop {
+                    let msg = read_until_eof(&mut pr).await.expect("EOF before the prompt reply");
+                    if msg["id"] == 2 {
+                        return msg;
+                    }
                 }
-            };
+            })
+            .await
+            .expect("no prompt reply");
             let text = reply.to_string();
             assert!(!text.contains("invalid outputSchema"), "the schema itself is valid: {reply}");
             assert!(text.contains("request/build") && text.contains("conversion failed"), "{reply}");
