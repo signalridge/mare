@@ -1632,94 +1632,125 @@ pub(super) mod tests {
             .await;
     }
 
+    struct GatedHost {
+        _dir: tempfile::TempDir,
+        host: Arc<Host>,
+        pre_commit_entered: Arc<tokio::sync::Notify>,
+        pre_commit_release: Arc<tokio::sync::Notify>,
+        pub_entered: Arc<tokio::sync::Notify>,
+        pub_release: Arc<tokio::sync::Notify>,
+        pub_called: Arc<std::sync::atomic::AtomicBool>,
+        pub_done: Arc<std::sync::atomic::AtomicBool>,
+        pub_snapshot: Arc<std::sync::Mutex<Option<J>>>,
+    }
+
+    async fn setup_gated_host(block_pre: bool, block_publication: bool) -> GatedHost {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new(mare_host::HostOptions {
+            cwd: dir.path().to_owned(),
+            mode: mare_plugin::Mode::Print,
+            config: json!({
+                "model": "faux/echo",
+                "plugins": { "permissions": { "enabled": false } }
+            }),
+            load_init: false,
+            project_trusted: false,
+            args: json!({}),
+            no_user_plugins: true,
+        })
+        .await
+        .unwrap();
+
+        let pre_commit_entered = Arc::new(tokio::sync::Notify::new());
+        let pre_commit_release = Arc::new(tokio::sync::Notify::new());
+        let pub_entered = Arc::new(tokio::sync::Notify::new());
+        let pub_release = Arc::new(tokio::sync::Notify::new());
+        let pub_called = Arc::new(AtomicBool::new(false));
+        let pub_done = Arc::new(AtomicBool::new(false));
+        let pub_snapshot = Arc::new(std::sync::Mutex::new(None));
+
+        {
+            let lua = host.lua();
+            let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+            let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+
+            // Force `prompt` into the busy follow-up queue path without running an LLM turn.
+            let busy_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
+            host.kernel.on(ctx_id, "frontend/busy", busy_fn, 1000).unwrap();
+
+            let entered_c = pre_commit_entered.clone();
+            let release_c = pre_commit_release.clone();
+            let commit_gate = lua
+                .create_async_function(move |lua, _: mlua::MultiValue| {
+                    let entered = entered_c.clone();
+                    let release = release_c.clone();
+                    async move {
+                        if block_pre {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
+                        mare_shared::lua::json_to_lua(&lua, &json!({ "decision": "allow" }))
+                    }
+                })
+                .unwrap();
+            host.kernel.on(ctx_id, "session/commit-ready", commit_gate, 1000).unwrap();
+
+            let pe = pub_entered.clone();
+            let pr = pub_release.clone();
+            let pc = pub_called.clone();
+            let pd = pub_done.clone();
+            let ps = pub_snapshot.clone();
+            let on_queue = lua
+                .create_async_function(move |lua, mut args: mlua::MultiValue| {
+                    let pe = pe.clone();
+                    let pr = pr.clone();
+                    let pc = pc.clone();
+                    let pd = pd.clone();
+                    let ps = ps.clone();
+                    let val = args.pop_front().unwrap_or(mlua::Value::Nil);
+                    let snap = mare_shared::lua::lua_to_json(&lua, val).ok();
+                    async move {
+                        pc.store(true, Ordering::SeqCst);
+                        *ps.lock().unwrap() = snap;
+                        if block_publication {
+                            pe.notify_one();
+                            pr.notified().await;
+                            pd.store(true, Ordering::SeqCst);
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap();
+            host.kernel.on(ctx_id, "agent/queue", on_queue, 0).unwrap();
+        }
+
+        GatedHost {
+            _dir: dir,
+            host,
+            pre_commit_entered,
+            pre_commit_release,
+            pub_entered,
+            pub_release,
+            pub_called,
+            pub_done,
+            pub_snapshot,
+        }
+    }
+
     #[tokio::test]
     async fn rpc_cancel_stops_pre_commit_steer_follow_up_and_busy_prompt_and_completes_post_commit() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::Ordering;
         tokio::task::LocalSet::new()
             .run_until(async {
                 let _host_guard = HOST_LOCK.lock().await;
-                let dir = tempfile::tempdir().unwrap();
-                let host = Host::new(mare_host::HostOptions {
-                    cwd: dir.path().to_owned(),
-                    mode: mare_plugin::Mode::Print,
-                    config: json!({
-                        "model": "faux/echo",
-                        "plugins": { "permissions": { "enabled": false } }
-                    }),
-                    load_init: false,
-                    project_trusted: false,
-                    args: json!({}),
-                    no_user_plugins: true,
-                })
-                .await
-                .unwrap();
+                let g = setup_gated_host(true, false).await;
 
-                let pre_commit_entered = Arc::new(tokio::sync::Notify::new());
-                let pre_commit_release = Arc::new(tokio::sync::Notify::new());
-                let block_pre_commit = Arc::new(AtomicBool::new(true));
-
-                let pub_entered = Arc::new(tokio::sync::Notify::new());
-                let pub_release = Arc::new(tokio::sync::Notify::new());
-                let block_pub = Arc::new(AtomicBool::new(false));
-                let pub_done = Arc::new(AtomicBool::new(false));
-
-                {
-                    let lua = host.lua();
-                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
-                    let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
-
-                    // Force `prompt` into the busy follow-up queue path without running an LLM turn.
-                    let busy_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
-                    host.kernel.on(ctx_id, "frontend/busy", busy_fn, 1000).unwrap();
-
-                    let entered_c = pre_commit_entered.clone();
-                    let release_c = pre_commit_release.clone();
-                    let flag_c = block_pre_commit.clone();
-                    let commit_gate = lua
-                        .create_async_function(move |lua, _: mlua::MultiValue| {
-                            let entered = entered_c.clone();
-                            let release = release_c.clone();
-                            let flag = flag_c.clone();
-                            async move {
-                                if flag.load(Ordering::SeqCst) {
-                                    entered.notify_one();
-                                    release.notified().await;
-                                }
-                                mare_shared::lua::json_to_lua(&lua, &json!({ "decision": "allow" }))
-                            }
-                        })
-                        .unwrap();
-                    host.kernel.on(ctx_id, "session/commit-ready", commit_gate, 1000).unwrap();
-
-                    let pe = pub_entered.clone();
-                    let pr = pub_release.clone();
-                    let bp = block_pub.clone();
-                    let pd = pub_done.clone();
-                    let on_queue = lua
-                        .create_async_function(move |_, _: mlua::MultiValue| {
-                            let pe = pe.clone();
-                            let pr = pr.clone();
-                            let bp = bp.clone();
-                            let pd = pd.clone();
-                            async move {
-                                if bp.load(Ordering::SeqCst) {
-                                    pe.notify_one();
-                                    pr.notified().await;
-                                    pd.store(true, Ordering::SeqCst);
-                                }
-                                Ok(())
-                            }
-                        })
-                        .unwrap();
-                    host.kernel.on(ctx_id, "agent/queue", on_queue, 0).unwrap();
-                }
-
-                // 1. Pre-commit cancellation (via $/cancelRequest and via disconnect) on `steer`,
-                // `follow_up`, and busy `prompt` must not enqueue.
+                // 1a. Pre-commit cancellation via $/cancelRequest on `steer`, `follow_up`, and busy `prompt`.
                 let (client, server) = tokio::io::duplex(65536);
                 let (sr, sw) = tokio::io::split(server);
                 let mut server_task =
-                    tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+                    tokio::task::spawn_local(serve(g.host.clone(), sr, sw, true, std::future::pending()));
                 let (cr, mut cw) = tokio::io::split(client);
                 let mut cr = BufReader::new(cr);
 
@@ -1733,14 +1764,16 @@ pub(super) mod tests {
                 ] {
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":req_id,"method":method,"params":params})).await;
                     tokio::select! {
-                        _ = tokio::time::timeout(Duration::from_secs(5), pre_commit_entered.notified()) => {}
+                        res = tokio::time::timeout(Duration::from_secs(5), g.pre_commit_entered.notified()) => {
+                            res.unwrap_or_else(|_| panic!("pre-commit barrier timed out for {method} ($/cancelRequest)"));
+                        }
                         reply = rpc_read_reply(&mut cr, req_id) => {
                             panic!("unexpected early reply before pre-commit barrier for {method}: {reply}");
                         }
                     }
 
                     rpc_send(&mut cw, json!({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":req_id}})).await;
-                    pre_commit_release.notify_one();
+                    g.pre_commit_release.notify_one();
                     let reply = rpc_read_reply(&mut cr, req_id).await;
                     assert_eq!(
                         reply["error"]["code"],
@@ -1748,34 +1781,98 @@ pub(super) mod tests {
                         "expected cancel error for {method}: {reply}"
                     );
 
-                    let state_val = host.kernel.bail("frontend/state", mlua::MultiValue::new()).await;
-                    let state = mare_shared::lua::lua_to_json(host.lua(), state_val).unwrap();
+                    let state_val = g.host.kernel.bail("frontend/state", mlua::MultiValue::new()).await;
+                    let state = mare_shared::lua::lua_to_json(g.host.lua(), state_val).unwrap();
                     assert_eq!(
-                        state["queued"].as_u64().unwrap_or(0),
-                        0,
+                        state["queued"].as_u64(),
+                        Some(0),
                         "queue must stay empty after {method} cancel: {state}"
                     );
                 }
-
-                // 2. Post-commit disconnect must still complete publication/finalization.
-                block_pre_commit.store(false, Ordering::SeqCst);
-                block_pub.store(true, Ordering::SeqCst);
-
-                rpc_send(
-                    &mut cw,
-                    json!({"jsonrpc":"2.0","id":5,"method":methods::FOLLOW_UP,"params":{"text":"committed-follow"}}),
-                )
-                .await;
-                tokio::time::timeout(Duration::from_secs(5), pub_entered.notified()).await.unwrap();
+                assert!(!g.pub_called.load(Ordering::SeqCst), "pre-commit cancel must never emit agent/queue");
 
                 drop(cw);
                 drop(cr);
-                tokio::task::yield_now().await;
-                assert!(!server_task.is_finished(), "serve must wait for post-commit finalization");
-
-                pub_release.notify_one();
                 tokio::time::timeout(Duration::from_secs(5), &mut server_task).await.unwrap().unwrap();
-                assert!(pub_done.load(Ordering::SeqCst), "post-commit publication must complete");
+
+                // 1b. Pre-commit disconnect on `steer`, `follow_up`, and busy `prompt` must not enqueue.
+                for (method, params) in [
+                    (methods::STEER, json!({ "text": "disconnected-steer" })),
+                    (methods::FOLLOW_UP, json!({ "text": "disconnected-follow" })),
+                    (methods::PROMPT, json!({ "text": "disconnected-busy-prompt" })),
+                ] {
+                    let g = setup_gated_host(true, false).await;
+                    let (client, server) = tokio::io::duplex(65536);
+                    let (sr, sw) = tokio::io::split(server);
+                    let mut server_task =
+                        tokio::task::spawn_local(serve(g.host.clone(), sr, sw, true, std::future::pending()));
+                    let (cr, mut cw) = tokio::io::split(client);
+                    let mut cr = BufReader::new(cr);
+
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                    let _ = rpc_read_reply(&mut cr, 1).await;
+
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":method,"params":params})).await;
+                    tokio::select! {
+                        res = tokio::time::timeout(Duration::from_secs(5), g.pre_commit_entered.notified()) => {
+                            res.unwrap_or_else(|_| panic!("pre-commit barrier timed out for {method} (disconnect)"));
+                        }
+                        reply = rpc_read_reply(&mut cr, 2) => {
+                            panic!("unexpected early reply before pre-commit disconnect barrier for {method}: {reply}");
+                        }
+                    }
+
+                    drop(cw);
+                    drop(cr);
+                    tokio::task::yield_now().await;
+                    g.pre_commit_release.notify_one();
+                    tokio::time::timeout(Duration::from_secs(5), &mut server_task).await.unwrap().unwrap();
+
+                    assert!(
+                        !g.pub_called.load(Ordering::SeqCst),
+                        "queue publication must not run after {method} pre-commit disconnect"
+                    );
+                }
+
+                // 2. Post-commit disconnect must still complete publication/finalization
+                // for `steer`, `follow_up`, and busy `prompt`.
+                for (method, queue_key, expected_text, params) in [
+                    (methods::STEER, "follow", "committed-steer", json!({ "text": "committed-steer" })),
+                    (methods::FOLLOW_UP, "follow", "committed-follow", json!({ "text": "committed-follow" })),
+                    (methods::PROMPT, "follow", "committed-busy-prompt", json!({ "text": "committed-busy-prompt" })),
+                ] {
+                    let g = setup_gated_host(false, true).await;
+                    let (client, server) = tokio::io::duplex(65536);
+                    let (sr, sw) = tokio::io::split(server);
+                    let mut server_task =
+                        tokio::task::spawn_local(serve(g.host.clone(), sr, sw, true, std::future::pending()));
+                    let (cr, mut cw) = tokio::io::split(client);
+                    let mut cr = BufReader::new(cr);
+
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                    let _ = rpc_read_reply(&mut cr, 1).await;
+
+                    rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":method,"params":params})).await;
+                    tokio::time::timeout(Duration::from_secs(5), g.pub_entered.notified())
+                        .await
+                        .unwrap_or_else(|_| panic!("post-commit barrier timed out for {method}"));
+
+                    drop(cw);
+                    drop(cr);
+                    tokio::task::yield_now().await;
+                    assert!(!server_task.is_finished(), "serve must wait for post-commit finalization for {method}");
+
+                    g.pub_release.notify_one();
+                    tokio::time::timeout(Duration::from_secs(5), &mut server_task).await.unwrap().unwrap();
+                    assert!(g.pub_done.load(Ordering::SeqCst), "post-commit publication must complete for {method}");
+
+                    let snap = g.pub_snapshot.lock().unwrap().clone().expect("agent/queue snapshot must be captured");
+                    assert_eq!(
+                        snap[queue_key][0]["text"].as_str(),
+                        Some(expected_text),
+                        "committed input must not be lost after {method} post-commit disconnect: {snap}"
+                    );
+                }
             })
             .await;
     }
