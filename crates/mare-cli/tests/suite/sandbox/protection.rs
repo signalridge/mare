@@ -179,6 +179,9 @@ async fn cancelled_run_and_stopped_job_keep_other_sandbox_protected() {
     }).await
 }
 
+/// Upper bound for one S7 host's initialization, before its sandbox readiness budget starts.
+pub(super) const S7_STARTUP_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Two separate mare hosts run real sandboxes against the same initially empty workspace.
 #[cfg(target_os = "linux")]
 #[tokio::test]
@@ -194,9 +197,7 @@ async fn separate_hosts_keep_concurrent_sandboxes_protected() {
             eprintln!("S7 host {label} initialized after {:?}", preparing.elapsed());
             assert_eq!(mechanism(&h).await, "bwrap");
             global(&h, "LABEL", label.clone());
-            if std::env::var_os("MARE_S7_CHURN_STARTUP_SYNC").is_some() {
-                std::fs::write(env.cwd.join(format!("initialized-{label}")), "ready").unwrap();
-            }
+            std::fs::write(env.cwd.join(format!("initialized-{label}")), "ready").unwrap();
             if label == "crash" {
                 let _: i64 = eval(&h, r#"
                     CRASH_CHILD = mare.proc.spawn({cmd = "sh", args = {"-c", "echo ready; sleep 2"}, sandbox = {level = "workspace-write", network = true}})
@@ -269,15 +270,19 @@ async fn separate_hosts_keep_concurrent_sandboxes_protected() {
             .spawn()
             .unwrap();
         children.push(child);
-        if std::env::var_os("MARE_S7_CHURN_STARTUP_SYNC").is_some() {
-            // The churn wrapper's existing 30s watchdog bounds host initialization. The
-            // original readiness budget below still bounds the actual sandbox command.
-            while !root.join(format!("initialized-{label}")).exists() {
-                if let Some(status) = children.last_mut().unwrap().try_wait().unwrap() {
-                    panic!("host {label} exited during initialization: {status}");
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        // Host initialization (plugin load, state files with fsync) is bounded separately: on a
+        // filesystem under IO load it alone can exceed the readiness budget below, which bounds
+        // only the sandbox command.
+        let initializing = std::time::Instant::now();
+        while !root.join(format!("initialized-{label}")).exists() {
+            if let Some(status) = children.last_mut().unwrap().try_wait().unwrap() {
+                panic!("host {label} exited during initialization: {status}");
             }
+            assert!(
+                initializing.elapsed() < S7_STARTUP_LIMIT,
+                "host {label} not initialized after {S7_STARTUP_LIMIT:?}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let waiting = std::time::Instant::now();
         eprintln!("S7 parent waiting for host {label}");

@@ -80,12 +80,12 @@ async fn independent_hosts_clean_up_under_unrelated_process_churn() {
         ])
         .env_remove("MARE_S7_SHARED_WORKSPACE")
         .env_remove("MARE_S7_HOST_LABEL")
-        .env("MARE_S7_CHURN_STARTUP_SYNC", "1")
         .process_group(0)
         .spawn()
         .unwrap();
     let mut child = ChildGroup(child);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    // the fixture's own 30s budget plus each of its two hosts' separately bounded initialization
+    let deadline = Instant::now() + Duration::from_secs(30) + 2 * super::protection::S7_STARTUP_LIMIT;
     let status = loop {
         if let Some(status) = child.0.try_wait().unwrap() {
             break status;
