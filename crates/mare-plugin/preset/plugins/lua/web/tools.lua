@@ -150,21 +150,14 @@ return function(ctx, cfg)
 					end
 					local content = table.concat(lines, "\n")
 					if kind == "fetch" then
-						local suffix = "\n[Content truncated]"
-						local max_chars = cfg.fetch_max_output_chars
-						local over = utf8.offset(content, max_chars + 1) ~= nil
-						if value.truncated or over then
+						local cut
+						content, cut = require("mare_lib").truncate_utf8(content, {
+							max_chars = cfg.fetch_max_output_chars,
+							suffix = "\n[Content truncated]",
+							force_suffix = value.truncated,
+						})
+						if cut then
 							value.truncated = true
-							local suffix_chars = utf8.len(suffix)
-							if over or utf8.offset(content .. suffix, max_chars + 1) ~= nil then
-								content = mare.text.cut(
-									content,
-									math.max(0, max_chars - suffix_chars),
-									{ unit = "chars" }
-								) .. mare.text.cut(suffix, max_chars, { unit = "chars" })
-							else
-								content = content .. suffix
-							end
 						end
 					end
 					return { content = content, details = value, no_truncate = true }

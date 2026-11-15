@@ -154,7 +154,7 @@ return function(deps)
 	local function attachment_dir()
 		local p = session_path()
 		if p then
-			return (p:gsub("%.jsonl$", "")) .. ".attachments"
+			return require("mare_lib").attachments_dir(p)
 		end
 		return mare.paths.state .. "/attachments/" .. (ctx.session and ctx.session:info().id or "unsaved")
 	end

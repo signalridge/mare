@@ -292,4 +292,84 @@ function M.validate_inbox(q)
 	return true
 end
 
+--- Truncate `s` on a UTF-8 boundary by lines/bytes (`max_lines`), code points (`max_chars`),
+--- or bytes (`max_bytes`). Returns `(text, truncated)`.
+--- - `max_lines`: delegates to `mare.text.truncate` (`keep = "middle"` by default) and appends
+---   the `[output truncated: showing ...]` notice when truncated.
+--- - `max_chars`: caps to `max_chars` code points, reserving space for `suffix` when truncated
+---   or when `force_suffix` is true.
+--- - `max_bytes` (without `max_lines`): caps to `max_bytes` bytes via `mare.text.cut`; with
+---   `floor_one_char = true` and `max_bytes > 0`, advances at least one UTF-8 character so
+---   byte-offset pagination never stalls on a character wider than `max_bytes`.
+function M.truncate_utf8(s, opts)
+	opts = opts or {}
+	if opts.max_lines ~= nil then
+		local out, info = mare.text.truncate(s, {
+			max_lines = opts.max_lines,
+			max_bytes = opts.max_bytes,
+			keep = opts.keep or "middle",
+			max_line_chars = opts.max_line_chars or 0,
+		})
+		if info.truncated then
+			local h, t, n = info.head_lines or 0, info.tail_lines or 0, info.total_lines
+			local which = t > 0 and h > 0 and ("lines 1-%d and %d-%d"):format(h, n - t + 1, n)
+				or t > 0 and ("lines %d-%d"):format(n - t + 1, n)
+				or ("lines 1-%d"):format(h)
+			out = out .. ("\n[output truncated: showing %s of %d]"):format(which, n)
+		end
+		return out, info.truncated
+	end
+	if opts.max_chars ~= nil then
+		local max_chars = opts.max_chars
+		local suffix = opts.suffix
+		local over = utf8.offset(s, max_chars + 1) ~= nil
+		if suffix then
+			if opts.force_suffix or over then
+				local suffix_chars = utf8.len(suffix) or #suffix
+				if over or utf8.offset(s .. suffix, max_chars + 1) ~= nil then
+					return mare.text.cut(s, math.max(0, max_chars - suffix_chars), { unit = "chars" }) .. mare.text.cut(
+						suffix,
+						max_chars,
+						{ unit = "chars" }
+					),
+						true
+				end
+				return s .. suffix, true
+			end
+			return s, false
+		end
+		if not over then
+			return s, false
+		end
+		return mare.text.cut(s, max_chars, { unit = "chars" }), true
+	end
+	local max_bytes = opts.max_bytes
+	if #s <= max_bytes then
+		return s, false
+	end
+	if max_bytes <= 0 then
+		return "", #s > 0
+	end
+	local capped = mare.text.cut(s, max_bytes)
+	if opts.floor_one_char and capped == "" then
+		-- First character is wider than max_bytes: advance by one UTF-8 character so pagination never stalls.
+		local cut = 1
+		while cut < #s and (string.byte(s, cut + 1) or 0) >= 0x80 and (string.byte(s, cut + 1) or 0) < 0xc0 do
+			cut = cut + 1
+		end
+		capped = s:sub(1, cut)
+	end
+	return capped, #capped < #s
+end
+
+--- Planned JSONL file path for a session `id` inside `dir`.
+function M.session_file_path(dir, id)
+	return ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(id, -8))
+end
+
+--- Sibling `.attachments` directory for a session JSONL `path`.
+function M.attachments_dir(path)
+	return (path:gsub("%.jsonl$", "")) .. ".attachments"
+end
+
 return M

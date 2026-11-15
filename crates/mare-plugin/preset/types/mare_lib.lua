@@ -101,4 +101,22 @@ function M.policy_binding(call, info) end
 ---@return boolean
 function M.validate_inbox(inbox) end
 
+--- Truncate `s` on a UTF-8 boundary by lines/bytes (`max_lines`), code points (`max_chars`),
+--- or bytes (`max_bytes`). Returns `(text, truncated)`.
+---@param s string
+---@param opts {max_lines?: integer, max_bytes?: integer, max_chars?: integer, keep?: "head"|"tail"|"middle", max_line_chars?: integer, suffix?: string, force_suffix?: boolean, floor_one_char?: boolean}
+---@return string, boolean
+function M.truncate_utf8(s, opts) end
+
+--- Planned JSONL file path for a session `id` inside `dir`.
+---@param dir string
+---@param id string
+---@return string
+function M.session_file_path(dir, id) end
+
+--- Sibling `.attachments` directory for a session JSONL `path`.
+---@param path string
+---@return string
+function M.attachments_dir(path) end
+
 return M

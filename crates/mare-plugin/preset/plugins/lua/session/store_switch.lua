@@ -145,7 +145,7 @@ local function new_snapshot(st)
 		id = id,
 		generation = mare.crypto.uuid(),
 		created = mare.task.now(),
-		planned = ("%s/%s_%s.jsonl"):format(st.dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(id, -8)),
+		planned = require("mare_lib").session_file_path(st.dir, id),
 		entries = {},
 		list = {},
 		operations = {},

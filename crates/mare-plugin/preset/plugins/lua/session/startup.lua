@@ -16,7 +16,7 @@ return function(D)
 			return nil, ("a session with id %s already exists — resume it with --resume %s"):format(id, id)
 		end
 		S.id = id
-		S.planned = ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(S.id, -8))
+		S.planned = require("mare_lib").session_file_path(dir, S.id)
 		ctx.agent:set_session_id(S.id)
 		return true
 	end

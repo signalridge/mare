@@ -13,34 +13,11 @@ local function require_owner(caller)
 	return caller.id
 end
 
----@param s string
----@param max_bytes integer
----@return string, boolean
-local function cap_utf8_prefix(s, max_bytes)
-	if #s <= max_bytes then
-		return s, false
-	end
-	if max_bytes <= 0 then
-		return "", #s > 0
-	end
-	local cut = max_bytes
-	while cut > 0 and (string.byte(s, cut + 1) or 0) >= 0x80 and (string.byte(s, cut + 1) or 0) < 0xc0 do
-		cut = cut - 1
-	end
-	if cut == 0 then
-		-- First character is wider than max_bytes: advance by one UTF-8 character so pagination never stalls.
-		cut = 1
-		while cut < #s and (string.byte(s, cut + 1) or 0) >= 0x80 and (string.byte(s, cut + 1) or 0) < 0xc0 do
-			cut = cut + 1
-		end
-	end
-	return s:sub(1, cut), cut < #s
-end
-
 return {
 	name = "terminal",
 	provide = { "terminal" },
 	apply = function(ctx)
+		local lib = require("mare_lib")
 		local owners = {}
 		local next_id = 0
 
@@ -118,7 +95,7 @@ return {
 				pos = chunk_end
 			end
 			local text = table.concat(parts)
-			local capped, cut = cap_utf8_prefix(text, max_bytes)
+			local capped, cut = lib.truncate_utf8(text, { max_bytes = max_bytes, floor_one_char = true })
 			return capped, start + #capped, dropped or cut
 		end
 

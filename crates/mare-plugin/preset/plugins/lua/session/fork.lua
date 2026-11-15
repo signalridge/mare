@@ -103,7 +103,7 @@ return function(D)
 		local snapshot = D.store.new_snapshot()
 		if opts.id then
 			snapshot.id = opts.id
-			snapshot.planned = ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(opts.id, -8))
+			snapshot.planned = require("mare_lib").session_file_path(dir, opts.id)
 		end
 		snapshot.parent_session = source.id
 		snapshot.restore_cwd = source.restore_cwd

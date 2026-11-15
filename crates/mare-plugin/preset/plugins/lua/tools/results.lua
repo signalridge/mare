@@ -2,22 +2,7 @@
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 	local MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes
-	local function truncate_text(text, max_lines, max_bytes, line_chars)
-		local out, info = mare.text.truncate(text, {
-			max_lines = max_lines,
-			max_bytes = max_bytes,
-			keep = "middle",
-			max_line_chars = line_chars or 0,
-		})
-		if info.truncated then
-			local h, t, n = info.head_lines or 0, info.tail_lines or 0, info.total_lines
-			local which = t > 0 and h > 0 and ("lines 1-%d and %d-%d"):format(h, n - t + 1, n)
-				or t > 0 and ("lines %d-%d"):format(n - t + 1, n)
-				or ("lines 1-%d"):format(h)
-			out = out .. ("\n[output truncated: showing %s of %d]"):format(which, n)
-		end
-		return out, info.truncated
-	end
+	local truncate_utf8 = require("mare_lib").truncate_utf8
 	local function truncate_result(res)
 		if type(res.output_notice) == "string" and type(res.content) == "string" then
 			res.content = mare.text.retain(
@@ -31,7 +16,11 @@ return function(D)
 		end
 		local content = res.content
 		if type(content) == "string" then
-			local text, cut = truncate_text(content, MAX_LINES, MAX_BYTES, res.max_line_chars)
+			local text, cut = truncate_utf8(content, {
+				max_lines = MAX_LINES,
+				max_bytes = MAX_BYTES,
+				max_line_chars = res.max_line_chars,
+			})
 			res.content = text
 			res.truncated = cut or nil
 		elseif type(content) == "table" then
@@ -42,7 +31,11 @@ return function(D)
 						b.text = "[output truncated]"
 						res.truncated = true
 					else
-						local text, cut = truncate_text(b.text, lines_left, bytes_left, res.max_line_chars)
+						local text, cut = truncate_utf8(b.text, {
+							max_lines = lines_left,
+							max_bytes = bytes_left,
+							max_line_chars = res.max_line_chars,
+						})
 						b.text = text
 						res.truncated = res.truncated or cut or nil
 						local _, nl = string.gsub(text, "\n", "")

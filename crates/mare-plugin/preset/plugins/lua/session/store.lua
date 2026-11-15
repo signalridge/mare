@@ -103,7 +103,7 @@ return function(D)
 		S.ids = setmetatable({}, { __mode = "k" })
 		-- the file is created on the first write, but its path is fixed now so session events
 		-- can report it (e.g. for terminal multiplexers that offer `mare -r <id>`)
-		S.planned = ("%s/%s_%s.jsonl"):format(dir, mare.date("%Y-%m-%dT%H-%M-%S"), string.sub(S.id, -8))
+		S.planned = require("mare_lib").session_file_path(dir, S.id)
 		ctx.agent:set_session_id(S.id)
 	end
 
@@ -173,7 +173,7 @@ return function(D)
 	local IMG_EXT = { ["image/png"] = "png", ["image/jpeg"] = "jpg", ["image/gif"] = "gif", ["image/webp"] = "webp" }
 	local function attachments_dir(path)
 		path = path or S.path
-		return path and ((path:gsub("%.jsonl$", "")) .. ".attachments") or nil
+		return path and require("mare_lib").attachments_dir(path) or nil
 	end
 	--- the entry as written: user-message image data moved to attachment files (the in-memory
 	--- entry keeps its data); unchanged when there's nothing to move or no session file
