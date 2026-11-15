@@ -739,6 +739,44 @@ do
 			pcall(h, phase, info)
 		end
 	end
+	-- Dispatch wait hooks on an independent worker task so async listeners survive
+	-- coroutine cancellation (__close cannot yield), while preserving FIFO order.
+	local queue_tx, queue_rx = mare.task.channel()
+	local worker_started = false
+	local worker_co
+	local function ensure_worker()
+		if worker_started then
+			return
+		end
+		worker_started = true
+		mare.task.spawn(function()
+			worker_co = coroutine.running()
+			while true do
+				local item = queue_rx:recv()
+				if not item then
+					break
+				end
+				hook(item.phase, item.info)
+				if item.ack then
+					item.ack:send(true)
+				end
+			end
+		end)
+	end
+	local function dispatch(phase, info, sync_wait)
+		if coroutine.running() == worker_co then
+			hook(phase, info)
+			return
+		end
+		ensure_worker()
+		if sync_wait and coroutine.isyieldable() then
+			local ack_tx, ack_rx = mare.task.channel()
+			queue_tx:send({ phase = phase, info = info, ack = ack_tx })
+			pcall(ack_rx.recv, ack_rx)
+		else
+			queue_tx:send({ phase = phase, info = info })
+		end
+	end
 	local function wrap(kind, f)
 		local w = function(...)
 			local a = ...
@@ -758,7 +796,7 @@ do
 					closed = true
 					depth[co] = d > 1 and d - 1 or nil
 					if info then
-						hook("end", info)
+						dispatch("end", info, true)
 					end
 				end,
 			})
@@ -766,7 +804,7 @@ do
 				next_id = next_id + 1
 				-- `id` pairs the end with its start (status keeps a stack of open waits)
 				info = { kind = k, title = title ~= nil and tostring(title) or nil, id = next_id }
-				hook("start", info)
+				dispatch("start", info, true)
 			end
 			return f(...)
 		end

@@ -760,3 +760,84 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
     })
     .await
 }
+
+#[tokio::test]
+async fn async_wait_end_survives_coroutine_drop_with_per_id_order() {
+    local(async {
+        let mut t = Term::new(json!([]), 80, 24).await;
+        expose(&t.vt.host);
+
+        exec(
+            &t.vt.host,
+            r#"WAIT_LOG = {}
+               WAIT_IDS = {}
+               mare.on("ui/wait-start", function(ev)
+                 mare.task.sleep(20)
+                 table.insert(WAIT_LOG, "start:" .. tostring(ev.id))
+                 table.insert(WAIT_IDS, ev.id)
+               end)
+               mare.on("ui/wait-end", function(ev)
+                 mare.task.sleep(30)
+                 table.insert(WAIT_LOG, "end:" .. tostring(ev.id))
+               end)
+               C:spawn(function()
+                 ASYNC_Q_OK = mare.task.timeout(50, function()
+                   mare.ui.questions({
+                     title = "AsyncDropQ",
+                     questions = { { id = "aq", question = "AsyncDropQ?", options = { { label = "A" } } } },
+                   })
+                 end)
+                 -- Timeout shorter than ui/wait-start sleep (20ms) so the caller coroutine
+                 -- is dropped while start is still in flight.
+                 ASYNC_E_OK = mare.task.timeout(10, function()
+                   mare.ui.editor({ title = "AsyncDropEdit", prefill = "abc" })
+                 end)
+                 ASYNC_NEXT_OK = mare.ui.confirm("AfterAsyncEnd?", true)
+                 ASYNC_DONE = true
+               end)"#,
+        )
+        .await;
+
+        t.until("AfterAsyncEnd confirm opens", |s| s.contains("AfterAsyncEnd?")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("AfterAsyncEnd closed", |s| !s.contains("AfterAsyncEnd?")).await;
+
+        // Wait until all 6 log entries (or ASYNC_DONE + end of 3rd wait) settle.
+        exec(
+            &t.vt.host,
+            r#"local deadline = mare.task.now() + 2000
+               while not ASYNC_DONE and mare.task.now() < deadline do
+                 mare.task.sleep(10)
+               end
+               -- Give any detached end listener a moment if it hasn't settled yet
+               local settle = mare.task.now() + 200
+               while #WAIT_LOG < 6 and mare.task.now() < settle do
+                 mare.task.sleep(10)
+               end"#,
+        )
+        .await;
+
+        let (q_ok, e_ok, next_ok, log, ids): (bool, bool, bool, Vec<String>, Vec<i64>) =
+            eval(&t.vt.host, "return ASYNC_Q_OK, ASYNC_E_OK, ASYNC_NEXT_OK, WAIT_LOG, WAIT_IDS").await;
+        assert!(!q_ok);
+        assert!(!e_ok);
+        assert!(next_ok);
+        assert_eq!(ids.len(), 3, "expected 3 distinct wait starts, got ids={ids:?} log={log:?}");
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(ids[1], ids[2]);
+        assert_ne!(ids[0], ids[2]);
+        assert_eq!(
+            log,
+            vec![
+                format!("start:{}", ids[0]),
+                format!("end:{}", ids[0]),
+                format!("start:{}", ids[1]),
+                format!("end:{}", ids[1]),
+                format!("start:{}", ids[2]),
+                format!("end:{}", ids[2]),
+            ],
+            "async start/end hooks must complete in order and exactly once per wait id"
+        );
+    })
+    .await
+}
