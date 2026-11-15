@@ -204,3 +204,137 @@ async fn two_same_name_definitions_from_one_source_both_stay_out() {
     })
     .await
 }
+
+/// SPEC §3.5.1: every read definition stays queryable by name and source. `status(name)` is the
+/// effective definition and `sources` lists all same-name sources (origin, tags, provide,
+/// override), a slot turned off by the preset included.
+#[tokio::test]
+async fn status_lists_every_source_of_a_name() {
+    local(async {
+        let env = TestEnv::new().await;
+        user_plugin(
+            &env,
+            "review",
+            "return { name = 'review', override = true, tags = { 'mine' }, apply = function() end }",
+        );
+        let h =
+            env.host().user_plugins().no_session().config(json!({ "plugins": { "preset": "minimal" } })).build().await;
+        let review: String = eval(&h, "return mare.json.encode(mare.plugins.status('review'))").await;
+        let review: serde_json::Value = serde_json::from_str(&review).unwrap();
+        assert_eq!(review["origin"], "user", "{review}");
+        let sources = review["sources"].as_array().unwrap_or_else(|| panic!("{review}"));
+        let origins: Vec<_> = sources.iter().map(|s| s["origin"].as_str().unwrap()).collect();
+        assert_eq!(origins, ["builtin", "user"], "{review}");
+        assert_eq!(sources[1]["override"], true, "{review}");
+        assert_eq!(sources[1]["tags"], json!(["mine"]), "{review}");
+        let jobs: String = eval(&h, "return mare.json.encode(mare.plugins.status('jobs'))").await;
+        let jobs: serde_json::Value = serde_json::from_str(&jobs).unwrap();
+        assert_eq!(jobs["defined"], false, "turned off by the preset: {jobs}");
+        assert_eq!(jobs["sources"][0]["origin"], "builtin", "still queryable: {jobs}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §5.8.2 第 3 条: a full `/reload` expands the preset again — turning it on unloads the
+/// untagged built-ins, turning it off brings them back.
+#[tokio::test]
+async fn a_full_reload_recomputes_the_preset() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let init = env.config_dir().join("init.lua");
+        std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        assert!(!active(&h, "review"));
+        std::fs::write(&init, "mare.setup { model = 'faux/echo' }\n").unwrap();
+        h.reload_all().await.unwrap();
+        assert!(active(&h, "review"), "no preset after the reload");
+        std::fs::write(&init, "mare.setup { model = 'faux/echo', plugins = { preset = 'minimal' } }\n").unwrap();
+        h.reload_all().await.unwrap();
+        assert!(!active(&h, "review"), "the preset again after the next reload");
+        assert!(active(&h, "llm"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// The commands a `mare --rpc` process with these args lists (`commands.list`): `/review` exists
+/// only while the `review` plugin is loaded.
+fn rpc_commands(home: &std::path::Path, work: &std::path::Path, args: &[&str]) -> Vec<String> {
+    use std::io::BufReader;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .args(args)
+        .env("MARE_HOME", home)
+        .env("HOME", home)
+        .current_dir(work)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    let list = rpc.call("commands.list", json!({}), |_| json!(null));
+    let names = list["result"]["commands"]
+        .as_array()
+        .or_else(|| list["result"].as_array())
+        .unwrap_or_else(|| panic!("{list}"))
+        .iter()
+        .filter_map(|c| c["name"].as_str().map(str::to_string))
+        .collect();
+    rpc.call("shutdown", json!({}), |_| json!(null));
+    drop(rpc);
+    let _ = child.wait();
+    names
+}
+
+/// Leaf by leaf across real layers of a `mare` process: a trusted project's `false` beats the
+/// user's `true`, `--set` beats both; `--clean` drops user and project config but keeps
+/// `--set plugins.preset=minimal`.
+#[test]
+fn enabled_and_preset_across_user_project_and_command_line_layers() {
+    let home = tempfile::tempdir().unwrap();
+    let work = home.path().join("work");
+    std::fs::create_dir_all(work.join(".mare")).unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(home.path().join("config/init.lua"), "mare.plugin('review', { enabled = true })\n").unwrap();
+    std::fs::write(work.join(".mare/init.lua"), "mare.plugin('review', { enabled = false })\n").unwrap();
+    let has = |args: &[&str]| rpc_commands(home.path(), &work, args).iter().any(|c| c == "review");
+    assert!(!has(&["--approve"]), "the trusted project's false beats the user's true");
+    assert!(has(&["--no-approve"]), "an untrusted project's config is not read");
+    assert!(has(&["--approve", "--set", "plugins.review.enabled=true"]), "the command line beats both");
+    assert!(has(&["--clean"]), "--clean: built-in defaults");
+    assert!(!has(&["--clean", "--set", "plugins.preset=minimal"]), "--clean keeps --set plugins.preset");
+}
+
+/// A refused definition does not count for the slot: two `override = true` definitions of
+/// `review` from one source both stay out, so the slot's effective definition is still the
+/// built-in, and `minimal` turns it off like any untagged built-in.
+#[tokio::test]
+async fn refused_same_source_duplicates_do_not_shield_a_builtin_from_the_preset() {
+    local(async {
+        let env = TestEnv::new().await;
+        let dir = env.config_dir().join("plugins");
+        std::fs::create_dir_all(dir.join("review")).unwrap();
+        std::fs::write(dir.join("review.lua"), "return { name = 'review', override = true, apply = function() end }")
+            .unwrap();
+        std::fs::write(
+            dir.join("review/init.lua"),
+            "return { name = 'review', override = true, apply = function() end }",
+        )
+        .unwrap();
+        let opts = env.host().user_plugins().no_session().config(json!({ "plugins": { "preset": "minimal" } })).opts;
+        let h = mare_host::Host::new(opts).await.unwrap();
+        assert!(!active(&h, "review"), "the built-in is turned off by the preset: {:?}", slot(&h, "review"));
+        assert!(
+            h.plugin_warnings().iter().any(|w| w.contains("`review`") && w.contains("twice")),
+            "{:?}",
+            h.plugin_warnings()
+        );
+        h.shutdown().await;
+    })
+    .await
+}

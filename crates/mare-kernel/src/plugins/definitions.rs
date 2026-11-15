@@ -241,6 +241,12 @@ impl Kernel {
 
     /// What plugin `name` declares: its registered definition, else the last definition read
     /// under that name (one turned off by the config).
+    /// Every definition read under `name` for the current config, in precedence order (lowest
+    /// source first), whatever the config or the same-name rule made of it.
+    pub fn declared_sources(&self, name: &str) -> Vec<Declared> {
+        self.st().declared.iter().filter(|d| d.name == name).cloned().collect()
+    }
+
     pub fn declared(&self, name: &str) -> Option<Declared> {
         let st = self.st();
         st.defs

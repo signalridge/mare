@@ -59,7 +59,7 @@ fn is_disabled_now(host: &Host, name: &str) -> bool {
 }
 
 /// `mare.PluginStatus` of plugin `name`: {name, defined, active, disabled, origin?, overrides?,
-/// provide, tags, wires, failure?}. An unknown name is `defined = false`; `tags` and `wires`
+/// provide, tags, wires, sources, failure?}; `sources` lists every read definition of the name. An unknown name is `defined = false`; `tags` and `wires`
 /// also come from a definition turned off by the config.
 fn status_row(lua: &Lua, host: &Host, name: &str, failed: &[PluginFailure]) -> mlua::Result<Table> {
     let k = &host.kernel;
@@ -79,6 +79,20 @@ fn status_row(lua: &Lua, host: &Host, name: &str, failed: &[PluginFailure]) -> m
     let declared = k.declared(name).unwrap_or_default();
     t.set("tags", lua.create_sequence_from(declared.tags)?)?;
     t.set("wires", lua.create_sequence_from(declared.wires)?)?;
+    let sources = lua.create_table()?;
+    for (i, d) in k.declared_sources(name).into_iter().enumerate() {
+        let row = lua.create_table()?;
+        row.set("origin", d.origin)?;
+        if let Some(path) = d.path {
+            row.set("path", path.to_string_lossy().into_owned())?;
+        }
+        row.set("tags", lua.create_sequence_from(d.tags)?)?;
+        row.set("wires", lua.create_sequence_from(d.wires)?)?;
+        row.set("provide", lua.create_sequence_from(d.provide)?)?;
+        row.set("override", d.overrides)?;
+        sources.raw_set(i + 1, row)?;
+    }
+    t.set("sources", sources)?;
     if let Some(f) = failed.iter().rev().find(|f| f.plugin == name && f.phase != "config") {
         let row = plugin_failures::to_lua(lua, std::slice::from_ref(f))?;
         t.set("failure", row.get::<Table>(1)?)?;

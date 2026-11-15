@@ -32,6 +32,31 @@ pub(crate) fn wanted_defs(
     }
     // what each one declares (`tags`, `wires`) stays known while it is turned off
     kernel.set_declared(defs.iter().map(mare_kernel::PluginDef::declared).collect());
+    // Same-name definitions from one source are an error found while reading (SPEC §3.2): none
+    // of them loads, whatever the slot or the preset decides, and one error names both files.
+    // Taken out first, so a refused definition never stands for the slot below.
+    let same_source = |d: &mare_kernel::PluginDef, all: &[mare_kernel::PluginDef]| {
+        all.iter().filter(|x| x.name == d.name && x.source.origin == d.source.origin).count() > 1
+    };
+    let twins: Vec<bool> = defs.iter().map(|d| same_source(d, &defs)).collect();
+    let mut twins = twins.into_iter();
+    let (twins, defs): (Vec<_>, Vec<_>) = defs.into_iter().partition(|_| twins.next().unwrap_or(false));
+    let mut reported: Vec<(String, mare_kernel::Origin)> = vec![];
+    for d in &twins {
+        if reported.contains(&(d.name.clone(), d.source.origin)) {
+            continue;
+        }
+        reported.push((d.name.clone(), d.source.origin));
+        let other =
+            twins.iter().find(|x| x.name == d.name && x.source.origin == d.source.origin && !std::ptr::eq(*x, d));
+        let refusal = mare_kernel::OverrideRefusal {
+            name: d.name.clone(),
+            source: d.source.clone(),
+            kept: d.source.origin,
+            twin: other.map(|o| o.source.clone()),
+        };
+        on_error(&d.source, refusal.message(), &[]);
+    }
     // The effective definition of a slot is a built-in unless a higher source replaces it with
     // `override = true`; a preset only ever decides built-in slots.
     let replaced: std::collections::HashSet<String> = defs

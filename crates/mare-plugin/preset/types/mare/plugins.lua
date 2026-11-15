@@ -14,7 +14,17 @@
 ---@field provide string[] the services its definition declares
 ---@field tags string[] its definition's `tags` (also for a definition turned off by the config)
 ---@field wires string[] its definition's `wires` (also for a definition turned off by the config)
+---@field sources mare.PluginSource[] every definition read under this name, lowest source first (SPEC §3.5.1 name slots): the replaced, the refused and the turned-off ones included
 ---@field failure? mare.PluginFailure its latest startup or reload failure, until a full /reload succeeds
+
+--- One definition read under a plugin name.
+---@class mare.PluginSource
+---@field origin "builtin"|"package"|"user"|"project"
+---@field path? string its file or directory (none for a built-in compiled into mare)
+---@field tags string[]
+---@field wires string[]
+---@field provide string[]
+---@field override boolean it declares `override = true`
 
 --- A plugin or config file that failed at startup or in the latest full /reload (kept until a
 --- full /reload succeeds).

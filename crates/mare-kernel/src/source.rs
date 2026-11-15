@@ -113,20 +113,35 @@ pub struct PluginDef {
     pub replaced_provide: Vec<String>,
 }
 
-/// What a definition declares about itself (`tags`, `wires`), kept for every definition read
-/// for the current config, the ones turned off included: a route can still name the plugin of
-/// a wire whose plugin is off (dsh reads a package's metadata without running it).
+/// What a definition declares about itself, kept for every definition read for the current
+/// config, by name and source, the ones turned off or replaced included: a route can still name
+/// the plugin of a wire whose plugin is off (dsh reads a package's metadata without running
+/// it), and `mare.plugins.status(name).sources` lists every source of a name (SPEC §3.5.1).
 #[derive(Clone, Debug, Default)]
 pub struct Declared {
     pub name: String,
     pub tags: Vec<String>,
     pub wires: Vec<String>,
+    /// `builtin`, `package`, `user` or `project`
+    pub origin: String,
+    pub path: Option<std::path::PathBuf>,
+    pub provide: Vec<String>,
+    /// `override = true`
+    pub overrides: bool,
 }
 
 impl PluginDef {
     /// What it declares about itself.
     pub fn declared(&self) -> Declared {
-        Declared { name: self.name.clone(), tags: self.tags.clone(), wires: self.wires.clone() }
+        Declared {
+            name: self.name.clone(),
+            tags: self.tags.clone(),
+            wires: self.wires.clone(),
+            origin: self.source.origin.as_str().to_string(),
+            path: self.source.path.clone(),
+            provide: self.provide.clone(),
+            overrides: self.overrides,
+        }
     }
 
     /// The services this plugin is responsible for: the ones it declares in `provide` and the
