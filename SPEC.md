@@ -1213,25 +1213,27 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 
 完成后 `crates/mare-cli/src/rpc` 只剩协议层和通用桥，不再认识任何领域名。插件仓库只按契约开发，缺口反馈给核心（第 5.3 节）。不做：给原语全部开远程、从 Rust 类型生成 Lua 类型或反过来、SDK、第二种传输、通用 `mare call` 命令。
 
-### 5.8.2 配置约定（2026-11-15 用户采纳；依据协调记录 review/config-granularity/fable.md，terra 复核中）
+### 5.8.2 配置约定（2026-11-15 用户采纳；依据 review/config-granularity/fable.md，terra max 复核 review/config-granularity/terra.md 后由协调定稿）
 
-原则：所有行为都可配置，配置拆到最小单位；预设只是一组最小单位的默认值。照 Neovim 的选项注册表（每个选项一条带类型和文档的登记，文档与类型由它生成）、WezTerm 的 `color_scheme` 加 `colors` 覆盖、Yazi 的预设主题加用户覆盖。
+原则：所有用户可感知的行为都可配置，配置拆到最小单位；预设只是一组最小单位的计算默认值。照 Neovim 的选项注册表（每个选项一条带类型、默认值、作用域和文档的登记，文档与类型由它生成）、WezTerm 的 `color_scheme` 加 `colors` 覆盖、Yazi 的“预设 → flavor → 用户”合并步骤、Codex 权限配置“先按来源选，再施加约束”（`config/src/permission_config.rs:34`）。内部不变量、资源与安全上限不因“可配置”而开放，除非有用户可见需求且保留上界。
 
-1. **选项放在哪**：只有 Rust 核心读取或配置宿主本身的才放 `mare.o.<name>`；插件读取的一律放该插件的 `config`。一个设置只有一条路径，不在两处同时存在。
-2. **一份声明**：核心注册表与插件用同一种条目格式 `{ type, default, desc, choices?, fields?, unit?, preset_of? }`；插件声明 `config_schema`（取代 `config` + `config_types`）。由它生成默认值、校验（含枚举值和嵌套键，提示相近名称）、每个插件的 LuaLS 类型、选项文档与 `/config`；`just accept` 检查每个被读取的键都已声明、生成文件最新。
-3. **预设是数据，只有一个解析器**：有预设的功能声明 `presets = { 名字 = { 最小单位键 } }` 和一个 `preset` 键；共用的解析器按 `声明默认值 < presets[preset] < 用户设置的键` 逐键合并（“用户设置”取自现有来源记录，覆盖全部六层）。预设名与最小单位的取值不共用名字空间；预设只能设置同一份声明里的键；未知预设给警告并用默认组合。`/config` 显示每个键来自预设还是哪一层。
-4. **优先级**：沿用第 9.1 节的六层，按每个最小单位键分别比较；高层设置 `preset` 不抹掉低层设置的单个键；`state.json` 只填任何一层都没设置的键。
-5. **运行时与环境变量**：在配置执行之外调用 `mare.plugin(name, { key = v })` 视为运行时写入（合并、记录运行时层、发 `option/changed { name = "plugins.<p>.<key>" }`）；环境变量只给核心选项；脚本用 `--set plugins.<p>.<key>=…`；专用命令行参数只是在第 6 层写同一个选项的简写，不走 `mare.args` 旁路。
-6. **命名**：snake_case；单位后缀必写（`_ms`、`_bytes`、`_chars`、`_lines`、`_tokens`、`_ratio`、`_percent`、`_hours`、`_days`）；`max_<名词>`；开关一律 `enabled`；真布尔值；枚举值描述行为而不是产品（产品名只做预设名）；一个键只有一种类型。
-7. **形状**：一个功能超过约 3 个键时用以功能命名的嵌套表（如 `ui.working`、`session.picker`、`web.search`），不用前缀；列表整体替换，表按键合并。
-8. **快捷键不是选项**：按键绑定声明为有名字的动作并带默认键，只通过 `mare.keymap` / `mare.o.keys` 改绑。
-9. **不留别名**：改名时同一次改动删掉旧键；发布前被删除的键按未知键警告。
+1. **归属与规范路径**：按语义所有权划分——宿主自身的通用能力归 `mare.o.<name>`，某个服务或实现的行为归该插件 `plugins.<p>.<path>`（不按“哪种语言读取”划分）。一个设置只有一条规范路径；Lua 配置、`mare.o`/`mare.plugin`、RPC `options.*`、环境变量、命令行专用参数都只是写这条路径的入口，不各存一份。权限预设归 `plugins.permissions.preset`、审批策略归 `plugins.approvals.policy`（删除 `mare.o.permission`、`mare.o.approval_policy` 与 `mare.args` 旁路）。
+2. **一份声明**：核心注册表与插件用同一种条目格式：`{ type, default, desc, choices?, choices_from?, fields?, items?, values?, min?, max?, unit?, nullable?, sensitive?, scope?, apply?, on_invalid?, env? }`。`type` 覆盖 boolean/number/integer/string/enum/list/object/map（开放键名）/union（带判别字段 `kind`）/function；`nullable` 区分“显式 false/空”与“未设置”；`choices_from` 指向注册表（主题名、预设名、动态注册名，不当封闭枚举）；`sensitive` 进统一脱敏；`scope="lua"` 标记不能远程化的值（Lua 函数），远程回调按 5.8.1 契约处理；`apply` 声明生效时机 `live | next_op | reload | restart`；`env` 声明可选的环境变量名（核心与插件共用的通用映射，核心不识别插件名）。插件声明 `config_schema`（取代 `config` + `config_types`）。由它生成默认值、校验（枚举、范围、嵌套键、相近名提示）、每个插件的 LuaLS 类型、选项文档与 `/config`（枚举全部已加载声明，逐叶子显示值与来源）。配置声明与服务契约各是其领域的唯一真相，RPC 不另写配置语义。`just accept` 对内置插件做静态检查（读取的键已声明）加代表性运行时覆盖，并检查生成文件最新；不宣称文本扫描能证明完备。
+3. **预设是数据，只有一个解析器**：有预设的表声明 `presets = { 名字 = { 叶子键 = 值 } }` 和一个 `preset` 键；预设可声明在任意一层表上（如 `ui` 上的组合预设同时设 `ui.working.*` 与 `ui.tool_call.*`），只能设置该表之下已声明的键。预设名与叶子取值分属不同表（同名不冲突）。未知取值按声明的 `on_invalid` 处理：外观类 `warn_default`（警告并回退声明默认），权限与其他受约束的设置 `error`（生效前报错，保持原状态）。
+4. **解析顺序**（逐叶子，可执行）：①取最高层显式设置的 `preset`（外层表的预设先、内层后）；②计算默认值 = 声明默认 < 外层预设 < 内层预设；③在其上按 `state.json < 用户 < 项目 < 环境变量 < 命令行` 合并各层**显式**设置的叶子，默认值与预设值不算显式。例：用户设 `glyph="wave"`、命令行改 `preset="codex"`，结果仍是 `wave`；命令行再显式设 `glyph="bullet"` 才变。显式 `false`、空列表、空表都是值并保留；列表整体替换，表按键合并，`mare.config_clear(path)` 清除某层覆盖（`nil` 不能表达清除）。每个来源层按叶子记录“是否显式、值、文件:行”（列表按整体记录），`/config` 据此解释和重算。命令行同一键多次出现时最后一次生效。
+5. **三类状态分开**：启动配置（上面六层）、当前会话状态（会话里的手动选择与恢复记录）、单次请求覆盖。顺序：本次命令行显式值 > 恢复的会话状态 > 启动配置；单次请求覆盖只作用于该请求。父级 ceiling、审批 gate、项目来源审批与平台能力检查是解析之后施加的约束，任何配置层或预设都不能去掉。`--resume`、输出模式、单次超时等是本次操作参数，不是配置，单独建模。
+6. **运行时写入**：配置执行之外的 `mare.o.x = v`、`mare.plugin(name, { k = v })`、RPC `options.set` 先校验完整候选值，成功后提交到运行时层、发 `option/changed { name = "plugins.<p>.<path>" }`，失败保留旧值；按声明的 `apply` 生效（`reload` 复用通用插件重载，核心不按插件名分支）。脚本用 `--set plugins.<p>.<path>=…`。
+7. **命名与形状**：snake_case；有歧义时必写单位后缀（`_ms`、`_bytes`、`_cells`、`_chars`、`_lines`、`_tokens`、`_ratio`、`_percent`、`_days`、`_mib`），不为统一而改真实单位；`max_<名词>`；插件顶层 `enabled` 保留给宿主的“整个插件启用”，插件内的功能开关写 `<功能>.enabled`；布尔用真布尔且名字表意；枚举值描述行为而不是产品（产品名只做预设名）；联合值用带 `kind` 的判别结构，不同时出现互斥字段；一个功能的键较多时用以功能命名的嵌套表（如 `ui.working`、`session.picker`、`web.search`）而不是前缀（指引，不是机械阈值）。显示与采集分开：隐藏一个状态栏段不等于停止它的后台采集，二者各有开关。
+8. **快捷键**：所有上下文（编辑器、记录区、选择器、确认框、会话树等）的按键都注册为有名字的动作并带默认键，统一进 `mare.keymap`（保留上下文、条件、优先级、卸载与“未绑定”语义）；插件不再有 `*_key`/`keys` 配置；界面提示文字从当前绑定派生，未绑定则不显示。
+9. **不留别名**：改名时同一次改动删掉旧键（含已弃用而未删除的 `mare.o.notify`、`mare.o.scroll_lines`、`config_types`），被删除的键按未知键警告；专用命令行参数作为同一规范键的入口保留。外部配置文件的导入格式（如 Claude/Codex 的 MCP 配置）是导入协议，不算 mare 旧键兼容。
 
-**排期**：公开接口重构的底座（API1–API4 与底座双审）完成后立即按本节重构配置（台账 CFG），先于其他功能工作；工作行按 `ui.working = { preset, glyph, label, elapsed, tokens, interrupt_hint, sep, tail, tool_spinner, refresh_ms, verbs, presets, glyphs }` 重做后再合入 `ui/zoom-rotate`。
+**工作行**（`ui.working`）：`preset`（`mare|codex|cc|kimi|combined`，用户 20:40 定默认 `combined`）、`glyph`（`swell|maelstrom|beacon|ripple|pulse|bullet|braille|none`，默认 `swell`，这是对当前 main 默认外观 braille 的有意改变）、`label`（文字与 `sweep` 动画）、`elapsed`（`auto|seconds|off`，`off` 真正隐藏）、`tokens`（显示为估算值 `~1.2k`）、`interrupt_hint`（文字从 keymap 派生）、`sep`、`text_throttle_ms=250`、`verbs`（默认保留按工具名生成的文字，只拆出确需单独定制的阶段）、`presets`、`glyphs`（每个 glyph：帧、帧间隔、静止帧、ASCII 替代、tint/hold，复杂动画可给通用渲染回调）。不设 `tail` 总开关（各叶子独立，`kimi` 预设分别关掉）；工具行转圈归 `ui.tool_call.spinner`、停止行归 `ui.stopping.spinner`，可引用同一帧数据；`mare.ui.Working.*` 只作同一配置的只读视图。状态栏：用户定 `layout = "combined"`；diff：`diff_fold_lines = 8`。
+
+**排期**：API1–API4 合入即开始按本节重构配置（台账 CFG），与底座双审第二段、API5–API7 并行；其中三条现存安全缺陷不等 CFG，立即修（台账 CFG-SEC）：项目层对 MCP server 的部分覆盖保留旧来源导致绕过项目审批、`--permission` 被恢复的会话预设覆盖、未知权限预设回退为 `auto`。工作行按上文重做后，`ui/zoom-rotate` 只取样式素材在新 main 上重做，不合旧分支。
 
 ### 5.9 权限插件 `permissions`（内置插件，默认启用；两层：沙箱加审批；沙箱实现照 dsh，功能照 dsh 和 Cursor CLI）
 
-**独立审批策略与自动审查**（参考 dsh `user-approval` 的 service 内 gate、Codex `tools/approvals.rs` 的 reviewer 路由）：内置 `approvals` 服务独立于 sandbox/preset。`approval_policy` 配置（环境层 `MARE_APPROVAL_POLICY`）、CLI `--approval-policy ask|never|untrusted`、`/approval`、Lua `ctx.approvals:set(value)` 和 RPC `options.get/set` 使用同一状态（`options.get.approval_constraints` 另返回祖先与当前策略链及强制 review_all，且只读）。默认 `ask`；`never` 在 answerer、custom `opts.approve`、RPC/UI 回调之前拒绝所有新审批申请，不改变允许直接执行的调用，也不改变沙箱；缺少 answerer 仍为 unavailable deny。无效策略在生效前报错。运行时切换先确认 `approval/policy` 会话记录写入成功，再更新策略；恢复重放最后一条 override；显式 CLI approval policy 在本次启动优先于保存值，新会话使用配置默认值。`approval/changed` 使模型提示、已冻结批准和网络 session cache 的策略版本失效，撤销权限插件中的临时 session/turn 批准与范围缓存。禁用/损坏该服务时沿用第 3.3 节 essential service 失败规则；显式禁用仍遵守插件产品契约。
+**独立审批策略与自动审查**（参考 dsh `user-approval` 的 service 内 gate、Codex `tools/approvals.rs` 的 reviewer 路由）：内置 `approvals` 服务独立于 sandbox/preset。`plugins.approvals.policy` 配置（环境层经 schema 的 `env` 声明映射为 `MARE_APPROVAL_POLICY`，第 5.8.2 节）、CLI `--approval-policy ask|never|untrusted`、`/approval`、Lua `ctx.approvals:set(value)` 和 RPC `options.get/set` 使用同一状态（`options.get.approval_constraints` 另返回祖先与当前策略链及强制 review_all，且只读）。默认 `ask`；`never` 在 answerer、custom `opts.approve`、RPC/UI 回调之前拒绝所有新审批申请，不改变允许直接执行的调用，也不改变沙箱；缺少 answerer 仍为 unavailable deny。无效策略在生效前报错。运行时切换先确认 `approval/policy` 会话记录写入成功，再更新策略；恢复重放最后一条 override；显式 CLI approval policy 在本次启动优先于保存值，新会话使用配置默认值。`approval/changed` 使模型提示、已冻结批准和网络 session cache 的策略版本失效，撤销权限插件中的临时 session/turn 批准与范围缓存。禁用/损坏该服务时沿用第 3.3 节 essential service 失败规则；显式禁用仍遵守插件产品契约。
 
 - `untrusted` 对声明为 `side_effect="read"` 且受本进程沙箱约束的操作不额外询问，其他操作追加 ask；其他策略的 deny 始终优先。它采用保守元数据判断，不声称已移植 Codex 安全 shell argv 清单，shell 的默认 external 元数据会要求审批。
 - granular 用 `{mode="granular", categories={tool=true, sandbox=true, rules=true, network=true, mcp_elicitation=true, request_permissions=true}}`；未列出或 false 的类别拒绝，不能由另一个已允许类别覆盖。policy 的 ask vote 可带非空字符串 `category` 以及 dense string array `categories`（用于组合嵌套策略），内核合并每个 ask 的类别，未提供时为 `tool`；内置沙箱提升/只读写入用 `sandbox`，prompt 规则用 `rules`，普通工具为 `tool`，网络为 `network`，MCP 表单为 `mcp_elicitation`。工具审批还要求通用 `tool` 类别开启。通用 `ctx.approvals:request(category, action, answer, cancel?)` 允许其他服务注册自己的类别；`info.permission_request` 元数据额外要求 `request_permissions` 类别开启；当前 skills 是显式命令注入，没有独立的权限提升申请，不能把未接入的 Codex skills 机制标成 HAVE。
@@ -2353,9 +2355,9 @@ end
 
 **一、所有可调的值都是选项，并且能查**
 
-- **核心选项**照 Neovim 的 `vim.o`：`mare.o.model`、`mare.o.theme`、`mare.o.notify`、`mare.o.scroll_lines`（**已弃用**：这两个选项登记过、可以读写，但没有任何代码读取它们；通知的实际行为由 `notify` 插件的 `plugins.notify.*` 控制。照“先弃用、再删除”：在 `init.lua` 里设置时，每次加载配置只警告一次“option X is unused and will be removed”，`MARE_NOTIFY` / `MARE_SCROLL_LINES` 也在环境变量层的警告里报；值照样生效，以后的版本再删掉，删掉之后就按拼错的选项报警告。参考：Codex 对旧配置键发 `DeprecationNotice`（“`X` is deprecated and will be removed soon”，`features/src/lib.rs:582-629`，会话开始时发出，`core/src/session/session.rs:800-808`）；Claude Code 先标记弃用、几个版本后才删除（CHANGELOG 里 Windows managed settings 路径先弃用、后来的 Breaking change 才移除）；dsh 删除后的键在加载时直接报错，如 `team/tool-agent-team/src/index.ts:93-97`）、`mare.o.editor`（Ctrl+G 用的编辑器）等。读写都用 `mare.o.xxx`，写入后立即生效；
-- **插件选项**放在每个插件的 `opts` 里，类型和默认值写进 `types/`，写配置时有补全和类型检查。`mare.plugin(name, opts)` 做深度合并（照 lazy.nvim 的 `opts` 合并规则：表递归合并，列表整体替换）；
-- **不做强制的 schema 校验**（照 pi 和 dsh），但类型不对、名字拼错（不存在的选项）时给出警告，并提示最接近的正确名字。Lua 文件 API、环境变量、CLI 覆盖和运行时 `mare.o` / RPC `options.set` 共用选项注册表及插件默认 opts 的软检查；env/CLI 警告带来源，覆盖不改变六层优先级。插件可用 `config_types = { endpoint="string", command={"string","table"} }` 声明默认 nil 或允许多种类型的配置项；该元数据只用于各配置层的统一软校验，不改变默认值。未声明的类型继续从 `config` 默认值推断；未知项与错型仍产生警告，`--strict-config` 拒绝启动。普通启动保留警告并继续，`--strict-config` 遇到这些启动警告以状态码 2 拒绝启动；`watchdog_ms` 的 CLI/env 写入合法，文件写入仍警告其不生效；
+- **核心选项**照 Neovim 的 `vim.o`：`mare.o.model`、`mare.o.theme`、`mare.o.editor`（Ctrl+G 用的编辑器）等；归属、声明、预设、解析顺序、运行时写入与命名一律按第 5.8.2 节（已弃用的 `mare.o.notify`、`mare.o.scroll_lines` 在配置重构时直接删除，不走“先弃用、再删除”）。写入按该选项声明的生效时机生效；
+- **插件选项**放在每个插件的 `plugins.<name>` 下，由插件的 `config_schema` 声明（第 5.8.2 节），LuaLS 类型与文档由它生成；`mare.plugin(name, opts)` 表按键合并、列表整体替换（照 lazy.nvim 的 `opts` 合并规则），来源逐叶子记录；
+- **不做强制的 schema 校验**（照 pi 和 dsh），但类型不对、名字拼错（不存在的选项）时给出警告，并提示最接近的正确名字。Lua 文件 API、环境变量、CLI 覆盖和运行时 `mare.o` / RPC `options.set` 共用选项注册表及插件默认 opts 的软检查；env/CLI 警告带来源，覆盖不改变六层优先级。类型与允许值来自 `config_schema`。未知项与错型仍产生警告，`--strict-config` 拒绝启动。普通启动保留警告并继续，`--strict-config` 遇到这些启动警告以状态码 2 拒绝启动；`watchdog_ms` 的 CLI/env 写入合法，文件写入仍警告其不生效；
 - **`/config`**：列出所有选项的当前值，以及这个值是从哪一层来的（默认值、用户配置、项目配置、命令行、运行时）。照 Neovim 的 `:verbose set`，能看到是哪个文件的哪一行设置的。 列表、详情和筛选共用脱敏：递归遮盖凭据字段、通用 headers 和 query 参数；插件可用 `mare.config_sensitive("plugins.<name>.<path>")` 标记自定义敏感值。不能声称这会自动清理任意插件输出或外部日志。
 
 **二、配置分层，优先级从低到高**
@@ -2369,7 +2371,7 @@ end
 | 5 | 环境变量 `MARE_<选项名>`（方便脚本和 CI；宿主注入给子进程的 `MARE_SESSION_*` 不属于这一层，第 3.6 节） |
 | 6 | 命令行参数：专用参数（`--model`、`--thinking` 等），以及通用的 `--set key=value`（可以重复，照 `nvim --cmd`） |
 
-`init.lua` 里明确写了的值，高于 `state.json` 里记住的值；用户在会话中手动切换（比如 `/model`）时，只影响当前会话，并写回 `state.json`。
+`init.lua` 里明确写了的值，高于 `state.json` 里记住的值；用户在会话中手动切换（比如 `/model`）时，只影响当前会话，并写回 `state.json`。逐叶子的完整解析顺序、会话状态与单次请求覆盖见第 5.8.2 节第 4、5 条。
 
 **三、能定制的范围**
 
