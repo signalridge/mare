@@ -1200,6 +1200,17 @@ Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、
 6. 迁其余领域（`session`、`mcp`、`agent` 的提示与队列、`output`、`terminal` 等），同时套用命名规则和错误词表；
 7. 全部完成后协议升到 3.0。
 
+**六、目标 API 内容**（2026-11-15 用户全部采纳；MVP 阶段破坏兼容没有问题；完整清单见协调记录 review/api-semantics/fable-content.md 第 7 节）
+
+- **资源与寻址**：宿主 → 工作区（以规范化 `cwd` 寻址）→ 会话 → turn（一次提问到完成）→ step（一次模型请求）→ item（会话条目；工具调用也是 item）。所有 id 写作 `<资源>_id`。契约方法声明 `scope = host | workspace | session`；RPC 的会话级方法一律必填 `session_id`，没有“当前会话”；`initialize` 返回预先打开的会话。`session.create / load / fork` 返回会话对象，不改变其他调用的目标；线上去掉 `generation`。Lua 侧仍以所在会话为隐含目标。
+- **事件**：`event {type, session_id, turn_id, seq, data}`，id 由产生方填写，`seq` 按会话编号。公开事件集合：`turn/started|completed`、`step/*`、`item/started|delta|completed`、`queue/changed`、`approval/*`、`interaction/resolved`；载荷不带整段历史，增量只发一次。直接改内核事件名（插件和 RPC 看到同一套），不另做投影层；每个事件一张载荷表，声明模式（观察 / 策略 / 改写）和投递类别。创建或加载会话的连接默认订阅该会话（`subscribe: false` 关闭）。
+- **输入**：`agent.prompt {input, when_busy}`、`agent.steer {expected_turn_id}`、`agent.cancel {turn_id}`、`agent.continue`、`agent.wait` 加三个队列方法；删除 `prompt.try`、`follow_up`。队列项有连接与会话归属，入队前完成内容校验，持久化成功才确认，`requestId` 指纹包含 delivery。
+- **结果与错误**：列表返回 `{data, next_cursor?}`；修改返回资源本身或 `{}`；不用 `ok` 标志；契约方法不以 `nil, err` 返回错误，统一抛出第二部分的错误值。
+- **公开范围**：契约方法默认 `expose = "lua"`；提供者内部接口标 `spi`；对外公开的只有目标清单里的方法。有权限的操作（`llm.login/logout`、`permissions.set`、`approvals.set_policy`、`workspace.set_trust`、`plugins.reload`）对远程开放但 `access = primary`，不能通过模式授权给 peer。
+- **回调**：十个具名反向请求合并为一个 `callback.call`，各回调的参数和结果 schema 由契约声明。
+- **命名**：子代理改为 `subagent.*`（Lua `mare.subagent`），以子会话 `session_id` 标识，`agent.*` 只指本会话的 agent；代码单元服务改名为 `cells`，`sandbox` 只指 OS 沙箱；`state` 只表示命名空间；`output` 服务并入 `spill`。`peer.client_*` 移出核心归 peers 插件，空闲订阅改用 `status/changed` 事件。
+- **实现前核实**：`generation` 除防隐式切换外是否还承担其他保护；item id 能否在条目开始时分配（存储、崩溃恢复、重放）。结论与本节冲突时回报用户。
+
 完成后 `crates/mare-cli/src/rpc` 只剩协议层和通用桥，不再认识任何领域名。插件仓库只按契约开发，缺口反馈给核心（第 5.3 节）。不做：给原语全部开远程、从 Rust 类型生成 Lua 类型或反过来、SDK、第二种传输、通用 `mare call` 命令。
 
 ### 5.9 权限插件 `permissions`（内置插件，默认启用；两层：沙箱加审批；沙箱实现照 dsh，功能照 dsh 和 Cursor CLI）
