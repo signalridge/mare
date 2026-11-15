@@ -749,3 +749,69 @@ fn rpc_session_resume_does_not_block_concurrent_requests_on_large_session_file()
     let _ = child.wait();
     let _ = reader.join();
 }
+
+/// Primary RPC `prompt` (`source = "rpc"`) is user input and must reset `jobs.max_wakeups`.
+#[test]
+fn primary_rpc_prompt_resets_jobs_max_wakeups() {
+    let home = tempfile::tempdir().unwrap();
+    let cfg = home.path().join("config");
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(cfg.join("init.lua"), "mare.setup { plugins = { jobs = { max_wakeups = 1, batch_ms = 50 } } }\n")
+        .unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(
+        &faux,
+        json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "description": "bg1", "command": "sleep 0.2", "run_in_background": true } }] },
+            { "text": "started-1" },
+            { "text": "woke-1" },
+            { "tool_calls": [{ "name": "bash", "arguments": { "description": "bg2", "command": "sleep 0.2", "run_in_background": true } }] },
+            { "text": "started-2" },
+            { "text": "woke-2" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    c.call("events.subscribe", json!({ "include": ["agent/end", "agent/error", "agent/start"] }), |_| json!(null));
+
+    fn wait_end<R: std::io::BufRead, W: std::io::Write>(c: &mut LineRpc<R, W>, expected: &str) {
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            let m = c.read();
+            if m["method"] == "event" {
+                let ty = m["params"]["type"].as_str().unwrap_or("");
+                if ty == "agent/end" && m["params"]["data"]["text"] == expected {
+                    assert!(m["params"]["data"]["error"].is_null(), "unexpected agent/end error: {m}");
+                    return;
+                }
+                seen.push(m);
+            }
+        }
+        panic!("timed out waiting for agent/end `{expected}`; seen: {seen:?}");
+    }
+
+    let p1 = c.call("prompt", json!({ "text": "start 1", "wait": true }), |_| json!(null));
+    assert!(p1.get("error").is_none(), "{p1}");
+    wait_end(&mut c, "woke-1");
+
+    // Exhausted max_wakeups=1; a second primary RPC prompt must reset the counter.
+    let p2 = c.call("prompt", json!({ "text": "start 2", "wait": true }), |_| json!(null));
+    assert!(p2.get("error").is_none(), "{p2}");
+    wait_end(&mut c, "woke-2");
+
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}

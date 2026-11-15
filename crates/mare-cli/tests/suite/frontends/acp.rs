@@ -892,3 +892,105 @@ fn acp_prompt_preserves_origin_and_does_not_attach_files_without_permissions() {
         "ACP prompt without permissions must emit only mention block: {user_msg}"
     );
 }
+
+/// ACP `session/prompt` (`source = "acp"`) is user input and must reset `jobs.max_wakeups`.
+#[test]
+fn acp_prompt_resets_jobs_max_wakeups() {
+    let home = tempfile::tempdir().unwrap();
+    let faux_path = home.path().join("faux.json");
+    std::fs::write(
+        &faux_path,
+        json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "description": "bg1", "command": "sleep 0.2", "run_in_background": true } }] },
+            { "text": "started-1" },
+            { "text": "woke-1" },
+            { "tool_calls": [{ "name": "bash", "arguments": { "description": "bg2", "command": "sleep 0.2", "run_in_background": true } }] },
+            { "text": "started-2" },
+            { "text": "woke-2" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let cfg_dir = home.path().join("config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(
+        cfg_dir.join("init.lua"),
+        "mare.setup { plugins = { jobs = { max_wakeups = 1, batch_ms = 50 } } }\n",
+    )
+    .unwrap();
+    let ws = tempfile::tempdir().unwrap();
+
+    let mut cmd = Command::new(mare_bin());
+    cmd.args(["--yolo", "--model", "faux/echo", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
+    let cwd = dunce::canonicalize(ws.path()).unwrap();
+    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    let read_sessions = || -> String {
+        let mut out = String::new();
+        let mut stack = vec![home.path().to_path_buf()];
+        while let Some(dir) = stack.pop() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                        && path.file_name().and_then(|n| n.to_str()) != Some("index.jsonl")
+                        && let Ok(text) = std::fs::read_to_string(&path)
+                    {
+                        out.push_str(&text);
+                    }
+                }
+            }
+        }
+        out
+    };
+    let wait_for_text = |needle: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let contents = read_sessions();
+            if contents.contains(needle) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for `{needle}` in ACP session jsonl: {contents}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    };
+
+    let p1 = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "start 1" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(p1["result"]["stopReason"], "end_turn", "{p1}");
+    wait_for_text("woke-1");
+
+    // Exhausted max_wakeups=1; a second ACP prompt must reset the counter so job 2 wakes too.
+    let p2 = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "start 2" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(p2["result"]["stopReason"], "end_turn", "{p2}");
+    wait_for_text("woke-2");
+
+    let closed = rpc.call("session/close", json!({ "sessionId": sid }), |_| json!(null));
+    assert!(closed.get("result").is_some(), "{closed}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}

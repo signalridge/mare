@@ -405,10 +405,10 @@ async fn context_file_refs_obey_tool_before_when_permissions_disabled() {
                     return { decision = "ask", reason = "approval required by custom policy" }
                 elseif p:find("errored.txt", 1, true) then
                     error("policy hook boom")
-                elseif p:find("sandboxed.txt", 1, true) then
+                elseif p:find("sandboxed.txt", 1, true) or p:find("allowed.txt", 1, true) then
                     return {
                         decision = "allow",
-                        sandboxes = { { level = "workspace-write", deny_read = { "sandboxed.txt" } } },
+                        sandbox = { level = "workspace-write", deny_read = { "sandboxed.txt" } },
                     }
                 end
             end)
@@ -421,6 +421,8 @@ async fn context_file_refs_obey_tool_before_when_permissions_disabled() {
         assert!(!text.contains("ASKED-SECRET"), "ask hook leaked content: {text}");
         assert!(!text.contains("ERRORED-SECRET"), "erroring hook leaked content: {text}");
         assert!(!text.contains("SANDBOXED-SECRET"), "extra sandbox hook leaked content: {text}");
+        assert!(text.contains("is not readable"), "expected sandbox read denial for @sandboxed.txt: {text}");
+        assert!(!text.contains("not allowed here"), "hook vote must be valid, not rejected: {text}");
         assert!(text.contains("blocked by custom policy"), "{text}");
         assert!(text.contains("approval required by custom policy"), "{text}");
         assert!(text.contains(r#"<file path=\"allowed.txt\">\nALLOWED-CONTENT"#), "{text}");

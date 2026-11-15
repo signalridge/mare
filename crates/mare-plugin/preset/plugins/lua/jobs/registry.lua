@@ -81,6 +81,22 @@ return function(D)
 		notify(job)
 	end
 
+	-- Watch job handles from a host-owned task spawned at plugin apply time so background
+	-- completion, notifications, and wake-up turns never inherit a tool call's exec_ctx.
+	local watch_tx, watch_rx = mare.task.channel()
+	ctx:spawn(function()
+		while true do
+			local job = watch_rx:recv()
+			if not job then
+				break
+			end
+			ctx:spawn(function()
+				local ok, st = pcall(job.handle.wait, job.handle, {})
+				finish(job, ok and st or { code = nil })
+			end)
+		end
+	end)
+
 	-- keep at most cfg.max_jobs: drop finished jobs, least recently used first (running jobs are
 	-- bounded by max_running and never pruned) — Codex unified_exec prune_processes_if_needed
 	local function prune()
@@ -141,10 +157,7 @@ return function(D)
 		prune()
 		record({ event = "start", id = job.id, kind = kind, description = job.description })
 		changed(job)
-		ctx:spawn(function()
-			local ok, st = pcall(job.handle.wait, job.handle, {})
-			finish(job, ok and st or { code = nil })
-		end)
+		watch_tx:send(job)
 		return job
 	end
 
