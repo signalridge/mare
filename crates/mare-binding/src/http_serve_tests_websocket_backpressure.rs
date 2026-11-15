@@ -69,7 +69,7 @@ async fn assert_cancelled_and_permits_released(addr: &str, cancelled_rx: oneshot
         .await
         .expect("stuck backpressured WS must cancel req.cancel")
         .unwrap();
-    let resp = tokio::time::timeout(Duration::from_secs(5), reqwest::get(format!("http://{addr}/ping")))
+    let resp = tokio::time::timeout(Duration::from_secs(5), crate::http::test_get(format!("http://{addr}/ping")))
         .await
         .expect("connection and request permits must be released")
         .unwrap();
@@ -212,10 +212,11 @@ async fn ws_backpressured_inbound_stays_open_then_disconnect_releases_permits() 
                 .expect("disconnect while backpressured should cancel req.cancel")
                 .unwrap();
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("conn_sem permit should be released after disconnect while backpressured")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("conn_sem permit should be released after disconnect while backpressured")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 

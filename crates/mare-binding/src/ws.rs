@@ -52,6 +52,7 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
 /// Connect: the handshake's HTTP status (when the server answered) is part of the error so the
 /// caller can tell "not supported" (e.g. 404/426) from a network failure.
 async fn connect(url: &str, headers: Vec<(String, String)>, timeout: Duration) -> Result<Stream, String> {
+    crate::http::check_offline_url(url)?;
     let mut req = url.into_client_request().map_err(|e| format!("websocket: invalid url {url}: {e}"))?;
     for (k, v) in headers {
         let name = HeaderName::from_bytes(k.as_bytes()).map_err(|e| format!("websocket: header {k}: {e}"))?;

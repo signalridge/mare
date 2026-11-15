@@ -63,10 +63,11 @@ async fn ws_direct_tcp_drop_releases_cancel_and_permit() {
                 .expect("WS req.cancel should be cancelled promptly on direct TCP drop")
                 .unwrap();
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("conn_sem permit should be released promptly on direct TCP drop")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("conn_sem permit should be released promptly on direct TCP drop")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 
@@ -163,10 +164,11 @@ async fn ws_outbound_blocked_send_disconnect_releases_cancel_and_permit() {
                 .expect("WS req.cancel should be cancelled promptly after outbound-blocked disconnect")
                 .unwrap();
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("conn_sem permit should be released promptly after outbound-blocked disconnect")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("conn_sem permit should be released promptly after outbound-blocked disconnect")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 
@@ -251,10 +253,11 @@ async fn ws_outbound_blocked_send_cancel_releases_permit() {
             let tok = captured_tok.lock().unwrap().take().expect("cancel token captured");
             tok.cancel();
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("conn_sem permit should be released promptly after cancelling outbound-blocked WS")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("conn_sem permit should be released promptly after cancelling outbound-blocked WS")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 
@@ -327,10 +330,11 @@ async fn ws_handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
             ws.send(ClientWsMsg::Close(None)).await.unwrap();
             drop(ws);
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("stuck WS handler ignoring cancel should be aborted on disconnect, releasing permits")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("stuck WS handler ignoring cancel should be aborted on disconnect, releasing permits")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 
@@ -388,10 +392,11 @@ async fn ws_close_with_idle_peer_read_half_releases_pump_and_socket() {
                 "pump_handle and WS tasks must all exit even while peer TCP write half stays idle"
             );
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("next connection must succeed")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("next connection must succeed")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
 
             drop(ws);
@@ -489,7 +494,7 @@ async fn failed_upgrade_cancels_tokens_and_releases_permits() {
             drop(stream);
             let _ = upgrade_proceed_tx.send(());
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+            let resp = tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
                 .await
                 .expect("failed upgrade must release req_sem and conn_sem permits")
                 .unwrap();
@@ -580,10 +585,11 @@ async fn close_grace_ms_validation_and_timeout_aborts_stuck_ws_handler() {
             ws.send(ClientWsMsg::Close(None)).await.unwrap();
             drop(ws);
 
-            let ping = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("stuck WS handler must be aborted when close_grace_ms expires")
-                .unwrap();
+            let ping =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("stuck WS handler must be aborted when close_grace_ms expires")
+                    .unwrap();
             assert_eq!(ping.status(), 200);
             assert_eq!(ping.text().await.unwrap(), "ok");
 

@@ -570,22 +570,29 @@ async fn login_subcommands() {
 async fn a_provider_proxy_is_used_and_no_proxy_still_applies() {
     local(async {
         let mut env = TestEnv::new().await;
-        env.set_var("NO_PROXY", "direct.invalid");
+        env.set_var("NO_PROXY", "127.0.0.1");
         let proxy = MockServer::start().await;
         proxy.route("http://", vec![Resp::status(200, r#"{"via":"proxy"}"#)]);
+        let direct = MockServer::start().await;
+        direct.route("/direct", vec![Resp::status(200, r#"{"via":"direct"}"#)]);
+        let direct_port = direct.base.rsplit(':').next().unwrap();
         let h = env.host().no_session().build().await;
         global(&h, "P", proxy.base.as_str());
-        let (via, direct_failed): (String, bool) = eval(
+        global(&h, "PROXIED_URL", format!("http://localhost:{direct_port}/via-proxy"));
+        global(&h, "DIRECT_URL", format!("http://127.0.0.1:{direct_port}/direct"));
+        let (via_proxy, via_direct): (String, String) = eval(
             &h,
-            r#"local r = mare.http.request({ url = "http://upstream.invalid/v1/x", proxy = P, timeout_ms = 5000 })
-               local ok = pcall(mare.http.request, { url = "http://direct.invalid/v1/x", proxy = P, timeout_ms = 5000 })
-               return r:json().via, not ok"#,
+            r#"local r1 = mare.http.request({ url = PROXIED_URL, proxy = P, timeout_ms = 5000 })
+               local r2 = mare.http.request({ url = DIRECT_URL, proxy = P, timeout_ms = 5000 })
+               return r1:json().via, r2:json().via"#,
         )
         .await;
-        assert_eq!(via, "proxy");
-        assert!(direct_failed, "a NO_PROXY host is reached directly (and doesn't resolve here)");
-        let paths: Vec<String> = proxy.requests().into_iter().map(|r| r.path).collect();
-        assert_eq!(paths, ["http://upstream.invalid/v1/x"]);
+        assert_eq!(via_proxy, "proxy");
+        assert_eq!(via_direct, "direct");
+        let proxy_paths: Vec<String> = proxy.requests().into_iter().map(|r| r.path).collect();
+        assert_eq!(proxy_paths, [format!("http://localhost:{direct_port}/via-proxy")]);
+        let direct_paths: Vec<String> = direct.requests().into_iter().map(|r| r.path).collect();
+        assert_eq!(direct_paths, ["/direct"]);
         h.shutdown().await;
     })
     .await

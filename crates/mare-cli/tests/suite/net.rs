@@ -576,3 +576,46 @@ async fn http_redirect_policy_and_final_url_are_public() {
     })
     .await
 }
+
+#[tokio::test]
+async fn integration_tests_block_non_loopback_http_by_default() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        let (ok, err): (bool, String) = eval(
+            &h,
+            r#"
+            local ok, e = pcall(function() return mare.http.request({ url = "https://example.com/" }) end)
+            return ok, tostring(e)
+            "#,
+        )
+        .await;
+        assert!(!ok && err.contains("offline test guard"), "in-process host must block public HTTP: {err}");
+        h.shutdown().await;
+
+        // Child `mare` binary spawned by integration tests receives MARE_TEST_OFFLINE=1 via mare_cmd().
+        let (loop_port, _) = http_server(String::new());
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                r#"
+            local ok, e = pcall(function() return mare.http.request({{ url = "http://1.1.1.1/" }}) end)
+            assert(not ok and tostring(e):find("offline test guard", 1, true), "expected offline guard, got: " .. tostring(e))
+            local r = mare.http.request({{ url = "http://127.0.0.1:{loop_port}/ok" }})
+            assert(r:text() == "ok", "loopback HTTP must remain allowed")
+            "#
+            ),
+        )
+        .unwrap();
+        let out = mare_cmd()
+            .args(["-p", "--model", "faux/echo", "--no-session", "--yolo", "hi"])
+            .current_dir(&env.cwd)
+            .env("MARE_HOME", env.home.path())
+            .env("HOME", env.home.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "mare_bin failed: {}", String::from_utf8_lossy(&out.stderr));
+    })
+    .await
+}

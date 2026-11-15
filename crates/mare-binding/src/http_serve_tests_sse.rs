@@ -37,7 +37,7 @@ async fn streaming_sse_response() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let client = reqwest::Client::new();
+            let client = crate::http::test_client();
             let resp = client.get(format!("http://{addr}/events")).send().await.unwrap();
             assert_eq!(resp.status(), 200);
             assert!(resp.headers().get("content-type").unwrap().to_str().unwrap().starts_with("text/event-stream"));
@@ -105,7 +105,7 @@ async fn sse_client_disconnect_cancels_request_token() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let client = reqwest::Client::new();
+            let client = crate::http::test_client();
             let mut resp = client.get(format!("http://{addr}/events")).send().await.unwrap();
             assert_eq!(resp.status(), 200);
             let first = resp.chunk().await.unwrap();
@@ -153,7 +153,7 @@ async fn sse_error_after_full_queue_is_not_swallowed() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let resp = reqwest::get(format!("http://{addr}/sse")).await.unwrap();
+            let resp = crate::http::test_get(format!("http://{addr}/sse")).await.unwrap();
             assert_eq!(resp.status(), 200);
             let body_res = tokio::time::timeout(Duration::from_secs(3), resp.text()).await.unwrap();
             assert!(body_res.is_err(), "SSE stream error after full queue must propagate to client, not clean EOF");

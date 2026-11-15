@@ -163,10 +163,11 @@ async fn disconnect_while_body_saturated_cancels_and_releases_permit() {
                 .await
                 .expect("disconnect while the body is backpressured must cancel req.cancel")
                 .unwrap();
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("permits must be released after the disconnect")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("permits must be released after the disconnect")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 

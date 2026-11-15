@@ -136,6 +136,7 @@ async fn fetch_metadata(url: &str) -> Result<AuthorizationMetadata, String> {
     if !url.starts_with("https://") && !is_loopback(url) {
         return Err(format!("auth_server_metadata_url must use https: {}", mare_shared::redact::redact_str(url)));
     }
+    crate::http::check_offline_url(url)?;
     let http = crate::http::build_client(crate::http::base_builder()?)?;
     let resp = http.get(url).send().await.map_err(|e| format!("authorization server metadata: {e}"))?;
     if !resp.status().is_success() {

@@ -61,8 +61,29 @@ pub struct TestEnv {
     _lock: tokio::sync::OwnedMutexGuard<()>,
 }
 
+fn ensure_test_offline() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
+            mare_binding::http::enable_test_offline();
+        }
+    });
+}
+
+/// Build a child `mare` `Command` with `MARE_TEST_OFFLINE=1` forwarded in the child environment
+/// (unless `MARE_TEST_ALLOW_LIVE=1`), avoiding process-wide `set_var`.
+pub fn mare_cmd() -> std::process::Command {
+    ensure_test_offline();
+    let mut cmd = std::process::Command::new(mare_bin());
+    if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
+        cmd.env("MARE_TEST_OFFLINE", "1");
+    }
+    cmd
+}
+
 impl TestEnv {
     pub async fn new() -> Self {
+        ensure_test_offline();
         mare_shared::ui::install_hooks(mare_tui::hooks());
         let lock = env_lock().lock_owned().await;
         let home = tempfile::tempdir().unwrap();
@@ -712,6 +733,7 @@ impl<W: std::io::Write> TimedLineRpc<W> {
 
 /// The `mare` binary under test.
 pub fn mare_bin() -> &'static str {
+    ensure_test_offline();
     env!("CARGO_BIN_EXE_mare")
 }
 

@@ -79,7 +79,7 @@ async fn loopback_http_request_and_server_close() {
             let addr: String = srv.call_method("addr", ()).unwrap();
             assert!(addr.starts_with("127.0.0.1:"), "expected loopback addr, got {addr}");
 
-            let client = reqwest::Client::new();
+            let client = crate::http::test_client();
             let resp = client
                 .post(format!("http://{addr}/hello?foo=bar"))
                 .header("x-test", "v1")
@@ -262,7 +262,7 @@ async fn token_auth_enforced_on_requests() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let client = reqwest::Client::new();
+            let client = crate::http::test_client();
 
             let r1 = client.get(format!("http://{addr}/")).send().await.unwrap();
             assert_eq!(r1.status(), 401);
@@ -322,7 +322,7 @@ async fn close_cancels_active_connections_and_handlers() {
 
             let addr: String = srv.call_method("addr", ()).unwrap();
             let client_task = tokio::task::spawn_local(async move {
-                let client = reqwest::Client::new();
+                let client = crate::http::test_client();
                 client.get(format!("http://{addr}/hang")).send().await
             });
 
@@ -598,10 +598,11 @@ async fn reset_after_half_close_cancels_and_releases_permits() {
                 .await
                 .expect("RST after half-close must cancel req.cancel")
                 .unwrap();
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("connection and request permits must be released")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("connection and request permits must be released")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 

@@ -246,6 +246,7 @@ async fn http_client(spec: &Spec) -> Result<reqwest::Client, String> {
 
 pub(super) async fn connect_http(spec: &Spec, handler: Handler, deadline: Instant) -> Result<Service, String> {
     let url = spec.str("url").unwrap_or_default();
+    crate::http::check_offline_url(&url)?;
     let oauth = spec.raw.get("oauth").filter(|o| !o.is_null() && *o != &serde_json::Value::Bool(false));
     let mut attempt = 0;
     loop {

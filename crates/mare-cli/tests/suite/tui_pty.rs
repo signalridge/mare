@@ -100,6 +100,10 @@ impl Pty {
         env.push(("TERM".into(), "xterm-256color".into()));
         // no startup probe: nothing answers it in a bare pty (it would just wait out its deadline)
         env.push(("MARE_NO_TERM_PROBE".into(), "1".into()));
+        if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
+            env.retain(|(name, _)| name != "MARE_TEST_OFFLINE");
+            env.push(("MARE_TEST_OFFLINE".into(), "1".into()));
+        }
         for (k, v) in extra_env {
             env.retain(|(name, _)| name.to_str() != Some(k));
             env.push((k.into(), v.into()));

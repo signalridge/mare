@@ -63,7 +63,7 @@ async fn max_concurrency_and_connections_clamp_and_validate() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let resp = reqwest::get(format!("http://{addr}/")).await.unwrap();
+            let resp = crate::http::test_get(format!("http://{addr}/")).await.unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "clamped");
 
@@ -131,7 +131,7 @@ async fn bounded_concurrency_enforced() {
                 .unwrap();
 
             let addr: String = srv.call_method("addr", ()).unwrap();
-            let client = reqwest::Client::new();
+            let client = crate::http::test_client();
             let mut handles = Vec::new();
             for _ in 0..4 {
                 let c = client.clone();
@@ -195,7 +195,7 @@ async fn ws_connection_cap_enforced() {
             let msg = ws.next().await.unwrap().unwrap();
             assert_eq!(msg.to_text().unwrap(), "ready");
 
-            let client = reqwest::Client::new();
+            let client = crate::http::test_client();
             let second_req = client.get(format!("http://{addr}/ping")).send();
             let blocked = tokio::time::timeout(Duration::from_millis(150), second_req).await;
             assert!(blocked.is_err(), "second connection should wait while WS holds conn_sem permit");
@@ -293,10 +293,11 @@ async fn post_expect_100_continue_unread_body_disconnect_cancels_and_releases_pe
                 .expect("req.cancel should be cancelled on Expect: 100-continue disconnect without body read")
                 .unwrap();
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("permits should be released after Expect: 100-continue disconnect")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("permits should be released after Expect: 100-continue disconnect")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 
@@ -504,10 +505,11 @@ async fn unread_body_disconnect_behind_full_window_cancels_via_body_stall() {
                 .expect("unread >64KiB body disconnect must cancel req.cancel")
                 .unwrap();
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("permits must be released after unread >64KiB body disconnect")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("permits must be released after unread >64KiB body disconnect")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 
@@ -581,10 +583,11 @@ async fn handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
             stream.set_zero_linger().unwrap();
             drop(stream);
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("handler ignoring req.cancel should be aborted on disconnect, releasing permits")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("handler ignoring req.cancel should be aborted on disconnect, releasing permits")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 
@@ -652,10 +655,11 @@ async fn stalled_request_body_closes_connection_when_client_unread_large_respons
 
             // Connection task must close the HTTP connection on conn_cancel and release permits
             // even while the client keeps `stream` open and unread.
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("permits must be released even when client never reads large response")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("permits must be released even when client never reads large response")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 

@@ -230,10 +230,11 @@ async fn ws_backpressure_beyond_queue_capacity_delivers_all_in_order() {
                 .expect("WS req.cancel should be cancelled promptly after direct TCP drop")
                 .unwrap();
 
-            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
-                .await
-                .expect("conn_sem permit should be released promptly after direct TCP drop")
-                .unwrap();
+            let resp =
+                tokio::time::timeout(Duration::from_secs(3), crate::http::test_get(format!("http://{addr}/ping")))
+                    .await
+                    .expect("conn_sem permit should be released promptly after direct TCP drop")
+                    .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
 

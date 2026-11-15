@@ -37,7 +37,7 @@ fn strip_userinfo_and_apply_route_redact_credentials() {
     assert_eq!(url.as_str(), "https://example.com/path?q=1");
 
     let err = match apply_route(
-        reqwest::Client::builder(),
+        base_builder().unwrap(),
         &Route { proxy: Some("socks5://alice:s3cr3t@proxy.local:1080".into()), connect_timeout_ms: None },
         false,
     ) {
@@ -256,4 +256,208 @@ async fn same_origin_client_reuses_pooled_tcp_connection() {
 
     assert_eq!((b1.as_str(), b2.as_str()), ("ok", "ok"));
     assert_eq!(conns.load(Ordering::SeqCst), 1, "same-origin requests must reuse the pooled TCP connection");
+}
+
+#[tokio::test]
+async fn offline_guard_allows_loopback_and_blocks_public_hosts_and_ips() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    for host in
+        ["localhost", "sub.localhost", "localhost.", "127.0.0.1", "127.0.1.1", "::1", "[::1]", "::ffff:127.0.0.1"]
+    {
+        assert!(is_loopback_host(host), "expected loopback: {host}");
+    }
+    for host in ["example.com", "1.1.1.1", "93.184.216.34", "8.8.8.8", "192.168.1.1", "0.0.0.0", "::"] {
+        assert!(!is_loopback_host(host), "expected non-loopback: {host}");
+    }
+
+    // Loopback server that redirects to a public host.
+    let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = srv.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = srv.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf).await;
+            let req = String::from_utf8_lossy(&buf);
+            if req.starts_with("GET /redirect ") {
+                let _ = s
+                    .write_all(
+                        b"HTTP/1.1 302 Found\r\nLocation: https://example.com/blocked\r\nContent-Length: 0\r\n\r\n",
+                    )
+                    .await;
+            } else {
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+            }
+        }
+    });
+
+    let lua = Lua::new();
+    let mare = lua.create_table().unwrap();
+    install(&lua, &mare).unwrap();
+    lua.globals().set("mare", mare).unwrap();
+    lua.globals().set("LOOP_URL", format!("http://127.0.0.1:{port}/ok")).unwrap();
+    lua.globals().set("REDIR_URL", format!("http://127.0.0.1:{port}/redirect")).unwrap();
+
+    let ok: String = lua.load(r#"return mare.http.request({ url = LOOP_URL }):text()"#).eval_async().await.unwrap();
+    assert_eq!(ok, "ok");
+
+    for bad_url in ["https://example.com/", "http://1.1.1.1/"] {
+        lua.globals().set("BAD_URL", bad_url).unwrap();
+        let err = lua
+            .load(r#"return mare.http.request({ url = BAD_URL })"#)
+            .eval_async::<Value>()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("offline test guard"), "expected offline guard error for {bad_url}, got: {err}");
+    }
+
+    let redir_err = lua
+        .load(r#"return mare.http.request({ url = REDIR_URL })"#)
+        .eval_async::<Value>()
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(redir_err.contains("offline test guard"), "expected offline guard on redirect, got: {redir_err}");
+
+    // TestClient + OfflineDnsResolver + redirect_policy block non-loopback domains, public literal IPs, and redirects.
+    let client_host_err = test_client().get("https://example.com/").send().await.unwrap_err();
+    assert!(client_host_err.contains("offline test guard"), "expected offline guard for host, got: {client_host_err}");
+    let client_ip_err = test_client().get("http://1.1.1.1/").send().await.unwrap_err();
+    assert!(client_ip_err.contains("offline test guard"), "expected offline guard for IP, got: {client_ip_err}");
+    let get_ip_err = test_get("http://1.1.1.1/").await.unwrap_err();
+    assert!(get_ip_err.contains("offline test guard"), "expected offline guard for test_get IP, got: {get_ip_err}");
+    let client_redir_err = test_client().get(format!("http://127.0.0.1:{port}/redirect")).send().await.unwrap_err();
+    assert!(
+        client_redir_err.contains("offline test guard"),
+        "expected offline guard for test_client redirect, got: {client_redir_err}"
+    );
+
+    // Env proxy vars pointing at non-loopback hosts or literal IPs are also blocked.
+    for (k, v) in [
+        ("HTTP_PROXY", "http://1.1.1.1:8080"),
+        ("HTTP_PROXY", "1.1.1.1:8080"),
+        ("https_proxy", "http://proxy.example.com:3128"),
+    ] {
+        let env = |name: &str| (name == k).then(|| v.to_string());
+        let err = check_offline_proxy_env_with(&env).unwrap_err();
+        assert!(err.contains("offline test guard"), "expected offline guard for {k}={v}, got: {err}");
+    }
+    let ok_env = |name: &str| (name == "HTTP_PROXY").then(|| "http://127.0.0.1:8080".to_string());
+    check_offline_proxy_env_with(&ok_env).unwrap();
+}
+
+fn contains_word_token(line: &str, token: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = line[start..].find(token) {
+        let abs = start + pos;
+        let prev_ok =
+            abs == 0 || !line[..abs].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        if prev_ok {
+            return true;
+        }
+        start = abs + token.len();
+    }
+    false
+}
+
+fn scan_http_bypasses(path: &str, src: &str) -> Vec<String> {
+    let direct: &[(&str, &str)] = &[
+        ("reqwest::Client", "::new("),
+        ("reqwest::Client", "::builder("),
+        ("reqwest::ClientBuilder", "::new("),
+        ("reqwest::", "get("),
+        ("reqwest::", "blocking::"),
+        ("ureq", "::"),
+    ];
+    let bare_ctors: &[(&str, &str)] = &[("Client", "::new("), ("Client", "::builder("), ("ClientBuilder", "::new(")];
+    let mut violations = Vec::new();
+    for (idx, line) in src.lines().enumerate() {
+        let code = line.split("//").next().unwrap_or("");
+        for (a, b) in direct {
+            let pat = format!("{a}{b}");
+            if code.contains(&pat) {
+                violations.push(format!(
+                    "{path}:{}: direct `{pat}` bypasses mare_binding::http: {}",
+                    idx + 1,
+                    line.trim()
+                ));
+            }
+        }
+        for (a, b) in bare_ctors {
+            let pat = format!("{a}{b}");
+            if contains_word_token(code, &pat) {
+                violations.push(format!(
+                    "{path}:{}: bare `{pat}` bypasses mare_binding::http: {}",
+                    idx + 1,
+                    line.trim()
+                ));
+            }
+        }
+        if (code.contains(&format!("use {}::", "reqwest")) || code.contains(&format!("use {} as ", "reqwest")))
+            && ["Client", "ClientBuilder", "blocking", "get", " as "].iter().any(|k| code.contains(k))
+        {
+            violations.push(format!(
+                "{path}:{}: direct reqwest client import bypasses mare_binding::http: {}",
+                idx + 1,
+                line.trim()
+            ));
+        }
+        if contains_word_token(code, &format!("use {}", "ureq")) {
+            violations.push(format!(
+                "{path}:{}: direct ureq import bypasses mare_binding::http: {}",
+                idx + 1,
+                line.trim()
+            ));
+        }
+    }
+    violations
+}
+
+/// Static scan (after magpie `internal/proc/proc_test.go:16`): no Rust file outside `http.rs`
+/// may construct a reqwest/ureq client directly, bypassing the unified HTTP entry point and its
+/// offline test guard.
+#[test]
+fn no_test_bypasses_http_entry() {
+    // Counter-examples: imported/aliased constructors and ureq must be caught; AuthClient::new is allowed.
+    let imported = format!("use {r}::{c};\nlet x = {c}::new();", r = "reqwest", c = "Client");
+    assert!(!scan_http_bypasses("mem.rs", &imported).is_empty(), "imported Client::new must be caught");
+    let builder = format!("use {r}::{c};\nlet x = {c}::builder();", r = "reqwest", c = "Client");
+    assert!(!scan_http_bypasses("mem.rs", &builder).is_empty(), "imported Client::builder must be caught");
+    let aliased = format!("use {r} as r;\nlet x = r::{c}::new();", r = "reqwest", c = "Client");
+    assert!(!scan_http_bypasses("mem.rs", &aliased).is_empty(), "aliased reqwest must be caught");
+    let blocking = format!("use {r}::blocking::{c};\nlet x = {c}::new();", r = "reqwest", c = "Client");
+    assert!(!scan_http_bypasses("mem.rs", &blocking).is_empty(), "blocking Client must be caught");
+    let ureq_use = format!("use {u};\nlet _ = {u}::get(\"http://example.com\");", u = "ureq");
+    assert!(!scan_http_bypasses("mem.rs", &ureq_use).is_empty(), "ureq must be caught");
+    assert!(
+        scan_http_bypasses("mem.rs", "let t = AuthClient::new(http, m);\nlet c = crate::http::test_client();")
+            .is_empty(),
+        "AuthClient::new and test_client must be allowed"
+    );
+
+    let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let allowed = crates_dir.join("mare-binding").join("src").join("http.rs");
+
+    let mut stack = vec![crates_dir.to_path_buf()];
+    let mut violations = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                let name = entry.file_name();
+                if name != "target" && !name.to_string_lossy().starts_with('.') {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if path.extension().is_none_or(|e| e != "rs") || path == allowed {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            violations.extend(scan_http_bypasses(&path.display().to_string(), &src));
+        }
+    }
+    assert!(violations.is_empty(), "HTTP entry bypasses found:\n{}", violations.join("\n"));
 }

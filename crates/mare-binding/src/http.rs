@@ -229,15 +229,122 @@ impl UserData for Response {
     }
 }
 
+static TEST_OFFLINE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(test));
+
+/// Enable the test-only offline guard (blocks non-loopback HTTP/WS targets in test builds).
+pub fn enable_test_offline() {
+    TEST_OFFLINE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn offline_guard_active() -> bool {
+    if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() == Ok("1") {
+        return false;
+    }
+    TEST_OFFLINE.load(std::sync::atomic::Ordering::Relaxed) || std::env::var("MARE_TEST_OFFLINE").as_deref() == Ok("1")
+}
+
+/// Whether `host` is a loopback name (`localhost`, `*.localhost`) or loopback IP (`127.0.0.0/8`, `::1`).
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().trim_end_matches('.').trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") {
+        return true;
+    }
+    match h.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_loopback(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+        Err(_) => false,
+    }
+}
+
+fn is_loopback_url(url: &url::Url) -> bool {
+    url.host_str().is_none_or(is_loopback_host)
+}
+
+/// Refuse non-loopback URLs when the offline test guard is active.
+pub(crate) fn check_offline_url(raw: &str) -> Result<(), String> {
+    if !offline_guard_active() {
+        return Ok(());
+    }
+    if let Ok(u) = url::Url::parse(raw)
+        && let Some(host) = u.host_str()
+        && !is_loopback_host(host)
+    {
+        return Err(format!("offline test guard: {host} is not a loopback address; tests stay off the network"));
+    }
+    Ok(())
+}
+
+/// Refuse non-loopback proxy URLs (including bare `host:port` forms) when the offline test guard is active.
+pub(crate) fn check_offline_proxy(raw: &str) -> Result<(), String> {
+    if !offline_guard_active() {
+        return Ok(());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let normalized = if trimmed.contains("://") { trimmed.to_string() } else { format!("http://{trimmed}") };
+    check_offline_url(&normalized)
+}
+
+pub(crate) fn check_offline_proxy_env_with(env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    if !offline_guard_active() {
+        return Ok(());
+    }
+    for k in crate::proxyenv::PROXY_VARS {
+        if let Some(v) = env(k) {
+            check_offline_proxy(&v)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_offline_proxy_env() -> Result<(), String> {
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
+    check_offline_proxy_env_with(&env)
+}
+
+struct OfflineDnsResolver;
+
+impl reqwest::dns::Resolve for OfflineDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let offline = offline_guard_active();
+            if offline && !is_loopback_host(&host) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("offline test guard: {host} is not a loopback address; tests stay off the network"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .filter(|sa| !offline || sa.ip().is_loopback())
+                .collect();
+            if offline && addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("offline test guard: {host} resolved to no loopback address; tests stay off the network"),
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
 /// Every `mare.http` client starts here: user agent, connect timeout, the proxy variables
 /// reqwest reads itself (`HTTP(S)_PROXY`, `ALL_PROXY`, `NO_PROXY` via reqwest's NoProxy, as Codex
 /// `outbound_proxy.rs:409-429` does) and a custom CA bundle.
 pub(crate) fn base_builder() -> Result<reqwest::ClientBuilder, String> {
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     crate::proxyenv::check_supported(&env)?;
+    check_offline_proxy_env_with(&env)?;
     let mut b = reqwest::Client::builder()
         .user_agent(concat!("mare/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(30));
+        .connect_timeout(Duration::from_secs(30))
+        .dns_resolver(std::sync::Arc::new(OfflineDnsResolver))
+        .redirect(redirect_policy(Redirect::Follow, MAX_REDIRECTS));
     for cert in custom_ca()? {
         b = b.add_root_certificate(cert);
     }
@@ -274,6 +381,78 @@ pub(crate) fn build_client(b: reqwest::ClientBuilder) -> Result<reqwest::Client,
 fn client() -> mlua::Result<&'static reqwest::Client> {
     static C: std::sync::OnceLock<Result<reqwest::Client, String>> = std::sync::OnceLock::new();
     C.get_or_init(|| base_builder().and_then(build_client)).as_ref().map_err(|e| rt_err(e.clone()))
+}
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct TestClient(reqwest::Client);
+
+#[cfg(test)]
+pub(crate) struct TestRequestBuilder {
+    inner: reqwest::RequestBuilder,
+    offline_err: Option<String>,
+}
+
+#[cfg(test)]
+impl TestClient {
+    pub(crate) fn request(&self, method: reqwest::Method, url: impl AsRef<str>) -> TestRequestBuilder {
+        let raw = url.as_ref();
+        let offline_err = check_offline_url(raw).and_then(|()| check_offline_proxy_env()).err();
+        TestRequestBuilder { inner: self.0.request(method, raw), offline_err }
+    }
+
+    pub(crate) fn get(&self, url: impl AsRef<str>) -> TestRequestBuilder {
+        self.request(reqwest::Method::GET, url)
+    }
+
+    pub(crate) fn post(&self, url: impl AsRef<str>) -> TestRequestBuilder {
+        self.request(reqwest::Method::POST, url)
+    }
+}
+
+#[cfg(test)]
+impl TestRequestBuilder {
+    pub(crate) fn header<K, V>(mut self, key: K, value: V) -> Self
+    where
+        reqwest::header::HeaderName: TryFrom<K>,
+        <reqwest::header::HeaderName as TryFrom<K>>::Error: Into<::http::Error>,
+        reqwest::header::HeaderValue: TryFrom<V>,
+        <reqwest::header::HeaderValue as TryFrom<V>>::Error: Into<::http::Error>,
+    {
+        self.inner = self.inner.header(key, value);
+        self
+    }
+
+    pub(crate) fn body<T: Into<reqwest::Body>>(mut self, body: T) -> Self {
+        self.inner = self.inner.body(body);
+        self
+    }
+
+    pub(crate) async fn send(self) -> Result<reqwest::Response, String> {
+        if let Some(err) = self.offline_err {
+            return Err(err);
+        }
+        self.inner.send().await.map_err(|e| {
+            let mut msg = e.to_string();
+            let mut src: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&e);
+            while let Some(c) = src {
+                msg.push_str(": ");
+                msg.push_str(&c.to_string());
+                src = c.source();
+            }
+            msg
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_client() -> TestClient {
+    TestClient(build_client(base_builder().unwrap()).unwrap())
+}
+
+#[cfg(test)]
+pub(crate) async fn test_get(url: impl AsRef<str>) -> Result<reqwest::Response, String> {
+    test_client().get(url).send().await
 }
 
 /// A client that never reuses pooled connections: retries after a transport failure must not get
@@ -330,6 +509,13 @@ enum Redirect {
 
 fn redirect_policy(mode: Redirect, max: usize) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
+        if offline_guard_active() && !is_loopback_url(attempt.url()) {
+            let msg = format!(
+                "offline test guard: redirect to {} is not a loopback address; tests stay off the network",
+                attempt.url().host_str().unwrap_or("<unknown>")
+            );
+            return attempt.error(msg);
+        }
         if mode == Redirect::Manual {
             return attempt.stop();
         }
@@ -426,7 +612,14 @@ async fn send(
         None => cancellable(tok, fut).await?,
     };
     res.map_err(|e| {
-        let safe = mare_shared::redact::redact_str(&e.to_string());
+        let mut detail = e.to_string();
+        let mut src = std::error::Error::source(&e);
+        while let Some(c) = src {
+            detail.push_str(": ");
+            detail.push_str(&c.to_string());
+            src = c.source();
+        }
+        let safe = mare_shared::redact::redact_str(&detail);
         rt_err(if e.is_timeout() {
             format!("{TRANSPORT}request timed out: {safe}")
         } else {
@@ -537,6 +730,11 @@ async fn send_authorized(
             Ok(a) => a,
             Err(reason) => return Err(crate::exec_ctx::deny_network(lua, a, &host, &reason)),
         };
+        if offline_guard_active() && addrs.iter().any(|sa| !sa.ip().is_loopback()) {
+            return Err(rt_err(format!(
+                "offline test guard: {host} resolved to a non-loopback address; tests stay off the network"
+            )));
+        }
         let client = build_client(
             base_builder().map_err(rt_err)?.redirect(reqwest::redirect::Policy::none()).resolve_to_addrs(&host, &addrs),
         )
@@ -599,6 +797,11 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
             send_authorized(&lua, a, np, &p, &url, &tok).await?
         }
         None => {
+            check_offline_url(&url).map_err(rt_err)?;
+            check_offline_proxy_env().map_err(rt_err)?;
+            if let Some(proxy) = &p.route.proxy {
+                check_offline_proxy(proxy).map_err(rt_err)?;
+            }
             let fresh;
             let c = if p.route != Route::default() || p.redirect != Redirect::Follow || p.max_redirects != MAX_REDIRECTS
             {
