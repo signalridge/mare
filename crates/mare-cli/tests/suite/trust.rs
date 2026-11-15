@@ -252,9 +252,77 @@ async fn headless_without_a_decision_skips_project_resources_and_says_so() {
 
 /// The overlay on a real terminal: it appears over a live first frame, Esc = "Not now" (nothing
 /// saved or loaded), Enter on "Trust and load" saves and loads the project plugin.
-// Unix-only: the Python driver runs mare under a POSIX pty (os.openpty, termios, fcntl)
 #[cfg(unix)]
 #[test]
 fn the_trust_overlay_appears_after_the_first_frame_and_answers_take_effect() {
-    python_helper("pty_trust.py");
+    fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack.windows(needle.len()).position(|w| w == needle)
+    }
+
+    fn run_case(keys: &[u8]) -> (serde_json::Value, bool) {
+        let cmd = MareCmd::new().no_init().no_term_probe().args(["--model", "faux/echo", "--no-session"]);
+        let home = cmd.home_path().to_path_buf();
+        let work = cmd.work_path().to_path_buf();
+        let cmd = cmd.env("HOME", &home);
+
+        let plugins_dir = work.join(".mare").join("plugins");
+        std::fs::create_dir_all(&plugins_dir).unwrap();
+        let marker = work.join("loaded.txt");
+        let marker_lit = serde_json::to_string(&marker.to_string_lossy().as_ref()).unwrap();
+        std::fs::write(
+            plugins_dir.join("projplug.lua"),
+            format!(
+                "return {{ name = 'projplug', apply = function(ctx) \
+                 local f = io.open({marker_lit}, 'w'); f:write('yes'); f:close() end }}"
+            ),
+        )
+        .unwrap();
+
+        let mut p = cmd.pty(100, 30);
+        p.wait_raw("trust overlay", |raw| find_subslice(raw, b"Trust this folder?").is_some());
+        let raw = p.bytes();
+        let first_box = find_subslice(&raw, "╰".as_bytes()).expect("input box");
+        let question = find_subslice(&raw, b"Trust this folder?").expect("trust question");
+        assert!(first_box < question, "the first frame (input box) must come before the question");
+
+        let before = raw.len();
+        p.send(keys);
+        let trust_file = home.join("state").join("trust.json");
+        if keys == b"\r" {
+            let saved = p.wait_file(&trust_file);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(WAIT_SECS);
+            while !marker.exists() {
+                assert!(std::time::Instant::now() < deadline, "timed out waiting for project plugin marker");
+                std::thread::sleep(std::time::Duration::from_millis(20)); // sleep-ok
+            }
+            let _ = saved;
+        } else {
+            p.send(b"zq7");
+            p.wait_raw("input box took keys after Esc", |r| {
+                r.len() > before && find_subslice(&r[before..], b"zq7").is_some()
+            });
+        }
+
+        mare_binding::platform::signal_tree(Some(p.pid()), mare_binding::platform::Signal::Term);
+        p.wait_exit(WAIT_SECS);
+
+        let saved = if trust_file.exists() {
+            let val: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&trust_file).unwrap()).unwrap();
+            assert_eq!(val["version"], 1, "trust.json carries its format version: {val}");
+            val["decisions"].clone()
+        } else {
+            serde_json::json!({})
+        };
+        (saved, marker.exists())
+    }
+
+    let (saved, loaded) = run_case(b"\x1b");
+    let all_null = saved.as_object().is_some_and(|m| m.values().all(|v| v.is_null()));
+    assert!(all_null, "Esc saved a decision: {saved}");
+    assert!(!loaded, "Esc (Not now) loaded the project plugin");
+
+    let (saved, loaded) = run_case(b"\r");
+    let any_true = saved.as_object().is_some_and(|m| m.values().any(|v| v.as_bool() == Some(true)));
+    assert!(any_true, "Trust and load wasn't saved: {saved}");
+    assert!(loaded, "Trust and load didn't load the project plugin");
 }

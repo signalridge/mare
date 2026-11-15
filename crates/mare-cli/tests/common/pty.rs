@@ -21,7 +21,8 @@ type Responder = Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send>;
 
 /// Builder for launching `mare` (or a shell wrapper around it) in a temp `MARE_HOME` + workspace.
 pub struct MareCmd {
-    home: tempfile::TempDir,
+    home: Option<tempfile::TempDir>,
+    home_path: PathBuf,
     work: tempfile::TempDir,
     args: Vec<String>,
     env: Vec<(OsString, OsString)>,
@@ -38,8 +39,9 @@ pub struct MareCmd {
 impl MareCmd {
     pub fn new() -> Self {
         let home = tempfile::tempdir().unwrap();
+        let home_path = home.path().to_path_buf();
         let work = tempfile::tempdir().unwrap();
-        let tmp = home.path().join("tmp");
+        let tmp = home_path.join("tmp");
         std::fs::create_dir(&tmp).unwrap();
 
         let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
@@ -59,7 +61,7 @@ impl MareCmd {
                     )
             })
             .collect();
-        env.push(("MARE_HOME".into(), home.path().into()));
+        env.push(("MARE_HOME".into(), home_path.as_os_str().into()));
         for name in ["TMPDIR", "TMP", "TEMP"] {
             env.retain(|(key, _)| key != name);
             env.push((name.into(), tmp.as_os_str().into()));
@@ -67,7 +69,8 @@ impl MareCmd {
         env.push(("TERM".into(), "xterm-256color".into()));
 
         Self {
-            home,
+            home: Some(home),
+            home_path,
             work,
             args: Vec::new(),
             env,
@@ -83,7 +86,25 @@ impl MareCmd {
     }
 
     pub fn home_path(&self) -> &Path {
-        self.home.path()
+        &self.home_path
+    }
+
+    pub fn work_path(&self) -> &Path {
+        self.work.path()
+    }
+
+    /// Reuse an existing `MARE_HOME` directory (the caller owns its lifetime).
+    pub fn home_dir(mut self, path: impl AsRef<Path>) -> Self {
+        let p = path.as_ref().to_path_buf();
+        let tmp = p.join("tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        self.home = None;
+        self.home_path = p.clone();
+        let mut this = self.env("MARE_HOME", &p);
+        for name in ["TMPDIR", "TMP", "TEMP"] {
+            this = this.env(name, &tmp);
+        }
+        this
     }
 
     pub fn arg(mut self, arg: impl Into<String>) -> Self {
@@ -133,7 +154,7 @@ impl MareCmd {
 
     /// Listen to `event` via the public `mare.on` API and write its JSON payload to a temp file.
     pub fn report(mut self, event: &str) -> (Self, PathBuf) {
-        let path = self.home.path().join(format!("report-{}.json", self.reports));
+        let path = self.home_path.join(format!("report-{}.json", self.reports));
         self.reports += 1;
         let ev_lit = serde_json::to_string(event).unwrap();
         let path_lit = serde_json::to_string(&path.to_string_lossy().as_ref()).unwrap();
@@ -147,6 +168,11 @@ impl MareCmd {
     pub fn env(mut self, k: &str, v: impl AsRef<OsStr>) -> Self {
         self.env.retain(|(name, _)| name.to_str() != Some(k));
         self.env.push((k.into(), v.as_ref().to_os_string()));
+        self
+    }
+
+    pub fn env_remove(mut self, k: &str) -> Self {
+        self.env.retain(|(name, _)| name.to_str() != Some(k));
         self
     }
 
@@ -169,7 +195,7 @@ impl MareCmd {
 
     pub fn pty(mut self, cols: u16, rows: u16) -> PtySession {
         if self.write_init {
-            let cfg = self.home.path().join("config");
+            let cfg = self.home_path.join("config");
             std::fs::create_dir_all(&cfg).unwrap();
             let setup = &self.setup;
             let tail = &self.init_tail;
@@ -180,14 +206,14 @@ impl MareCmd {
             .unwrap();
         }
         if !self.plugins.is_empty() {
-            let dir = self.home.path().join("config").join("plugins");
+            let dir = self.home_path.join("config").join("plugins");
             std::fs::create_dir_all(&dir).unwrap();
             for (name, src) in &self.plugins {
                 std::fs::write(dir.join(format!("{name}.lua")), src).unwrap();
             }
         }
         if let Some(script) = self.faux.take() {
-            let faux_path = self.home.path().join("faux.json");
+            let faux_path = self.home_path.join("faux.json");
             std::fs::write(&faux_path, serde_json::to_vec(&script).unwrap()).unwrap();
             self.env.retain(|(name, _)| name != "MARE_FAUX_SCRIPT");
             self.env.push(("MARE_FAUX_SCRIPT".into(), faux_path.into_os_string()));
@@ -287,6 +313,7 @@ impl MareCmd {
             stop,
             reader: Some(reader_thread),
             home: self.home,
+            home_path: self.home_path,
             work: self.work,
             cols,
             rows,
@@ -304,7 +331,8 @@ pub struct PtySession {
     #[cfg(unix)]
     stop: Arc<AtomicBool>,
     reader: Option<std::thread::JoinHandle<()>>,
-    home: tempfile::TempDir,
+    home: Option<tempfile::TempDir>,
+    home_path: PathBuf,
     work: tempfile::TempDir,
     cols: u16,
     rows: u16,
@@ -312,7 +340,7 @@ pub struct PtySession {
 
 impl PtySession {
     pub fn home_path(&self) -> &Path {
-        self.home.path()
+        &self.home_path
     }
 
     pub fn work_path(&self) -> &Path {
@@ -498,9 +526,9 @@ impl Drop for PtySession {
         {
             let _ = term.wait();
         }
-        for dir in [&self.home, &self.work] {
-            if let Err(error) = std::fs::remove_dir_all(dir.path()) {
-                let message = format!("PTY fixture cleanup {}: {error}", dir.path().display());
+        for dir in [self.home.as_ref().map(|d| d.path()), Some(self.work.path())].into_iter().flatten() {
+            if let Err(error) = std::fs::remove_dir_all(dir) {
+                let message = format!("PTY fixture cleanup {}: {error}", dir.display());
                 if std::thread::panicking() {
                     eprintln!("{message}");
                 } else {

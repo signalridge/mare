@@ -1,4 +1,6 @@
 //! Real process regressions for signals.
+use std::time::Duration;
+
 use super::*;
 
 #[cfg(unix)]
@@ -490,5 +492,43 @@ fn rpc_forced_shutdown_deadline_cannot_report_success() {
 #[cfg(unix)]
 #[test]
 fn plain_turn_interrupt_does_not_leave_a_process_exit_deadline() {
-    python_helper("plain_interrupt.py");
+    let body = format!("MODEL-FIRST-BEGAN\n\n{}", "interrupt-me ".repeat(1000));
+    let script = json!([
+        { "text": body, "delay_ms": 25 },
+        { "text": "SECOND-REQUEST-SUCCEEDED" }
+    ]);
+    let cmd = MareCmd::new()
+        .no_init()
+        .no_term_probe()
+        .args(["--model", "faux/echo", "--no-session", "--yolo", "--approve"])
+        .env("TERM", "dumb")
+        .faux(script);
+    let entered = cmd.home_path().join("provider-entered");
+    let entered_lit = serde_json::to_string(&entered.to_string_lossy().as_ref()).unwrap();
+    let plugin = format!(
+        "return {{ name='mark-first-stream', apply=function(ctx) local marked=false; \
+         ctx:on('agent/stream', function() if not marked then marked=true; \
+         local f=assert(io.open({entered_lit},'w')); f:write('entered'); f:close() \
+         end end) end }}"
+    );
+    let mut p = cmd.plugin("mark-first-stream", &plugin).pty(100, 30);
+
+    p.wait_text("initial prompt", |s| s.contains("> "));
+    p.send(b"first request\n");
+    p.wait_text("Ctrl+C interrupts", |s| s.contains("Ctrl+C interrupts"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(WAIT_SECS);
+    while !entered.exists() {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for first provider stream");
+        std::thread::sleep(Duration::from_millis(20)); // sleep-ok
+    }
+
+    assert_eq!(unsafe { libc::kill(p.pid() as i32, libc::SIGINT) }, 0);
+    p.wait_text("second prompt", |s| s.matches("> ").count() >= 2);
+    std::thread::sleep(Duration::from_secs(6)); // sleep-ok: intentionally cross the old 5s exit deadline
+    assert!(p.running(), "turn cancellation killed plain mode");
+
+    p.send(b"second request\n");
+    p.wait_text("SECOND-REQUEST-SUCCEEDED", |s| s.contains("SECOND-REQUEST-SUCCEEDED"));
+    p.send(b"/exit\n");
+    assert!(p.wait_exit(10), "mare exited with non-zero status");
 }
