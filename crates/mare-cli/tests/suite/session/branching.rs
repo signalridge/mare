@@ -734,3 +734,101 @@ async fn navigation_retains_cli_model_precedence_and_filters_metadata_to_the_sel
     })
     .await
 }
+
+#[tokio::test]
+async fn first_input_persists_initial_model_and_effort_on_root_for_undo_and_branch_replay() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({
+            "model": "fast",
+            "model_aliases": { "fast": "faux/echo" },
+            "model_alias_params": { "fast": { "effort": "low" } },
+            "plugins": {
+                "provider-faux": { "script_json": json!([{"text":"first answer"}, {"text":"second answer"}]).to_string() },
+                "permissions": { "enabled": false }
+            }
+        });
+        let h = env.host().config(cfg).build().await;
+        expose(&h);
+        fake_ui(&h).await;
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "CM", h.service_table("commands").unwrap());
+        assert_eq!(eval::<i64>(&h, "return #S:entries(nil)").await, 0);
+
+        assert_eq!(h.prompt("first", json!({})).await.unwrap()["text"], "first answer");
+
+        let (session_path, model_at_is_false, model_at_str, model_ref, model_effort, first_user_id): (String, bool, String, String, String, String) = eval(
+            &h,
+            r#"
+            local model_entry, user_id
+            for _, e in ipairs(S:entries(nil)) do
+                if e.type == 'model' and not model_entry then
+                    model_entry = e
+                elseif e.type == 'message' and e.message.role == 'user' and not user_id then
+                    user_id = e.id
+                end
+            end
+            return S:info(nil).path, model_entry.at == false, tostring(model_entry.at), model_entry.model, model_entry.effort, user_id
+        "#,
+        )
+        .await;
+        assert!(model_at_is_false);
+        assert_ne!(model_at_str, first_user_id);
+        assert_eq!(model_ref, "faux/echo");
+        assert_eq!(model_effort, "medium");
+
+        let disk_lines: Vec<serde_json::Value> = std::fs::read_to_string(&session_path)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(
+            disk_lines.iter().any(|e| e["type"] == "model" && e["model"] == "faux/echo" && e["effort"] == "medium" && e["at"] == false),
+            "expected root model entry on disk: {disk_lines:?}"
+        );
+
+        exec(&h, "L:set_effort(nil, 'high'); L:set_model(nil, 'faux/echo2')").await;
+        assert_eq!(h.prompt("second", json!({})).await.unwrap()["text"], "second answer");
+        let second_leaf: String = eval(&h, "return S:info(nil).leaf").await;
+
+        exec(&h, "CM:run(nil, '/undo 2')").await;
+        wait_until(WAIT_SECS, "undo all back to root", || {
+            let h = h.clone();
+            async move { eval::<Option<String>>(&h, "return ED").await.as_deref() == Some("first") }
+        })
+        .await;
+        let root_state: (Option<String>, String, String, i64) = eval(
+            &h,
+            "return S:info(nil).leaf, L:current(nil).ref, L:raw_effort(nil), #A:messages(nil)",
+        )
+        .await;
+        assert_eq!(root_state, (None, "faux/echo".into(), "medium".into(), 0));
+
+        exec(&h, &format!("S:set_leaf(nil, '{second_leaf}')")).await;
+        let branch_model: String = eval(&h, "return L:current(nil).ref").await;
+        assert_eq!(branch_model, "faux/echo2");
+
+        exec(&h, "S:set_leaf(nil, nil)").await;
+        let replay_root: (String, String) = eval(&h, "return L:current(nil).ref, L:raw_effort(nil)").await;
+        assert_eq!(replay_root, ("faux/echo".into(), "medium".into()));
+        h.shutdown().await;
+
+        // Reload in a fresh host with a different default model and verify root replay from disk.
+        let mut restart = env.host().config(json!({
+            "plugins": {
+                "provider-faux": { "script_json": "[]" },
+                "permissions": { "enabled": false }
+            }
+        }));
+        restart.opts.config.as_object_mut().unwrap().remove("model");
+        let h2 = restart.build().await;
+        expose(&h2);
+        global(&h2, "L", h2.service_table("llm").unwrap());
+        global(&h2, "P", session_path);
+        exec(&h2, "S:load(nil, P); S:set_leaf(nil, nil)").await;
+        let restarted_root: (String, String) = eval(&h2, "return L:current(nil).ref, L:raw_effort(nil)").await;
+        assert_eq!(restarted_root, ("faux/echo".into(), "medium".into()));
+        h2.shutdown().await;
+    })
+    .await
+}

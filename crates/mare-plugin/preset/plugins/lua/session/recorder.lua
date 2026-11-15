@@ -138,6 +138,24 @@ return function(D)
 		end
 		return true
 	end)
+	local function has_model_entry()
+		for _, entry in ipairs(S.list) do
+			if entry.type == "model" then
+				return true
+			end
+		end
+		return false
+	end
+	local function initial_model_entry()
+		if S.initial_model_recorded or has_model_entry() then
+			return nil, true
+		end
+		local model = ctx.llm and ctx.llm:current()
+		if not model then
+			return nil, false
+		end
+		return { type = "model", model = model.ref, effort = ctx.llm:raw_effort(), at = false }, true
+	end
 	ctx:on("agent/persist", function(ev)
 		local failure = wrong_owner(ev)
 		if failure then
@@ -146,25 +164,14 @@ return function(D)
 		-- Save the effective initial settings before the first prompt, including the
 		-- root used by /undo all. Later defaults may change outside this branch.
 		if not S.initial_model_recorded then
-			local has_model = false
-			for _, entry in ipairs(S.list) do
-				if entry.type == "model" then
-					has_model = true
-					break
-				end
-			end
-			local model = ctx.llm and ctx.llm:current()
-			if not has_model and model then
-				local ok, err = add(
-					{ type = "model", model = model.ref, effort = ctx.llm:raw_effort(), at = S.leaf or false },
-					false
-				)
-				has_model = ok == true
+			local entry, recorded = initial_model_entry()
+			if entry then
+				local ok, err = add(entry, S.file ~= nil)
 				if not ok then
 					return { error = "session write failed: " .. tostring(err) }
 				end
 			end
-			S.initial_model_recorded = has_model
+			S.initial_model_recorded = recorded
 		end
 		local id = new_id()
 		local e = {
@@ -276,6 +283,13 @@ return function(D)
 			end
 			local publication, current, messages = ctx.agent:prepare_commit(batch.inbox, batch.messages, opts.turn_id)
 			local entries, ids, next_leaf = {}, {}, leaf
+			local initial_model, recorded_initial_model
+			if #messages > 0 then
+				initial_model, recorded_initial_model = initial_model_entry()
+				if initial_model then
+					entries[#entries + 1] = initial_model
+				end
+			end
 			for i, message in ipairs(messages) do
 				local id = new_id()
 				ids[i] = id
@@ -305,6 +319,9 @@ return function(D)
 			end
 			local ok, err = D.store.add_batch(entries, valid, function()
 				S.queue = batch.inbox
+				if recorded_initial_model then
+					S.initial_model_recorded = true
+				end
 				if #messages > 0 then
 					S.leaf = next_leaf
 				end
