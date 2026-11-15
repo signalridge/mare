@@ -341,6 +341,36 @@ fn rpc_envelope_requires_jsonrpc_2_0_and_parse_errors_carry_a_null_id() {
         assert_eq!(r["error"]["code"], -32600, "{envelope}: {r}");
         assert_eq!(r["id"], id, "{envelope}: {r}");
     }
+    // duplicate members in the raw line (a JSON value would keep only the last one): refused,
+    // never executed; a duplicated id is not a readable id
+    for (line, id) in [
+        (
+            format!(
+                r#"{{"jsonrpc":"1.0","jsonrpc":"2.0","id":15,"method":"options.set","params":{{"values":{{"effort":"{target}"}}}}}}"#
+            ),
+            json!(15),
+        ),
+        (
+            format!(
+                r#"{{"jsonrpc":"2.0","id":16,"method":"options.get","method":"options.set","params":{{"values":{{"effort":"{target}"}}}}}}"#
+            ),
+            json!(16),
+        ),
+        (
+            format!(
+                r#"{{"jsonrpc":"2.0","id":17,"id":18,"method":"options.set","params":{{"values":{{"effort":"{target}"}}}}}}"#
+            ),
+            json!(null),
+        ),
+    ] {
+        {
+            use std::io::Write;
+            writeln!(rpc.w, "{line}").unwrap();
+            rpc.w.flush().unwrap();
+        }
+        let r = rpc.read();
+        assert_eq!((r["error"]["code"].clone(), r["id"].clone()), (json!(-32600), id), "{line}: {r}");
+    }
     rpc.send(json!({ "jsonrpc": "2.0", "id": 14, "method": 7 }));
     let r = rpc.read();
     assert_eq!((r["error"]["code"].clone(), r["id"].clone()), (json!(-32600), json!(14)), "{r}");

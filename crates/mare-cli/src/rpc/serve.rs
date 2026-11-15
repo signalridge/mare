@@ -355,29 +355,31 @@ async fn serve_inner<R, W>(
         }
         // Syntax first: a line that is not JSON is a parse error (-32700, id null). A JSON value
         // that is not a valid JSON-RPC 2.0 envelope is an invalid request (-32600), answered
-        // with its id when one can be read; it is never processed. A reply to one of our
-        // callbacks carries no request of its own, so its error is not tied to its id.
-        let raw: J = match serde_json::from_str(&line) {
-            Ok(v) => v,
-            Err(e) => {
+        // with its id when one is readable (a request's single `id`); it is never processed.
+        // The members are read in order so that a duplicate (`"jsonrpc":"1.0","jsonrpc":"2.0"`,
+        // two `method`s) is seen, not resolved to the last one; `Message` is decoded from the
+        // raw line, whose duplicate fields serde refuses. A reply to one of our callbacks
+        // carries no request of its own, so its error is not tied to its id.
+        let members = match serde_json::from_str::<envelope::Members>(&line) {
+            Ok(members) => members,
+            Err(e) if e.is_syntax() || e.is_eof() => {
                 conn.send(&Message::error(None, codes::PARSE_ERROR, format!("parse error: {e}")));
                 continue;
             }
+            Err(e) => {
+                conn.send(&Message::error(None, codes::INVALID_REQUEST, format!("invalid request: {e}")));
+                continue;
+            }
         };
-        let request_id = || {
-            raw.get("method")
-                .is_some()
-                .then(|| raw.get("id").and_then(|id| serde_json::from_value::<RequestId>(id.clone()).ok()))
-                .flatten()
-        };
-        if raw.get("jsonrpc").and_then(J::as_str) != Some(proto::JSONRPC) {
-            conn.send(&Message::error(request_id(), codes::INVALID_REQUEST, "jsonrpc must be \"2.0\""));
+        let request_id = members.request_id();
+        if members.single("jsonrpc").and_then(J::as_str) != Some(proto::JSONRPC) {
+            conn.send(&Message::error(request_id, codes::INVALID_REQUEST, "jsonrpc must be \"2.0\""));
             continue;
         }
-        let msg: Message = match serde_json::from_value(raw.clone()) {
+        let msg: Message = match serde_json::from_str(&line) {
             Ok(m) => m,
             Err(e) => {
-                conn.send(&Message::error(request_id(), codes::INVALID_REQUEST, format!("invalid request: {e}")));
+                conn.send(&Message::error(request_id, codes::INVALID_REQUEST, format!("invalid request: {e}")));
                 continue;
             }
         };
@@ -1287,5 +1289,51 @@ pub(super) mod tests {
                 dispatch::remove_prompt_requests_session(&sid);
             })
             .await;
+    }
+}
+
+/// The top-level members of an incoming line, in order and with duplicates kept.
+mod envelope {
+    use super::{J, RequestId};
+
+    pub(super) struct Members(Vec<(String, J)>);
+
+    impl<'de> serde::Deserialize<'de> for Members {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                type Value = Members;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a JSON-RPC message object")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Members, A::Error> {
+                    let mut members = Vec::new();
+                    while let Some(entry) = map.next_entry::<String, J>()? {
+                        members.push(entry);
+                    }
+                    Ok(Members(members))
+                }
+            }
+            d.deserialize_map(V)
+        }
+    }
+
+    impl Members {
+        /// The value of `key` when it occurs exactly once.
+        pub(super) fn single(&self, key: &str) -> Option<&J> {
+            let mut found = self.0.iter().filter(|(k, _)| k == key);
+            let first = found.next().map(|(_, v)| v);
+            if found.next().is_some() { None } else { first }
+        }
+
+        /// A request's id, when readable: it names a method and has exactly one valid `id`.
+        pub(super) fn request_id(&self) -> Option<RequestId> {
+            self.0
+                .iter()
+                .any(|(k, _)| k == "method")
+                .then(|| self.single("id"))
+                .flatten()
+                .and_then(|id| serde_json::from_value(id.clone()).ok())
+        }
     }
 }
