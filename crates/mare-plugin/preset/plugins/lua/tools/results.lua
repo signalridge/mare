@@ -147,8 +147,9 @@ return function(D)
 		retention.max_lines = cfg.max_lines
 		local wf_ok, wf_res = pcall(ctx.waterfall_checked, ctx, "tool/result", display, clone_json(call), retention)
 		if not wf_ok then
+			pcall(ctx.log, ctx, "warn", ("tool/result post-processing failed: %s"):format(tostring(wf_res)))
 			display = {
-				content = ("Tool result post-processing failed: %s"):format(tostring(wf_res)),
+				content = "Tool result post-processing failed.",
 				is_error = true,
 				error_code = "tool_result_failed",
 			}
