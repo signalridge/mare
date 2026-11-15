@@ -95,6 +95,10 @@ bench *args:
 # SWE-bench Verified, FeatureBench-lite and Aider polyglot (evals/*.txt). One try per task, billed
 # model: the table reports time and cost. Needs Docker and `uv tool install harbor`; not in CI.
 # group: own | tbench | dev | swebench | featurebench | polyglot | all (default: all)
+# eval helpers: sync evals/lib/mare_log.py into every task's tests/ dir (for direct `harbor run`)
+eval-sync:
+    python3 -c 'import pathlib, shutil; src = pathlib.Path("evals/lib/mare_log.py"); [shutil.copyfile(src, t / "tests" / "mare_log.py") for t in sorted(pathlib.Path("evals/tasks").iterdir()) if (t / "task.toml").is_file()]'
+
 eval group="all" *args:
     #!/usr/bin/env bash
     set -euo pipefail

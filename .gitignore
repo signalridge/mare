@@ -4,3 +4,6 @@
 
 # eval fixtures may legitimately be logs; a global "*.log" ignore must not drop them
 !/evals/tasks/**/*.log
+
+# synced by `just eval-sync` / `evals/run.py` from `evals/lib/mare_log.py`
+/evals/tasks/*/tests/mare_log.py

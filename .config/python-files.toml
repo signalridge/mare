@@ -1,0 +1,178 @@
+# Python inventory ratchet (M11-LANG).
+# Every non-ignored .py file in the repository must match exactly one entry below,
+# must not exceed `max_lines`, and `crates/**/tests/` may only hold `migrating` entries.
+
+[[file]]
+path = "scripts/check_lua_public_api.py"
+category = "check"
+max_lines = 515
+
+[[file]]
+path = "scripts/check_python.py"
+category = "check"
+max_lines = 244
+
+[[file]]
+path = "scripts/test_accept.py"
+category = "check"
+max_lines = 164
+
+[[file]]
+path = "scripts/bench.py"
+category = "manual"
+max_lines = 438
+
+[[file]]
+path = "scripts/screenshots.py"
+category = "manual"
+max_lines = 291
+
+[[file]]
+path = "scripts/tui_e2e.py"
+category = "manual"
+max_lines = 291
+
+# --- Migrating to Rust (M11-LANG) ---
+
+[[file]]
+path = "crates/mare-cli/tests/presentation_pty.py"
+category = "migrating"
+max_lines = 284
+id = "L2"
+
+[[file]]
+path = "crates/mare-cli/tests/themes_pty.py"
+category = "migrating"
+max_lines = 116
+id = "L3"
+
+[[file]]
+path = "crates/mare-cli/tests/plain_interrupt.py"
+category = "migrating"
+max_lines = 71
+id = "L3"
+
+[[file]]
+path = "crates/mare-cli/tests/pty_trust.py"
+category = "migrating"
+max_lines = 133
+id = "L3"
+
+[[file]]
+path = "crates/mare-cli/tests/pty_terminal.py"
+category = "migrating"
+max_lines = 429
+id = "L4"
+
+[[file]]
+path = "crates/mare-cli/tests/pty_cleanup.py"
+category = "migrating"
+max_lines = 97
+id = "L4"
+
+[[file]]
+path = "crates/mare-cli/tests/test_pty_cleanup.py"
+category = "migrating"
+max_lines = 105
+id = "L4"
+
+[[file]]
+path = "scripts/test_lua_regressions.py"
+category = "migrating"
+max_lines = 346
+id = "L5"
+
+[[file]]
+path = "scripts/gen_options.py"
+category = "migrating"
+max_lines = 136
+id = "L6"
+
+[[file]]
+path = "scripts/gen_docs.py"
+category = "migrating"
+max_lines = 626
+id = "L7"
+
+[[file]]
+path = "crates/mare-cli/tests/rpc_client.py"
+category = "migrating"
+max_lines = 778
+id = "L8"
+
+[[file]]
+path = "crates/mare-cli/tests/services_rpc.py"
+category = "migrating"
+max_lines = 230
+id = "L8"
+
+[[file]]
+path = "crates/mare-cli/tests/contracts_rpc.py"
+category = "migrating"
+max_lines = 176
+id = "L8"
+
+[[file]]
+path = "crates/mare-cli/tests/themes_rpc.py"
+category = "migrating"
+max_lines = 132
+id = "L8"
+
+[[file]]
+path = "crates/mare-cli/tests/presentation_client.py"
+category = "migrating"
+max_lines = 268
+id = "L8"
+
+[[file]]
+path = "crates/mare-cli/tests/output_bytes_client.py"
+category = "migrating"
+max_lines = 101
+id = "L8"
+
+# --- Evals (Harbor + container verifiers) ---
+
+[[file]]
+path = "evals/__init__.py"
+category = "eval"
+max_lines = 0
+
+[[file]]
+path = "evals/agent/__init__.py"
+category = "eval"
+max_lines = 0
+
+[[file]]
+path = "evals/agent/mare_agent.py"
+category = "eval"
+max_lines = 135
+
+[[file]]
+path = "evals/lib/mare_log.py"
+category = "eval"
+max_lines = 194
+
+[[file]]
+path = "evals/run.py"
+category = "eval"
+max_lines = 302
+
+[[file]]
+path = "evals/tasks/*/tests/check.py"
+category = "eval"
+max_lines = 244
+
+[[file]]
+path = "evals/tasks/*/tests/orig/*.py"
+category = "eval"
+max_lines = 54
+
+[[file]]
+path = "evals/tasks/*/tests/hidden/*.py"
+category = "eval"
+max_lines = 124
+
+[[file]]
+path = "evals/tasks/*/environment/**/*.py"
+category = "eval"
+max_lines = 66

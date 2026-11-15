@@ -579,6 +579,14 @@ case "$spec_platform" in
 		;;
 esac
 
+case "$(uname -s)" in
+	MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "python inventory" "linux/macos only" ;;
+	*)
+		step "python inventory selftest" python3 scripts/check_python.py --self-test
+		step "python inventory" python3 scripts/check_python.py
+		;;
+esac
+
 if [ -n "$steps_filter" ] && [ ! -s "$table" ]; then
 	echo "accept: --steps matched no known steps: $steps_filter" >&2
 	exit 2

@@ -865,7 +865,7 @@ pub fn fake_mcp_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mare-test-mcp")
 }
 
-/// Run a stdlib-only Python helper from tests/ against the binary (skipped without python3).
+/// Run a stdlib-only Python helper from tests/ against the binary.
 pub fn python_helper(script: &str) {
     ensure_test_offline();
     let path = format!("{}/tests/{script}", env!("CARGO_MANIFEST_DIR"));
@@ -874,13 +874,7 @@ pub fn python_helper(script: &str) {
     if std::env::var("MARE_TEST_ALLOW_LIVE").as_deref() != Ok("1") {
         cmd.env("MARE_TEST_OFFLINE", "1");
     }
-    let out = match cmd.output() {
-        Ok(o) => o,
-        Err(_) => {
-            eprintln!("python3 not found: skipping {script}");
-            return;
-        }
-    };
+    let out = cmd.output().unwrap_or_else(|e| panic!("failed to run python3 on {script}: {e}"));
     assert!(
         out.status.success(),
         "{script} failed\nstdout:\n{}\nstderr:\n{}",
