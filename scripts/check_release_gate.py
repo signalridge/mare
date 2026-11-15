@@ -59,6 +59,40 @@ def check_runs(runs: list[dict], fetch_jobs) -> tuple[bool, list[str]]:
     return False, last_errors
 
 
+def _extract_job_block(ci_text: str, job_key: str) -> str:
+    lines = ci_text.splitlines()
+    marker = f"  {job_key}:"
+    start = None
+    for idx, line in enumerate(lines):
+        if line == marker:
+            start = idx
+            break
+    if start is None:
+        return ""
+    end = len(lines)
+    for idx in range(start + 1, len(lines)):
+        line = lines[idx]
+        if line and not line.startswith("    ") and not line.lstrip().startswith("#"):
+            end = idx
+            break
+    return "\n".join(lines[start:end])
+
+
+def check_ci_workflow_accept_tools(ci_text: str) -> list[str]:
+    accept_block = _extract_job_block(ci_text, "accept")
+    if not accept_block:
+        return ["ci.yml is missing 'accept' job"]
+    errors: list[str] = []
+    for tool in ("stylua", "ast-grep", "lua-language-server"):
+        if tool not in accept_block:
+            errors.append(f"ci.yml accept job must install {tool} so accept.sh --release never skips it")
+    if "--allow-missing-tools" in accept_block:
+        errors.append("ci.yml accept job must not pass --allow-missing-tools")
+    if "scripts/accept.sh --release" not in accept_block:
+        errors.append("ci.yml accept job must run scripts/accept.sh --release")
+    return errors
+
+
 def gh_json(args: list[str]) -> object:
     proc = subprocess.run(
         ["gh", *args],
@@ -134,6 +168,29 @@ class ReleaseGateSelfTests(unittest.TestCase):
             else:
                 self.assertIn(f"name: {job}", ci_text)
 
+    def test_accept_job_requires_lua_tools_and_no_allow_missing_tools(self):
+        ci_path = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
+        if not ci_path.is_file():
+            self.skipTest("ci.yml not present")
+        ci_text = ci_path.read_text(encoding="utf-8")
+        self.assertEqual(check_ci_workflow_accept_tools(ci_text), [])
+        for tool in ("stylua", "ast-grep", "lua-language-server"):
+            broken = ci_text.replace(tool, "removed-tool")
+            errs = check_ci_workflow_accept_tools(broken)
+            self.assertTrue(
+                any(tool in e for e in errs),
+                f"expected error mentioning missing {tool}, got: {errs}",
+            )
+        with_allow = ci_text.replace(
+            "sh scripts/accept.sh --release",
+            "sh scripts/accept.sh --release --allow-missing-tools",
+        )
+        errs = check_ci_workflow_accept_tools(with_allow)
+        self.assertTrue(
+            any("--allow-missing-tools" in e for e in errs),
+            f"expected error mentioning --allow-missing-tools, got: {errs}",
+        )
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -150,6 +207,14 @@ def main() -> int:
     if not args.commit:
         print("--commit is required", file=sys.stderr)
         return 2
+
+    ci_path = pathlib.Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci.yml"
+    if ci_path.is_file():
+        wf_errors = check_ci_workflow_accept_tools(ci_path.read_text(encoding="utf-8"))
+        if wf_errors:
+            for err in wf_errors:
+                print(f"release gate error: {err}", file=sys.stderr)
+            return 1
 
     repo_args = ["--repo", args.repo] if args.repo else []
     try:

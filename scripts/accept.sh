@@ -449,23 +449,31 @@ if should_run "new sleeps"; then
 		fi
 	fi
 fi
+# Invoked through step below.
+# shellcheck disable=SC2329
 run_release_tests_compile() {
 	cargo check --release --workspace --all-targets || return 1
 	echo "Test modules excluded under not(debug_assertions) (compiled only in debug):"
 	python3 scripts/check_seams.py --list-excluded-test-modules
 }
 
+# Invoked through step below.
+# shellcheck disable=SC2329
 run_release_seams_inert() {
 	cargo build --release --locked -p mare-cli --bin mare || return 1
 	python3 scripts/check_seams.py --verify-release "$target_dir/release/$mare_bin_name"
 }
 
+# Invoked through step below.
+# shellcheck disable=SC2329
 run_release_faux_absent() {
 	python3 scripts/check_seams.py --verify-faux-absent "$target_dir/release/$mare_bin_name" || return 1
 	cargo build --release --locked -p mare-cli --bin mare --features faux || return 1
 	python3 scripts/check_seams.py --verify-faux-present "$target_dir/release/$mare_bin_name"
 }
 
+# Invoked through step below.
+# shellcheck disable=SC2329
 run_debug_seams_active() {
 	cargo build --locked -p mare-cli --bin mare || return 1
 	python3 scripts/check_seams.py --verify-debug "$target_dir/debug/$mare_bin_name"

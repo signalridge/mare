@@ -85,6 +85,31 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
       - uses: taiki-e/install-action@cargo-deny
+      - uses: taiki-e/install-action@stylua
+      - uses: taiki-e/install-action@ast-grep
+      - name: Install lua-language-server
+        shell: bash
+        run: |
+          set -euo pipefail
+          ver="3.19.2"
+          case "${{ runner.os }}-${{ runner.arch }}" in
+            Linux-X64)   asset="lua-language-server-${ver}-linux-x64.tar.gz" ;;
+            Linux-ARM64) asset="lua-language-server-${ver}-linux-arm64.tar.gz" ;;
+            macOS-ARM64) asset="lua-language-server-${ver}-darwin-arm64.tar.gz" ;;
+            macOS-X64)   asset="lua-language-server-${ver}-darwin-x64.tar.gz" ;;
+            Windows-X64) asset="lua-language-server-${ver}-win32-x64.zip" ;;
+            *) echo "unsupported runner: ${{ runner.os }}-${{ runner.arch }}" >&2; exit 1 ;;
+          esac
+          dest="${RUNNER_TOOL_CACHE}/luals/${ver}"
+          mkdir -p "$dest"
+          url="https://github.com/LuaLS/lua-language-server/releases/download/${ver}/${asset}"
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            curl -fsSL "$url" -o "$dest/$asset"
+            unzip -q "$dest/$asset" -d "$dest"
+          else
+            curl -fsSL "$url" | tar -xz -C "$dest"
+          fi
+          echo "$dest/bin" >> "$GITHUB_PATH"
       - name: Run release acceptance
         shell: bash
         run: sh scripts/accept.sh --release
