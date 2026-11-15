@@ -9,6 +9,72 @@ impl App {
     // --------------------------------------------------------------
     pub(in crate::app) fn handle_cmd(&mut self, cmd: UiCmd) {
         match cmd {
+            UiCmd::BlockPush { .. }
+            | UiCmd::BlockUpdate { .. }
+            | UiCmd::BlockFinish { .. }
+            | UiCmd::BlockRemove { .. }
+            | UiCmd::Print { .. }
+            | UiCmd::Clear => self.handle_block_cmd(cmd),
+            UiCmd::Select { .. }
+            | UiCmd::SelectUpdate { .. }
+            | UiCmd::SelectPreview { .. }
+            | UiCmd::Input { .. }
+            | UiCmd::Overlay { .. }
+            | UiCmd::TranscriptView { .. }
+            | UiCmd::TranscriptClose { .. } => self.handle_modal_cmd(cmd),
+            UiCmd::SetEditor { .. }
+            | UiCmd::EditorConfig { .. }
+            | UiCmd::EditorHint { .. }
+            | UiCmd::SetBindings { .. } => self.handle_editor_cmd(cmd),
+            UiCmd::Flag { name, value } => match name.as_str() {
+                "show_thinking" => SHOW_THINKING.store(value, std::sync::atomic::Ordering::Relaxed),
+                "expand_all" => self.expand_all = value,
+                // SPEC §6.5: spinners hold still (static marker), no animation frames
+                "reduce_motion" => self.reduce_motion = value,
+                _ => {}
+            },
+            UiCmd::Widget { id, slot, order, node } => {
+                self.widgets.retain(|k, _| k.2 != id);
+                if let Some(n) = node {
+                    self.widgets.insert((slot, order, id), n);
+                }
+            }
+            UiCmd::Status { id, align, order, node, keep } => {
+                self.status.retain(|k, _| k.2 != id);
+                if let Some(n) = node {
+                    self.status.insert((align, order, id), (n, keep));
+                }
+            }
+            UiCmd::Working { label, detail, background } => match label {
+                Some(l) => {
+                    let started = self.working.as_ref().map(|w| w.2).unwrap_or_else(Instant::now);
+                    self.working = Some((l, detail, started, background));
+                }
+                None => self.working = None,
+            },
+            UiCmd::Notify { text, level } => self.notices.push((text, level, Instant::now())),
+            UiCmd::ThemeChanged => self.reflow.invalidated(Instant::now()),
+            UiCmd::Exit => self.request_quit(),
+            UiCmd::ExitForce => self.quit = true,
+            UiCmd::ExitGuard { on } => self.exit_guard = on,
+            UiCmd::Title { text } => {
+                // OSC 2 from the write exit: the text is cleaned as a label (SPEC §6.5)
+                mare_tui::out::title(&text);
+            }
+            UiCmd::NotifyOs { text, protocol, bell } => {
+                // Windows: a terminal that can't show OSC notifications (legacy conhost, anything
+                // but Windows Terminal) gets a native balloon/toast instead; "native" forces it
+                if native_notification(&protocol) && mare_binding::platform::notify_native("mare", &text) {
+                    return;
+                }
+                // OSC 9 / 777 / 99 with tmux & screen passthrough; BEL as a fallback nudge
+                mare_tui::out::notify("mare", &text, &protocol, bell);
+            }
+        }
+    }
+
+    fn handle_block_cmd(&mut self, cmd: UiCmd) {
+        match cmd {
             UiCmd::BlockPush { id, kind, patch } => {
                 let mut b = Block {
                     id,
@@ -55,13 +121,6 @@ impl App {
                     b.ended.get_or_insert_with(Instant::now);
                 }
             }
-            UiCmd::Flag { name, value } => match name.as_str() {
-                "show_thinking" => SHOW_THINKING.store(value, std::sync::atomic::Ordering::Relaxed),
-                "expand_all" => self.expand_all = value,
-                // SPEC §6.5: spinners hold still (static marker), no animation frames
-                "reduce_motion" => self.reduce_motion = value,
-                _ => {}
-            },
             UiCmd::BlockRemove { id } => {
                 if let Some(pos) = self.blocks.iter().position(|b| b.id == id)
                     && pos >= self.committed
@@ -85,26 +144,17 @@ impl App {
                     sc: Default::default(),
                 });
             }
-            UiCmd::Widget { id, slot, order, node } => {
-                self.widgets.retain(|k, _| k.2 != id);
-                if let Some(n) = node {
-                    self.widgets.insert((slot, order, id), n);
-                }
+            UiCmd::Clear => {
+                self.blocks.clear();
+                self.committed = 0;
+                self.renderer.clear_screen();
             }
-            UiCmd::Status { id, align, order, node, keep } => {
-                self.status.retain(|k, _| k.2 != id);
-                if let Some(n) = node {
-                    self.status.insert((align, order, id), (n, keep));
-                }
-            }
-            UiCmd::Working { label, detail, background } => match label {
-                Some(l) => {
-                    let started = self.working.as_ref().map(|w| w.2).unwrap_or_else(Instant::now);
-                    self.working = Some((l, detail, started, background));
-                }
-                None => self.working = None,
-            },
-            UiCmd::Notify { text, level } => self.notices.push((text, level, Instant::now())),
+            _ => unreachable!("non-block UiCmd routed to handle_block_cmd"),
+        }
+    }
+
+    fn handle_modal_cmd(&mut self, cmd: UiCmd) {
+        match cmd {
             UiCmd::Select {
                 title,
                 title_right,
@@ -180,10 +230,16 @@ impl App {
             }
             UiCmd::Overlay { title, node } => {
                 self.info_scroll_max = usize::MAX;
-                self.modal = Some(Modal::Info { title, node, scroll: 0 })
+                self.modal = Some(Modal::Info { title, node, scroll: 0 });
             }
             UiCmd::TranscriptView { title, node, keys } => self.show_plugin_transcript(title, node, keys),
             UiCmd::TranscriptClose { title } => self.close_plugin_transcript(title),
+            _ => unreachable!("non-modal UiCmd routed to handle_modal_cmd"),
+        }
+    }
+
+    fn handle_editor_cmd(&mut self, cmd: UiCmd) {
+        match cmd {
             UiCmd::SetEditor { text, images, image_markers, keep_draft, prepend } => {
                 let (text, restored_elements) = if prepend || !keep_draft || self.editor.is_empty() {
                     self.restore_images(&text, images, image_markers)
@@ -244,28 +300,7 @@ impl App {
             }
             UiCmd::EditorHint { text } => self.hint = if text.is_empty() { None } else { Some(text) },
             UiCmd::SetBindings { layer, key, entries } => self.keymap.set(layer, key, entries),
-            UiCmd::ThemeChanged => self.reflow.invalidated(Instant::now()),
-            UiCmd::Clear => {
-                self.blocks.clear();
-                self.committed = 0;
-                self.renderer.clear_screen();
-            }
-            UiCmd::Exit => self.request_quit(),
-            UiCmd::ExitForce => self.quit = true,
-            UiCmd::ExitGuard { on } => self.exit_guard = on,
-            UiCmd::Title { text } => {
-                // OSC 2 from the write exit: the text is cleaned as a label (SPEC §6.5)
-                mare_tui::out::title(&text);
-            }
-            UiCmd::NotifyOs { text, protocol, bell } => {
-                // Windows: a terminal that can't show OSC notifications (legacy conhost, anything
-                // but Windows Terminal) gets a native balloon/toast instead; "native" forces it
-                if native_notification(&protocol) && mare_binding::platform::notify_native("mare", &text) {
-                    return;
-                }
-                // OSC 9 / 777 / 99 with tmux & screen passthrough; BEL as a fallback nudge
-                mare_tui::out::notify("mare", &text, &protocol, bell);
-            }
+            _ => unreachable!("non-editor UiCmd routed to handle_editor_cmd"),
         }
     }
 }

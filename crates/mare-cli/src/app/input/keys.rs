@@ -1,7 +1,6 @@
-//! Key routing: the main input's actions, keys inside an open modal.
+//! Key routing: the main input's actions and key handling.
 
 use super::prompt_history::HistNav;
-use crate::app::view::modal::HelpAct;
 use crate::app::*;
 
 impl App {
@@ -147,29 +146,8 @@ impl App {
             }
             return;
         }
-        // pastes the terminal didn't bracket arrive as fast key streams: an Enter inside one is a
-        // newline, not a submit (Codex paste_burst); the Enter Windows Terminal sends right after
-        // a bracketed paste is dropped (jcode paste_guard)
-        let now = Instant::now();
-        let plain = !key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT);
-        match key.code {
-            KeyCode::Enter if key.modifiers.is_empty() => {
-                if self.paste_guard.swallow_enter(now) {
-                    return;
-                }
-                if self.burst_enabled && self.modal.is_none() && self.burst.enter_is_newline(now) {
-                    self.editor.insert_str("\n");
-                    return;
-                }
-            }
-            KeyCode::Char(_) if plain => {
-                self.burst.on_char(now);
-                self.paste_guard.clear();
-            }
-            _ => {
-                self.burst.clear();
-                self.paste_guard.clear();
-            }
+        if self.handle_paste_burst_key(key) {
+            return;
         }
         if self.modal.is_some() {
             self.handle_modal_key(key);
@@ -199,32 +177,8 @@ impl App {
             self.pending_prefix = Some(ks);
             return;
         }
-        // completion popup navigation
-        if let Some(c) = &mut self.completion.popup {
-            match key.code {
-                KeyCode::Up => {
-                    c.selected = c.selected.checked_sub(1).unwrap_or(c.items.len().saturating_sub(1));
-                    return;
-                }
-                KeyCode::Down => {
-                    c.selected = (c.selected + 1) % c.items.len().max(1);
-                    return;
-                }
-                KeyCode::Enter if key.modifiers.is_empty() => {
-                    let c = self.completion.popup.take().unwrap();
-                    let auto = c.items.get(c.selected).is_some_and(|i| i.insert.starts_with('/') && i.auto_execute);
-                    self.accept_completion(c);
-                    if auto && self.editor.raw_text().split_whitespace().count() == 1 {
-                        // run a bare command immediately
-                        let (text, elements) = self.editor.text_with_elements();
-                        self.editor.set_submitted_elements(elements);
-                        self.editor.clear();
-                        self.submit(text.trim_end().to_string());
-                    }
-                    return;
-                }
-                _ => {}
-            }
+        if self.handle_completion_popup_key(&key) {
+            return;
         }
         // Ctrl+R while browsing history (↑) searches it; otherwise Ctrl+R is whatever the keymap
         // says (the review page by default)
@@ -232,29 +186,96 @@ impl App {
             self.history_search();
             return;
         }
-        // queued messages (SPEC §6.8): ↑ selects one, Enter edits it in place (`queue_keys`)
+        if self.route_queue_key(&key) {
+            return;
+        }
+        if self.run_bindings(Layer::Editor, &ks) {
+            return;
+        }
+        self.handle_editor_key(key);
+    }
+
+    /// Pastes the terminal didn't bracket arrive as fast key streams: an Enter inside one is a
+    /// newline, not a submit (Codex paste_burst); the Enter Windows Terminal sends right after
+    /// a bracketed paste is dropped (jcode paste_guard).
+    fn handle_paste_burst_key(&mut self, key: KeyEvent) -> bool {
+        let now = Instant::now();
+        let plain = !key.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT);
+        match key.code {
+            KeyCode::Enter if key.modifiers.is_empty() => {
+                if self.paste_guard.swallow_enter(now) {
+                    return true;
+                }
+                if self.burst_enabled && self.modal.is_none() && self.burst.enter_is_newline(now) {
+                    self.editor.insert_str("\n");
+                    return true;
+                }
+            }
+            KeyCode::Char(_) if plain => {
+                self.burst.on_char(now);
+                self.paste_guard.clear();
+            }
+            _ => {
+                self.burst.clear();
+                self.paste_guard.clear();
+            }
+        }
+        false
+    }
+
+    fn handle_completion_popup_key(&mut self, key: &KeyEvent) -> bool {
+        let Some(c) = &mut self.completion.popup else { return false };
+        match key.code {
+            KeyCode::Up => {
+                c.selected = c.selected.checked_sub(1).unwrap_or(c.items.len().saturating_sub(1));
+                true
+            }
+            KeyCode::Down => {
+                c.selected = (c.selected + 1) % c.items.len().max(1);
+                true
+            }
+            KeyCode::Enter if key.modifiers.is_empty() => {
+                let c = self.completion.popup.take().unwrap();
+                let auto = c.items.get(c.selected).is_some_and(|i| i.insert.starts_with('/') && i.auto_execute);
+                self.accept_completion(c);
+                if auto && self.editor.raw_text().split_whitespace().count() == 1 {
+                    // run a bare command immediately
+                    let (text, elements) = self.editor.text_with_elements();
+                    self.editor.set_submitted_elements(elements);
+                    self.editor.clear();
+                    self.submit(text.trim_end().to_string());
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Queued messages (SPEC §6.8): ↑ selects one, Enter edits it in place (`queue_keys`).
+    fn route_queue_key(&mut self, key: &KeyEvent) -> bool {
         match mare_tui::queue_keys::route(
             self.ui.queue_mode.load(std::sync::atomic::Ordering::Relaxed),
             self.ui.queued.load(std::sync::atomic::Ordering::Relaxed),
             self.editor.is_empty(),
             self.history.browsing(),
             self.completion.is_open(),
-            &key,
+            key,
         ) {
-            mare_tui::queue_keys::Route::Pass => {}
+            mare_tui::queue_keys::Route::Pass => false,
             mare_tui::queue_keys::Route::LeaveThenPass => {
                 self.ui.queue_mode.store(mare_tui::queue_keys::OFF, std::sync::atomic::Ordering::Relaxed);
                 self.emit("input/queue-cancel", serde_json::json!({}));
+                false
             }
             mare_tui::queue_keys::Route::Emit { event, delta, mode } => {
                 self.ui.queue_mode.store(mode, std::sync::atomic::Ordering::Relaxed);
                 self.emit(event, delta.map_or_else(|| serde_json::json!({}), |d| serde_json::json!({ "delta": d })));
-                return;
+                true
             }
         }
-        if self.run_bindings(Layer::Editor, &ks) {
-            return;
-        }
+    }
+
+    fn handle_editor_key(&mut self, key: KeyEvent) {
         match self.editor.handle_key(key) {
             EditorAction::Submit(text) => self.submit(text),
             EditorAction::Changed => {
@@ -272,294 +293,6 @@ impl App {
                 HistNav::Stay => {}
             },
             EditorAction::None | EditorAction::Unhandled => {}
-        }
-    }
-
-    fn handle_modal_key(&mut self, key: KeyEvent) {
-        self.handle_modal_key_inner(key);
-        self.notify_highlight();
-    }
-
-    fn handle_modal_key_inner(&mut self, key: KeyEvent) {
-        let info_max = self.info_scroll_max;
-        let Some(modal) = self.modal.as_mut() else { return };
-        let mut close = false;
-        let mut open_help = false;
-        let mut help_choice: Option<Option<usize>> = None;
-        match modal {
-            Modal::Select { items, filter, selected, reply, tabs, tab, kind, searching, .. } if kind == "confirm" => {
-                let answer = |r: &mut Option<oneshot::Sender<Option<SelectReply>>>, i: Option<usize>| {
-                    if let Some(r) = r.take() {
-                        let _ = r.send(i.map(|index| SelectReply { index, tab: 0, key: None, filter: String::new() }));
-                    }
-                };
-                let _ = (items, filter, tabs, tab, searching);
-                match key.code {
-                    KeyCode::Char('y' | 'Y') => {
-                        answer(reply, Some(0));
-                        close = true;
-                    }
-                    KeyCode::Char('n' | 'N') => {
-                        answer(reply, Some(1));
-                        close = true;
-                    }
-                    KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('h' | 'l') => {
-                        *selected = 1 - (*selected).min(1);
-                    }
-                    KeyCode::Enter => {
-                        answer(reply, Some(*selected));
-                        close = true;
-                    }
-                    KeyCode::Escape | KeyCode::Char('q') => {
-                        answer(reply, None);
-                        close = true;
-                    }
-                    KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => {
-                        answer(reply, None);
-                        close = true;
-                    }
-                    _ => {}
-                }
-            }
-            Modal::Select { items, filter, selected, reply, tabs, tab, searching, keys, vim, count, .. } => {
-                let visible = filter_items(items, filter);
-                let switch_tab = |items: &mut Vec<SelectItem>,
-                                  selected: &mut usize,
-                                  filter: &mut String,
-                                  tabs: &mut Vec<SelectTab>,
-                                  tab: &mut usize,
-                                  next: usize| {
-                    if tabs.len() < 2 {
-                        return;
-                    }
-                    tabs[*tab].items = std::mem::take(items);
-                    tabs[*tab].selected = *selected;
-                    *tab = next % tabs.len();
-                    *items = std::mem::take(&mut tabs[*tab].items);
-                    *selected = tabs[*tab].selected;
-                    filter.clear();
-                };
-                let n_tabs = tabs.len();
-                let n = visible.len();
-                // Ctrl+<letter> action keys are kept as control characters (`keys = {"ctrl+d"}`):
-                // they work while typing a search too, so letters can always search
-                let ctrl_char = match key.code {
-                    KeyCode::Char(c) if key.modifiers.contains(Modifiers::CONTROL) && c.is_ascii_alphabetic() => {
-                        Some(((c.to_ascii_lowercase() as u8) & 0x1f) as char)
-                    }
-                    _ => None,
-                };
-                // a count prefix (vim): digits while not searching
-                let step = (*count).max(1);
-                if !matches!(key.code, KeyCode::Char('0'..='9')) || *searching || !*vim {
-                    *count = 0;
-                }
-                let reply_with = |r: &mut Option<oneshot::Sender<Option<SelectReply>>>, k: Option<char>| {
-                    if let Some(r) = r.take() {
-                        let pick = visible
-                            .get(*selected)
-                            .filter(|&&i| items[i].is_selectable())
-                            .map(|&index| SelectReply { index, tab: *tab, key: k, filter: filter.clone() });
-                        let _ = r.send(pick);
-                    }
-                };
-                // moving lands on the next selectable item
-                let mv = |selected: &mut usize, to: usize, down: bool| {
-                    *selected = skip_unselectable(items, &visible, to, down);
-                };
-                let selected_is_selectable = visible.get(*selected).is_some_and(|&i| items[i].is_selectable());
-                match key.code {
-                    KeyCode::Escape if *searching && !filter.is_empty() => {
-                        filter.clear();
-                        *searching = false;
-                        *selected = 0;
-                    }
-                    KeyCode::Escape => {
-                        if let Some(r) = reply.take() {
-                            let _ = r.send(None);
-                        }
-                        close = true;
-                    }
-                    KeyCode::Enter => {
-                        // An unselectable row stays visible but cannot complete the picker.
-                        if !selected_is_selectable {
-                            return;
-                        }
-                        reply_with(reply, None);
-                        close = true;
-                    }
-                    KeyCode::Char(_) if ctrl_char.is_some_and(|cc| keys.iter().any(|(k, _)| *k == cc)) => {
-                        if selected_is_selectable {
-                            reply_with(reply, ctrl_char);
-                            close = true;
-                        }
-                    }
-                    // `keys = {"tab"}`: Tab is an action on the item (the model picker's
-                    // parameters, SPEC §6.8), also while typing a filter
-                    KeyCode::Tab if keys.iter().any(|(k, _)| *k == '\t') => {
-                        if selected_is_selectable {
-                            reply_with(reply, Some('\t'));
-                            close = true;
-                        }
-                    }
-                    // an extra action key on the highlighted item (not while typing a filter)
-                    KeyCode::Char(c)
-                        if !*searching
-                            && !key.modifiers.contains(Modifiers::CONTROL)
-                            && keys.iter().any(|(k, _)| *k == c) =>
-                    {
-                        if selected_is_selectable {
-                            reply_with(reply, Some(c));
-                            close = true;
-                        }
-                    }
-                    KeyCode::Char(d @ '0'..='9') if *vim && !*searching && (d != '0' || *count > 0) => {
-                        *count = (*count * 10 + d.to_digit(10).unwrap_or(0) as usize).min(9999);
-                    }
-                    KeyCode::Char('j') if *vim && !*searching => {
-                        mv(selected, (*selected + step).min(n.saturating_sub(1)), true)
-                    }
-                    KeyCode::Char('k') if *vim && !*searching => mv(selected, selected.saturating_sub(step), false),
-                    KeyCode::Char('g') if *vim && !*searching => mv(selected, 0, true),
-                    KeyCode::Char('G') if *vim && !*searching => mv(selected, n.saturating_sub(1), false),
-                    KeyCode::Char('l') if *vim && !*searching && n_tabs > 1 => {
-                        switch_tab(items, selected, filter, tabs, tab, *tab + 1)
-                    }
-                    KeyCode::Char('h') if *vim && !*searching && n_tabs > 1 => {
-                        switch_tab(items, selected, filter, tabs, tab, *tab + n_tabs - 1)
-                    }
-                    // ↑ / ↓ wrap around, past any headings
-                    KeyCode::Up => {
-                        let ok = |p: usize| visible.get(p).is_some_and(|&i| items[i].is_selectable());
-                        let to = (0..*selected).rev().find(|&p| ok(p)).or_else(|| (0..n).rev().find(|&p| ok(p)));
-                        *selected = to.unwrap_or(*selected);
-                    }
-                    KeyCode::Down => {
-                        let ok = |p: usize| visible.get(p).is_some_and(|&i| items[i].is_selectable());
-                        let to = (*selected + 1..n).find(|&p| ok(p)).or_else(|| (0..n).find(|&p| ok(p)));
-                        *selected = to.unwrap_or(*selected);
-                    }
-                    KeyCode::PageUp => mv(selected, selected.saturating_sub(10), false),
-                    KeyCode::PageDown => mv(selected, (*selected + 10).min(n.saturating_sub(1)), true),
-                    KeyCode::Home => mv(selected, 0, true),
-                    KeyCode::End => mv(selected, n.saturating_sub(1), false),
-                    KeyCode::Tab | KeyCode::Right if n_tabs > 1 => {
-                        switch_tab(items, selected, filter, tabs, tab, *tab + 1)
-                    }
-                    KeyCode::BackTab | KeyCode::Left if n_tabs > 1 => {
-                        switch_tab(items, selected, filter, tabs, tab, *tab + n_tabs - 1)
-                    }
-                    KeyCode::Char(']') if n_tabs > 1 && !*searching => {
-                        switch_tab(items, selected, filter, tabs, tab, *tab + 1)
-                    }
-                    KeyCode::Char('[') if n_tabs > 1 && !*searching => {
-                        switch_tab(items, selected, filter, tabs, tab, *tab + n_tabs - 1)
-                    }
-                    KeyCode::Char('/') if !*searching => *searching = true,
-                    KeyCode::Char('?') if !*searching && filter.is_empty() => open_help = true,
-                    KeyCode::Backspace => {
-                        filter.pop();
-                        *selected = 0;
-                        if filter.is_empty() {
-                            *searching = false;
-                        }
-                    }
-                    KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => {
-                        if let Some(r) = reply.take() {
-                            let _ = r.send(None);
-                        }
-                        close = true;
-                    }
-                    // typing filters right away (the search border shows it); with vim keys a
-                    // leading j/k/h/l/g/G/digit moves instead (`/` searches for those)
-                    KeyCode::Char(c) if !key.modifiers.contains(Modifiers::CONTROL) => {
-                        filter.push(c);
-                        *searching = true;
-                        *selected = 0;
-                    }
-                    _ => {}
-                }
-                // after a filter / tab change the first row may be unselectable
-                if !close {
-                    let vis = filter_items(items, filter);
-                    *selected = skip_unselectable(items, &vis, (*selected).min(vis.len().saturating_sub(1)), true);
-                }
-            }
-            Modal::Help { items, filter, selected, .. } => {
-                let visible = filter_items(items, filter);
-                match key.code {
-                    KeyCode::Escape => help_choice = Some(None),
-                    // Ctrl+C closes the topmost overlay like Esc (SPEC §6.8.1 row 6)
-                    KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => help_choice = Some(None),
-                    KeyCode::Enter => help_choice = Some(visible.get(*selected).copied()),
-                    KeyCode::Up => *selected = selected.checked_sub(1).unwrap_or(visible.len().saturating_sub(1)),
-                    KeyCode::Down => *selected = (*selected + 1) % visible.len().max(1),
-                    KeyCode::Backspace => {
-                        filter.pop();
-                        *selected = 0;
-                    }
-                    KeyCode::Char(c) if !key.modifiers.contains(Modifiers::CONTROL) => {
-                        filter.push(c);
-                        *selected = 0;
-                    }
-                    _ => {}
-                }
-            }
-            Modal::Input { editor, reply, .. } => match key.code {
-                KeyCode::Char('c') if key.modifiers.contains(Modifiers::CONTROL) => {
-                    if let Some(r) = reply.take() {
-                        let _ = r.send(None);
-                    }
-                    close = true;
-                }
-                KeyCode::Escape => {
-                    if let Some(r) = reply.take() {
-                        let _ = r.send(None);
-                    }
-                    close = true;
-                }
-                _ => {
-                    if let EditorAction::Submit(t) = editor.handle_key(key) {
-                        if let Some(r) = reply.take() {
-                            let _ = r.send(Some(t));
-                        }
-                        close = true;
-                    }
-                }
-            },
-            Modal::Info { scroll, .. } => match key.code {
-                KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-                KeyCode::Down | KeyCode::Char('j') => *scroll = (*scroll + 1).min(info_max),
-                KeyCode::PageUp => *scroll = scroll.saturating_sub(10),
-                KeyCode::PageDown | KeyCode::Char(' ') => *scroll = (*scroll + 10).min(info_max),
-                // Ctrl+D does nothing over an overlay (SPEC §6.8.1 row 6)
-                KeyCode::Char('d') if key.modifiers.contains(Modifiers::CONTROL) => {}
-                _ => close = true,
-            },
-        }
-        if open_help {
-            self.open_modal_help();
-            return;
-        }
-        if let Some(choice) = help_choice {
-            let Some(Modal::Help { acts, .. }) = self.modal.take() else { return };
-            self.modal = self.modal_stack.pop();
-            let mut acts = acts;
-            if let Some(i) = choice
-                && i < acts.len()
-            {
-                match acts.swap_remove(i) {
-                    HelpAct::Key(k) if self.modal.is_some() => self.handle_modal_key(k),
-                    HelpAct::Key(k) => self.handle_key(k),
-                    HelpAct::Action(a) => {
-                        self.run_action(&a);
-                    }
-                }
-            }
-            return;
-        }
-        if close {
-            self.modal = self.modal_stack.pop();
         }
     }
 }
