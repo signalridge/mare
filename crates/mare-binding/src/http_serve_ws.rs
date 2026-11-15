@@ -49,6 +49,7 @@ pub(super) struct ServeTestHooks {
     pub(super) write_waker: std::sync::Mutex<Option<Waker>>,
     pub(super) on_duplex_stalled: Notify,
     pub(super) on_peer_half_close: Notify,
+    pub(super) on_peer_eof_read: Notify,
     pub(super) on_req_permit_wait: Notify,
 }
 

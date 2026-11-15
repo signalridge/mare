@@ -526,3 +526,81 @@ async fn keepalive_requests_do_not_accumulate_tasks() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn reset_after_half_close_cancels_and_releases_permits() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let mut notifiers = Vec::new();
+            for name in ["notify_started", "notify_cancelled"] {
+                let (tx, rx) = oneshot::channel::<()>();
+                let tx = Arc::new(std::sync::Mutex::new(Some(tx)));
+                lua.globals()
+                    .set(
+                        name,
+                        lua.create_function(move |_, ()| {
+                            if let Some(tx) = tx.lock().unwrap().take() {
+                                let _ = tx.send(());
+                            }
+                            Ok(())
+                        })
+                        .unwrap(),
+                    )
+                    .unwrap();
+                notifiers.push(rx);
+            }
+            let mut cancelled_rx = notifiers.pop().unwrap();
+            let started_rx = notifiers.pop().unwrap();
+
+            let (srv, hooks) = start_serve_with_hooks(
+                &lua,
+                r#"
+                    {
+                        max_connections = 1,
+                        max_concurrency = 1,
+                        handler = function(req)
+                            if req.path == "/ping" then
+                                return { status = 200, body = "ok" }
+                            end
+                            notify_started()
+                            req.cancel:wait()
+                            notify_cancelled()
+                            return { status = 499, body = "cancelled" }
+                        end
+                    }
+                "#,
+            )
+            .await;
+            let addr: String = srv.call_method("addr", ()).unwrap();
+
+            let mut stream = TcpStream::connect(&addr).await.unwrap();
+            stream.write_all(b"GET /wait HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), started_rx).await.unwrap().unwrap();
+
+            // Half-close; sync on the server pump actually reading the FIN.
+            let mut eof_read = std::pin::pin!(hooks.on_peer_eof_read.notified());
+            eof_read.as_mut().enable();
+            stream.shutdown().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), eof_read).await.expect("server must read the FIN");
+            assert!(cancelled_rx.try_recv().is_err(), "a half-close alone must not cancel");
+
+            // Then an abortive close (RST): no body backpressure, so no stall timer is involved.
+            stream.set_zero_linger().unwrap();
+            drop(stream);
+            tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
+                .await
+                .expect("RST after half-close must cancel req.cancel")
+                .unwrap();
+            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+                .await
+                .expect("connection and request permits must be released")
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "ok");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}

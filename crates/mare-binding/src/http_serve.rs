@@ -554,6 +554,7 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     let test_hooks_pump = ctx.test_hooks.clone();
     let mut pump_guard = AbortOnDrop::new(mare_shared::authority::spawn_local(async move {
         let mut buf = [0u8; 8192];
+        let mut half_closed = false;
         loop {
             let n = tokio::select! {
                 biased;
@@ -570,6 +571,13 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
                         // observe the end of the stream.
                         peer_eof_pump.0.store(true, Ordering::Release);
                         peer_eof_pump.1.notify_waiters();
+                        half_closed = res.is_ok();
+                        #[cfg(test)]
+                        if let Some(hooks) = &test_hooks_pump
+                            && half_closed
+                        {
+                            hooks.on_peer_eof_read.notify_waiters();
+                        }
                         break;
                     }
                     Ok(n) => n,
@@ -628,6 +636,20 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
                                 hooks.on_peer_half_close.notify_waiters();
                             }
                         }
+                    }
+                }
+            }
+        }
+        if half_closed && upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
+            // Half-closed HTTP request: signal EOF to hyper, but keep watching the socket so a
+            // later reset still cancels a handler that has not written anything yet.
+            drop(duplex_tx);
+            tokio::select! {
+                biased;
+                _ = conn_cancel_pump.cancelled() => {}
+                gone = peer_gone(&read_half, true) => {
+                    if gone == PeerGone::Reset && upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
+                        conn_cancel_pump.cancel();
                     }
                 }
             }
