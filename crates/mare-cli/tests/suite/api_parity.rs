@@ -324,25 +324,42 @@ fn luals_methods(dir: &str) -> BTreeMap<String, BTreeSet<String>> {
     out
 }
 
-#[test]
-fn contract_methods_and_luals_service_types_agree() {
-    let ctx = std::fs::read_to_string(preset().join("types/mare/services/ctx.lua")).unwrap();
-    let field = regex::Regex::new(r"(?m)^---@field ([\w-]+) ([\w.]+)").unwrap();
-    let classes: BTreeMap<String, String> =
-        field.captures_iter(&ctx).map(|c| (c[1].to_owned(), c[2].to_owned())).collect();
-    let public = luals_methods("types");
-    let internal: BTreeSet<String> = luals_methods("types-internal").into_values().flatten().collect();
+/// Internal (spi) classes by the public class they extend: `---@class mare.LlmSpi : mare.LlmService`.
+fn internal_by_public() -> BTreeMap<String, BTreeSet<String>> {
+    let extends = regex::Regex::new(r"(?m)^---@class ([\w.]+)\s*:\s*([\w.]+)").unwrap();
+    let methods = luals_methods("types-internal");
+    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (_, text) in read_all("types-internal") {
+        for c in extends.captures_iter(&text) {
+            out.entry(c[2].to_owned()).or_default().extend(methods.get(&c[1]).cloned().unwrap_or_default());
+        }
+    }
+    out
+}
+
+/// Per service, never pooled: a service's spi methods must be declared on an internal class that
+/// extends that service's own public class, so another service's same-named method cannot hide a
+/// missing declaration.
+fn luals_problems(
+    contracts: &BTreeMap<String, mare_kernel::ServiceContract>,
+    classes: &BTreeMap<String, String>,
+    public: &BTreeMap<String, BTreeSet<String>>,
+    internal: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<String> {
+    use mare_kernel::contracts::Expose;
     let mut problems = vec![];
-    for (service, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
-        let class = classes.get(service).unwrap_or_else(|| panic!("ctx.lua has no field for service `{service}`"));
+    for (service, contract) in contracts.iter().filter(|(_, c)| !c.methods.is_empty()) {
+        let Some(class) = classes.get(service) else {
+            problems.push(format!("ctx.lua has no field for service `{service}`"));
+            continue;
+        };
         let declared = public.get(class).cloned().unwrap_or_default();
+        let spi = internal.get(class).cloned().unwrap_or_default();
         for (method, spec) in &contract.methods {
-            use mare_kernel::contracts::Expose;
             match spec.expose {
                 Expose::Remote => {}
-                Expose::Spi if !internal.contains(method) => {
-                    problems.push(format!("{service}.{method} (spi) has no internal type"))
-                }
+                Expose::Spi if !spi.contains(method) => problems
+                    .push(format!("{service}.{method} (spi) is not declared on an internal class extending {class}")),
                 Expose::Spi if declared.contains(method) => {
                     problems.push(format!("{service}.{method} (spi) is in the public {class}"))
                 }
@@ -359,7 +376,37 @@ fn contract_methods_and_luals_service_types_agree() {
             }
         }
     }
+    problems
+}
+
+#[test]
+fn contract_methods_and_luals_service_types_agree() {
+    let ctx = std::fs::read_to_string(preset().join("types/mare/services/ctx.lua")).unwrap();
+    let field = regex::Regex::new(r"(?m)^---@field ([\w-]+) ([\w.]+)").unwrap();
+    let classes: BTreeMap<String, String> =
+        field.captures_iter(&ctx).map(|c| (c[1].to_owned(), c[2].to_owned())).collect();
+    let problems = luals_problems(&contracts(), &classes, &luals_methods("types"), &internal_by_public());
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Counter-test: two services with a same-named spi method; dropping one service's declaration
+/// must fail even though the other service still declares the name.
+#[test]
+fn a_same_named_spi_method_of_another_service_does_not_hide_a_missing_declaration() {
+    let lua = mlua::Lua::new();
+    let value: mlua::Value = lua
+        .load("return { a = { methods = { snap = { expose = 'spi' } } }, b = { methods = { snap = { expose = 'spi' } } } }")
+        .eval()
+        .unwrap();
+    let contracts = mare_kernel::contracts::parse_contracts(&lua, value).unwrap();
+    let classes: BTreeMap<String, String> = [("a".into(), "A".into()), ("b".into(), "B".into())].into_iter().collect();
+    let both: BTreeMap<String, BTreeSet<String>> =
+        [("A".into(), ["snap".into()].into()), ("B".into(), ["snap".into()].into())].into_iter().collect();
+    assert!(luals_problems(&contracts, &classes, &BTreeMap::new(), &both).is_empty());
+    let only_b: BTreeMap<String, BTreeSet<String>> = [("B".into(), ["snap".into()].into())].into_iter().collect();
+    let problems = luals_problems(&contracts, &classes, &BTreeMap::new(), &only_b);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].starts_with("a.snap (spi)"), "{problems:?}");
 }
 
 /// `ui` is `mare.ui`: one name for both spellings.
