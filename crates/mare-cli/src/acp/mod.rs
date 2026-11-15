@@ -577,7 +577,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                             }
                         }
                     });
-                    let mut prompt_opts = json!({});
+                    let mut prompt_opts = json!({ "source": "acp" });
                     if !images.is_empty() {
                         prompt_opts["images"] = json!(images);
                     }

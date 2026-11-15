@@ -1780,6 +1780,57 @@ async fn rpc_primary_image_enforces_verdict_sandboxes_explicit_provider_and_pare
             drop(cw);
             server_task.await.unwrap();
             host_grant.shutdown().await;
+            let _ = std::fs::remove_file(ws.join(".mare/plugins/test-broad-grant.lua"));
+
+            // 5. Primary RPC without permissions service has no confirmable authorization:
+            //    must preserve source = "rpc" and emit only a mention block without reading @secret.txt.
+            let host_no_perms = Host::new(mare_host::HostOptions {
+                cwd: ws.clone(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {"permissions": {"enabled": false}}
+                }),
+                load_init: false,
+                project_trusted: true,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let server_task = tokio::task::spawn_local(serve(host_no_perms.clone(), sr, sw, true, std::future::pending()));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+            let _ = call_rpc(&mut cw, &mut cr, 0, "initialize", json!({"capabilities": {}})).await;
+
+            let rpc_no_perms = call_rpc(
+                &mut cw,
+                &mut cr,
+                1,
+                "prompt",
+                json!({"text": "read @secret.txt", "wait": true}),
+            )
+            .await;
+            assert!(rpc_no_perms.get("error").is_none(), "{rpc_no_perms}");
+            let rpc_no_perms_json = serde_json::to_string(&rpc_no_perms).unwrap();
+            assert!(
+                !rpc_no_perms_json.contains("top-secret-text"),
+                "primary RPC without permissions leaked secret.txt: {rpc_no_perms_json}"
+            );
+            let msg0 = &rpc_no_perms["result"]["result"]["messages"][0];
+            assert_eq!(msg0["source"], "rpc", "primary RPC must preserve source=rpc: {msg0}");
+            assert_eq!(
+                msg0["content"][1],
+                json!({"type": "mention", "path": "secret.txt"}),
+                "primary RPC without permissions must emit only mention: {msg0}"
+            );
+
+            drop(cr);
+            drop(cw);
+            server_task.await.unwrap();
+            host_no_perms.shutdown().await;
         })
         .await;
 }

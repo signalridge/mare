@@ -378,3 +378,53 @@ async fn at_completion_follows_new_and_deleted_files() {
     })
     .await
 }
+
+/// Even when the built-in `permissions` service is disabled, `file-ref` must still invoke and
+/// obey `tool/before` policy hooks (deny / ask / error / extra sandbox).
+#[tokio::test]
+async fn context_file_refs_obey_tool_before_when_permissions_disabled() {
+    local(async {
+        let env = TestEnv::new().await;
+        write(&env.cwd.join("denied.txt"), "DENIED-SECRET");
+        write(&env.cwd.join("asked.txt"), "ASKED-SECRET");
+        write(&env.cwd.join("errored.txt"), "ERRORED-SECRET");
+        write(&env.cwd.join("sandboxed.txt"), "SANDBOXED-SECRET");
+        write(&env.cwd.join("allowed.txt"), "ALLOWED-CONTENT");
+        let h = env.host().faux(json!([{ "text": "ok" }])).no_session().build().await;
+        expose(&h);
+        let has_perms: bool = eval(&h, r#"return C:service("permissions") ~= nil"#).await;
+        assert!(!has_perms, "TestEnv::host() should disable permissions");
+        exec(
+            &h,
+            r#"
+            C:on("tool/before", function(call)
+                local p = call.arguments and call.arguments.path or ""
+                if p:find("denied.txt", 1, true) then
+                    return { decision = "deny", reason = "blocked by custom policy" }
+                elseif p:find("asked.txt", 1, true) then
+                    return { decision = "ask", reason = "approval required by custom policy" }
+                elseif p:find("errored.txt", 1, true) then
+                    error("policy hook boom")
+                elseif p:find("sandboxed.txt", 1, true) then
+                    return {
+                        decision = "allow",
+                        sandboxes = { { level = "workspace-write", deny_read = { "sandboxed.txt" } } },
+                    }
+                end
+            end)
+            "#,
+        )
+        .await;
+        h.prompt(r#"check @denied.txt @asked.txt @errored.txt @sandboxed.txt @allowed.txt"#, json!({})).await.unwrap();
+        let text: String = eval(&h, "return mare.json.encode(A:messages(nil)[1].content)").await;
+        assert!(!text.contains("DENIED-SECRET"), "deny hook leaked content: {text}");
+        assert!(!text.contains("ASKED-SECRET"), "ask hook leaked content: {text}");
+        assert!(!text.contains("ERRORED-SECRET"), "erroring hook leaked content: {text}");
+        assert!(!text.contains("SANDBOXED-SECRET"), "extra sandbox hook leaked content: {text}");
+        assert!(text.contains("blocked by custom policy"), "{text}");
+        assert!(text.contains("approval required by custom policy"), "{text}");
+        assert!(text.contains(r#"<file path=\"allowed.txt\">\nALLOWED-CONTENT"#), "{text}");
+        h.shutdown().await;
+    })
+    .await
+}

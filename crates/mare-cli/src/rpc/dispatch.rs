@@ -999,12 +999,12 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         "outputSchema is not supported when queueing a follow-up on a busy agent".to_string(),
                     ));
                 }
-                let mut follow_opts = json!({ "images": images });
+                let mut follow_opts = json!({
+                    "images": images,
+                    "source": if conn.primary { "rpc" } else { "peer" },
+                });
                 if !blocks.is_empty() {
                     follow_opts["content"] = json!(blocks);
-                }
-                if !conn.primary {
-                    follow_opts["source"] = json!("peer");
                 }
                 host.follow_up_with(&text, follow_opts).await.map_err(internal)?;
                 let v =
@@ -1014,12 +1014,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             // the agent tags every event of this run with the turn id (`agent/start`)
             let turn_id = new_turn_id();
-            let mut opts = json!({ "images": images, "turn_id": turn_id });
+            let mut opts = json!({
+                "images": images,
+                "turn_id": turn_id,
+                "source": if conn.primary { "rpc" } else { "peer" },
+            });
             if !blocks.is_empty() {
                 opts["content"] = json!(blocks);
-            }
-            if !conn.primary {
-                opts["source"] = json!("peer");
             }
             if let Some(schema) = validated_schema {
                 opts["output_schema"] = schema;
@@ -1044,20 +1045,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::STEER => {
             let tp: proto::TextParams = params_req(p).map_err(invalid)?;
-            if !conn.primary {
-                host.steer_with(&tp.text, json!({ "source": "peer" })).await.map_err(internal)?;
-            } else {
-                host.steer(&tp.text).await.map_err(internal)?;
-            }
+            let source = if conn.primary { "rpc" } else { "peer" };
+            host.steer_with(&tp.text, json!({ "source": source })).await.map_err(internal)?;
             Ok(ok())
         }
         methods::FOLLOW_UP => {
             let tp: proto::TextParams = params_req(p).map_err(invalid)?;
-            if !conn.primary {
-                host.follow_up_with(&tp.text, json!({ "source": "peer" })).await.map_err(internal)?;
-            } else {
-                host.follow_up(&tp.text).await.map_err(internal)?;
-            }
+            let source = if conn.primary { "rpc" } else { "peer" };
+            host.follow_up_with(&tp.text, json!({ "source": source })).await.map_err(internal)?;
             Ok(ok())
         }
         methods::ABORT => {

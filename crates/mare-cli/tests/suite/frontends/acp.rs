@@ -818,3 +818,77 @@ fn acp_slow_close_does_not_block_other_session_or_allow_premature_resume() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn acp_prompt_preserves_origin_and_does_not_attach_files_without_permissions() {
+    let home = tempfile::tempdir().unwrap();
+    let faux_path = home.path().join("faux.json");
+    std::fs::write(&faux_path, json!([{ "text": "ok" }]).to_string()).unwrap();
+    let cfg_dir = home.path().join("config");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(cfg_dir.join("init.lua"), r#"mare.builtins.disable { "permissions" }"#).unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    std::fs::write(ws.path().join("secret.txt"), "acp-top-secret-body").unwrap();
+
+    let mut cmd = Command::new(mare_bin());
+    cmd.args(["--model", "faux/echo", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+    assert_eq!(init["result"]["protocolVersion"], 1, "{init}");
+    let cwd = dunce::canonicalize(ws.path()).unwrap();
+    let s = rpc.call("session/new", json!({ "cwd": cwd, "mcpServers": [] }), |_| json!(null));
+    let sid = s["result"]["sessionId"].as_str().unwrap_or_else(|| panic!("{s}")).to_string();
+
+    let p = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": "inspect @secret.txt" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(p["result"]["stopReason"], "end_turn", "{p}");
+
+    let closed = rpc.call("session/close", json!({ "sessionId": sid }), |_| json!(null));
+    assert!(closed.get("result").is_some(), "{closed}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+
+    let mut session_contents = String::new();
+    let mut stack = vec![home.path().to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl")
+                    && path.file_name().and_then(|n| n.to_str()) != Some("index.jsonl")
+                {
+                    session_contents.push_str(&std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+    }
+    assert!(!session_contents.is_empty(), "expected persisted ACP session jsonl");
+    assert!(
+        !session_contents.contains("acp-top-secret-body"),
+        "ACP prompt without permissions must not read or attach @secret.txt: {session_contents}"
+    );
+    let user_msg = session_contents
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|v| v["type"] == "message" && v["message"]["role"] == "user")
+        .unwrap_or_else(|| panic!("expected persisted user message: {session_contents}"));
+    assert_eq!(user_msg["message"]["source"], "acp", "ACP prompt must preserve source=acp: {user_msg}");
+    assert_eq!(
+        user_msg["message"]["content"][1],
+        json!({ "type": "mention", "path": "secret.txt" }),
+        "ACP prompt without permissions must emit only mention block: {user_msg}"
+    );
+}
