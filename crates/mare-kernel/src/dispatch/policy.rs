@@ -65,8 +65,7 @@ impl Kernel {
         f: Function,
         plugin: &str,
         args: &[Value],
-        explicitly_approved: &mut bool,
-        approved_by: &mut Vec<String>,
+        fold: &mut PolicyFold<'_>,
     ) -> Vote {
         let f = self.policy_function(event, id, f);
         self.consume(event, id);
@@ -82,8 +81,8 @@ impl Kernel {
                 let vote = parse_vote(&v)
                     .unwrap_or_else(|why| Vote::deny(format!("invalid policy result from {plugin}: {why}")));
                 if !v.is_nil() && vote.decision == "allow" {
-                    *explicitly_approved = true;
-                    approved_by.push(plugin.to_string());
+                    fold.explicitly_approved = true;
+                    fold.approved_by.push(plugin.to_string());
                 }
                 let status = if vote.decision == "deny" { "denied" } else { "completed" };
                 let err = if vote.decision == "deny" { vote.reason.as_deref() } else { None };
@@ -136,17 +135,7 @@ impl Kernel {
             if losers.contains(&id) || !self.alive(event, id) {
                 continue;
             }
-            let vote = self
-                .eval_policy_listener(
-                    event,
-                    id,
-                    f,
-                    &plugin,
-                    &args,
-                    &mut fold.explicitly_approved,
-                    &mut fold.approved_by,
-                )
-                .await;
+            let vote = self.eval_policy_listener(event, id, f, &plugin, &args, &mut fold).await;
             if fold.apply_vote(&plugin, vote)? {
                 break;
             }
