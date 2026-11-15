@@ -34,9 +34,17 @@ pub fn lua_to_json(lua: &Lua, v: Value) -> mlua::Result<serde_json::Value> {
     Ok(j)
 }
 
+/// Default node budget for strict Lua ↔ JSON conversions.
+pub const STRICT_JSON_MAX_NODES: usize = 10_000;
+
 /// Lossless conversion of Lua values to JSON for tool schemas and arguments. Tables must be
 /// dense arrays or string-keyed objects; opaque metatables and all non-JSON values fail.
 pub fn strict_lua_to_json(lua: &Lua, value: Value) -> mlua::Result<serde_json::Value> {
+    strict_lua_to_json_bounded(lua, value, STRICT_JSON_MAX_NODES)
+}
+
+/// [`strict_lua_to_json`] with an explicit node budget.
+pub fn strict_lua_to_json_bounded(lua: &Lua, value: Value, max_nodes: usize) -> mlua::Result<serde_json::Value> {
     use serde_json::{Map, Number, Value as J};
     fn walk(
         lua: &Lua,
@@ -108,14 +116,20 @@ pub fn strict_lua_to_json(lua: &Lua, value: Value) -> mlua::Result<serde_json::V
             _ => return Err(err("unsupported JSON value")),
         })
     }
-    walk(lua, value, "$", 0, &mut 10_000, &mut Vec::new())
+    let mut budget = max_nodes;
+    walk(lua, value, "$", 0, &mut budget, &mut Vec::new())
 }
 
 /// Convert an already parsed JSON value to Lua without further loss. This cannot recover
 /// number precision or duplicate keys lost during the initial serde_json parse.
 pub fn json_to_lua_lossless(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
+    json_to_lua_lossless_bounded(lua, value, STRICT_JSON_MAX_NODES)
+}
+
+/// [`json_to_lua_lossless`] with an explicit node budget for the lossless roundtrip check.
+pub fn json_to_lua_lossless_bounded(lua: &Lua, value: &serde_json::Value, max_nodes: usize) -> mlua::Result<Value> {
     let result = lua.to_value_with(value, SerializeOptions::new())?;
-    let roundtrip = strict_lua_to_json(lua, result.clone())?;
+    let roundtrip = strict_lua_to_json_bounded(lua, result.clone(), max_nodes)?;
     if !crate::schema::json_equal(value, &roundtrip) {
         fn difference(a: &serde_json::Value, b: &serde_json::Value, path: &str) -> String {
             match (a, b) {

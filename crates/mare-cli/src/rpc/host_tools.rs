@@ -276,15 +276,19 @@ fn err_result(lua: &mlua::Lua, msg: &str) -> mlua::Result<Table> {
     Ok(t)
 }
 
-pub(super) fn is_policy_hook(mode: proto::HookMode) -> bool {
-    mode == proto::HookMode::Policy
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispatchCategory {
+    Observer,
+    Checked,
+    Policy,
 }
 
 /// Subscribe a host hook as a kernel listener on the connection ctx.
 pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Result<u64> {
-    let observer = hook_callback(conn, &h, false)?;
-    let policy = hook_callback(conn, &h, true)?;
-    conn.host.kernel.on_dispatch(conn.ctx_id, &h.event, observer, policy, h.priority)
+    let observer = hook_callback(conn, &h, DispatchCategory::Observer)?;
+    let checked = hook_callback(conn, &h, DispatchCategory::Checked)?;
+    let policy = hook_callback(conn, &h, DispatchCategory::Policy)?;
+    conn.host.kernel.on_dispatch(conn.ctx_id, &h.event, observer, checked, policy, h.priority)
 }
 
 /// Atomically subscribe a batch of host hooks, rolling back prior listeners if any item fails.
@@ -292,8 +296,8 @@ pub(super) fn subscribe_hooks_batch(
     conn: &Rc<Conn>,
     hooks: Vec<proto::HookSpec>,
 ) -> Result<Vec<String>, (i64, String)> {
-    if !conn.caps.borrow().hooks && hooks.iter().any(|h| is_policy_hook(h.mode)) {
-        return Err((codes::INVALID_PARAMS, "policy hook subscription requires capabilities.hooks".into()));
+    if !conn.caps.borrow().hooks {
+        return Err((codes::INVALID_PARAMS, "hook subscription requires capabilities.hooks".into()));
     }
     for h in &hooks {
         if h.event.trim().is_empty() {
@@ -337,10 +341,11 @@ pub(super) fn unsubscribe_hooks(conn: &Conn, ids: Vec<String>) -> Vec<String> {
     removed
 }
 
-fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Result<Function> {
+fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategory) -> mlua::Result<Function> {
     let lua = conn.host.lua();
     let weak = Rc::downgrade(conn);
     let event = h.event.clone();
+    let policy = category == DispatchCategory::Policy;
     let mode = if policy { proto::HookMode::Policy } else { h.mode };
     lua.create_async_function(move |lua, args: MultiValue| {
         let weak = weak.clone();
@@ -365,7 +370,13 @@ fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, policy: bool) -> mlua::Re
                 )));
             }
             if !conn.caps.borrow().hooks {
-                return if policy { deny(&lua, "capabilities.hooks is required") } else { Ok(Value::Nil) };
+                return match category {
+                    DispatchCategory::Policy => deny(&lua, "capabilities.hooks is required"),
+                    DispatchCategory::Checked => Err(mlua::Error::runtime(format!(
+                        "RPC host hook {event} failed: capabilities.hooks is required"
+                    ))),
+                    DispatchCategory::Observer => Ok(Value::Nil),
+                };
             }
             let jargs = match project_hook_args(&lua, &event, args) {
                 Ok(jargs) => jargs,

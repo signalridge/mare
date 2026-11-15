@@ -429,3 +429,61 @@ async fn ordinary_tap_rejects_function_userdata_and_cyclic_tables() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn ordinary_tap_projects_request_prepare_cancel_token_and_real_prompt_has_no_kernel_error() {
+    crate::common::local(async {
+        let lua = mlua::Lua::new();
+        let k = Kernel::new(lua, serde_json::json!({})).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        k.add_tap(tx);
+
+        // 1. `request/prepare` with a Task Token `cancel` field projects `cancel` away and succeeds.
+        let token = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
+        k.lua().globals().set("tap_test_token", token).unwrap();
+        let valid: mlua::Value = k.lua().load(r#"return { model = "m", cancel = tap_test_token }"#).eval().unwrap();
+        let mut args = mlua::MultiValue::new();
+        args.push_back(valid);
+        k.emit_checked("request/prepare", args).await.unwrap();
+        let ev = rx.try_recv().expect("expected request/prepare tap event");
+        assert_eq!(ev.name, "request/prepare");
+        assert_eq!(ev.payload, serde_json::json!({ "model": "m" }));
+        assert!(k.problems().is_empty(), "unexpected problems: {:?}", k.problems());
+
+        // 2. Non-token userdata in `request/prepare.cancel` is still rejected.
+        k.lua().globals().set("tap_test_ctx", mare_kernel::root_ctx(&k).unwrap()).unwrap();
+        let invalid: mlua::Value = k.lua().load(r#"return { model = "m", cancel = tap_test_ctx }"#).eval().unwrap();
+        let mut bad_args = mlua::MultiValue::new();
+        bad_args.push_back(invalid);
+        k.emit_checked("request/prepare", bad_args).await.unwrap();
+        assert!(rx.try_recv().is_err(), "non-token cancel must not emit degraded payload");
+        assert!(
+            k.problems().iter().any(|p| p.contains("event tap for `request/prepare`")),
+            "expected tap error for non-token cancel: {:?}",
+            k.problems()
+        );
+    })
+    .await;
+
+    // 3. Real request path (`Host::prompt` -> `loop.lua` `emit_checked("request/prepare", { cancel = token })`)
+    // must emit `request/prepare` on an ordinary tap without `kernel/error`.
+    crate::common::local(async {
+        let env = crate::common::TestEnv::new().await;
+        let h = env.host().faux(serde_json::json!([{ "text": "ok" }])).no_session().build().await;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        h.kernel.add_tap(tx);
+        let res = h.prompt("hello", serde_json::json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let mut events = Vec::new();
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        let prep = events.iter().find(|e| e.name == "request/prepare").expect("expected request/prepare event");
+        assert!(prep.payload.get("cancel").is_none(), "cancel token must be projected out: {}", prep.payload);
+        assert!(prep.payload["model"].is_object(), "expected model object in request/prepare: {}", prep.payload);
+        assert!(!events.iter().any(|e| e.name == "kernel/error"), "unexpected kernel/error: {events:?}");
+        assert!(h.kernel.problems().is_empty(), "unexpected kernel problems: {:?}", h.kernel.problems());
+        h.shutdown().await;
+    })
+    .await;
+}

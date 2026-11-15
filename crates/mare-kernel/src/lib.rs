@@ -49,6 +49,8 @@ struct Listener {
     ctx: u64,
     priority: i64,
     func: Function,
+    /// A transport may need stricter behavior when called by checked/rewrite dispatch.
+    checked_func: Option<Function>,
     /// A transport may need stricter behavior when called by policy dispatch.
     policy_func: Option<Function>,
     /// policy dispatch: a listener that hasn't answered within this counts as `deny`

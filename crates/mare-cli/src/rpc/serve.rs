@@ -559,6 +559,9 @@ mod resource_limit_tests;
 mod custom_messages_tests;
 
 #[cfg(test)]
+#[path = "policy_hooks_nonpolicy_tests.rs"]
+mod policy_hooks_nonpolicy_tests;
+#[cfg(test)]
 #[path = "policy_hooks_tests.rs"]
 mod policy_hooks_tests;
 
@@ -714,8 +717,7 @@ pub(super) mod tests {
                 }
                 assert_eq!(host.kernel.listener_count("tool/before"), tool_before_listeners);
 
-                // An observational hook remains a no-op without the callback capability; the
-                // registration guard is specific to policy semantics, not all hook names.
+                // Non-policy subscriptions also fail registration without capabilities.hooks (LZ261).
                 let status_listeners = host.kernel.listener_count("status/changed");
                 rpc_send(
                     &mut cw,
@@ -728,11 +730,11 @@ pub(super) mod tests {
                 loop {
                     let msg = rpc_read(&mut cr).await;
                     if msg["id"] == 3 {
-                        assert!(msg.get("error").is_none(), "{msg}");
+                        assert!(msg.get("error").is_some(), "{msg}");
                         break;
                     }
                 }
-                assert_eq!(host.kernel.listener_count("status/changed"), status_listeners + 1);
+                assert_eq!(host.kernel.listener_count("status/changed"), status_listeners);
 
                 rpc_send(
                     &mut cw,

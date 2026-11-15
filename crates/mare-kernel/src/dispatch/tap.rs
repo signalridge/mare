@@ -243,6 +243,31 @@ fn must_deliver(event: &str) -> bool {
         || event.starts_with("session/")
 }
 
+fn tap_arg_to_json(lua: &mlua::Lua, event: &str, args: &MultiValue) -> mlua::Result<serde_json::Value> {
+    match args.iter().next() {
+        Some(mlua::Value::Nil) | None => Ok(serde_json::Value::Null),
+        Some(mlua::Value::Table(table))
+            if matches!(event, "request/prepare" | "request/build")
+                && table.metatable().is_none()
+                && matches!(
+                    table.raw_get::<mlua::Value>("cancel"),
+                    Ok(mlua::Value::UserData(ref ud)) if ud.borrow::<mare_shared::lua::Token>().is_ok()
+                ) =>
+        {
+            let copy = lua.create_table()?;
+            for pair in table.pairs::<mlua::Value, mlua::Value>() {
+                let (k, v) = pair?;
+                if matches!(k, mlua::Value::String(ref s) if s.as_bytes() == b"cancel") {
+                    continue;
+                }
+                copy.raw_set(k, v)?;
+            }
+            strict_lua_to_json(lua, mlua::Value::Table(copy))
+        }
+        Some(value) => strict_lua_to_json(lua, value.clone()),
+    }
+}
+
 impl Kernel {
     /// Subscribe a frontend to every kernel event. The channel is bounded (create it with
     /// [`TAP_CAPACITY`]); when it is full, policy-dispatched and other must-deliver events
@@ -314,10 +339,7 @@ impl Kernel {
         if taps.is_empty() {
             return;
         }
-        let payload = match args.iter().next() {
-            Some(mlua::Value::Nil) | None => Ok(serde_json::Value::Null),
-            Some(value) => strict_lua_to_json(self.lua(), value.clone()).map_err(|e| e.to_string()),
-        };
+        let payload = tap_arg_to_json(self.lua(), event, args).map_err(|e| e.to_string());
         let payload = match payload {
             Ok(payload) => payload,
             Err(error) => {
@@ -346,10 +368,7 @@ impl Kernel {
         if taps.is_empty() {
             return;
         }
-        let payload = match args.iter().next() {
-            Some(mlua::Value::Nil) | None => Ok(serde_json::Value::Null),
-            Some(v) => strict_lua_to_json(self.lua(), v.clone()).map_err(|e| e.to_string()),
-        };
+        let payload = tap_arg_to_json(self.lua(), event, args).map_err(|e| e.to_string());
         let payload = match payload {
             Ok(payload) => payload,
             Err(error) => {
@@ -401,16 +420,13 @@ impl Kernel {
         if taps.is_empty() {
             return None;
         }
-        let payload = match args.iter().next() {
-            Some(mlua::Value::Nil) | None => serde_json::Value::Null,
-            Some(v) => match strict_lua_to_json(self.lua(), v.clone()) {
-                Ok(j) => j,
-                Err(e) => {
-                    tracing::warn!(event, error = %e, "tap event conversion failed");
-                    self.handler_failed("tap", &format!("event tap for `{event}`"), Some(event), &e.to_string());
-                    return None;
-                }
-            },
+        let payload = match tap_arg_to_json(self.lua(), event, args) {
+            Ok(j) => j,
+            Err(e) => {
+                tracing::warn!(event, error = %e, "tap event conversion failed");
+                self.handler_failed("tap", &format!("event tap for `{event}`"), Some(event), &e.to_string());
+                return None;
+            }
         };
         Some((taps, payload))
     }

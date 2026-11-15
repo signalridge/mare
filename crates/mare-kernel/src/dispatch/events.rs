@@ -110,6 +110,7 @@ impl Kernel {
             ctx,
             priority,
             func,
+            checked_func: None,
             policy_func: None,
             timeout,
             slot: None,
@@ -120,21 +121,34 @@ impl Kernel {
         Ok(id)
     }
 
-    /// Register a transport listener with a callback selected by the dispatch category.
-    /// Policy dispatch always uses `policy_func`, even for events unknown to the host.
+    /// Register a transport listener with a callback selected by the dispatch category:
+    /// `func` for ordinary observation (`emit`/`bail`/`waterfall`), `checked_func` for
+    /// fail-closed checked/rewrite dispatch (`emit_checked`/`rewrite`), and `policy_func`
+    /// for policy dispatch (`policy`/`policy_with`), even for events unknown to the host.
     pub fn on_dispatch(
         &self,
         ctx: u64,
         event: &str,
         func: Function,
+        checked_func: Function,
         policy_func: Function,
         priority: i64,
     ) -> mlua::Result<u64> {
         let id = self.on(ctx, event, func, priority)?;
         let mut st = self.st();
         let listener = st.listeners.get_mut(event).unwrap().iter_mut().find(|l| l.id == id).unwrap();
+        listener.checked_func = Some(checked_func);
         listener.policy_func = Some(policy_func);
         Ok(id)
+    }
+
+    pub(crate) fn checked_function(&self, event: &str, id: u64, ordinary: Function) -> Function {
+        self.st()
+            .listeners
+            .get(event)
+            .and_then(|v| v.iter().find(|l| l.id == id))
+            .and_then(|l| l.checked_func.clone())
+            .unwrap_or(ordinary)
     }
 
     pub(crate) fn policy_function(&self, event: &str, id: u64, ordinary: Function) -> Function {
@@ -291,6 +305,7 @@ impl Kernel {
             if !self.alive(event, id) {
                 continue;
             }
+            let f = self.checked_function(event, id, f);
             self.consume(event, id);
             let span = if local_only { None } else { self.begin_hook(event, &plugin, "emit").await };
             let call = f.call_async::<()>(args.clone());

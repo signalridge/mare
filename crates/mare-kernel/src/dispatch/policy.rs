@@ -7,6 +7,14 @@ use mlua::{Function, Lua, MultiValue, Table, Value};
 use crate::Kernel;
 use crate::dispatch::events::record_event;
 
+/// Producer-declared options for [`Kernel::policy_with`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PolicyOptions {
+    /// Require at least one explicit `"allow"` vote (abstaining `nil` votes or
+    /// zero listeners produce an `unavailable` `"deny"`).
+    pub require_explicit_approval: bool,
+}
+
 impl Kernel {
     /// Listener ids that lose their decision slot to an earlier registered listener.
     fn slot_losers(&self, event: &str) -> HashSet<u64> {
@@ -104,6 +112,11 @@ impl Kernel {
     /// Returns `{decision, reason?, reasons, grant?, abort?, unavailable?, amendment?, sandboxes,
     /// sandbox_grant?, sandbox?, block?}` (`block` = the deny reason, for older callers).
     pub async fn policy(&self, event: &str, args: MultiValue) -> mlua::Result<Table> {
+        self.policy_with(event, args, PolicyOptions::default()).await
+    }
+
+    /// Like [`Kernel::policy`], with producer-declared [`PolicyOptions`].
+    pub async fn policy_with(&self, event: &str, args: MultiValue, options: PolicyOptions) -> mlua::Result<Table> {
         record_event(event);
         // a security vote is never dropped from a tap: the producer waits for room
         self.tap_wait(event, &args).await;
@@ -139,6 +152,7 @@ impl Kernel {
             if !self.alive(event, id) {
                 continue;
             }
+            let f = self.checked_function(event, id, f);
             self.consume(event, id);
             let copy = lua.create_table()?;
             for pair in call.pairs::<Value, Value>() {

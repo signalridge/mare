@@ -272,7 +272,11 @@ impl Host {
         if let Some(schema) = call.get("schema") {
             action.set("schema", mare_shared::lua::json_to_lua_lossless(lua, schema)?)?;
         }
-        action.set("history", mare_shared::lua::json_to_lua_lossless(lua, &history)?)?;
+        const MAX_HISTORY_LOSSLESS_NODES: usize = 1_000_000;
+        action.set(
+            "history",
+            mare_shared::lua::json_to_lua_lossless_bounded(lua, &history, MAX_HISTORY_LOSSLESS_NODES)?,
+        )?;
         let service =
             self.service_table("approvals").ok_or_else(|| mlua::Error::runtime("approval service disappeared"))?;
         let request: mlua::Function = service.get("request")?;
@@ -504,6 +508,66 @@ mod tests {
 
                 let rule = shared_rule::evaluate(&host, &call, &info).await.unwrap();
                 assert_eq!(rule["decision"], "allow", "shared_rule::evaluate dropped null: {rule}");
+
+                host.shutdown().await;
+                let _ = std::fs::remove_dir_all(&dir);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn review_child_approval_handles_history_exceeding_10k_nodes() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = std::env::temp_dir().join(format!("mare-child-history-test-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let host = Host::new(crate::HostOptions {
+                    cwd: dir.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "approvals": { "reviewer": "fixture" }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({"no_session":true}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua();
+                let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                lua.globals().set("child_hist_ctx", ctx).unwrap();
+                lua.load(
+                    r#"
+                    -- > 10,000 JSON nodes (2,500 messages * ~7 nodes = ~17,500 nodes)
+                    local msgs = {}
+                    for i = 1, 2500 do
+                        msgs[i] = { role = "user", content = { { type = "text", text = "msg " .. i } } }
+                    end
+                    local agent = assert(child_hist_ctx:inject("agent"))
+                    agent:set_messages(msgs, { notify = false })
+                    local approvals = assert(child_hist_ctx:inject("approvals"))
+                    approvals:register_reviewer("fixture", function(action)
+                        assert(#action.history == 2500, "expected 2500 history entries, got " .. tostring(#action.history))
+                        return { decision = "allow" }
+                    end)
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+                let call = serde_json::json!({"id":"c1","name":"bash","arguments":{"command":"echo hi"}});
+                let info = serde_json::json!({});
+                let verdict = serde_json::json!({"decision":"ask"});
+
+                let (vote, source) = host.review_child_approval(false, &call, &info, &verdict).await.unwrap();
+                assert_eq!(vote["decision"], "allow", "unexpected vote: {vote}");
+                assert_eq!(source, "reviewer");
 
                 host.shutdown().await;
                 let _ = std::fs::remove_dir_all(&dir);

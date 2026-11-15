@@ -5,7 +5,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{ChildApproval, ChildEvent};
 use crate::Host;
-use mare_shared::lua::{json_to_lua, lua_to_json};
+use mare_shared::lua::json_to_lua;
 
 /// What the parent shows as the source of a child's approval requests.
 pub(super) fn origin_of(child_id: u64, spec: &serde_json::Value) -> serde_json::Value {

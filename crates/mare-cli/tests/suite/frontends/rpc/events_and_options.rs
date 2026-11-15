@@ -4,6 +4,21 @@ use super::*;
 
 fn rpc_wildcard_reports_unencodable_internal_event_as_incomplete() {
     let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config/plugins")).unwrap();
+    std::fs::write(
+        home.path().join("config/plugins/unencodable.lua"),
+        r#"
+        return {
+            name = "unencodable",
+            apply = function(ctx)
+                ctx:on("agent/start", function()
+                    ctx:emit("internal/unencodable", { bad = function() end })
+                end)
+            end,
+        }
+        "#,
+    )
+    .unwrap();
     let script = home.path().join("script.json");
     std::fs::write(&script, json!([{ "text": "not a successful stream" }]).to_string()).unwrap();
     let mut child = Command::new(mare_bin())
