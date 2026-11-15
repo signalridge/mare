@@ -12,9 +12,13 @@ const STEP_BUDGET_KEYWORD: &str = "__mare_step_budget__";
 
 thread_local! {
     static VALIDATION_BUDGET: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
+    #[cfg(test)]
+    static STEP_KEYWORD_CALLS: Cell<usize> = const { Cell::new(0) };
 }
 
 fn consume_validation_step(weight: usize) -> bool {
+    #[cfg(test)]
+    STEP_KEYWORD_CALLS.with(|c| c.set(c.get().saturating_add(1)));
     VALIDATION_BUDGET.with(|cell| {
         let Some((remaining, exceeded)) = cell.get() else {
             return true;
@@ -164,8 +168,25 @@ fn build_validator(schema: &Value, is_output_schema: bool) -> Result<jsonschema:
         .map_err(|e| format!("$: {e}"))
 }
 
-fn validate_with_budget(validator: &jsonschema::Validator, value: &Value) -> Result<(), String> {
+fn validate_with_budget(
+    validator: &jsonschema::Validator,
+    value: &Value,
+    schema_nodes: usize,
+    instance_nodes: usize,
+) -> Result<(), String> {
     let guard = StepBudgetGuard::new(MAX_VALIDATION_STEPS);
+    // Run `is_valid` first so budget exhaustion or valid inputs never trigger `collect_errors`,
+    // which in `anyOf`/`oneOf` unconditionally traverses every failing branch.
+    let valid = validator.is_valid(value);
+    if guard.exceeded() {
+        return Err("$: schema validation resource limit exceeded".into());
+    }
+    if valid {
+        return Ok(());
+    }
+    if schema_nodes.saturating_mul(instance_nodes) > MAX_VALIDATION_STEPS {
+        return Err("$: value does not match schema".into());
+    }
     let result = validator.validate(value);
     if guard.exceeded() {
         return Err("$: schema validation resource limit exceeded".into());
@@ -181,7 +202,7 @@ fn format_validation_error(err: &jsonschema::ValidationError<'_>) -> String {
 
 /// An owned tool schema snapshot. Compilation rejects unsupported or malformed keywords.
 #[derive(Clone, Debug)]
-pub struct Schema(jsonschema::Validator, bool);
+pub struct Schema(jsonschema::Validator, bool, usize);
 
 impl Schema {
     pub fn compile(value: Value) -> Result<Self, String> {
@@ -199,15 +220,18 @@ impl Schema {
         check_value(&value, "$", 0, &mut MAX_NODES.clone())?;
         let mut budget = MAX_NODES;
         check_schema(&value, "$", 0, &mut budget)?;
-        Ok(Self(build_validator(&value, false)?, false))
+        let schema_nodes = MAX_NODES - budget;
+        Ok(Self(build_validator(&value, false)?, false, schema_nodes))
     }
 
     pub fn validate(&self, value: &Value) -> Result<(), String> {
         if self.1 && !value.is_object() {
             return Err("$: arguments must be an object".into());
         }
-        check_value(value, "$", 0, &mut MAX_NODES.clone())?;
-        validate_with_budget(&self.0, value)
+        let mut val_budget = MAX_NODES;
+        check_value(value, "$", 0, &mut val_budget)?;
+        let instance_nodes = MAX_NODES - val_budget;
+        validate_with_budget(&self.0, value, self.2, instance_nodes)
     }
 }
 
@@ -216,6 +240,7 @@ impl Schema {
 pub struct OutputSchema {
     value: Value,
     validator: jsonschema::Validator,
+    schema_nodes: usize,
 }
 
 impl OutputSchema {
@@ -226,8 +251,9 @@ impl OutputSchema {
         }
         let mut budget = MAX_NODES;
         check_output_schema(&value, "$", &mut budget)?;
+        let schema_nodes = MAX_NODES - budget;
         let validator = build_validator(&value, true)?;
-        Ok(Self { value, validator })
+        Ok(Self { value, validator, schema_nodes })
     }
 
     pub fn value(&self) -> &Value {
@@ -235,8 +261,10 @@ impl OutputSchema {
     }
 
     pub fn validate(&self, value: &Value) -> Result<(), String> {
-        check_value(value, "$", 0, &mut MAX_NODES.clone())?;
-        validate_with_budget(&self.validator, value)
+        let mut val_budget = MAX_NODES;
+        check_value(value, "$", 0, &mut val_budget)?;
+        let instance_nodes = MAX_NODES - val_budget;
+        validate_with_budget(&self.validator, value, self.schema_nodes, instance_nodes)
     }
 
     pub fn validate_json_text(&self, text: &str) -> Result<Value, String> {
@@ -835,6 +863,42 @@ mod tests {
         assert!(tool_schema.validate(&json!({ "list": [0, 1, 2] })).is_ok());
         let tool_err = tool_schema.validate(&json!({ "list": large_instance })).unwrap_err();
         assert!(tool_err.contains("resource limit exceeded"), "{tool_err}");
+    }
+
+    #[test]
+    fn validation_truncates_adversarial_any_of_without_collecting_all_branch_errors() {
+        // 20 outer anyOf branches, each wrapping items -> 100-branch anyOf (~2,000 expanded nodes).
+        // Validating a 1,000-item array has 2,000,000 potential branch/item evaluations.
+        let inner_branches: Vec<Value> = (0..100).map(|i| json!({ "const": i })).collect();
+        let outer_branches: Vec<Value> =
+            (0..20).map(|_| json!({ "type": "array", "items": { "$ref": "#/$defs/item" } })).collect();
+        let schema = OutputSchema::compile(json!({
+            "$defs": {
+                "item": { "anyOf": inner_branches }
+            },
+            "anyOf": outer_branches
+        }))
+        .unwrap();
+
+        // Case 1: Budget exhausted mid-validation (items 0..500 match last inner branch, 501 fails):
+        // must abort without invoking `collect_errors` across all 20 outer branches x 1,000 items.
+        let mut late_fail: Vec<Value> = (0..1_000).map(|_| json!(99)).collect();
+        late_fail[501] = json!("bad");
+        STEP_KEYWORD_CALLS.with(|c| c.set(0));
+        let err = schema.validate(&Value::Array(late_fail)).unwrap_err();
+        let calls = STEP_KEYWORD_CALLS.with(|c| c.get());
+        assert!(err.contains("resource limit exceeded"), "{err}");
+        assert!(calls < MAX_VALIDATION_STEPS, "expected early truncation, got {calls} keyword calls");
+
+        // Case 2: Fails at item 0 (is_valid returns false under budget), yet schema * instance >
+        // MAX_VALIDATION_STEPS so error collection must not traverse all 1,000 items x 20 branches.
+        let mut early_fail: Vec<Value> = (0..1_000).map(|_| json!(99)).collect();
+        early_fail[0] = json!("bad");
+        STEP_KEYWORD_CALLS.with(|c| c.set(0));
+        let err = schema.validate(&Value::Array(early_fail)).unwrap_err();
+        let calls = STEP_KEYWORD_CALLS.with(|c| c.get());
+        assert!(err.contains("does not match schema"), "{err}");
+        assert!(calls < 5_000, "expected collect_errors to be skipped, got {calls} keyword calls");
     }
 
     #[test]
