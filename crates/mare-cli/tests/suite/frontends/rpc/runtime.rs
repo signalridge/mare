@@ -1,0 +1,292 @@
+use super::*;
+
+#[test]
+fn rpc_agent_spawn_list_wait_and_child_events() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "child-ok" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let methods = init["result"]["capabilities"]["methods"].as_array().unwrap();
+    for m in [
+        "agent.spawn",
+        "agent.list",
+        "agent.get",
+        "agent.wait",
+        "agent.steer",
+        "agent.cancel",
+        "jobs.list",
+        "jobs.read",
+        "jobs.background",
+        "jobs.kill",
+    ] {
+        assert!(methods.iter().any(|v| v.as_str() == Some(m)), "missing {m} in {methods:?}");
+    }
+    let sub = rpc.call("events.subscribe", json!({ "include": ["agent/child-*"] }), |_| json!(null));
+    assert!(sub.get("error").is_none(), "{sub}");
+
+    let mut events = Vec::new();
+    let spawn_req =
+        rpc.request("agent.spawn", json!({ "prompt": "do work", "name": "worker-1", "runId": "run-c12", "seq": 1 }));
+    let mut spawned = json!(null);
+    loop {
+        let m = rpc.read();
+        if m.get("method").and_then(|v| v.as_str()) == Some("event") {
+            events.push(m["params"].clone());
+            continue;
+        }
+        if m["id"] == spawn_req {
+            spawned = m;
+            break;
+        }
+    }
+    assert!(spawned.get("error").is_none(), "{spawned}");
+    while !events.iter().any(|e| e["type"] == "agent/child-start") {
+        let m = rpc.read();
+        if m.get("method").and_then(|v| v.as_str()) == Some("event") {
+            events.push(m["params"].clone());
+        }
+    }
+    let id = spawned["result"]["id"].as_str().unwrap().to_string();
+    assert_eq!(spawned["result"]["name"], "worker-1");
+    assert_eq!(spawned["result"]["runId"], "run-c12");
+    assert!(spawned["result"]["parentSession"].is_string(), "{spawned}");
+    assert!(spawned["result"]["childSessionId"].is_string(), "{spawned}");
+
+    let dup = rpc.call("agent.spawn", json!({ "prompt": "dup", "name": "worker-1" }), |_| json!(null));
+    assert!(dup.get("error").is_some(), "duplicate name should fail: {dup}");
+
+    let listed = rpc.call("agent.list", json!({}), |_| json!(null));
+    let agents = listed["result"]["agents"].as_array().unwrap();
+    assert!(agents.iter().any(|a| a["id"] == id && a["name"] == "worker-1"), "{listed}");
+
+    let got = rpc.call("agent.get", json!({ "id": "worker-1" }), |_| json!(null));
+    assert_eq!(got["result"]["id"], id, "{got}");
+
+    let wait_req = rpc.request("agent.wait", json!({ "id": id }));
+    let mut wait_res = json!(null);
+    loop {
+        let m = rpc.read();
+        if m.get("method").and_then(|v| v.as_str()) == Some("event") {
+            events.push(m["params"].clone());
+            continue;
+        }
+        if m["id"] == wait_req {
+            wait_res = m;
+            break;
+        }
+    }
+    assert!(wait_res.get("error").is_none(), "{wait_res}");
+    assert_eq!(wait_res["result"]["status"], "completed", "{wait_res}");
+    assert_eq!(wait_res["result"]["timedOut"], false, "{wait_res}");
+    assert_eq!(wait_res["result"]["text"], "child-ok", "{wait_res}");
+
+    let mut started_seen = false;
+    let mut ended_seen = false;
+    for ev in &events {
+        if ev["type"] == "agent/child-start" {
+            started_seen = true;
+            assert_eq!(ev["data"]["agent_id"], id, "{ev}");
+            assert_eq!(ev["data"]["run_id"], "run-c12", "{ev}");
+            assert!(ev["data"]["parent_session"].is_string(), "{ev}");
+            assert!(ev["data"]["child_session_id"].is_string(), "{ev}");
+        } else if ev["type"] == "agent/child-end" {
+            ended_seen = true;
+            assert_eq!(ev["data"]["agent_id"], id, "{ev}");
+            assert_eq!(ev["data"]["status"], "completed", "{ev}");
+            assert_eq!(ev["data"]["run_id"], "run-c12", "{ev}");
+            assert_eq!(ev["data"]["ok"], true, "{ev}");
+        }
+    }
+    assert!(started_seen, "missing agent/child-start in {events:?}");
+    assert!(ended_seen, "missing agent/child-end in {events:?}");
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn rpc_jobs_list_read_background_and_kill() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(
+        &faux,
+        json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": "echo job-hello; sleep 30", "run_in_background": true } }] },
+            { "text": "started" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session", "--permission", "full-access"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let prompt_res = rpc.call("prompt", json!({ "text": "start job", "wait": true }), |_| json!(null));
+    assert!(prompt_res.get("error").is_none(), "{prompt_res}");
+
+    let listed = rpc.call("jobs.list", json!({}), |_| json!(null));
+    assert!(listed.get("error").is_none(), "{listed}");
+    let jobs = listed["result"]["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 1, "{listed}");
+    let job_id = jobs[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(jobs[0]["status"], "running", "{listed}");
+
+    let bg = rpc.call("jobs.background", json!({ "id": job_id }), |_| json!(null));
+    assert_eq!(bg["result"]["ok"], true, "{bg}");
+
+    let read = rpc.call("jobs.read", json!({ "id": job_id }), |_| json!(null));
+    assert!(read.get("error").is_none(), "{read}");
+    assert!(read["result"]["text"].as_str().unwrap_or_default().contains("[status:"), "{read}");
+
+    let killed = rpc.call("jobs.kill", json!({ "id": job_id, "reason": "rpc test" }), |_| json!(null));
+    assert_eq!(killed["result"]["killed"], true, "{killed}");
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn rpc_command_run_returns_real_outcome() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("cmd_outcomes.lua"),
+        r#"return {
+    name = "cmd-outcomes",
+    optional = { "commands" },
+    apply = function(ctx)
+        if not ctx.commands then return end
+        ctx.commands:register("boom", {
+            run = function()
+                error("boom-reason")
+            end,
+        })
+        ctx.commands:register("fail-tuple", {
+            run = function()
+                return false, "bad args"
+            end,
+        })
+        ctx.commands:register("rich-ok", {
+            run = function()
+                return { ok = true, message = "done", count = 42 }
+            end,
+        })
+        ctx.commands:register("ok-nil", {
+            run = function() end,
+        })
+    end,
+}"#,
+    )
+    .unwrap();
+
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({ "capabilities": { "commands": true } }), |_| json!(null));
+
+    // Unknown command
+    let r = rpc.call("command.run", json!({ "text": "/nonexistent" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert!(r["result"]["message"].as_str().unwrap_or("").contains("Unknown command: /nonexistent"), "{r}");
+
+    // Refused by availability (--no-session refuses /resume)
+    let r = rpc.call("command.run", json!({ "text": "/resume" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert!(r["result"]["message"].as_str().unwrap_or("").contains("isn't available"), "{r}");
+
+    // Thrown error in Lua command
+    let r = rpc.call("command.run", json!({ "text": "/boom" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert!(r["result"]["message"].as_str().unwrap_or("").contains("boom-reason"), "{r}");
+
+    // Lua (false, msg) return
+    let r = rpc.call("command.run", json!({ "text": "/fail-tuple" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert_eq!(r["result"]["message"], "bad args", "{r}");
+
+    // Rich table return
+    let r = rpc.call("command.run", json!({ "text": "/rich-ok" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], true, "{r}");
+    assert_eq!(r["result"]["message"], "done", "{r}");
+    assert_eq!(r["result"]["result"]["count"], 42, "{r}");
+
+    // Void Lua command
+    let r = rpc.call("command.run", json!({ "text": "/ok-nil" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], true, "{r}");
+    assert!(r["result"].get("message").is_none(), "{r}");
+
+    // Built-in /thinking with invalid effort
+    let r = rpc.call("command.run", json!({ "text": "/thinking bogus" }), |_| json!(null));
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert!(r["result"]["message"].as_str().unwrap_or("").contains("unknown effort"), "{r}");
+
+    // Host-registered command returning { ok = false } and { ok = true, ... }
+    let reg =
+        rpc.call("commands.register", json!({ "name": "hostoutcome", "description": "Host outcome" }), |_| json!(null));
+    assert!(reg.get("error").is_none(), "{reg}");
+
+    let r = rpc.call("command.run", json!({ "text": "/hostoutcome reject" }), |cb| {
+        assert_eq!(cb["method"], "command.call", "{cb}");
+        json!({ "ok": false, "message": "host rejected" })
+    });
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], false, "{r}");
+    assert_eq!(r["result"]["message"], "host rejected", "{r}");
+
+    let r = rpc.call("command.run", json!({ "text": "/hostoutcome accept" }), |cb| {
+        assert_eq!(cb["method"], "command.call", "{cb}");
+        json!({ "ok": true, "message": "host ok", "extra": 7 })
+    });
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(r["result"]["ok"], true, "{r}");
+    assert_eq!(r["result"]["message"], "host ok", "{r}");
+    assert_eq!(r["result"]["result"]["extra"], 7, "{r}");
+
+    // Invalid command syntax
+    let r = rpc.call("command.run", json!({ "text": "/foo/bar" }), |_| json!(null));
+    assert_eq!(r["error"]["code"], -32602, "{r}");
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    drop(rpc);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}

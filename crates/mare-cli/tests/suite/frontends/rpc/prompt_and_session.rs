@@ -1,0 +1,204 @@
+use super::*;
+
+#[cfg(unix)]
+#[test]
+fn rpc_python_client_end_to_end() {
+    python_helper("rpc_client.py");
+}
+
+/// RPC `prompt` with a `requestId` is idempotent per session (SPEC §5.8): a repeat returns the
+/// original turn, the same id with different content is refused.
+#[test]
+fn prompt_request_ids_are_idempotent() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "one" }, { "text": "two" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let first = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
+    let turn = first["result"]["turnId"].clone();
+    assert!(turn.is_string(), "{first}");
+    let again = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r1" }), |_| json!(null));
+    assert_eq!(again["result"]["turnId"], turn, "{again}");
+    assert_eq!(again["result"]["duplicate"], true, "{again}");
+    let conflict = c.call("prompt", json!({ "text": "something else", "requestId": "r1" }), |_| json!(null));
+    assert_eq!(conflict["error"]["code"], -32003, "{conflict}");
+    // a new id starts a new turn
+    let other = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r2" }), |_| json!(null));
+    assert_ne!(other["result"]["turnId"], turn, "{other}");
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
+
+/// A blocked startup (`-c` with nothing to continue) refuses an RPC `prompt` with an error instead
+/// of holding it or running it in a silent new session (SPEC §3.3, after pi); `session.new` lifts
+/// the block.
+#[test]
+fn rpc_prompt_fails_while_startup_is_blocked() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "answered" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "-c"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    let refused = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    let msg = refused["error"]["message"].as_str().unwrap_or_default().to_string();
+    assert!(msg.starts_with("startup blocked:") && msg.contains("session.new"), "{refused}");
+    c.call("session.new", json!({}), |_| json!(null));
+    let ok = c.call("prompt", json!({ "text": "hi", "wait": true }), |_| json!(null));
+    assert!(ok["result"]["turnId"].is_string(), "{ok}");
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
+
+/// The RPC session methods are a contract with the `session` *service*, not the built-in plugin
+/// (SPEC §5.8; dsh: consumers depend on Service Definitions, never concrete providers,
+/// `packages/README.md:99`): a user plugin replacing `session` can implement the required contract
+/// and omit optional methods such as `set_default_sandbox_mode` and `rewind_conversation`.
+#[test]
+fn rpc_session_methods_work_against_a_replaced_session_service() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("session.lua"),
+        r#"return {
+  name = "session", override = true, provide = { "session" },
+  apply = function(ctx)
+    local all, cur, n = {}, nil, 0
+    local function open(prefix)
+      n = n + 1
+      cur = { id = prefix .. n, path = "/stub/" .. prefix .. n .. ".jsonl" }
+      all[#all + 1] = cur
+    end
+    open("stub-")
+    ctx:provide("session", {
+      record = function() return true end,
+      commit = function() return true end,
+      append_compaction = function() return true end,
+      append_prune = function() return true end,
+      records = function() return {} end,
+      set_sandbox_mode = function(_, _, spec) return mare.proc.sandbox.set_current(spec) end,
+      info = function() return { id = cur.id, path = cur.path, count = 0 } end,
+      available = function() return true end,
+      switching = function() return false end,
+      child = function() return nil end,
+      children = function() return {} end,
+      short_id = function(_, _, id) return id end,
+      open_transcript = function() end,
+      new = function() open("stub-") end,
+      list = function()
+        local out = {}
+        for i, s in ipairs(all) do out[i] = { id = s.id, path = s.path } end
+        return out
+      end,
+      load = function(_, _, path) for _, s in ipairs(all) do if s.path == path then cur = s end end end,
+      fork = function() open("fork-") end,
+      entries = function() return { { id = "e1", type = "message", from = cur.id } } end,
+      leaf = function() return "e1" end,
+      path_to = function() return {} end,
+      set_leaf = function() return true end,
+      set_name = function() return true end,
+      commit = function() return true end,
+      append_compaction = function() return true end,
+      append_prune = function() return true end,
+      rename = function(_, _, name) cur.name = name; return { id = cur.id, path = cur.path, name = cur.name } end,
+      label = function() return { id = cur.id, path = cur.path } end,
+      archive = function() open("stub-"); return { id = cur.id, path = cur.path } end,
+      unarchive = function(_, _, id) return { id = id, archived = false } end,
+      delete = function(_, _, id) return { deleted_id = id } end,
+      rewind = function() return { id = cur.id, path = cur.path, leaf = "e1" } end,
+      rewind_conversation = function() return true end,
+      transition = function() return { status = "rejected", error = "unsupported" } end,
+    })
+  end,
+}"#,
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    assert!(init["result"]["protocolVersion"].is_string(), "{init}");
+    let new = c.call("session.new", json!({}), |_| json!(null));
+    assert_eq!(new["result"]["id"], "stub-2", "{new}");
+    let list = c.call("session.list", json!({}), |_| json!(null));
+    let ids: Vec<&str> = list["result"].as_array().into_iter().flatten().filter_map(|s| s["id"].as_str()).collect();
+    assert_eq!(ids, ["stub-1", "stub-2"], "{list}");
+    let resumed = c.call("session.resume", json!({ "session": "stub-1" }), |_| json!(null));
+    assert_eq!(resumed["result"]["id"], "stub-1", "{resumed}");
+    let forked = c.call("session.fork", json!({}), |_| json!(null));
+    assert_eq!(forked["result"]["id"], "fork-3", "{forked}");
+    let entries = c.call("session.entries", json!({}), |_| json!(null));
+    assert_eq!(entries["result"]["leaf"], "e1", "{entries}");
+    assert_eq!(entries["result"]["entries"][0]["from"], "fork-3", "{entries}");
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
+
+#[test]
+fn rpc_select_forwards_string_and_list_bodies() {
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("select_body.lua"),
+        r#"return { name = "select-body", optional = { "commands" }, apply = function(ctx)
+      ctx.commands:register("select-body", { run = function()
+        mare.ui.select({title = "first", body = "line one\nline two", items = {"ok"}})
+        mare.ui.select({title = "second", body = {"third", "fourth"}, items = {"ok"}})
+      end })
+    end }"#,
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({"capabilities": {"ui": true}}), |_| json!(null));
+    let mut bodies = Vec::new();
+    let r = c.call("command.run", json!({"text": "/select-body"}), |m| {
+        if m["method"] == "ui.select" {
+            bodies.push(m["params"]["body"].clone());
+            json!({"index": 0})
+        } else {
+            json!(null)
+        }
+    });
+    assert!(r.get("error").is_none(), "{r}");
+    assert_eq!(bodies, vec![json!(["line one", "line two"]), json!(["third", "fourth"])]);
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
