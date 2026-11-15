@@ -299,20 +299,52 @@ return function(D)
 		return name
 	end
 
+	local function validate_preset(name, label)
+		if name == "yolo" then
+			name = "full-access"
+		end
+		if type(name) ~= "string" or not RANK[name] then
+			return nil, ("unknown %s: %s (%s)"):format(label, tostring(name), table.concat(PRESETS, " | "))
+		end
+		return name
+	end
+
 	--- the preset a new session starts with
 	local function initial_preset()
-		local explicit = mare.args and mare.args.permission
-		if explicit and RANK[explicit] then
-			return explicit, "cli"
+		if cfg.untrusted_preset ~= nil then
+			local _, uerr = validate_preset(cfg.untrusted_preset, "untrusted_preset")
+			if uerr then
+				return nil, uerr
+			end
 		end
-		if not mare.trusted and RANK[cfg.untrusted_preset] then
-			return cfg.untrusted_preset, "untrusted"
+		if cfg.preset ~= nil then
+			local _, perr = validate_preset(cfg.preset, "preset")
+			if perr then
+				return nil, perr
+			end
+		end
+		local explicit = mare.args and mare.args.permission
+		if explicit ~= nil then
+			local norm, err = validate_preset(explicit, "preset")
+			if not norm then
+				return nil, err
+			end
+			return norm, "cli"
+		end
+		if not mare.trusted then
+			local norm = validate_preset(cfg.untrusted_preset or "read-only", "untrusted_preset")
+			return norm, "untrusted"
 		end
 		local o = mare.config and mare.config.permission
-		if o and RANK[o] then
-			return o, "option"
+		if o ~= nil then
+			local norm, err = validate_preset(o, "preset")
+			if not norm then
+				return nil, err
+			end
+			return norm, "option"
 		end
-		return RANK[cfg.preset] and cfg.preset or "auto", "config"
+		local norm = validate_preset(cfg.preset or "auto", "preset")
+		return norm, "config"
 	end
 
 	return {

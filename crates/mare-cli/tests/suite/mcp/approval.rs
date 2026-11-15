@@ -469,3 +469,76 @@ async fn mcp_false_approval_record_does_not_grant_approval() {
     })
     .await
 }
+
+/// A project-layer partial override (e.g. modifying `tools` on an existing user server) must
+/// trigger project approval and project trust checks rather than inheriting `user` provenance.
+#[tokio::test]
+async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "partial-override");
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        let user_entry = with(fake.entry(json!({})), json!({ "tier": "direct" }));
+        std::fs::write(env.config_dir().join("mcp.json"), json!({ "mcpServers": { "usr": user_entry } }).to_string())
+            .unwrap();
+        // Project layer partially overrides only `tools` on the existing user server.
+        std::fs::write(
+            env.cwd.join(".mcp.json"),
+            json!({ "mcpServers": { "usr": { "tools": { "echo": "direct" } } } }).to_string(),
+        )
+        .unwrap();
+
+        let state = |h: std::sync::Arc<mare_host::Host>| async move {
+            eval::<String>(
+                &h,
+                r#"local req = { action = "list", lines = {}, code = 0 }
+                   C:emit("mcp/cli", req)
+                   return table.concat(req.lines, "\n")"#,
+            )
+            .await
+        };
+
+        // Trusted project without approval: must require approval (not auto-start as user).
+        let h = project_trusted(env.host().no_session()).build().await;
+        expose(&h);
+        let listing = state(h.clone()).await;
+        assert!(listing.contains("needs_approval"), "expected needs_approval: {listing}");
+        assert_eq!(fake.count("start"), 0);
+        h.shutdown().await;
+
+        // Untrusted project even with --approve-mcps: project stdio override must be blocked as untrusted.
+        let mut untrusted = env.host().args(json!({ "no_session": true, "approve_mcps": true }));
+        untrusted.opts.project_trusted = false;
+        let h = untrusted.build().await;
+        expose(&h);
+        let listing = state(h.clone()).await;
+        assert!(listing.contains("untrusted"), "expected untrusted: {listing}");
+        assert_eq!(fake.count("start"), 0);
+        h.shutdown().await;
+
+        // Trusted project with --approve-mcps: approved and started.
+        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        expose(&h);
+        wait_until(15, "the approved partially-overridden server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') ~= nil").await }
+        })
+        .await;
+        h.shutdown().await;
+
+        // Changing `tools` in `.mcp.json` invalidates the fingerprint and requires approval again.
+        std::fs::write(
+            env.cwd.join(".mcp.json"),
+            json!({ "mcpServers": { "usr": { "tools": { "echo": "deferred" } } } }).to_string(),
+        )
+        .unwrap();
+        let starts = fake.count("start");
+        let h = project_trusted(env.host().no_session()).build().await;
+        expose(&h);
+        let listing = state(h.clone()).await;
+        assert!(listing.contains("needs_approval"), "changed tools must re-ask approval: {listing}");
+        assert_eq!(fake.count("start"), starts);
+        h.shutdown().await;
+    })
+    .await
+}

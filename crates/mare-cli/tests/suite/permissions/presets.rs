@@ -234,3 +234,90 @@ async fn enhanced_windows_requires_explicit_acceptance_of_missing_network_isolat
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn explicit_cli_permission_overrides_resumed_session_preset_on_startup_and_load() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "resumed-full-access.jsonl",
+            &[
+                json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
+                json!({"type": "custom", "kind": "permission/preset", "data": {"preset": "full-access", "source": "user"}}),
+            ],
+        );
+        // 1. Startup resume path: `--permission read-only --resume <path>`
+        let h = host(
+            &env,
+            true,
+            json!({}),
+            json!({ "permission": "read-only", "resume": path.to_string_lossy() }),
+        )
+        .await;
+        let (preset, level): (String, String) =
+            eval(&h, "return P:preset(), mare.proc.sandbox.current().level").await;
+        assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"));
+        h.shutdown().await;
+
+        // 2. `session/loaded` path: start with `--permission read-only`, then load a session with saved `full-access`
+        let h = host(&env, true, json!({}), json!({ "permission": "read-only" })).await;
+        global(&h, "S", h.service_table("session").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err, preset, level): (bool, String, String, String) = eval(
+            &h,
+            r#"
+            local ok, err = pcall(S.load, S, nil, TARGET)
+            return ok, tostring(err), P:preset(), mare.proc.sandbox.current().level
+            "#,
+        )
+        .await;
+        assert!(ok, "session load failed: {err}");
+        assert_eq!((preset.as_str(), level.as_str()), ("read-only", "read-only"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn unrecognized_preset_or_untrusted_preset_errors_in_safe_state() {
+    local(async {
+        // 1. Misspelled `cfg.preset` ("read_only") must not fall back to `auto`.
+        let env = TestEnv::new().await;
+        let mut b = env
+            .host()
+            .faux(json!([{ "text": "MUST NOT RUN" }]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "read_only" } } }));
+        b.opts.project_trusted = true;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "P", h.service_table("permissions").unwrap());
+        assert_eq!(eval::<String>(&h, "return P:preset()").await, "off");
+        let req = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(req["not_sent"], true, "{req}");
+        assert!(req["error"].as_str().unwrap_or_default().contains("unknown preset"), "{req}");
+        let verdict: String =
+            eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#).await;
+        assert_eq!(verdict, "deny");
+        h.shutdown().await;
+
+        // 2. Invalid `cfg.untrusted_preset` ("read_only") must not be skipped.
+        let env = TestEnv::new().await;
+        let mut b = env
+            .host()
+            .faux(json!([{ "text": "MUST NOT RUN" }]))
+            .config(json!({ "plugins": { "permissions": { "enabled": true, "untrusted_preset": "read_only" } } }));
+        b.opts.project_trusted = false;
+        let h = b.build().await;
+        expose(&h);
+        global(&h, "P", h.service_table("permissions").unwrap());
+        assert_eq!(eval::<String>(&h, "return P:preset()").await, "off");
+        let req = h.prompt("hello", json!({})).await.unwrap();
+        assert_eq!(req["not_sent"], true, "{req}");
+        assert!(req["error"].as_str().unwrap_or_default().contains("unknown untrusted_preset"), "{req}");
+        let verdict: String =
+            eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#).await;
+        assert_eq!(verdict, "deny");
+        h.shutdown().await;
+    })
+    .await
+}

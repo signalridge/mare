@@ -73,6 +73,9 @@ return function(D)
 	end)
 
 	local function restore_from_session()
+		if mare.args and mare.args.permission then
+			return false
+		end
 		if not ctx.session then
 			return false
 		end
@@ -99,6 +102,10 @@ return function(D)
 	end
 	local function start()
 		local default_name, default_source = initial_preset()
+		if not default_name then
+			permission_failure(default_source)
+			return
+		end
 		local spec = spec_for(default_name)
 		local watching, watch_err = pcall(ctx.with_service, ctx, "session", function(session)
 			if type(session.set_default_sandbox_mode) == "function" then
@@ -170,6 +177,20 @@ return function(D)
 	end
 	start()
 	ctx:on("session/loaded", function()
+		if mare.args and mare.args.permission then
+			local name, src = initial_preset()
+			if not name then
+				permission_failure(src)
+			else
+				local applied, apply_err = set_preset(name, { source = src })
+				if not applied then
+					permission_failure(apply_err)
+				end
+			end
+			partial_notice_sent = false
+			notice_partial()
+			return
+		end
 		local ok, restored, err = pcall(restore_from_session)
 		if not ok then
 			permission_failure("permission sandbox could not be restored from the session: " .. tostring(restored))
@@ -182,10 +203,14 @@ return function(D)
 			if not modes_ok then
 				permission_failure("permission sandbox could not be restored from the session: " .. tostring(modes))
 			elseif #modes == 0 then
-				local name = initial_preset()
-				local applied, apply_err = set_preset(name, { source = "resume" })
-				if not applied then
-					permission_failure(apply_err)
+				local name, src = initial_preset()
+				if not name then
+					permission_failure(src)
+				else
+					local applied, apply_err = set_preset(name, { source = src == "cli" and "cli" or "resume" })
+					if not applied then
+						permission_failure(apply_err)
+					end
 				end
 			end
 		end
@@ -194,9 +219,13 @@ return function(D)
 	end)
 	ctx:on("session/new", function()
 		local name, src = initial_preset()
-		local ok, err = set_preset(name, { source = src })
-		if not ok then
-			permission_failure(err)
+		if not name then
+			permission_failure(src)
+		else
+			local ok, err = set_preset(name, { source = src })
+			if not ok then
+				permission_failure(err)
+			end
 		end
 		partial_notice_sent = false
 		notice_partial()

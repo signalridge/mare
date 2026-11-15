@@ -125,10 +125,16 @@ return function(D)
 				local prev = merged[name]
 				if prev and raw.command == nil and raw.url == nil and raw.type == nil then
 					-- an override of enabled / tier / tools only (pi project overrides)
+					local changed = false
 					for _, k in ipairs(OVERLAY) do
 						if raw[k] ~= nil then
 							prev.raw[k] = raw[k]
+							changed = true
 						end
+					end
+					if changed then
+						prev.source = source
+						prev.file = file
 					end
 				else
 					if not prev then
