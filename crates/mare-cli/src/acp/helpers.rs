@@ -38,19 +38,30 @@ fn normalize_server_name(name: &str) -> Result<String, String> {
     if name.trim().is_empty() || name.chars().any(|c| c.is_control()) {
         return Err("mcpServers contains an invalid server name".into());
     }
-    Ok(name.to_string())
+    let is_valid_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    if name.len() <= 32 && name.chars().all(is_valid_char) {
+        return Ok(name.to_string());
+    }
+    use sha2::Digest;
+    let raw_slug: String = name.chars().map(|c| if is_valid_char(c) { c } else { '_' }).collect();
+    let trimmed = raw_slug.trim_matches('_');
+    let slug = if trimmed.is_empty() { "server" } else { &trimmed[..trimmed.len().min(20)] };
+    let digest = sha2::Sha256::digest(name.as_bytes());
+    let hex = format!("{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3]);
+    let combined = format!("{slug}_{hex}");
+    Ok(combined[..combined.len().min(32)].to_string())
 }
 
 /// Validate ACP `mcpServers` and convert them to `mare` `plugins.mcp.servers` config entries.
-pub(super) fn translate_mcp_servers(servers: &[McpServer]) -> Result<Map<String, J>, String> {
+pub(super) fn translate_mcp_servers(servers: &[McpServer], cwd: &Path) -> Result<Map<String, J>, String> {
     let mut out = Map::new();
     let mut seen = HashSet::new();
     for (idx, srv) in servers.iter().enumerate() {
         match srv {
             McpServer::Stdio(s) => {
                 let name = normalize_server_name(&s.name)?;
-                if !seen.insert(name.clone()) {
-                    return Err(format!("mcpServers contains duplicate name: {name}"));
+                if !seen.insert(name.replace('-', "_")) {
+                    return Err(format!("mcpServers contains duplicate normalized name: {name}"));
                 }
                 if !s.command.is_absolute() {
                     return Err(format!("mcpServers[{idx}].command must be an absolute path"));
@@ -70,13 +81,15 @@ pub(super) fn translate_mcp_servers(servers: &[McpServer]) -> Result<Map<String,
                         "command": s.command.to_string_lossy(),
                         "args": s.args,
                         "env": env,
+                        "cwd": cwd.to_string_lossy(),
+                        "tier": "direct",
                     }),
                 );
             }
             McpServer::Http(h) => {
                 let name = normalize_server_name(&h.name)?;
-                if !seen.insert(name.clone()) {
-                    return Err(format!("mcpServers contains duplicate name: {name}"));
+                if !seen.insert(name.replace('-', "_")) {
+                    return Err(format!("mcpServers contains duplicate normalized name: {name}"));
                 }
                 if !h.url.starts_with("http://") && !h.url.starts_with("https://") {
                     return Err(format!("mcpServers[{idx}].url must be an HTTP(S) URL"));
@@ -95,7 +108,7 @@ pub(super) fn translate_mcp_servers(servers: &[McpServer]) -> Result<Map<String,
                     }
                     headers.insert(hdr.name.clone(), J::String(hdr.value.clone()));
                 }
-                out.insert(name, json!({ "url": h.url, "headers": headers }));
+                out.insert(name, json!({ "url": h.url, "headers": headers, "tier": "direct" }));
             }
             McpServer::Sse(_) => return Err(format!("mcpServers[{idx}] transport sse is not supported")),
             _ => return Err(format!("mcpServers[{idx}] transport is not supported")),

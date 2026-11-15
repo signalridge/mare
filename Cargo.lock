@@ -2116,6 +2116,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "signal-hook-registry",
  "tempfile",
  "tokio",

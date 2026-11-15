@@ -23,6 +23,7 @@ use agent_client_protocol::{Agent, Client, JsonRpcResponse, Stdio};
 use anyhow::Result;
 use serde_json::{Map, Value as J, json};
 use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
@@ -371,6 +372,19 @@ async fn start_host(
     Ok(host)
 }
 
+struct SessionEntry {
+    host: Arc<Host>,
+    cancel: CancellationToken,
+}
+
+async fn session_id_of(host: &Host) -> Option<String> {
+    crate::rpc::call_service(host, "session", "info", vec![])
+        .await
+        .ok()
+        .and_then(|v| v.get("id").and_then(|s| s.as_str()).map(str::to_string))
+        .filter(|s| !s.is_empty())
+}
+
 pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
     if strict_config {
         let warnings = mare_config::env_warnings();
@@ -386,7 +400,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
             eprintln!("mare acp: {e:?}");
         }
     })?;
-    let mut sessions: HashMap<String, Arc<Host>> = HashMap::new();
+    let mut sessions: HashMap<String, SessionEntry> = HashMap::new();
     while let Some(req) = rx.recv().await {
         match req {
             Req::NewSession { cwd, additional_directories, mcp_servers, conn, reply } => {
@@ -401,7 +415,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         continue;
                     }
                 };
-                let mcp = match translate_mcp_servers(&mcp_servers) {
+                let mcp = match translate_mcp_servers(&mcp_servers, &cwd) {
                     Ok(m) => m,
                     Err(e) => {
                         let _ = reply.send(Err(AcpErr::InvalidParams(e)));
@@ -410,19 +424,20 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 };
                 match start_host(&opts, cwd, mcp, None, strict_config).await {
                     Ok(host) => {
-                        let id = crate::rpc::call_service(&host, "session", "info", vec![])
-                            .await
-                            .ok()
-                            .and_then(|v| v.get("id").and_then(|s| s.as_str()).map(str::to_string))
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
-                        if let Err(e) = approvals::install(&host, &id, &conn) {
+                        let Some(id) = session_id_of(&host).await else {
+                            host.shutdown().await;
+                            let _ =
+                                reply.send(Err(AcpErr::Internal("session service did not return a session id".into())));
+                            continue;
+                        };
+                        let cancel = CancellationToken::new();
+                        if let Err(e) = approvals::install(&host, &id, &conn, cancel.clone()) {
                             host.shutdown().await;
                             let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
                             continue;
                         }
                         let cfg_opts = config_options(&host).await;
-                        sessions.insert(id.clone(), host);
+                        sessions.insert(id.clone(), SessionEntry { host, cancel });
                         let _ = reply.send(Ok((id, cfg_opts)));
                     }
                     Err(e) => {
@@ -455,7 +470,7 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                         .send(Err(AcpErr::InvalidParams(format!("session cwd does not match: {}", cwd.display()))));
                     continue;
                 }
-                let mcp = match translate_mcp_servers(&mcp_servers) {
+                let mcp = match translate_mcp_servers(&mcp_servers, &cwd) {
                     Ok(m) => m,
                     Err(e) => {
                         let _ = reply.send(Err(AcpErr::InvalidParams(e)));
@@ -465,13 +480,19 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 let path_str = persisted.path.to_string_lossy().into_owned();
                 match start_host(&opts, cwd, mcp, Some(&path_str), strict_config).await {
                     Ok(host) => {
-                        if let Err(e) = approvals::install(&host, &session_id, &conn) {
+                        if session_id_of(&host).await.as_deref() != Some(session_id.as_str()) {
+                            host.shutdown().await;
+                            let _ = reply.send(Err(AcpErr::Internal("resumed session id mismatch".into())));
+                            continue;
+                        }
+                        let cancel = CancellationToken::new();
+                        if let Err(e) = approvals::install(&host, &session_id, &conn, cancel.clone()) {
                             host.shutdown().await;
                             let _ = reply.send(Err(AcpErr::Internal(e.to_string())));
                             continue;
                         }
                         let cfg_opts = config_options(&host).await;
-                        sessions.insert(session_id, host);
+                        sessions.insert(session_id, SessionEntry { host, cancel });
                         let _ = reply.send(Ok(cfg_opts));
                     }
                     Err(e) => {
@@ -485,28 +506,34 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 let _ = reply.send(res);
             }
             Req::CloseSession { session, reply } => {
-                let Some(host) = sessions.remove(&session) else {
+                let Some(entry) = sessions.remove(&session) else {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
                     continue;
                 };
-                host.shutdown().await;
-                let _ = reply.send(Ok(()));
+                entry.cancel.cancel();
+                tokio::task::spawn_local(async move {
+                    let _ = entry.host.abort().await;
+                    entry.host.shutdown().await;
+                    let _ = reply.send(Ok(()));
+                });
             }
             Req::SetConfigOption { session, config_id, value, reply } => {
-                let Some(host) = sessions.get(&session).cloned() else {
+                let Some(entry) = sessions.get(&session) else {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
                     continue;
                 };
+                let host = entry.host.clone();
                 tokio::task::spawn_local(async move {
                     let res = set_config_option(&host, &config_id, &value).await.map_err(AcpErr::InvalidParams);
                     let _ = reply.send(res);
                 });
             }
             Req::Prompt { session, text, images, content, updates, reply } => {
-                let Some(host) = sessions.get(&session).cloned() else {
+                let Some(entry) = sessions.get(&session) else {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
                     continue;
                 };
+                let host = entry.host.clone();
                 tokio::task::spawn_local(async move {
                     let (etx, mut erx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
                     host.kernel.add_tap(etx);
@@ -549,14 +576,16 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 });
             }
             Req::Cancel { session } => {
-                if let Some(h) = sessions.get(&session) {
-                    let _ = h.abort().await;
+                if let Some(entry) = sessions.get(&session) {
+                    let _ = entry.host.abort().await;
                 }
             }
         }
     }
-    for (_, h) in sessions {
-        h.shutdown().await;
+    for (_, entry) in sessions {
+        entry.cancel.cancel();
+        let _ = entry.host.abort().await;
+        entry.host.shutdown().await;
     }
     let _ = proto.join();
     Ok(0)

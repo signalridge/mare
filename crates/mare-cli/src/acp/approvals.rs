@@ -10,6 +10,7 @@ use agent_client_protocol::v1::schema::{
 };
 use mlua::{MultiValue, Value};
 use serde_json::Value as J;
+use tokio_util::sync::CancellationToken;
 
 use mare_host::Host;
 use mare_shared::lua::lua_to_json;
@@ -68,16 +69,23 @@ fn build_tool_call_update(kind: &str, a: &[J]) -> ToolCallUpdate {
 /// Install `tool/approval` and `net/approval` policy listeners on `host.kernel` that forward
 /// approval requests to the ACP client via `session/request_permission`.
 /// Fail-closed: disconnect, error, or cancellation denies the request.
-pub(super) fn install(host: &Arc<Host>, session_id: &str, conn: &ConnectionTo<Client>) -> anyhow::Result<()> {
+pub(super) fn install(
+    host: &Arc<Host>,
+    session_id: &str,
+    conn: &ConnectionTo<Client>,
+    session_cancel: CancellationToken,
+) -> anyhow::Result<()> {
     let lua = host.lua();
     let ctx = mare_kernel::root_ctx(&host.kernel)?;
     let ctx_id = ctx.borrow::<mare_kernel::Ctx>()?.id;
     for (event, kind) in [("tool/approval", "tool"), ("net/approval", "network")] {
         let conn = conn.clone();
         let sid = session_id.to_string();
+        let session_cancel = session_cancel.clone();
         let f = lua.create_async_function(move |lua, args: MultiValue| {
             let conn = conn.clone();
             let sid = sid.clone();
+            let session_cancel = session_cancel.clone();
             async move {
                 let vote = |decision: &str, grant: Option<&str>, abort: bool, reason: Option<&str>| {
                     let t = lua.create_table()?;
@@ -112,11 +120,16 @@ pub(super) fn install(host: &Arc<Host>, session_id: &str, conn: &ConnectionTo<Cl
                 let res = if let Some(cancel) = cancel {
                     tokio::select! {
                         biased;
+                        _ = session_cancel.cancelled() => return unavailable("ACP session closed"),
                         _ = cancel.cancelled() => return unavailable("approval request cancelled"),
                         r = fut => r,
                     }
                 } else {
-                    fut.await
+                    tokio::select! {
+                        biased;
+                        _ = session_cancel.cancelled() => return unavailable("ACP session closed"),
+                        r = fut => r,
+                    }
                 };
                 match res {
                     Ok(resp) => match resp.outcome {
