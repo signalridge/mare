@@ -1,0 +1,258 @@
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use mlua::{Lua, UserData, UserDataMethods};
+
+use mare_shared::lua::rt_err;
+
+use super::host_only;
+
+pub(super) fn attachment_dir(path: &Path) -> PathBuf {
+    let mut name = path.with_extension("").into_os_string();
+    name.push(".attachments");
+    PathBuf::from(name)
+}
+
+/// A private staging directory lives until the owner and every in-flight blocking write release
+/// it. A cancelled Lua future may detach its blocking task; that task's Arc prevents cleanup
+/// until the write has actually stopped using the directory.
+pub(super) struct StagingDir {
+    path: PathBuf,
+    directories: crate::fs::DirectorySyncPlan,
+}
+
+impl StagingDir {
+    pub(super) fn capture(path: PathBuf) -> std::io::Result<Self> {
+        let path = dunce::canonicalize(path)?;
+        let boundary = path.ancestors().last().ok_or_else(|| std::io::Error::other("staging path has no root"))?;
+        let directories = crate::fs::capture_directory_sync_plan(&path.join("entry"), boundary, &None)?;
+        Ok(Self { path, directories })
+    }
+}
+
+#[cfg(unix)]
+fn open_attachment_relative(
+    directory: &std::fs::File,
+    name: &std::ffi::OsStr,
+    flags: i32,
+    mode: u32,
+) -> std::io::Result<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    let mut components = Path::new(name).components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+        return Err(std::io::Error::other("invalid relative attachment name"));
+    }
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    #[cfg(target_os = "linux")]
+    match crate::fs::open_beneath_fd(directory.as_raw_fd(), Path::new(name), flags, mode) {
+        Ok(file) => return Ok(std::fs::File::from(file)),
+        Err(error) if error.raw_os_error() == Some(libc::ENOSYS) => {}
+        Err(error) => return Err(error),
+    }
+    let name = std::ffi::CString::new(name.as_bytes()).map_err(std::io::Error::other)?;
+    // Only one checked normal component is resolved below the held directory.
+    let fd = unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, mode) };
+    if fd < 0 { Err(std::io::Error::last_os_error()) } else { Ok(unsafe { std::fs::File::from_raw_fd(fd) }) }
+}
+
+#[cfg(unix)]
+fn same_attachment_file(a: &std::fs::File, b: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (a.metadata()?, b.metadata()?);
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+#[cfg(debug_assertions)]
+type AttachmentDirectorySyncHook = Box<dyn Fn(&Path) -> std::io::Result<()>>;
+
+#[cfg(debug_assertions)]
+struct BeforeAttachmentDirectorySync(AttachmentDirectorySyncHook);
+
+/// Per-VM fault/ordering seam; not installed into the Lua API.
+#[cfg(debug_assertions)]
+pub fn before_attachment_directory_sync(lua: &Lua, callback: impl Fn(&Path) -> std::io::Result<()> + 'static) {
+    lua.set_app_data(BeforeAttachmentDirectorySync(Box::new(callback)));
+}
+
+pub(super) fn install_staged_attachments(lua: &Lua, stage: &StagingDir, journal: &Path) -> std::io::Result<()> {
+    stage.directories.verify()?;
+    let entries = std::fs::read_dir(&stage.path)?.collect::<std::io::Result<Vec<_>>>()?;
+    for entry in &entries {
+        if !entry.file_type()?.is_file() {
+            return Err(std::io::Error::other("staged attachment is not a regular file"));
+        }
+    }
+    stage.directories.verify()?;
+    let destination = attachment_dir(&dunce::canonicalize(journal)?);
+    // The filesystem root is the conservative boundary: the target's intermediate date/
+    // session directories may also have been created by the same uncommitted operation.
+    let boundary =
+        destination.ancestors().last().ok_or_else(|| std::io::Error::other("attachment path has no root"))?;
+    let mut publication = crate::fs::capture_directory_sync_plan(&destination, boundary, &None)?;
+    publication.verify()?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStrExt;
+        let parent = &publication.directories[0].1;
+        let name = destination.file_name().ok_or_else(|| std::io::Error::other("attachment directory has no name"))?;
+        let c_name = std::ffi::CString::new(name.as_bytes()).map_err(std::io::Error::other)?;
+        if unsafe { libc::mkdirat(parent.as_raw_fd(), c_name.as_ptr(), 0o700) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let target = open_attachment_relative(parent, name, libc::O_RDONLY | libc::O_DIRECTORY, 0)?;
+        publication.directories.insert(0, (destination.clone(), target));
+        publication.verify()?;
+        let source = &stage.directories.directories[0].1;
+        let target = &publication.directories[0].1;
+        for entry in entries {
+            let name = entry.file_name();
+            let file = open_attachment_relative(source, &name, libc::O_RDONLY, 0)?;
+            if !file.metadata()?.is_file() {
+                return Err(std::io::Error::other("staged attachment is not a regular file"));
+            }
+            let c_name = std::ffi::CString::new(name.as_bytes()).map_err(std::io::Error::other)?;
+            if unsafe { libc::renameat(source.as_raw_fd(), c_name.as_ptr(), target.as_raw_fd(), c_name.as_ptr()) } != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            let installed = open_attachment_relative(target, &name, libc::O_RDONLY, 0)?;
+            if !same_attachment_file(&file, &installed)? {
+                return Err(std::io::Error::other("attachment identity changed during installation"));
+            }
+            file.sync_all()?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        mare_shared::private::create_dir_new(&destination)?;
+        for entry in entries {
+            let installed = destination.join(entry.file_name());
+            std::fs::rename(entry.path(), &installed)?;
+            std::fs::File::open(installed)?.sync_all()?;
+        }
+    }
+    #[cfg(debug_assertions)]
+    if let Some(callback) = lua.remove_app_data::<BeforeAttachmentDirectorySync>() {
+        (callback.0)(journal)?;
+    }
+    #[cfg(not(debug_assertions))]
+    let _ = lua;
+    publication.sync()?;
+    stage.directories.sync()
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        if let Err(error) = self.directories.verify() {
+            tracing::warn!("staged attachment directory changed before cleanup {}: {error}", self.path.display());
+            return;
+        }
+        if let Err(e) = std::fs::remove_dir_all(&self.path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!("could not remove staged attachments {}: {e}", self.path.display());
+        }
+    }
+}
+
+pub(super) fn write_staged_attachment(stage: Arc<StagingDir>, name: String, bytes: Vec<u8>) -> std::io::Result<()> {
+    stage.directories.verify()?;
+    #[cfg(not(unix))]
+    let path = stage.path.join(&name);
+    #[cfg(unix)]
+    let created = open_attachment_relative(
+        &stage.directories.directories[0].1,
+        std::ffi::OsStr::new(&name),
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+        0o600,
+    );
+    #[cfg(not(unix))]
+    let created = mare_shared::private::create_new(&path);
+    match created {
+        Ok(mut file) => {
+            let result = file.write_all(&bytes).and_then(|_| file.sync_all()).and_then(|_| stage.directories.verify());
+            if result.is_err() {
+                #[cfg(unix)]
+                {
+                    use std::os::fd::AsRawFd;
+                    let parent = &stage.directories.directories[0].1;
+                    if open_attachment_relative(parent, std::ffi::OsStr::new(&name), libc::O_RDONLY, 0)
+                        .and_then(|named| same_attachment_file(&file, &named))
+                        .unwrap_or(false)
+                        && let Ok(name) = std::ffi::CString::new(name.as_bytes())
+                    {
+                        let _ = unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) };
+                    }
+                }
+                #[cfg(not(unix))]
+                let _ = std::fs::remove_file(&path);
+            }
+            result
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            #[cfg(unix)]
+            let existing = {
+                use std::io::Read;
+                let mut file = open_attachment_relative(
+                    &stage.directories.directories[0].1,
+                    std::ffi::OsStr::new(&name),
+                    libc::O_RDONLY,
+                    0,
+                )?;
+                let mut data = Vec::new();
+                file.read_to_end(&mut data)?;
+                data
+            };
+            #[cfg(not(unix))]
+            let existing = std::fs::read(&path)?;
+            stage.directories.verify()?;
+            if existing == bytes {
+                Ok(())
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "staged attachment hash collision"))
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) struct AttachmentStage {
+    pub(super) inner: Mutex<Option<Arc<StagingDir>>>,
+}
+
+impl AttachmentStage {
+    pub(super) fn acquire(&self) -> mlua::Result<Arc<StagingDir>> {
+        self.inner.lock().unwrap().clone().ok_or_else(|| rt_err("attachment staging is closed"))
+    }
+}
+
+impl UserData for AttachmentStage {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("close", |lua, this, ()| {
+            host_only(lua, "close attachment staging")?;
+            this.inner.lock().unwrap().take();
+            Ok(())
+        });
+        m.add_async_method("write", |lua, this, (name, data): (String, mlua::LuaString)| {
+            let allowed = host_only(&lua, "write staged attachment");
+            let stage = this.acquire();
+            let bytes = data.as_bytes().to_vec();
+            async move {
+                allowed?;
+                let stage = stage?;
+                let mut parts = Path::new(&name).components();
+                if !matches!(parts.next(), Some(Component::Normal(_))) || parts.next().is_some() {
+                    return Err(rt_err("invalid staged attachment name"));
+                }
+                crate::blocking::spawn(&lua, move || write_staged_attachment(stage, name, bytes))?
+                    .await
+                    .map_err(rt_err)?
+                    .map_err(rt_err)?;
+                Ok(true)
+            }
+        });
+    }
+}
