@@ -15,27 +15,39 @@ pub fn json_to_lua(lua: &Lua, v: &serde_json::Value) -> mlua::Result<Value> {
 
 struct LossyJson(serde_json::Value);
 
-struct LossyJsonKey(String);
+struct StrictJsonKey(String);
 
-impl<'de> serde::Deserialize<'de> for LossyJsonKey {
+fn lossy_utf8_value(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_owned(),
+        Err(_) => {
+            tracing::warn!(byte_len = bytes.len(), "lua_to_json: lossily replacing non-UTF-8 bytes in string value");
+            String::from_utf8_lossy(bytes).into_owned()
+        }
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for StrictJsonKey {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         struct KeyVisitor;
         impl<'de> serde::de::Visitor<'de> for KeyVisitor {
-            type Value = LossyJsonKey;
+            type Value = StrictJsonKey;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a string or byte string key")
+                f.write_str("a valid UTF-8 string key")
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-                Ok(LossyJsonKey(v.to_owned()))
+                Ok(StrictJsonKey(v.to_owned()))
             }
             fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
-                Ok(LossyJsonKey(v))
+                Ok(StrictJsonKey(v))
             }
             fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                Ok(LossyJsonKey(String::from_utf8_lossy(v).into_owned()))
+                std::str::from_utf8(v)
+                    .map(|s| StrictJsonKey(s.to_owned()))
+                    .map_err(|_| E::custom("object key must be valid UTF-8"))
             }
             fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
-                Ok(LossyJsonKey(String::from_utf8_lossy(&v).into_owned()))
+                String::from_utf8(v).map(StrictJsonKey).map_err(|_| E::custom("object key must be valid UTF-8"))
             }
         }
         deserializer.deserialize_any(KeyVisitor)
@@ -71,10 +83,11 @@ impl<'de> serde::Deserialize<'de> for LossyJson {
                 Ok(LossyJson(serde_json::Value::String(v)))
             }
             fn visit_bytes<E: serde::de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
-                Ok(LossyJson(serde_json::Value::String(String::from_utf8_lossy(v).into_owned())))
+                Ok(LossyJson(serde_json::Value::String(lossy_utf8_value(v))))
             }
             fn visit_byte_buf<E: serde::de::Error>(self, v: Vec<u8>) -> Result<Self::Value, E> {
-                Ok(LossyJson(serde_json::Value::String(String::from_utf8_lossy(&v).into_owned())))
+                let s = String::from_utf8(v).unwrap_or_else(|e| lossy_utf8_value(e.as_bytes()));
+                Ok(LossyJson(serde_json::Value::String(s)))
             }
             fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
                 Ok(LossyJson(serde_json::Value::Null))
@@ -94,7 +107,7 @@ impl<'de> serde::Deserialize<'de> for LossyJson {
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut obj = serde_json::Map::new();
-                while let Some((LossyJsonKey(k), LossyJson(v))) = map.next_entry()? {
+                while let Some((StrictJsonKey(k), LossyJson(v))) = map.next_entry()? {
                     obj.insert(k, v);
                 }
                 Ok(LossyJson(serde_json::Value::Object(obj)))
@@ -104,9 +117,9 @@ impl<'de> serde::Deserialize<'de> for LossyJson {
     }
 }
 
-/// Lua → JSON. Functions/userdata are skipped and non-UTF-8 byte strings are replaced lossily.
-/// Object keys come out sorted; explicitly marked tool schemas apply their ordering hint without
-/// changing ordinary JSON data.
+/// Lua → JSON. Functions/userdata are skipped, non-UTF-8 string values are replaced lossily
+/// with a warning, and non-UTF-8 object keys are rejected. Object keys come out sorted;
+/// explicitly marked tool schemas apply their ordering hint without changing ordinary JSON data.
 pub fn lua_to_json(lua: &Lua, v: Value) -> mlua::Result<serde_json::Value> {
     let source = v.clone();
     let mut j = match v {
@@ -1164,13 +1177,34 @@ mod tests {
         let arr = lua.create_table().unwrap();
         arr.set(1, bad.clone()).unwrap();
         tbl.set("arr", arr).unwrap();
-        tbl.set(bad.clone(), "val").unwrap();
-        let nested = super::lua_to_json(&lua, mlua::Value::Table(tbl.clone())).unwrap();
+        let nested = super::lua_to_json(&lua, mlua::Value::Table(tbl)).unwrap();
         assert_eq!(nested["text"], serde_json::json!("prefix\u{FFFD}"));
         assert_eq!(nested["arr"], serde_json::json!(["prefix\u{FFFD}"]));
-        assert_eq!(nested["prefix\u{FFFD}"], serde_json::json!("val"));
 
         // Strict conversion continues to reject non-UTF-8 strings.
         assert!(super::strict_lua_to_json(&lua, mlua::Value::String(bad)).is_err());
+    }
+
+    #[test]
+    fn lua_to_json_rejects_non_utf8_object_keys() {
+        let lua = mlua::Lua::new();
+        let key_a = lua.create_string(b"prefix\xe4\xb8").unwrap();
+        let key_b = lua.create_string(b"prefix\xe4\xb9").unwrap();
+        let tbl = lua.create_table().unwrap();
+        tbl.set(key_a.clone(), "first").unwrap();
+        tbl.set(key_b, "second").unwrap();
+        assert!(
+            super::lua_to_json(&lua, mlua::Value::Table(tbl)).is_err(),
+            "distinct non-UTF-8 object keys must be rejected instead of colliding via U+FFFD"
+        );
+
+        let outer = lua.create_table().unwrap();
+        let inner = lua.create_table().unwrap();
+        inner.set(key_a, "val").unwrap();
+        outer.set("nested", inner).unwrap();
+        assert!(
+            super::lua_to_json(&lua, mlua::Value::Table(outer)).is_err(),
+            "nested non-UTF-8 object keys must also be rejected"
+        );
     }
 }
