@@ -1,0 +1,411 @@
+//! Persistence listeners, durable execution acknowledgements, and persistence faults.
+
+use super::*;
+
+#[tokio::test]
+async fn persistent_agent_refuses_tools_without_a_persistence_listener() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "unsafe.txt", "content": "changed" } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).config(json!({ "plugins": { "session": { "enabled": false } } })).build().await;
+        global(&h, "A", h.service_table("agent").unwrap());
+        h.prompt("write the file", json!({})).await.unwrap();
+        let results = tool_results(&h).await;
+        assert!(!env.cwd.join("unsafe.txt").exists(), "an unlogged write ran: {results}");
+        assert!(results.contains("persist") || results.contains("session"), "{results}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn explicitly_ephemeral_agent_can_run_without_a_persistence_listener() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "ephemeral.txt", "content": "changed" } }] },
+            { "text": "done" }
+        ]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(json!({ "plugins": { "session": { "enabled": false } } }))
+            .no_session()
+            .build()
+            .await;
+        h.prompt("write the file", json!({})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(env.cwd.join("ephemeral.txt")).unwrap(), "changed");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn third_party_persistence_listeners_can_acknowledge_agent_records() {
+    local(async {
+        let env = TestEnv::new().await;
+        let plugin = env.config_dir().join("plugins/persistence-probe");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("init.lua"),
+            r#"return { name = 'persistence-probe', apply = function(ctx)
+                 mare._probe_records = {}
+                 for _, event in ipairs({ 'agent/persist', 'agent/tool-state', 'agent/request',
+                                           'agent/request-end', 'agent/request-aborted' }) do
+                   ctx:on(event, function(record)
+                     mare._probe_records[#mare._probe_records + 1] = { event = event, state = record.state }
+                     return true
+                   end)
+                 end
+               end }"#,
+        )
+        .unwrap();
+        let script = json!([
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "custom.txt", "content": "changed" } }] },
+            { "text": "done" }
+        ]);
+        let h = env
+            .host()
+            .faux(script)
+            .config(json!({ "plugins": { "session": { "enabled": false } } }))
+            .user_plugins()
+            .build()
+            .await;
+        h.prompt("write the file", json!({})).await.unwrap();
+        assert_eq!(std::fs::read_to_string(env.cwd.join("custom.txt")).unwrap(), "changed");
+        let states: String = eval(
+            &h,
+            r#"local out = {}
+               for _, record in ipairs(mare._probe_records) do
+                 if record.event == 'agent/tool-state' then out[#out + 1] = record.state end
+               end
+               return table.concat(out, ',')"#,
+        )
+        .await;
+        assert_eq!(states, "prepared,started,completed");
+        // The probe intentionally acknowledges in memory: the host cannot verify that an
+        // arbitrary third-party listener actually made its acknowledgement durable.
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC §3.6: the host, not a Lua return value, decides that a call's start is durable. A
+/// replaced loop whose `on_state` claims success without writing is refused by
+/// `mare.exec.run` while the session journal is open; an ack minted by an fsynced journal
+/// write admits the call exactly once.
+#[tokio::test]
+async fn the_host_refuses_a_tool_whose_start_was_never_made_durable() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        h.prompt("open the session journal", json!({})).await.unwrap();
+        expose(&h);
+        let (code, text, raw, other_ok, other_err, still, runs, again): (String, String, String, bool, String, String, i64, String) = eval(
+            &h,
+            r#"local res = T:execute(nil, { id = "rogue-1", name = "write",
+                   arguments = { path = "rogue.txt", content = "x" } },
+                 { on_state = function() return true end }) -- claims durable, writes nothing
+               local runs = 0
+               local function body() runs = runs + 1 end
+               local _, raw = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
+               local f = mare.store.open(mare.paths.state .. "/probe-journal.jsonl")
+               local other_ok, other_err = pcall(f.append, f,
+                 { type = "tool_state", call_id = "raw-1", state = "started" }, { ack = "raw-1" })
+               local _, still = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
+               assert(C:bail("agent/tool-state", { call_id = "raw-1", name = "probe", state = "started" }) == true)
+               mare.exec.run({ tool = "probe", call_id = "raw-1" }, body)
+               local _, again = pcall(mare.exec.run, { tool = "probe", call_id = "raw-1" }, body)
+               -- many calls of one response, every start acked before any runs: none is lost
+               for i = 1, 300 do
+                 assert(C:bail("agent/tool-state", { call_id = "p" .. i, name = "probe", state = "started" }) == true)
+               end
+               for i = 1, 300 do mare.exec.run({ tool = "probe", call_id = "p" .. i }, body) end
+               f:close()
+               return tostring(res.error_code), tostring(res.content), tostring(raw), other_ok, tostring(other_err), tostring(still), runs, tostring(again)"#,
+        )
+        .await;
+        assert!(!env.cwd.join("rogue.txt").exists(), "a call without a durable start ran");
+        assert_eq!(code, "persist_failed");
+        assert!(text.contains("call rogue-1 has no durable start record"), "{text}");
+        assert!(raw.contains("EXEC_NOT_DURABLE"), "{raw}");
+        assert!(!other_ok && other_err.contains("active session journal"), "{other_err}");
+        assert!(still.contains("EXEC_NOT_DURABLE"), "the other journal admitted the call: {still}");
+        assert_eq!(runs, 301, "each acked start admits its call once, however many wait");
+        assert!(again.contains("EXEC_NOT_DURABLE"), "an ack is single-use: {again}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Acks belong to one active journal and cannot survive switching or closing it.
+#[tokio::test]
+async fn acknowledgements_do_not_cross_journals_or_session_switches() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().config(json!({ "plugins": { "session": { "enabled": false } } })).build().await;
+        let (wrong, old_ack, no_active, aux_ack, aux_activate, runs): (String, String, String, String, String, i64) = eval(
+            &h,
+            r#"local dir = mare.paths.state
+               local a = mare.store.open(dir .. "/gate-a.jsonl")
+               local b = mare.store.open(dir .. "/gate-b.jsonl")
+               local aux = mare.store.open(dir .. "/gate-aux.jsonl", { auxiliary = true })
+               for _, f in ipairs({ a, b, aux }) do
+                 f:append({ type = "session", version = 2, id = "gate" })
+               end
+               local function start(f, id)
+                 return f:append({ type = "tool_state", state = "started", call_id = id }, { ack = id })
+               end
+               local _, wrong = pcall(start, b, "one")
+               local _, aux_ack = pcall(start, aux, "aux")
+               local _, aux_activate = pcall(aux.activate, aux)
+               start(a, "one")
+               b:activate()
+               local runs = 0
+               local function body() runs = runs + 1 end
+               local _, old_ack = pcall(mare.exec.run, { tool = "probe", call_id = "one" }, body)
+               start(b, "one")
+               mare.exec.run({ tool = "probe", call_id = "one" }, body)
+               b:close()
+               local _, no_active = pcall(mare.exec.run, { tool = "probe", call_id = "other" }, body)
+               a:activate()
+               start(a, "two")
+               mare.exec.run({ tool = "probe", call_id = "two" }, body)
+               a:close()
+               -- Auxiliary files alone do not gate an explicitly ephemeral session.
+               mare.exec.run({ tool = "probe", call_id = "three" }, body)
+               aux:close()
+               return tostring(wrong), tostring(old_ack), tostring(no_active), tostring(aux_ack), tostring(aux_activate), runs"#,
+        )
+        .await;
+        assert!(wrong.contains("active session journal"), "{wrong}");
+        assert!(old_ack.contains("EXEC_NOT_DURABLE"), "{old_ack}");
+        assert!(no_active.contains("no active session journal"), "{no_active}");
+        assert!(aux_ack.contains("auxiliary"), "{aux_ack}");
+        assert!(aux_activate.contains("auxiliary"), "{aux_activate}");
+        assert_eq!(runs, 3);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A plugin cannot mint an execution acknowledgement with unrelated data or another call's start.
+#[tokio::test]
+async fn acknowledgement_requires_a_matching_started_record() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().config(json!({ "plugins": { "session": { "enabled": false } } })).build().await;
+        let (errors, denied, before, after, runs): (String, String, i64, i64, i64) = eval(
+            &h,
+            r#"local path = mare.paths.state .. "/verified-start.jsonl"
+               local f = mare.store.open(path)
+               f:append({ type = "session", version = 2, id = "verified-start" })
+               local invalid = {
+                 { type = "message", state = "started", call_id = "bad" },
+                 { type = "tool_state", state = "prepared", call_id = "bad" },
+                 { type = "tool_state", state = "started", call_id = "another" },
+                 { type = "tool_state", state = "started" },
+               }
+               local errors = {}
+               for _, entry in ipairs(invalid) do
+                 local ok, err = pcall(f.append, f, entry, { ack = "bad" })
+                 assert(not ok)
+                 errors[#errors + 1] = tostring(err)
+               end
+               local ok, err = pcall(f.append_batch, f, invalid, { ack = "bad" })
+               assert(not ok)
+               errors[#errors + 1] = tostring(err)
+               local runs = 0
+               local function body() runs = runs + 1 end
+               local _, denied = pcall(mare.exec.run, { tool = "probe", call_id = "bad" }, body)
+               local before = #mare.store.read(path)
+               f:append({ type = "custom", data = "still allowed" })
+               f:append({ type = "tool_state", state = "started", call_id = "one" }, { ack = "one" })
+               mare.exec.run({ tool = "probe", call_id = "one" }, body)
+               f:append_batch({ { type = "custom" },
+                   { type = "tool_state", state = "started", call_id = "two" } }, { ack = "two" })
+               mare.exec.run({ tool = "probe", call_id = "two" }, body)
+               local after = #mare.store.read(path)
+               f:close()
+               return table.concat(errors, "\n"), tostring(denied), before, after, runs"#,
+        )
+        .await;
+        assert_eq!(
+            errors.matches("ack requires a tool_state started record with the same call_id").count(),
+            5,
+            "{errors}"
+        );
+        assert!(denied.contains("EXEC_NOT_DURABLE"), "{denied}");
+        assert_eq!(before, 1, "rejected acknowledgements must not write any records beyond the header");
+        assert_eq!(after, 5, "header, custom records and correctly acknowledged starts are retained");
+        assert_eq!(runs, 2);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn every_entry_is_written_exactly_once() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().build().await;
+        h.prompt("one", json!({})).await.unwrap();
+        h.prompt("two", json!({})).await.unwrap();
+        expose(&h);
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let ids: Vec<String> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .filter_map(|v| v["id"].as_str().map(str::to_string))
+            .collect();
+        let mut uniq = ids.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(ids.len(), uniq.len(), "duplicate entries: {ids:?}");
+    })
+    .await
+}
+
+#[tokio::test]
+async fn failed_session_write_blocks_side_effecting_tools() {
+    local(async {
+        let env = TestEnv::new().await;
+        // a regular file where the sessions dir belongs: every session write fails (also as root)
+        std::fs::create_dir_all(env.home.path().join("state")).unwrap();
+        std::fs::write(env.home.path().join("state/sessions"), "").unwrap();
+        let marker = env.cwd.join("tool-ran");
+        let script = json!([
+            { "tool_calls": [{ "name": "bash", "arguments": { "command": create_file_cmd(&marker) } }] },
+            { "text": "done" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        let res = h.prompt("touch it", json!({})).await.unwrap();
+        assert!(res["error"].as_str().unwrap_or("").contains("session write failed"), "{res}");
+        assert!(!marker.exists(), "a tool with side effects ran although the session could not be persisted");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// During a persistence fault no fallback model answers (SPEC §3.6 part four: the retry layer,
+/// other credentials and other models must not run on their own while the record is stale).
+#[tokio::test]
+async fn a_persistence_fault_never_switches_to_a_fallback_model() {
+    local(async {
+        let env = TestEnv::new().await;
+        let quota = json!({ "error": "quota exhausted", "kind": "quota", "retryable": false });
+        let h = env
+            .host()
+            .faux(json!([quota, { "text": "from the fallback" }]))
+            .config(json!({ "fallback_models": ["faux/echo2"] }))
+            .build()
+            .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"FAIL, FALLBACKS = true, 0
+               C:on("agent/persist", function() if FAIL then return { error = "disk full" } end end, { priority = 1000 })
+               C:on("llm/fallback", function() FALLBACKS = FALLBACKS + 1 end)"#,
+        )
+        .await;
+        let res = h.prompt("first", json!({})).await.unwrap();
+        assert!(res["error"].is_string() && res["text"] == "", "the failed request stands: {res}");
+        assert_eq!(eval::<i64>(&h, "return FALLBACKS").await, 0, "no fallback during the fault");
+        // the fallback's scripted answer was never consumed: the next (healthy) request gets it
+        exec(&h, "FAIL = false").await;
+        let res = h.prompt("second", json!({})).await.unwrap();
+        assert_eq!(res["text"], "from the fallback", "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A persistence fault stops every tool — read-only ones too — and is cleared only after the
+/// records that failed are written again, in order (SPEC §3.6 part 4); a later successful write
+/// alone doesn't clear it.
+#[tokio::test]
+async fn persistence_fault_stops_all_tools_until_missing_records_are_rewritten() {
+    local(async {
+        let env = TestEnv::new().await;
+        let script = json!([
+            { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
+            { "tool_calls": [{ "name": "ls", "arguments": { "path": "." } }] },
+            { "text": "recovered" }
+        ]);
+        let h = env.host().faux(script).build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"FAIL = true
+            local function fail() if FAIL then return { error = "disk full" } end end
+            C:on("agent/persist", fail, { priority = 1000 })
+            C:on("agent/tool-state", fail, { priority = 1000 })
+            RESULTS = {}
+            C:on("agent/tool-result", function(e) RESULTS[#RESULTS + 1] = e end)"#,
+        )
+        .await;
+        let res = h.prompt("first", json!({})).await.unwrap();
+        assert!(res["error"].as_str().unwrap_or("").contains("can't be saved"), "{res}");
+        let (count, result_status, execution_status): (i64, String, String) =
+            eval(&h, "return #RESULTS, RESULTS[1].result_status, RESULTS[1].execution_status").await;
+        assert_eq!((count, result_status.as_str(), execution_status.as_str()), (1, "persist-failed", "unknown"));
+        exec(&h, "FAIL = false").await;
+        let res = h.prompt("second", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        let path: String = eval(&h, "return S:info(nil).path").await;
+        h.shutdown().await;
+        let msgs: Vec<Value> = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|e| e["type"] == "message")
+            .map(|e| e["message"].clone())
+            .collect();
+        let text = |m: &Value| {
+            m["content"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|b| b["text"].as_str()).collect::<String>())
+                .unwrap_or_default()
+        };
+        let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        // the failed records came back first, in their original order, then the new ones
+        assert_eq!(&roles[..4], ["user", "assistant", "tool_result", "user"], "{roles:?}");
+        assert_eq!(text(&msgs[0]), "first");
+        assert!(text(&msgs[2]).starts_with("Not run: the session can't be saved"), "read-only ls was stopped too");
+        assert_eq!(text(&msgs[3]), "second");
+        let second_ls = msgs.iter().filter(|m| m["role"] == "tool_result").nth(1).expect("second ls result");
+        assert!(!text(second_ls).starts_with("Not run"), "tools run again after recovery: {}", text(second_ls));
+    })
+    .await
+}
+
+#[tokio::test]
+async fn prepared_session_journal_does_not_activate_before_commit() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().config(json!({ "plugins": { "session": { "enabled": false } } })).build().await;
+        let (before, after): (String, bool) = eval(
+            &h,
+            r#"
+            local f = mare.store.open(mare.paths.state .. "/prepared.jsonl", {defer_activation=true})
+            f:append({type="session", version=2, id="prepared"})
+            local entry = {type="tool_state", state="started", call_id="p"}
+            local _, err = pcall(f.append, f, entry, {ack="p"})
+            f:activate()
+            local ok = pcall(f.append, f, entry, {ack="p"})
+            f:close()
+            return tostring(err), ok
+        "#,
+        )
+        .await;
+        assert!(before.contains("active session journal"), "{before}");
+        assert!(after);
+        h.shutdown().await;
+    })
+    .await
+}
