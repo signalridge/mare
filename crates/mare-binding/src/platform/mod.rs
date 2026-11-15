@@ -184,6 +184,17 @@ impl Terminal {
     pub(crate) fn exit_watcher(&self) -> term::ExitRx {
         self.imp.exit_watcher()
     }
+    /// Close the master PTY descriptor so the child session receives SIGHUP while keeping the
+    /// exit waiter available for [`Terminal::try_wait`], [`Terminal::exit_status`] and [`Terminal::wait`].
+    #[cfg(unix)]
+    pub fn hang_up(&mut self) {
+        self.imp.hang_up();
+    }
+    /// Wait for the child to exit and be reaped by the terminal's waiter thread.
+    #[cfg(unix)]
+    pub fn wait(&mut self) -> io::Result<TerminalExitStatus> {
+        self.imp.wait()
+    }
     pub fn try_wait(&mut self) -> io::Result<Option<u32>> {
         self.imp.try_wait()
     }
@@ -223,7 +234,7 @@ impl Terminal {
 #[cfg(unix)]
 impl std::os::fd::AsRawFd for Terminal {
     fn as_raw_fd(&self) -> std::os::fd::RawFd {
-        self.imp.master.as_raw_fd()
+        self.imp.master.as_ref().map_or(-1, std::os::fd::AsRawFd::as_raw_fd)
     }
 }
 

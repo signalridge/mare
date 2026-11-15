@@ -10,9 +10,10 @@ pub(crate) type ExitRx =
     tokio::sync::watch::Receiver<Option<Result<super::TerminalExitStatus, (io::ErrorKind, String)>>>;
 
 pub struct Imp {
-    pub(super) master: File,
+    pub(super) master: Option<File>,
     pid: u32,
     exit_rx: ExitRx,
+    wait_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 fn winsize(cols: u16, rows: u16) -> libc::winsize {
@@ -212,21 +213,28 @@ impl Imp {
         drop(cmd);
         let pid = child.id();
         let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
-        if let Err(e) = std::thread::Builder::new().name("mare-pty-wait".into()).spawn(move || {
+        let wait_thread = match std::thread::Builder::new().name("mare-pty-wait".into()).spawn(move || {
             use std::os::unix::process::ExitStatusExt;
             let res =
                 child.wait().map(|s| (s.code().map(|c| c as u32), s.signal())).map_err(|e| (e.kind(), e.to_string()));
             let _ = exit_tx.send(Some(res));
         }) {
-            if let Ok(raw_pid) = i32::try_from(pid) {
-                unsafe {
-                    libc::kill(raw_pid, libc::SIGKILL);
-                    libc::waitpid(raw_pid, std::ptr::null_mut(), 0);
+            Ok(handle) => handle,
+            Err(e) => {
+                if let Ok(raw_pid) = i32::try_from(pid) {
+                    unsafe {
+                        libc::kill(raw_pid, libc::SIGKILL);
+                        libc::waitpid(raw_pid, std::ptr::null_mut(), 0);
+                    }
                 }
+                return Err(e);
             }
-            return Err(e);
-        }
-        Ok((Self { master, pid, exit_rx }, Box::new(reader), Box::new(writer)))
+        };
+        Ok((
+            Self { master: Some(master), pid, exit_rx, wait_thread: Some(wait_thread) },
+            Box::new(reader),
+            Box::new(writer),
+        ))
     }
     pub fn pid(&self) -> u32 {
         self.pid
@@ -240,6 +248,15 @@ impl Imp {
             Some(Ok(st)) => Ok(Some(*st)),
             Some(Err((kind, msg))) => Err(io::Error::new(*kind, msg.as_str())),
         }
+    }
+    pub fn hang_up(&mut self) {
+        self.master.take();
+    }
+    pub fn wait(&mut self) -> io::Result<super::TerminalExitStatus> {
+        if let Some(handle) = self.wait_thread.take() {
+            let _ = handle.join();
+        }
+        self.exit_status()?.ok_or_else(|| io::Error::other("terminal waiter exited without status"))
     }
     pub fn try_wait(&mut self) -> io::Result<Option<u32>> {
         Ok(self.exit_status()?.map(|(code, _)| code.unwrap_or(1)))
@@ -262,10 +279,13 @@ impl Imp {
     }
     /// Kernel terminal ownership, verified against the session we created.
     pub fn foreground(&self) -> io::Result<Option<(u32, Option<bool>)>> {
+        let Some(master) = self.master.as_ref() else {
+            return Ok(None);
+        };
         if self.pid > i32::MAX as u32 {
             return Ok(None);
         }
-        let pgid = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        let pgid = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
         if pgid <= 0 {
             return Ok(None);
         }
@@ -288,8 +308,11 @@ impl Imp {
         if sig == libc::SIGKILL && (pgid == self.pid || Some(pgid) == protected_pgid) {
             return Err(io::Error::other("refusing SIGKILL on terminal shell; use stop"));
         }
+        let Some(master) = self.master.as_ref() else {
+            return Err(io::Error::other("PTY_FOREGROUND_CHANGED"));
+        };
         // Recheck immediately before delivery. No arbitrary process id enters this API.
-        if unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) } != pgid as i32
+        if unsafe { libc::tcgetpgrp(master.as_raw_fd()) } != pgid as i32
             || unsafe { libc::getsid(pgid as i32) } != self.pid as i32
         {
             return Err(io::Error::other("PTY_FOREGROUND_CHANGED"));
@@ -300,7 +323,9 @@ impl Imp {
         Ok(pgid)
     }
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
-        set_winsize(self.master.as_raw_fd(), cols, rows)
+        let master =
+            self.master.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "terminal master closed"))?;
+        set_winsize(master.as_raw_fd(), cols, rows)
     }
 }
 

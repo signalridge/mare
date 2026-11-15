@@ -45,7 +45,7 @@ fn terminal_child_has_its_own_session_and_controlling_tty_and_inherits_only_it()
     let stray = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY) };
     assert!(stray > 2);
     let (mut t, rx) = sh("exec 3</dev/tty && echo CTTY-OK; sleep 30");
-    let master = t.imp.master.as_raw_fd();
+    let master = t.as_raw_fd();
     let out = output_until(&rx, "CTTY-OK");
     assert!(out.contains("CTTY-OK"), "no controlling terminal: {out:?}");
     let pid = t.pid() as libc::pid_t;

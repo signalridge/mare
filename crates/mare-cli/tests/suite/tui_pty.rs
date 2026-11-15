@@ -24,8 +24,9 @@ use crate::common::*;
 const INPUT_BOX: &str = "╰";
 
 struct Pty {
-    /// the master (Windows: the pseudoconsole) and the child; dropped by a hangup (the child
-    /// is then reaped by pid)
+    /// the master (Windows: the pseudoconsole) and the child; on Unix `hang_up` closes the master
+    /// fd while keeping `term` so `mare-pty-wait` remains the sole reaper (Windows drops it and
+    /// checks the job).
     term: Option<Terminal>,
     pid: u32,
     /// exit success, once the child was reaped
@@ -185,6 +186,8 @@ impl Pty {
     }
 
     /// The terminal goes away: every master fd is closed (the kernel hangs up the session).
+    /// Unix keeps `self.term` (with its master fd closed) so `try_exit` / `Drop` still read the
+    /// exit status recorded by `mare-pty-wait` instead of racing `waitpid`.
     /// Windows: the pseudoconsole is closed (its clients get CTRL_CLOSE_EVENT) while the reader
     /// still drains it, then the reader sees the output end.
     fn hang_up(&mut self) {
@@ -195,7 +198,9 @@ impl Pty {
                 let _ = t.join();
             }
             self.writer.take();
-            self.term.take();
+            if let Some(t) = &mut self.term {
+                t.hang_up();
+            }
         }
         #[cfg(windows)]
         {
@@ -217,18 +222,12 @@ impl Pty {
         if self.exited.is_none() {
             self.exited = match &mut self.term {
                 Some(t) => t.try_wait().unwrap().map(|code| code == 0),
-                #[cfg(unix)]
-                None => {
-                    let mut st = 0;
-                    let pid = self.pid as libc::pid_t;
-                    // SAFETY: reaping our own child (the dropped terminal didn't wait for it)
-                    let r = unsafe { libc::waitpid(pid, &mut st, libc::WNOHANG) };
-                    (r == pid).then(|| libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 0)
-                }
                 // the dropped terminal closed the process handle: only whether its job (the
                 // whole tree) has emptied is left, not the exit code
                 #[cfg(windows)]
                 None => (!mare_binding::platform::tree_alive(Some(self.pid))).then_some(true),
+                #[cfg(unix)]
+                None => unreachable!("unix keeps Terminal after hang_up to query mare-pty-wait"),
             };
         }
         self.exited
@@ -268,10 +267,10 @@ impl Drop for Pty {
         }
         self.hang_up();
         #[cfg(unix)]
-        if self.exited.is_none() {
-            let mut status = 0;
-            // SAFETY: this fixture owns the child and terminal teardown does not reap it.
-            unsafe { libc::waitpid(self.pid as libc::pid_t, &mut status, 0) };
+        if self.exited.is_none()
+            && let Some(term) = &mut self.term
+        {
+            let _ = term.wait();
         }
         for dir in [&self.home, &self._work] {
             if let Err(error) = std::fs::remove_dir_all(dir.path()) {
