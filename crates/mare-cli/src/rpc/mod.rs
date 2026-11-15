@@ -176,6 +176,7 @@ struct Conn {
     /// event notifications: per-connection sequence number, current session / turn ids
     seq: Cell<u64>,
     session_id: RefCell<Option<String>>,
+    seen_sessions: RefCell<std::collections::HashSet<String>>,
     turn_id: RefCell<Option<String>>,
     /// active in-flight `tool.call` entries owned by this connection (keyed by `callId`)
     active_tool_calls: RefCell<HashMap<String, host_tools::ActiveToolCall>>,
@@ -185,6 +186,14 @@ struct Conn {
     watch_wake: tokio::sync::Notify,
     /// active spawned processes owned by this connection
     procs: RefCell<HashMap<String, proc_rpc::ProcEntry>>,
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if self.primary {
+            dispatch::clear_prompt_requests_for_conn(self);
+        }
+    }
 }
 
 #[derive(Default)]

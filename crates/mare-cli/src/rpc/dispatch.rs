@@ -194,8 +194,10 @@ fn build_ordered_input(
 }
 
 /// `prompt` requests seen per session id -> request id: the content (to detect a conflicting
-/// reuse) and the answer a repeat gets. Bounded per session; evicts oldest entries in that
-/// session when full without affecting other sessions.
+/// reuse) and the answer a repeat gets. Bounded per session and globally across sessions:
+/// filling one session evicts only that session's oldest entries without touching other active
+/// sessions; exceeding the global session or total-entry budget evicts the least-recently-used
+/// session.
 struct SessionPromptRequests {
     entries: HashMap<String, (String, J)>,
     order: std::collections::VecDeque<String>,
@@ -203,46 +205,182 @@ struct SessionPromptRequests {
 
 struct PromptRequestCache {
     per_session_max: usize,
+    max_sessions: usize,
+    max_total_entries: usize,
+    total_entries: usize,
     sessions: HashMap<String, SessionPromptRequests>,
+    session_order: std::collections::VecDeque<String>,
 }
 
 impl PromptRequestCache {
-    fn new(per_session_max: usize) -> Self {
-        Self { per_session_max, sessions: HashMap::new() }
+    fn new(per_session_max: usize, max_sessions: usize, max_total_entries: usize) -> Self {
+        Self {
+            per_session_max,
+            max_sessions,
+            max_total_entries,
+            total_entries: 0,
+            sessions: HashMap::new(),
+            session_order: std::collections::VecDeque::new(),
+        }
     }
 
-    fn get(&self, sid: &str, rid: &str) -> Option<(String, J)> {
-        self.sessions.get(sid)?.entries.get(rid).cloned()
+    fn touch_session(&mut self, sid: &str) {
+        if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
+            self.session_order.remove(pos);
+        }
+        self.session_order.push_back(sid.to_string());
+    }
+
+    fn remove_session(&mut self, sid: &str) -> bool {
+        if let Some(pos) = self.session_order.iter().position(|s| s == sid) {
+            self.session_order.remove(pos);
+        }
+        if let Some(removed) = self.sessions.remove(sid) {
+            self.total_entries = self.total_entries.saturating_sub(removed.entries.len());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn evict_lru_session_except(&mut self, keep_sid: Option<&str>) -> bool {
+        let Some(pos) = self.session_order.iter().position(|s| keep_sid.is_none_or(|keep| s != keep)) else {
+            return false;
+        };
+        let Some(evict_sid) = self.session_order.remove(pos) else {
+            return false;
+        };
+        if let Some(removed) = self.sessions.remove(&evict_sid) {
+            self.total_entries = self.total_entries.saturating_sub(removed.entries.len());
+        }
+        true
+    }
+
+    fn get(&mut self, sid: &str, rid: &str) -> Option<(String, J)> {
+        let found = self.sessions.get(sid)?.entries.get(rid).cloned()?;
+        self.touch_session(sid);
+        Some(found)
     }
 
     fn insert(&mut self, sid: String, rid: String, content: String, answer: J) {
-        if self.per_session_max == 0 {
+        if self.per_session_max == 0 || self.max_sessions == 0 || self.max_total_entries == 0 {
             return;
         }
-        let session = self.sessions.entry(sid).or_insert_with(|| SessionPromptRequests {
-            entries: HashMap::new(),
-            order: std::collections::VecDeque::new(),
-        });
-        if let Some(entry) = session.entries.get_mut(&rid) {
+        if let Some(session) = self.sessions.get_mut(&sid)
+            && let Some(entry) = session.entries.get_mut(&rid)
+        {
             *entry = (content, answer);
+            self.touch_session(&sid);
             return;
         }
-        while session.entries.len() >= self.per_session_max {
-            if let Some(oldest) = session.order.pop_front() {
-                session.entries.remove(&oldest);
+        let mut is_new_session = true;
+        if let Some(session) = self.sessions.get_mut(&sid) {
+            is_new_session = false;
+            while session.entries.len() >= self.per_session_max {
+                if let Some(oldest) = session.order.pop_front() {
+                    if session.entries.remove(&oldest).is_some() {
+                        self.total_entries = self.total_entries.saturating_sub(1);
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+        if is_new_session {
+            while self.sessions.len() >= self.max_sessions {
+                if !self.evict_lru_session_except(None) {
+                    break;
+                }
+            }
+        }
+        while self.total_entries >= self.max_total_entries {
+            if self.evict_lru_session_except(Some(&sid)) {
+                continue;
+            }
+            if let Some(session) = self.sessions.get_mut(&sid)
+                && let Some(oldest) = session.order.pop_front()
+            {
+                if session.entries.remove(&oldest).is_some() {
+                    self.total_entries = self.total_entries.saturating_sub(1);
+                }
             } else {
                 break;
             }
         }
+        let session = self.sessions.entry(sid.clone()).or_insert_with(|| SessionPromptRequests {
+            entries: HashMap::new(),
+            order: std::collections::VecDeque::new(),
+        });
         session.order.push_back(rid.clone());
         session.entries.insert(rid, (content, answer));
+        self.total_entries += 1;
+        self.touch_session(&sid);
     }
 }
 
 thread_local! {
-    static PROMPT_REQUESTS: RefCell<PromptRequestCache> = RefCell::new(PromptRequestCache::new(PROMPT_REQUESTS_MAX));
+    static PROMPT_REQUESTS: RefCell<PromptRequestCache> = RefCell::new(PromptRequestCache::new(
+        PROMPT_REQUESTS_MAX,
+        PROMPT_REQUEST_SESSIONS_MAX,
+        PROMPT_REQUESTS_TOTAL_MAX,
+    ));
 }
 const PROMPT_REQUESTS_MAX: usize = 4096;
+const PROMPT_REQUEST_SESSIONS_MAX: usize = 64;
+const PROMPT_REQUESTS_TOTAL_MAX: usize = 16_384;
+
+pub(super) fn remove_prompt_requests_session(sid: &str) {
+    let _ = PROMPT_REQUESTS.try_with(|m| {
+        m.borrow_mut().remove_session(sid);
+    });
+}
+
+#[cfg(test)]
+pub(super) fn insert_prompt_request_for_test(sid: &str, rid: &str, content: &str, answer: J) {
+    PROMPT_REQUESTS.with(|m| {
+        m.borrow_mut().insert(sid.to_string(), rid.to_string(), content.to_string(), answer);
+    });
+}
+
+#[cfg(test)]
+pub(super) fn get_prompt_request_for_test(sid: &str, rid: &str) -> Option<(String, J)> {
+    PROMPT_REQUESTS.with(|m| m.borrow_mut().get(sid, rid))
+}
+
+pub(super) fn clear_prompt_requests_for_conn(conn: &Conn) {
+    let mut sids = Vec::new();
+    if let Ok(mut seen) = conn.seen_sessions.try_borrow_mut() {
+        sids.extend(seen.drain());
+    }
+    if let Ok(current) = conn.session_id.try_borrow()
+        && let Some(sid) = current.as_ref()
+    {
+        sids.push(sid.clone());
+    }
+    if sids.is_empty() {
+        return;
+    }
+    let _ = PROMPT_REQUESTS.try_with(|m| {
+        let mut cache = m.borrow_mut();
+        for sid in &sids {
+            cache.remove_session(sid);
+        }
+    });
+}
+
+fn track_active_session(conn: &Conn, info: &J) {
+    if let Some(id) = info.get("id").and_then(J::as_str) {
+        let prev = conn.session_id.borrow_mut().replace(id.to_string());
+        if conn.primary
+            && let Some(prev_id) = prev.as_deref()
+            && prev_id != id
+        {
+            remove_prompt_requests_session(prev_id);
+            conn.seen_sessions.borrow_mut().remove(prev_id);
+        }
+        conn.seen_sessions.borrow_mut().insert(id.to_string());
+    }
+}
 
 /// Handle one host → mare request. Errors become JSON-RPC errors.
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Result<J, proto::RpcError> {
@@ -313,10 +451,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             *conn.caps.borrow_mut() = caps;
             // Admit subsequent pipelined requests before the best-effort session lookup awaits.
             conn.initialized.set(true);
-            if let Ok(info) = call_service(host, "session", "info", vec![]).await
-                && let Some(id) = info.get("id").and_then(|v| v.as_str())
-            {
-                *conn.session_id.borrow_mut() = Some(id.to_string());
+            if let Ok(info) = call_service(host, "session", "info", vec![]).await {
+                track_active_session(conn, &info);
             }
             if withdraw_services {
                 conn.cancel_pending(Some(methods::SERVICE_CALL), "services capability withdrawn");
@@ -348,13 +484,17 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::SESSION_NEW => {
             call_service(host, "session", "new", vec![]).await.map_err(internal)?;
-            call_service(host, "session", "info", vec![]).await.map_err(internal)
+            let info = call_service(host, "session", "info", vec![]).await.map_err(internal)?;
+            track_active_session(conn, &info);
+            Ok(info)
         }
         methods::SESSION_RESUME => {
             let sp: proto::SessionResumeParams = params_req(p).map_err(invalid)?;
             let path = resolve_session(host, &sp.session).await.map_err(internal)?;
             call_service(host, "session", "load", vec![J::String(path)]).await.map_err(internal)?;
-            call_service(host, "session", "info", vec![]).await.map_err(internal)
+            let info = call_service(host, "session", "info", vec![]).await.map_err(internal)?;
+            track_active_session(conn, &info);
+            Ok(info)
         }
         methods::SESSION_FORK => {
             let fp: proto::SessionForkParams = params(p).map_err(invalid)?;
@@ -363,7 +503,9 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 None => vec![J::Null, J::Bool(true)],
             };
             call_service(host, "session", "fork", args).await.map_err(internal)?;
-            call_service(host, "session", "info", vec![]).await.map_err(internal)
+            let info = call_service(host, "session", "info", vec![]).await.map_err(internal)?;
+            track_active_session(conn, &info);
+            Ok(info)
         }
         methods::SESSION_LIST => {
             let lp: proto::SessionListParams = params(p).map_err(invalid)?;
@@ -435,8 +577,23 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::SESSION_DELETE => {
             let dp: proto::SessionDeleteParams = params(p).map_err(invalid)?;
+            let delete_current = dp.session.is_none();
+            let target = dp.session.clone();
             let arg = dp.session.map(J::String).unwrap_or(J::Null);
-            call_service(host, "session", "delete", vec![arg]).await.map_err(internal)
+            let res = call_service(host, "session", "delete", vec![arg]).await.map_err(internal)?;
+            if conn.primary {
+                if delete_current && let Some(sid) = conn.session_id.borrow_mut().take() {
+                    remove_prompt_requests_session(&sid);
+                    conn.seen_sessions.borrow_mut().remove(&sid);
+                } else if let Some(sid) = target.as_deref() {
+                    remove_prompt_requests_session(sid);
+                    conn.seen_sessions.borrow_mut().remove(sid);
+                    if conn.session_id.borrow().as_deref() == Some(sid) {
+                        *conn.session_id.borrow_mut() = None;
+                    }
+                }
+            }
+            Ok(res)
         }
         methods::SESSION_REWIND => {
             let rp: proto::SessionRewindParams = params(p).map_err(invalid)?;
@@ -510,7 +667,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                         "outputSchema": validated_schema,
                     }))
                     .unwrap_or_default();
-                    if let Some((prev_content, prev)) = PROMPT_REQUESTS.with(|m| m.borrow().get(&sid, rid)) {
+                    conn.seen_sessions.borrow_mut().insert(sid.clone());
+                    if let Some((prev_content, prev)) = PROMPT_REQUESTS.with(|m| m.borrow_mut().get(&sid, rid)) {
                         if prev_content != content {
                             return Err(rpc_err(
                                 codes::REQUEST_ID_CONFLICT,
@@ -1088,7 +1246,9 @@ mod tests {
 
     #[test]
     fn prompt_request_cache_evicts_per_session_without_touching_other_sessions() {
-        let mut cache = PromptRequestCache::new(3);
+        // Total budget 5 is tight enough that filling s1 would exceed it unless s1's own
+        // oldest entry is evicted first.
+        let mut cache = PromptRequestCache::new(3, 8, 5);
         cache.insert("s1".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
         cache.insert("s2".into(), "r1".into(), "other-1".into(), json!({"turn": 10}));
         cache.insert("s2".into(), "r2".into(), "other-2".into(), json!({"turn": 11}));
@@ -1106,5 +1266,82 @@ mod tests {
         // s2's receipts must remain intact.
         assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
         assert_eq!(cache.get("s2", "r2").unwrap().1, json!({"turn": 11}));
+        assert_eq!(cache.total_entries, 5);
+    }
+
+    #[test]
+    fn prompt_request_cache_evicts_lru_session_on_global_session_limit() {
+        let mut cache = PromptRequestCache::new(4, 2, 16);
+        cache.insert("s1".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
+        cache.insert("s2".into(), "r1".into(), "c2".into(), json!({"turn": 2}));
+
+        // Touching s1 via get makes s2 the least-recently-used session.
+        assert_eq!(cache.get("s1", "r1").unwrap().1, json!({"turn": 1}));
+
+        // Adding s3 exceeds max_sessions=2 and must evict s2, keeping s1 intact.
+        cache.insert("s3".into(), "r1".into(), "c3".into(), json!({"turn": 3}));
+        assert!(cache.get("s2", "r1").is_none(), "LRU session s2 should be evicted");
+        assert_eq!(cache.get("s1", "r1").unwrap().1, json!({"turn": 1}));
+        assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 3}));
+        assert_eq!(cache.sessions.len(), 2);
+        assert_eq!(cache.total_entries, 2);
+    }
+
+    #[test]
+    fn prompt_request_cache_evicts_lru_session_on_global_total_entry_budget() {
+        let mut cache = PromptRequestCache::new(4, 10, 4);
+        cache.insert("s1".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
+        cache.insert("s1".into(), "r2".into(), "c2".into(), json!({"turn": 2}));
+        cache.insert("s1".into(), "r3".into(), "c3".into(), json!({"turn": 3}));
+        cache.insert("s2".into(), "r1".into(), "d1".into(), json!({"turn": 10}));
+        assert_eq!(cache.total_entries, 4);
+
+        // Inserting into s3 exceeds max_total_entries=4 and must evict LRU session s1 (3 entries),
+        // keeping active session s2 intact.
+        cache.insert("s3".into(), "r1".into(), "e1".into(), json!({"turn": 20}));
+        assert!(cache.get("s1", "r1").is_none(), "LRU session s1 should be evicted");
+        assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
+        assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 20}));
+        assert_eq!(cache.total_entries, 2);
+    }
+
+    #[test]
+    fn prompt_request_cache_remove_session_clears_entries_and_frees_budget() {
+        let mut cache = PromptRequestCache::new(4, 2, 4);
+        cache.insert("s1".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
+        cache.insert("s1".into(), "r2".into(), "c2".into(), json!({"turn": 2}));
+        cache.insert("s2".into(), "r1".into(), "d1".into(), json!({"turn": 10}));
+        assert_eq!(cache.total_entries, 3);
+
+        assert!(cache.remove_session("s1"));
+        assert!(!cache.remove_session("s1"));
+        assert!(cache.get("s1", "r1").is_none());
+        assert_eq!(cache.total_entries, 1);
+        assert_eq!(cache.sessions.len(), 1);
+        assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
+
+        // Budget is freed so s3 can be inserted without evicting s2.
+        cache.insert("s3".into(), "r1".into(), "e1".into(), json!({"turn": 20}));
+        assert_eq!(cache.get("s2", "r1").unwrap().1, json!({"turn": 10}));
+        assert_eq!(cache.get("s3", "r1").unwrap().1, json!({"turn": 20}));
+        assert_eq!(cache.total_entries, 2);
+    }
+
+    #[test]
+    fn prompt_request_cache_thread_local_session_removal_cleans_closed_session_only() {
+        PROMPT_REQUESTS.with(|m| {
+            let mut cache = m.borrow_mut();
+            cache.insert("lz202-closed".into(), "r1".into(), "c1".into(), json!({"turn": 1}));
+            cache.insert("lz202-active".into(), "r1".into(), "c2".into(), json!({"turn": 2}));
+        });
+
+        remove_prompt_requests_session("lz202-closed");
+
+        PROMPT_REQUESTS.with(|m| {
+            let mut cache = m.borrow_mut();
+            assert!(cache.get("lz202-closed", "r1").is_none(), "closed session entry must be cleared");
+            assert_eq!(cache.get("lz202-active", "r1").unwrap().1, json!({"turn": 2}));
+            cache.remove_session("lz202-active");
+        });
     }
 }

@@ -186,6 +186,7 @@ async fn serve_inner<R, W>(
         peer_clients: RefCell::new(HashMap::new()),
         seq: Cell::new(0),
         session_id: RefCell::new(None),
+        seen_sessions: RefCell::new(std::collections::HashSet::new()),
         turn_id: RefCell::new(None),
         active_tool_calls: RefCell::new(HashMap::new()),
         fs_watches: RefCell::new(HashMap::new()),
@@ -264,7 +265,15 @@ async fn serve_inner<R, W>(
             match ev.name.as_str() {
                 "session/changed" | "session/start" => {
                     if let Some(id) = ev.payload.get("id").and_then(|v| v.as_str()) {
-                        *ev_conn.session_id.borrow_mut() = Some(id.to_string());
+                        let prev = ev_conn.session_id.borrow_mut().replace(id.to_string());
+                        if ev_conn.primary
+                            && let Some(prev_id) = prev.as_deref()
+                            && prev_id != id
+                        {
+                            dispatch::remove_prompt_requests_session(prev_id);
+                            ev_conn.seen_sessions.borrow_mut().remove(prev_id);
+                        }
+                        ev_conn.seen_sessions.borrow_mut().insert(id.to_string());
                     }
                 }
                 "agent/start" => {
@@ -530,6 +539,7 @@ async fn serve_inner<R, W>(
     events.abort();
     if primary {
         host.shutdown().await;
+        dispatch::clear_prompt_requests_for_conn(&conn);
     }
     drop(conn);
     drop(out_tx);
@@ -1122,6 +1132,78 @@ pub(super) mod tests {
                 assert_eq!(notices.len(), total_notices);
                 assert_eq!(replies, vec![2]);
                 tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn rpc_primary_close_clears_prompt_request_cache_for_session() {
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let tmp = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: tmp.path().to_path_buf(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let h = host.clone();
+                let server_task = tokio::task::spawn_local(serve(h, sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                loop {
+                    if rpc_read(&mut cr).await["id"] == 1 {
+                        break;
+                    }
+                }
+
+                let sid = "sess-lz202-primary";
+                let other_sid = "sess-lz202-other";
+                let payload =
+                    mare_shared::lua::json_to_lua(host.lua(), &json!({ "id": sid, "path": null, "reason": "start" }))
+                        .unwrap();
+                let _ = host.kernel.emit("session/changed", mlua::MultiValue::from_vec(vec![payload])).await;
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg.get("method").and_then(J::as_str) == Some("event")
+                        && msg["params"]["type"] == "session/changed"
+                    {
+                        break;
+                    }
+                }
+
+                dispatch::insert_prompt_request_for_test(sid, "r1", "c1", json!({"turn": 1}));
+                dispatch::insert_prompt_request_for_test(other_sid, "r1", "c2", json!({"turn": 2}));
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}})).await;
+                cw.flush().await.unwrap();
+                drop(cw);
+                tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
+
+                assert!(
+                    dispatch::get_prompt_request_for_test(sid, "r1").is_none(),
+                    "primary host release must clear prompt request cache for its session"
+                );
+                assert!(
+                    dispatch::get_prompt_request_for_test(other_sid, "r1").is_some(),
+                    "unrelated session cache must remain intact"
+                );
+                dispatch::remove_prompt_requests_session(other_sid);
             })
             .await;
     }
