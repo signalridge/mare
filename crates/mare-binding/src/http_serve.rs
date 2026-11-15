@@ -441,7 +441,7 @@ async fn handle_http_request(
     let tasks_c = ctx.tasks.clone();
     let shutdown_c = ctx.shutdown.clone();
     let close_grace = ctx.close_grace;
-    let handler_handle = tokio::task::spawn_local(async move {
+    let handler_handle = mare_shared::authority::spawn_local(async move {
         let cancel_wait = req_cancel.clone();
         let res = tokio::select! {
             biased;
@@ -502,7 +502,7 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     let upgrade_phase_pump = upgrade_phase.clone();
     #[cfg(test)]
     let test_hooks_pump = ctx.test_hooks.clone();
-    let mut pump_guard = AbortOnDrop::new(tokio::task::spawn_local(async move {
+    let mut pump_guard = AbortOnDrop::new(mare_shared::authority::spawn_local(async move {
         let mut buf = [0u8; 8192];
         loop {
             let n = tokio::select! {
@@ -736,7 +736,7 @@ where
         test_hooks,
     };
 
-    let task = tokio::task::spawn_local(async move {
+    let task = mare_shared::authority::spawn_local(async move {
         loop {
             let Some(conn_permit) = acquire_permit(&conn_sem, &shutdown_loop).await else {
                 break;
@@ -753,7 +753,7 @@ where
             };
             let ctx_conn = ctx.clone();
             let conn_permit = Arc::new(conn_permit);
-            let conn_handle = tokio::task::spawn_local(async move {
+            let conn_handle = mare_shared::authority::spawn_local(async move {
                 serve_stream(stream, ctx_conn, conn_permit).await;
             });
             tasks_loop.push(conn_handle);

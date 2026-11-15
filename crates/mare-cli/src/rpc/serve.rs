@@ -407,7 +407,7 @@ async fn serve_inner<R, W>(
                     // A peer's request runs, with everything it reaches (nested services, spawned
                     // tasks), for that peer: contract guards authorize against its grant.
                     let request = REQUEST_CANCEL.scope(cancel, handle(&c, &method, &params));
-                    let outcome = if c.primary {
+                    let outcome = if c.primary || super::access::AGENT_WORK.contains(&method.as_str()) {
                         request.await
                     } else {
                         mare_shared::authority::scope(super::services::grant(&c), request).await

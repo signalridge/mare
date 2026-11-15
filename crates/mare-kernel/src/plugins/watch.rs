@@ -126,7 +126,7 @@ impl Kernel {
 
     fn watcher_spawn_cleanup(&self, id: u64, scope: u64) {
         let k = self.clone();
-        tokio::task::spawn_local(async move {
+        mare_shared::authority::spawn_local(async move {
             k.dispose_ctx(scope).await;
             k.watcher_cleanup_finished(id, scope);
         });

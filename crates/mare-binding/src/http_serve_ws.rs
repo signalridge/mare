@@ -197,7 +197,7 @@ impl ServerWs {
         let conn_permit_w = conn_permit.clone();
         let conn_cancel_w = conn_cancel_guard.clone();
 
-        let w_handle = tokio::task::spawn_local(async move {
+        let w_handle = mare_shared::authority::spawn_local(async move {
             let _conn_permit = conn_permit_w;
             let _conn_cancel_guard = conn_cancel_w;
             let mut close_cleanly = false;
@@ -259,7 +259,7 @@ impl ServerWs {
         let pong_tx = out_tx.clone();
         let drained_r = drained.clone();
 
-        let r_handle = tokio::task::spawn_local(async move {
+        let r_handle = mare_shared::authority::spawn_local(async move {
             let _conn_permit = conn_permit;
             let _conn_cancel_guard = conn_cancel_guard;
             #[cfg(test)]

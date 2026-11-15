@@ -228,7 +228,9 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
                     .into_iter()
                     .map(|f| {
                         let (lua, ectx) = (lua.clone(), ectx.clone());
-                        tokio::task::spawn_local(async move { run_scoped_call(&lua, ectx, f, MultiValue::new()).await })
+                        mare_shared::authority::spawn_local(async move {
+                            run_scoped_call(&lua, ectx, f, MultiValue::new()).await
+                        })
                     })
                     .collect();
                 let abort = AbortBranches(handles.iter().map(JoinHandle::abort_handle).collect());

@@ -130,7 +130,7 @@ fn add_lifecycle_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
     m.add_async_method("reload", |_, this, name: Option<String>| async move {
         let k = this.k()?;
         // run detached: reloading may dispose the caller itself
-        let h = tokio::task::spawn_local(async move { k.reload(name.as_deref()).await });
+        let h = mare_shared::authority::spawn_local(async move { k.reload(name.as_deref()).await });
         match h.await {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(e)) => Err(mlua::Error::runtime(e.to_string())),
@@ -212,6 +212,17 @@ fn add_service_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
         })
     });
     // Provider-specific service (no caller binding); agent methods retain the host barrier.
+    // ctx:permitted(service, method) -> whether the caller this work runs for may call it
+    m.add_method("permitted", |_, this, (name, method): (String, String)| Ok(this.k()?.permitted(&name, &method)));
+    // ctx:validate(service, method, value) -> true, or raises `invalid_result: ...`
+    m.add_method("validate", |_, this, (name, method, value): (String, String, Value)| {
+        this.k()?.validate_result(&name, &method, value).map(|()| true).map_err(mlua::Error::runtime)
+    });
+    // ctx:provides(name) -> whether the selected provider of `name` is this ctx's
+    m.add_function("provides", |_, (ud, name): (AnyUserData, String)| {
+        let kernel = ud.borrow::<Ctx>()?.k()?;
+        Ok(kernel.provides(&name, &ud))
+    });
     m.add_function("service", |_, (ud, name): (AnyUserData, String)| {
         let kernel = ud.borrow::<Ctx>()?.k()?;
         kernel.service_view(&name, Some(ud))
@@ -311,9 +322,7 @@ fn spawn_task(lua: &Lua, this: &Ctx, f: Function, args: MultiValue) -> mlua::Res
     };
     let w = k.weak();
     let task_lua = lua.clone();
-    // work spawned for a peer's request still acts for that peer
-    let authority = mare_shared::authority::current();
-    let h = tokio::task::spawn_local(mare_shared::authority::inherit(authority, async move {
+    let h = mare_shared::authority::spawn_local(async move {
         let r = match inherited {
             Some(th) => match mare_shared::exec_ctx::ThreadGuard::new(&task_lua, th.clone()) {
                 Ok(_guard) => match th.into_async::<()>(args) {
@@ -330,7 +339,7 @@ fn spawn_task(lua: &Lua, this: &Ctx, f: Function, args: MultiValue) -> mlua::Res
                 k.notify_error(&plugin, "task", &e.to_string());
             }
         }
-    }));
+    });
     k.add_task(this.id, h.abort_handle())?;
     mare_shared::lua::TaskHandle::wrap(lua, h)
 }
@@ -395,7 +404,7 @@ fn timer(lua: &Lua, this: &Ctx, ms: f64, f: Function, repeat: bool) -> mlua::Res
     let plugin = k.ctx_plugin(this.id).unwrap_or_default();
     let every = std::time::Duration::from_millis(ms.max(if repeat { 1.0 } else { 0.0 }) as u64);
     let w = k.weak();
-    let h = tokio::task::spawn_local(async move {
+    let h = mare_shared::authority::spawn_local(async move {
         let what = if repeat { "timer (every)" } else { "timer (after)" };
         loop {
             tokio::time::sleep(every).await;

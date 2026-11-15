@@ -91,7 +91,8 @@ return function(D)
 				route_names()
 			)
 		end
-		if llm:wire(rc.wire) then
+		-- registered? (the description, not the stream function: a status check needs no code)
+		if llm:describe_wire(rc.wire) ~= nil then
 			return route_error
 		end
 		-- the plugin declaring the wire (`wires = { … }` in its definition), even while it is off

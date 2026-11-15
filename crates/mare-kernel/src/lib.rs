@@ -137,6 +137,9 @@ struct State {
     /// (plugin, what failed) with a problem line: every handler error is notified (SPEC §3.6
     /// part five); the line keeps the latest one
     handler_errors: std::collections::HashSet<(String, String)>,
+    /// JSON callers' registrations whose disposer failed when their owner was disposed:
+    /// retried on the next disposal and at shutdown until released
+    pending_releases: Vec<(String, Registration)>,
 }
 
 pub struct KernelInner {

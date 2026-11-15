@@ -543,6 +543,7 @@ return function(D)
 		turn_active = sw.turn_active,
 		switching = sw.switching,
 		begin_switch = sw.begin_switch,
+		hold = sw.hold,
 		poison_interrupted_completion = sw.poison_interrupted_completion,
 		release_switch = sw.release_switch,
 		requests_pending = sw.requests_pending,

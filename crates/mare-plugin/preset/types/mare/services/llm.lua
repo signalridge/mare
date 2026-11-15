@@ -433,6 +433,11 @@ function LlmService:status_lines() end
 ---@param provider? string
 ---@return {providers: table[], has_credentials: boolean}
 function LlmService:auth_status(provider) end
+--- Whether auth.json holds a credential under `key`. Never returns the value, so status and
+--- readiness checks need no access to secrets.
+---@param key string
+---@return boolean
+function LlmService:has_auth(key) end
 --- Some provider has a usable credential (or the current model needs none).
 ---@return boolean
 function LlmService:has_credentials() end

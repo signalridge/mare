@@ -55,7 +55,7 @@ impl Session {
         let mut output =
             BufReader::new(worker.0.stdout.take().ok_or_else(|| mlua::Error::runtime("sandbox stdout unavailable"))?);
         let (tx, frames) = mpsc::channel(1);
-        let reader = tokio::task::spawn_local(async move {
+        let reader = mare_shared::authority::spawn_local(async move {
             loop {
                 let frame = wire::read::<Response>(&mut output, 128 * 1024 * 1024).await;
                 let ended = frame.is_err();
@@ -69,7 +69,7 @@ impl Session {
         let diagnostic_limit = Arc::new(std::sync::atomic::AtomicUsize::new(1024 * 1024));
         let captured = diagnostics.clone();
         let limit = diagnostic_limit.clone();
-        let stderr_task = tokio::task::spawn_local(async move {
+        let stderr_task = mare_shared::authority::spawn_local(async move {
             let mut buffer = [0_u8; 4096];
             loop {
                 let count = stderr.read(&mut buffer).await?;

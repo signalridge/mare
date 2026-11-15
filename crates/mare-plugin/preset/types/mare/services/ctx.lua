@@ -232,11 +232,32 @@ function Ctx:call_service(service, method, arguments, opts) end
 ---@return mare.InjectedService|nil proxy
 function Ctx:inject(name) end
 ---@param name string
---- Return the current provider without binding a caller. For `agent`, this is a
---- provider-specific host view: its identity is stable for that provider, its methods
---- enforce the transaction barrier even when cached, and it is not the raw provider table.
+--- Return the current provider without binding a caller (methods take the caller first:
+--- `view:method(caller, ...)`). For `agent`, this is a provider-specific host view: its identity
+--- is stable for that provider, its methods enforce the transaction barrier even when cached,
+--- and it is not the raw provider table. For a service with a full contract, only the
+--- provider's own code (outside work done for a peer) gets its implementation; anyone else gets
+--- a view pinned to that provider whose methods run under the contract guard, refused once the
+--- provider is withdrawn.
 ---@return table|nil
 function Ctx:service(name) end
+--- Whether the work running now (its caller: the host, or a peer connection's request) may
+--- call `service.method` under the service contract. Lets code check before it changes state.
+---@param service string
+---@param method string
+---@return boolean
+function Ctx:permitted(service, method) end
+--- Check `value` against the result contract of `service.method` without calling it, so a
+--- provider can validate its result before committing a change. Raises `invalid_result: ...`.
+---@param service string
+---@param method string
+---@param value any
+---@return true
+function Ctx:validate(service, method, value) end
+--- Whether the selected provider of `name` is the one this ctx registered.
+---@param name string
+---@return boolean
+function Ctx:provides(name) end
 --- Follow a service without depending on it (Cordis `ctx.inject`): `fn(svc, scope)` runs now if
 --- the service is available, and again whenever a new provider of it starts (a reload, a
 --- shadowing override, a fallback). `svc` is the service bound to `scope`, a child ctx of this

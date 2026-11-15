@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix="mc-", dir=Path.home() / ".cache") as di
     (home / "config").mkdir(parents=True)
     # the peer may read models, set options and use the relay service, but was not granted
     # llm.set_model; llm.logout and command.run are granted by name yet primary only
-    allow = ["llm.list_models", "usage.get", "options.set", "command.run", "llm.logout", "relay.*"]
+    allow = ["llm.list_models", "usage.get", "options.set", "command.run", "llm.logout", "llm.set_effort", "relay.*"]
     (home / "config/init.lua").write_text(
         "mare.setup { peer = { allow = %s } }\n"
         % json.dumps(allow).replace("[", "{").replace("]", "}")
@@ -51,8 +51,19 @@ return {name = "relay", inject = {"llm"}, provide = {"relay"}, contracts = {rela
     logout = {doc = "log out on behalf of the caller", expose = "both", access = "peer",
         params = {type = "object", properties = {provider = {type = "string"}}, required = {"provider"},
             additionalProperties = false}, order = {"provider"}, result = {type = "object"}},
+    logout_later = {doc = "log out from a task branch", expose = "both", access = "peer",
+        params = {type = "object", properties = {provider = {type = "string"}}, required = {"provider"},
+            additionalProperties = false}, order = {"provider"}, result = {type = "object"}},
 }}}, apply = function(ctx)
-    ctx:provide("relay", {logout = function(_, _, provider) return ctx.llm:logout(provider) end})
+    ctx:provide("relay", {
+        logout = function(_, _, provider) return ctx.llm:logout(provider) end,
+        -- the same call from a task branch the service starts
+        logout_later = function(_, _, provider)
+            local _, ok, err = mare.task.select(function() return pcall(ctx.llm.logout, ctx.llm, provider) end)
+            if not ok then error(err, 0) end
+            return err
+        end,
+    })
 end}
 ''')
     script = root / "faux.json"
@@ -134,6 +145,12 @@ end}
         assert "error" in ran and "not allowed" in ran["error"]["message"], ran
         # a granted service reaching a primary-only operation acts for the peer and is refused
         relayed = peer_call("relay.logout", {"provider": "openai"})
+        assert "error" in relayed and "denied" in json.dumps(relayed["error"]), relayed
+        # a granted operation works end to end for a peer, listeners included (default deny
+        # refuses only what the peer was not granted)
+        effort = peer_call("llm.set_effort", {"effort": "high", "persistence": "session", "session_id": session})
+        assert effort.get("result") == {}, effort
+        relayed = peer_call("relay.logout_later", {"provider": "openai"})
         assert "error" in relayed and "denied" in json.dumps(relayed["error"]), relayed
         assert openai()["logged_in"] is True, "a peer removed a credential through a service"
 

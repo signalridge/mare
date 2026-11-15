@@ -329,7 +329,7 @@ pub(super) fn build_lua_response(
                     let (tx, rx) = mpsc::channel::<Result<Frame<Bytes>, std::io::Error>>(STREAM_QUEUE_CAPACITY);
                     let lua_c = lua.clone();
                     let stream_cancel = req_cancel.clone();
-                    let gen_handle = tokio::task::spawn_local(async move {
+                    let gen_handle = mare_shared::authority::spawn_local(async move {
                         let _permit = permit;
                         loop {
                             if req_cancel.is_cancelled() || tx.is_closed() {

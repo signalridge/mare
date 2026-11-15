@@ -41,13 +41,44 @@ return function(D)
 		end
 		return true
 	end
+	-- Restoring a session's settings (or falling back to the defaults) changes the model and the
+	-- effort. Work done for a peer needs those operations' authorization, checked before the
+	-- session is published so a refusal leaves everything as it was (SPEC 5.8.1 part six).
+	local DENIED = {
+		__name = "mare.Error",
+		__tostring = function(e)
+			return e.code .. ": " .. e.message
+		end,
+	}
+	function D.authorize_settings()
+		if not ctx.llm then
+			return
+		end
+		for _, operation in ipairs({ "set_model", "set_effort" }) do
+			if not ctx:permitted("llm", operation) then
+				error(
+					setmetatable({
+						code = "denied",
+						message = ("restoring session settings needs llm.%s, not allowed for the connection this runs for"):format(
+							operation
+						),
+					}, DENIED),
+					0
+				)
+			end
+		end
+	end
 	-- A setter error is recoverable only when the setter left its own observable state unchanged.
 	-- Its checked events happen after mutation, so a listener error must retain the poison barrier.
+	-- A refused authorization is never recoverable: no fallback may run in its place.
 	local function recoverable_llm_call(fn, ...)
 		local spi = llm_spi()
 		local before = spi:restore_snapshot()
 		local result = table.pack(pcall(fn, ...))
 		local failure
+		if not result[1] and type(result[2]) == "table" and result[2].code == "denied" then
+			error(result[2], 0)
+		end
 		if not result[1] then
 			failure = result[2] or "setter failed"
 		elseif result[2] == false then
@@ -406,6 +437,7 @@ return function(D)
 			readonly_opened,
 			stable
 		)
+		D.authorize_settings()
 		D.store.publish(lease, snap, revision, msgs)
 		return load_helpers.run_finish_switch(D, ctx, active, critical_call, changed, lease, {
 			preparation_warnings = preparation_warnings,
@@ -420,6 +452,11 @@ return function(D)
 			source_path = source_path,
 			precomputed_settings = precomputed_settings,
 		})
+	end
+	--- hold() -> release: bind a call to the current session; switches are refused (retry)
+	--- until every hold is released
+	function session.hold(_, _)
+		return D.store.hold()
 	end
 	function session.switching(_, _)
 		return D.store.switching()

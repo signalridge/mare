@@ -22,6 +22,7 @@ return function(D)
 		end
 		local msgs = context_for(id)
 		local settings = D.prepare_settings(id)
+		D.authorize_settings()
 		local ok, err = add({ type = "leaf", target = id }, nil, true)
 		if not ok then
 			return nil, "session write failed: " .. tostring(err)
@@ -355,6 +356,7 @@ return function(D)
 		before_id, keep_all = nil, true
 
 		local snapshot, msgs = prepare_fork(source, before_id, keep_all, opts)
+		D.authorize_settings()
 		D.store.prepare_file(snapshot, lease)
 		D.store.publish(lease, snapshot, revision, msgs)
 		return D.store.finish_switch(lease, function(attempt)

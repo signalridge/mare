@@ -16,6 +16,12 @@ const PEER_DEFAULT: &[&str] = &[
     methods::SHUTDOWN,
 ];
 
+/// Protocol methods that hand work to the agent. The grant of the method is their authorization;
+/// the turn that follows is the agent's own work (its tools go through the sandbox and
+/// approvals), so it does not run in the peer's caller scope.
+pub(super) const AGENT_WORK: &[&str] =
+    &[methods::PROMPT, methods::PROMPT_TRY, methods::STEER, methods::FOLLOW_UP, methods::ABORT, methods::COMPACT];
+
 /// Protocol methods never granted to a peer: a slash command can do anything the user can
 /// (SPEC 5.8.1 part six, D16), so running one is the primary's.
 const PRIMARY_ONLY: &[&str] = &[methods::COMMAND_RUN];

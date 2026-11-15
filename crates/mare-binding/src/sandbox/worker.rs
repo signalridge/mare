@@ -96,7 +96,7 @@ pub(super) async fn run() -> anyhow::Result<()> {
     };
     let pending = channel.pending.clone();
     let (starts_tx, mut starts) = tokio::sync::mpsc::channel(1);
-    let reader = tokio::task::spawn_local(async move {
+    let reader = mare_shared::authority::spawn_local(async move {
         while let Ok(frame) = wire::read::<HostFrame>(&mut input, 128 * 1024 * 1024).await {
             match frame {
                 HostFrame::Reply { reply } => {

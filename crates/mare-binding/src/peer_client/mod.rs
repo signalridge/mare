@@ -182,7 +182,7 @@ impl PeerClient {
             reader: tokio::sync::Mutex::new(None),
         });
         let reader = inner.clone();
-        let task = tokio::task::spawn_local(async move { reader.run().await });
+        let task = mare_shared::authority::spawn_local(async move { reader.run().await });
         *inner.reader.try_lock().expect("new client reader lock") = Some(task);
         Self { inner, _lease: Arc::new(Lease(closed)), info: Value::Null, source_session_id: None }
     }
@@ -436,7 +436,7 @@ impl Drop for IdleLease {
         if !self.cleaned {
             let client = self.client.clone();
             let id = self.id.clone();
-            tokio::task::spawn_local(async move {
+            mare_shared::authority::spawn_local(async move {
                 client.unsubscribe_idle(&id).await;
             });
         }

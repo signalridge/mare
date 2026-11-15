@@ -143,13 +143,13 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
         exec(
             &host,
             r#"
-            RELEASED, FAIL_ONCE = 0, true
+            RELEASED, FAIL_ONCE, FAILS = 0, true, 2
             REMOVE = C:provide('guard-probe', {
                 pick = function(_, _, name, opts) return {name = name, save = opts and opts.save or false} end,
                 none = function() return nil end,
                 remote = function() return {} end,
                 reg = function() return function()
-                    if FAIL_ONCE then FAIL_ONCE = false; error('release failed once') end
+                    if FAILS > 0 then FAILS = FAILS - 1; FAIL_ONCE = false; error('release failed') end
                     RELEASED = RELEASED + 1
                 end end,
             }, {contract = {methods = {
@@ -177,11 +177,17 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
         .await;
         host.kernel.dispose_ctx(owner_id).await;
         assert!(!eval::<bool>(&host, "return FAIL_ONCE").await, "disposing the owner did not call its disposer");
+        // failed at disposal and at the immediate retry: kept pending, not dropped
+        assert_eq!(eval::<i64>(&host, "return RELEASED").await, 0, "both attempts failed");
+        // the failed release is kept and retried: the resource is released in the end
+        assert_eq!(host.kernel.retry_releases().await, 0, "nothing left pending after the retry");
+        assert_eq!(eval::<i64>(&host, "return RELEASED").await, 1, "the registration was finally released");
+        exec(&host, "RELEASED = 0").await;
         // a held registration survives a failed release and can be released again
         let caller: mlua::AnyUserData = host.lua().globals().get("C").unwrap();
         let id: String = eval(&host, "return HELD").await;
         assert!(!host.kernel.release_registration(&caller, &id).await.unwrap(), "foreign id is not released");
-        exec(&host, "FAIL_ONCE = true; HELD2 = C:call_service('guard-probe', 'reg', {}).registration_id").await;
+        exec(&host, "FAILS = 1; HELD2 = C:call_service('guard-probe', 'reg', {}).registration_id").await;
         let held: String = eval(&host, "return HELD2").await;
         assert!(host.kernel.release_registration(&caller, &held).await.is_err(), "the disposer failed");
         assert!(host.kernel.release_registration(&caller, &held).await.unwrap(), "the handle stayed for a retry");
@@ -193,7 +199,8 @@ async fn lua_proxies_registrations_and_results_follow_the_contract() {
     .await
 }
 
-/// Work a peer starts indirectly acts for that peer, also in tasks it spawns (`/logout`).
+/// Work a peer starts indirectly acts for that peer, also in every task it starts (spawn, timer,
+/// select branch), and default deny applies to internal methods not marked for peers.
 #[tokio::test]
 async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
     local(async {
@@ -204,8 +211,11 @@ async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
             &host,
             r#"
             CALLS = 0
-            C:provide('scope-probe', {op = function() CALLS = CALLS + 1 end}, {contract = {methods = {
-                op = {doc = 'o', expose = 'both', access = 'primary', result = {type = 'object'}}}}})
+            C:provide('scope-probe', {op = function() CALLS = CALLS + 1 end, internal = function() end,
+                read = function() return 1 end}, {contract = {methods = {
+                op = {doc = 'o', expose = 'both', access = 'primary', result = {type = 'object'}},
+                internal = {doc = 'i'},
+                read = {doc = 'r', access = 'peer'}}}})
             PROBE = C:inject('scope-probe')
         "#,
         )
@@ -216,17 +226,25 @@ async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
             .load(
                 r#"
             local direct = pcall(PROBE.op, PROBE)
-            local done = mare.task.token()
-            local spawned
+            local done, timed = mare.task.token(), mare.task.token()
+            local spawned, timer
             C:spawn(function() spawned = pcall(PROBE.op, PROBE); done:cancel() end)
             mare.task.sleep(10000, done)
-            return direct, spawned
+            C:after(1, function() timer = pcall(PROBE.op, PROBE); timed:cancel() end)
+            mare.task.sleep(10000, timed)
+            local _, branch = mare.task.select(function() return pcall(PROBE.op, PROBE) end)
+            local internal = pcall(PROBE.internal, PROBE)
+            local read = pcall(PROBE.read, PROBE)
+            return direct, spawned, timer, branch, internal, read
         "#,
             )
             .into_function()
             .unwrap();
-        let (direct, spawned): (bool, bool) = mare_shared::authority::scope(deny, run.call_async(())).await.unwrap();
-        assert!(!direct && !spawned, "a primary-only operation ran for a peer");
+        let (direct, spawned, timer, branch, internal, read): (bool, bool, bool, bool, bool, bool) =
+            mare_shared::authority::scope(deny, run.call_async(())).await.unwrap();
+        assert!(!direct && !spawned && !timer && !branch, "a primary-only operation ran for a peer");
+        assert!(!internal, "default deny: an internal method not marked for peers is refused");
+        assert!(read, "an internal read marked access = peer runs");
         exec(&host, "assert(CALLS == 0); PROBE:op(); assert(CALLS == 1, 'host code is not restricted')").await;
         host.shutdown().await;
     })
@@ -234,7 +252,8 @@ async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
 }
 
 /// A method reference kept across a provider replacement runs under the new provider's
-/// contract; `ctx:service` gives non-owners a guarded view, not the implementation.
+/// contract; `ctx:service` gives others (and the provider itself when it works for a peer) a
+/// guarded view called like the implementation; a withdrawn provider's view is refused.
 #[tokio::test]
 async fn kept_references_and_service_views_follow_the_current_contract() {
     local(async {
@@ -260,23 +279,33 @@ async fn kept_references_and_service_views_follow_the_current_contract() {
             assert(not ok and type(err) == 'table' and err.code == 'invalid_arguments', tostring(err))
             assert(f(nil, 7).v == 7)
             assert(remove())
-            -- a view for a plugin that does not provide the service is guarded
-            C:provide('view-probe', {g = function() return {} end, h = function() return {} end}, {contract = {methods = {
+            REMOVE_VIEW = C:provide('view-probe', {g = function() return {} end, h = function() return {} end}, {contract = {methods = {
                 g = {doc = 'g', expose = 'both', access = 'primary', result = {type = 'object'}},
                 h = {doc = 'h', expose = 'remote', result = {type = 'object'}},
             }}})
             local view = OTHER:service('view-probe')
             assert(view ~= nil and rawequal(view, OTHER:service('view-probe')), 'views are stable per provider')
-            local ok2, err2 = pcall(view.h, view)
+            local ok2, err2 = pcall(view.h, view, OTHER)
             assert(not ok2 and err2.code == 'method_not_found', tostring(err2))
+            assert(view:g(OTHER) ~= nil, 'a view is called like the implementation: caller first')
             VIEW = view
+            OWN = C:service('view-probe')
         "#).await;
-        // a peer's work cannot use the view to reach a primary-only operation
         let deny: mare_shared::authority::Grant = std::rc::Rc::new(|_, _, access| access == "peer");
-        let run = host.lua().load("return pcall(VIEW.g, VIEW)").into_function().unwrap();
-        let (ok, err): (bool, mlua::Value) = mare_shared::authority::scope(deny, run.call_async(())).await.unwrap();
-        let code = match err { mlua::Value::Table(t) => t.get::<String>("code").unwrap(), other => format!("{other:?}") };
-        assert!(!ok && code == "denied", "{code}");
+        let run = host
+            .lua()
+            .load("local own = C:service('view-probe'); return pcall(VIEW.g, VIEW, OTHER), pcall(own.g, own, C), rawequal(own, OWN)")
+            .into_function()
+            .unwrap();
+        let (view_ok, own_ok, own_raw): (bool, bool, bool) =
+            mare_shared::authority::scope(deny, run.call_async(())).await.unwrap();
+        assert!(!view_ok, "a view cannot reach a primary-only operation for a peer");
+        assert!(!own_ok && !own_raw, "for a peer even the provider's own code gets the guarded view");
+        exec(&host, r#"
+            assert(REMOVE_VIEW())
+            local ok, err = pcall(VIEW.g, VIEW, OTHER)
+            assert(not ok and err.code == 'unavailable', tostring(err))
+        "#).await;
         host.shutdown().await;
     })
     .await
@@ -359,6 +388,90 @@ async fn concurrent_releases_of_one_registration_run_its_disposer_once() {
         );
         assert_eq!([first.unwrap(), second.unwrap()].iter().filter(|released| **released).count(), 1);
         assert_eq!(eval::<i64>(&host, "return RUNS").await, 1);
+        host.shutdown().await;
+    })
+    .await
+}
+
+/// Restoring a session for a caller without llm.set_model / llm.set_effort is refused before
+/// the session is published: nothing changes, and no default fallback runs in its place.
+#[tokio::test]
+async fn session_restoration_needs_the_model_operations_and_changes_nothing_when_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target = env.write_session(
+            "restore-denied.jsonl",
+            &[
+                msg("m1", None, "user", "TARGET"),
+                json!({"type":"model", "model":"faux/echo2", "effort":"high", "at":"m1"}),
+            ],
+        );
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        global(&host, "L", host.service_table("llm").unwrap());
+        global(&host, "TARGET", target.to_string_lossy().to_string());
+        exec(&host, "BEFORE_ID, BEFORE_MODEL = S:info(nil).id, L:current(nil).ref").await;
+        // a peer granted reads, but neither llm.set_model nor llm.set_effort
+        let deny: mare_shared::authority::Grant =
+            std::rc::Rc::new(|_, method, access| access == "peer" && !method.starts_with("set_"));
+        let run = host
+            .lua()
+            .load("local ok, err = pcall(S.load, S, nil, TARGET); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)")
+            .into_function()
+            .unwrap();
+        let (ok, code): (bool, String) = mare_shared::authority::scope(deny.clone(), run.call_async(())).await.unwrap();
+        assert!(!ok && code == "denied", "{code}");
+        // tree navigation restores settings too: the same check, before the leaf moves
+        exec(&host, "BEFORE_LEAF = S:info(nil).leaf").await;
+        let navigate = host
+            .lua()
+            .load("local ok, err = pcall(S.set_leaf, S, nil, nil); return ok, type(err) == 'table' and tostring(err.code) or tostring(err)")
+            .into_function()
+            .unwrap();
+        let (moved, why): (bool, String) = mare_shared::authority::scope(deny, navigate.call_async(())).await.unwrap();
+        assert!(!moved && why == "denied", "{why}");
+        exec(&host, "assert(S:info(nil).leaf == BEFORE_LEAF, 'the leaf moved')").await;
+        exec(&host, "assert(S:info(nil).id == BEFORE_ID, 'the session was published'); assert(L:current(nil).ref == BEFORE_MODEL)").await;
+        host.shutdown().await;
+    })
+    .await
+}
+
+/// One validation point for the public setter and restoration: a local replacement provider
+/// that constrains `select_model` constrains both `set_model` and session resume.
+#[tokio::test]
+async fn a_replacement_provider_constrains_the_public_setter_and_restoration_alike() {
+    local(async {
+        let env = TestEnv::new().await;
+        let target = env.write_session(
+            "constrained.jsonl",
+            &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"faux/echo2", "at":"m1"})],
+        );
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        global(&host, "L", host.service_table("llm").unwrap());
+        global(&host, "TARGET", target.to_string_lossy().to_string());
+        exec(
+            &host,
+            r#"
+            local builtin = L
+            local replacement = setmetatable({
+                select_model = function(self, caller, ref, opts)
+                    if ref == 'faux/echo2' then error('faux/echo2 is not offered here', 0) end
+                    return builtin.select_model(self, caller, ref, opts)
+                end,
+            }, { __index = builtin })
+            REMOVE = C:provide('llm', replacement)
+            local P = C:inject('llm')
+            local ok, err = pcall(P.set_model, P, 'faux/echo2', { save = false })
+            assert(not ok and tostring(err):find('not offered here', 1, true), tostring(err))
+            assert(P:set_model('faux/echo', { save = false }).ref == 'faux/echo')
+            assert(S:load(nil, TARGET))
+            assert(P:current().ref == 'faux/echo', 'restoration went around the provider constraint')
+            assert(REMOVE())
+        "#,
+        )
+        .await;
         host.shutdown().await;
     })
     .await

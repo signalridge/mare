@@ -209,7 +209,7 @@ return {
 			ready_state = ready_state
 				or require("llm.readiness").new({
 					active = function()
-						return ctx:service("llm") == llm
+						return ctx:provides("llm")
 					end,
 					current = function()
 						return llm.current(llm, ctx)

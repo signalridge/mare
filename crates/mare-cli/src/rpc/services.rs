@@ -109,27 +109,47 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
             .map_err(error);
     }
     // There is no current session on the wire: the caller names it. The call is bound to that
-    // session from entry to result; if the process switches sessions meanwhile, the result
-    // would describe another session, so the caller gets `stale_session` instead.
+    // session instance (id and generation) and holds it: no switch starts until the call ends,
+    // so it never acts on or reports another session (a racing switch is refused, retry).
     let named = object.remove("session_id");
     let named = named.as_ref().and_then(J::as_str).ok_or_else(|| invalid("session_id is required"))?.to_owned();
-    if open_session(conn).await.as_deref() != Some(named.as_str()) {
-        return Err(failure(
-            codes::INVALID_PARAMS,
-            "unknown_session",
-            format!("session `{named}` is not open in this process"),
-        ));
+    let unknown =
+        || failure(codes::INVALID_PARAMS, "unknown_session", format!("session `{named}` is not open in this process"));
+    let instance = open_session(conn).await;
+    if instance.as_ref().map(|(id, _)| id.as_str()) != Some(named.as_str()) {
+        return Err(unknown());
     }
+    let hold = SessionHold::take(conn).map_err(|message| failure(codes::INVALID_PARAMS, "stale_session", message))?;
     let call = conn.host.kernel.call_service_export(conn.ctx.clone(), service, method, arguments, request_cancel());
-    let value = CALL_SESSION.scope(named.clone(), call).await.map_err(error)?;
-    if open_session(conn).await.as_deref() != Some(named.as_str()) {
+    let value = CALL_SESSION.scope(named.clone(), call).await.map_err(error);
+    let after = open_session(conn).await;
+    drop(hold);
+    let value = value?;
+    if after != instance {
         return Err(failure(
             codes::INVALID_PARAMS,
             "stale_session",
-            format!("session `{named}` was switched away while `{service}.{method}` ran"),
+            format!("session `{named}` changed while `{service}.{method}` ran"),
         ));
     }
     Ok(value)
+}
+
+/// A hold on the current session for one bound call; released however the call ends.
+struct SessionHold(Option<Function>);
+impl SessionHold {
+    fn take(conn: &Conn) -> Result<Self, String> {
+        let Some(session) = conn.host.service_table("session") else { return Ok(Self(None)) };
+        let Ok(hold) = session.get::<Function>("hold") else { return Ok(Self(None)) };
+        hold.call::<Function>((session, conn.ctx.clone())).map(|release| Self(Some(release))).map_err(|e| e.to_string())
+    }
+}
+impl Drop for SessionHold {
+    fn drop(&mut self) {
+        if let Some(release) = self.0.take() {
+            let _ = release.call::<()>(());
+        }
+    }
 }
 
 tokio::task_local! {
@@ -137,11 +157,14 @@ tokio::task_local! {
     static CALL_SESSION: String;
 }
 
-async fn open_session(conn: &Conn) -> Option<String> {
+/// The current session instance: its id and its generation (new whenever a session is loaded
+/// or replaced, so switching away and back is not the same instance).
+async fn open_session(conn: &Conn) -> Option<(String, String)> {
     let info = call_service(&conn.host, "session", "info", vec![]).await.ok()?;
-    info.get("id").and_then(J::as_str).map(str::to_owned)
+    let id = info.get("id").and_then(J::as_str)?.to_owned();
+    let generation = info.get("generation").map(|g| g.to_string()).unwrap_or_default();
+    Some((id, generation))
 }
-
 pub(super) async fn handle(conn: &Rc<Conn>, method: &str, params: &Option<J>) -> Result<J, proto::RpcError> {
     let invalid = |message: String| failure(codes::INVALID_PARAMS, "invalid_arguments", message);
     match method {
@@ -202,6 +225,8 @@ struct RemoteMethod {
     arguments: mare_shared::schema::Schema,
     response: mare_shared::schema::Schema,
     cancel: CancellationToken,
+    /// session-scoped: every callback names the session it acts on
+    session_scoped: bool,
 }
 
 impl RemoteMethod {
@@ -221,13 +246,19 @@ impl RemoteMethod {
         if self.cancel.is_cancelled() || !connection.caps.borrow().services {
             return Err(mlua::Error::external(E::Unavailable));
         }
+        // bound by an RPC entry, else (a Lua caller) the session current at the call
+        let session_id = match CALL_SESSION.try_with(Clone::clone) {
+            Ok(id) => Some(id),
+            Err(_) if self.session_scoped => open_session(&connection).await.map(|(id, _)| id),
+            Err(_) => None,
+        };
         let params = serde_json::to_value(proto::services::CallbackParams {
             registration_id: self.registration.clone(),
             service: self.service.clone(),
             method: self.method.clone(),
             arguments,
             caller_id,
-            session_id: CALL_SESSION.try_with(Clone::clone).ok(),
+            session_id,
         })
         .map_err(mlua::Error::external)?;
         let value = tokio::select! {
@@ -249,6 +280,7 @@ impl RemoteMethod {
 
 /// One remote method as the kernel sees it: its contract entry and its positional mapping.
 struct RemoteSpec {
+    session_scoped: bool,
     params: J,
     result: J,
     order: Vec<String>,
@@ -287,6 +319,7 @@ fn remote_spec(
             )));
         }
         return Ok(RemoteSpec {
+            session_scoped: method.scope == mare_kernel::contracts::Scope::Session,
             params: method.params.clone(),
             result: method.result.clone(),
             order: method.order.clone(),
@@ -318,7 +351,14 @@ fn remote_spec(
     entry.set("expose", "both")?;
     entry.set("access", "peer")?;
     entry.set("optional", spec.optional)?;
-    Ok(RemoteSpec { params: parameters, result, order: spec.param_order.clone(), rest, entry: Some(entry) })
+    Ok(RemoteSpec {
+        session_scoped: false,
+        params: parameters,
+        result,
+        order: spec.param_order.clone(),
+        rest,
+        entry: Some(entry),
+    })
 }
 
 /// Can a remote connection provide the whole of an existing contract? Every method needs a
@@ -394,6 +434,7 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
             arguments,
             response,
             cancel: cancel.clone(),
+            session_scoped: wire.session_scoped,
         };
         let (positional, rest) = (wire.order.clone(), wire.rest);
         implementation.set(

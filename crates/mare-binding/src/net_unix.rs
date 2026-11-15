@@ -217,10 +217,10 @@ fn listen(lua: &Lua, path: &str, handler: mlua::Function, mode: u32) -> Result<U
     let p = std::path::PathBuf::from(path);
     // a socket file left by a crashed process is replaced only if nobody answers on it
     let l = <platform::Ipc as IpcBackend>::bind(&p, mode).map_err(|e| e.to_string())?;
-    let task = tokio::task::spawn_local(async move {
+    let task = mare_shared::authority::spawn_local(async move {
         while let Ok(s) = <platform::Ipc as IpcBackend>::accept(&l).await {
             let (h, lua, ectx) = (handler.clone(), lua.clone(), ectx.clone());
-            tokio::task::spawn_local(async move {
+            mare_shared::authority::spawn_local(async move {
                 if let Err(e) = mare_shared::exec_ctx::call_in::<()>(&lua, ectx, h, conn_of(s)).await {
                     tracing::warn!("mare.net.unix listener handler: {e}");
                 }

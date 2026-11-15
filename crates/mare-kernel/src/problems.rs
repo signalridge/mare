@@ -87,7 +87,7 @@ impl Kernel {
         let _ = t.set("error", first_line(err));
         let k = self.clone();
         // fire and forget: no recursion into the emit that failed
-        tokio::task::spawn_local(async move {
+        mare_shared::authority::spawn_local(async move {
             k.emit("kernel/error", mlua::MultiValue::from_vec(vec![mlua::Value::Table(t)])).await;
         });
     }

@@ -288,9 +288,9 @@ no per-method handlers. Every both/remote method is an RPC method named service.
 (theme.select, llm.set_model, usage.get) and is listed in mare rpc schema and
 initialize.capabilities.methods. Session-scoped methods take a required session_id naming an
 open session; there is no implicit current session on the wire. initialize returns the session
-the process opened at start as session_id. The call stays bound to that session: a reverse
-service.call made for it carries session_id, and if the process switches sessions while it runs
-the caller gets error.data.code stale_session instead of the other session's data.
+the process opened at start as session_id. The call is bound to that session instance and holds it: a switch attempted while it runs is
+refused (retry), a reverse service.call for a session-scoped method carries session_id, and a
+call that finds its session changed anyway returns error.data.code stale_session.
 
 Results follow the contract: lists are {data, next_cursor?}, a mutation returns the resource
 or {}, and a Lua `nil, message` is an error. A registering method (theme.register,
@@ -330,10 +330,15 @@ exactly one result/error; explicit result:null differs from a missing member.
 Peers: an access = primary method is never callable by a peer, whatever peer.allow says. An
 access = peer method is callable when peer.allow grants its name (theme.select, theme.*); the
 protocol's default peer methods never grant a service method. Everything a peer's request
-reaches — nested service calls, plumbing that performs a public operation (session restoration
-switching the model needs llm.set_model), tasks it spawns — runs for that peer and is authorized
-by the same rule; options.set model/effort need llm.set_model/llm.set_effort. command.run is
-never granted to a peer: a slash command can do anything the user can.
+reaches (nested service calls, plumbing, event listeners, and every task it starts: spawns,
+timers, select branches) runs for that peer under default deny: a contract method runs only if it
+is a remote method the peer was granted, performs a public operation the peer was granted
+(`authorizes`: session restoration and its default fallbacks need llm.set_model and
+llm.set_effort, checked before the session is published), or is an internal read marked
+`access = "peer"`. options.set model/effort need llm.set_model/llm.set_effort. command.run is
+never granted to a peer: a slash command can do anything the user can. prompt, steer, follow_up,
+abort and compact hand work to the agent: their grant is the authorization, and the turn runs
+as the agent's own work.
 Registering a service also requires service-register:<name> and the callback capability.
 Remote code is unconfined and cannot bypass a local sandbox through a wrapper.
 Provider/caller disposal, capability withdrawal and disconnect cancel pending calls; late

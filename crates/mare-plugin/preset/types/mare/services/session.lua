@@ -420,6 +420,10 @@ function SessionService:claim_operation(identity, cancel) end
 ---@param reason? string
 ---@return boolean released
 function SessionService:release_operation(claim, reason) end
+--- Optional. Bind a call to the current session: switches are refused (retry) until every
+--- hold is released, so the call never acts on or reports another session.
+---@return fun() release idempotent
+function SessionService:hold() end
 
 ---@class mare.SessionTransitionSource
 ---@field session_id string

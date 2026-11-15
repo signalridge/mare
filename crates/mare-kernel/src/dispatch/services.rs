@@ -51,30 +51,42 @@ local function agent_view(impl)
   agent_views[impl] = p
   return p
 end
--- Call `fn` under the contract guard of the provider it belongs to (`pinned` for a view
--- that holds one provider). Guard errors are raised as `{code, message}` values.
+-- Errors raised here are values {code, message}, like the kernel's guard errors.
+local ERROR = { __name = "mare.Error", __tostring = function(e) return e.code .. ": " .. e.message end }
+-- Call `fn` under the contract guard of the provider it belongs to (`pinned` for a view that
+-- holds one provider). A pinned provider that is gone has no guard: its old view is refused
+-- rather than running the withdrawn implementation.
 local function guarded(name, k, pinned, fn, cur, caller, ...)
   local g = guard(name, k, pinned)
-  if g == nil then return fn(cur, caller, ...) end
+  if g == nil then
+    if pinned ~= nil then
+      error(setmetatable({ code = "unavailable",
+        message = ("service `%s` was withdrawn; this view is no longer valid"):format(name) }, ERROR), 3)
+    end
+    return fn(cur, caller, ...)
+  end
   local err = g.enter(...)
   if err ~= nil then error(err, 3) end
-  if not g.typed then return fn(cur, caller, ...) end
-  local value, failure = g.leave(table.pack(fn(cur, caller, ...)))
+  -- the provider's own errors become error values too (a value it raised passes unchanged)
+  local r = table.pack(pcall(fn, cur, caller, ...))
+  if not r[1] then
+    local e = r[2]
+    if type(e) ~= "table" then
+      e = setmetatable({ code = "failed", message = tostring(e) }, ERROR)
+    end
+    error(e, 3)
+  end
+  if not g.typed then return table.unpack(r, 2, r.n) end
+  local value, failure = g.leave(table.pack(table.unpack(r, 2, r.n)))
   if failure ~= nil then error(failure, 3) end
   return value
 end
--- `ctx:service(name)` from a plugin that does not provide it: the selected provider, pinned
--- (identity is stable per provider), with every method under its contract guard. Cached per
--- (provider, caller).
+-- `ctx:service(name)` outside the provider's own unrestricted code: the selected provider,
+-- pinned (identity is stable per provider), called like the implementation itself
+-- (`view:method(caller, ...)`), every method under its contract guard.
 local pinned_views = setmetatable({}, { __mode = "k" })
-local function pinned_view(name, impl, caller)
-  local per = pinned_views[impl]
-  if not per then
-    per = setmetatable({}, { __mode = "k" })
-    pinned_views[impl] = per
-  end
-  local key = caller == nil and NOCALLER or caller
-  local p = per[key]
+local function pinned_view(name, impl)
+  local p = pinned_views[impl]
   if p then return p end
   local bound = {}
   p = setmetatable({}, {
@@ -84,7 +96,7 @@ local function pinned_view(name, impl, caller)
       if type(v) ~= "function" then return v end
       local b = bound[k]
       if not b then
-        b = function(_, ...)
+        b = function(_, caller, ...)
           check(name, k)
           local fn = impl[k]
           if type(fn) ~= "function" then
@@ -99,7 +111,7 @@ local function pinned_view(name, impl, caller)
     __newindex = function() error(("service view `%s` is read-only"):format(name), 2) end,
     __tostring = function() return "service view: " .. name end,
   })
-  per[key] = p
+  pinned_views[impl] = p
   return p
 end
 local function current(name)
@@ -355,6 +367,16 @@ impl Kernel {
 
     /// A provider-specific, unbound service view. Agent methods retain the VM barrier even
     /// when callers cache the view or a method across a later transaction failure.
+    /// Is the selected provider of `name` the one `caller` registered?
+    pub fn provides(&self, name: &str, caller: &mlua::AnyUserData) -> bool {
+        let Ok(id) = caller.borrow::<crate::Ctx>().map(|ctx| ctx.id) else { return false };
+        self.st()
+            .services
+            .get(name)
+            .and_then(|entries| entries.iter().rev().find(|e| !e.lifetime.is_cancelled()))
+            .is_some_and(|entry| entry.ctx == id)
+    }
+
     /// The selected provider's own code sees its implementation; any other plugin of a service
     /// with a full contract gets a pinned view whose methods run under the contract guard, so
     /// `ctx:service` is no way around the contract (SPEC 5.8.1).
@@ -371,8 +393,9 @@ impl Kernel {
         let caller_id = caller.as_ref().and_then(|ud| ud.borrow::<crate::Ctx>().ok().map(|ctx| ctx.id));
         match value {
             Value::Table(table) if name == "agent" => self.0.agent_view.call(table),
-            Value::Table(table) if guarded && caller_id != Some(owner) => {
-                self.0.pinned_view.call((name, table, caller.map(Value::UserData).unwrap_or(Value::Nil)))
+            // the provider's own code sees its implementation, unless it runs for a peer
+            Value::Table(table) if guarded && (caller_id != Some(owner) || mare_shared::authority::restricted()) => {
+                self.0.pinned_view.call((name, table))
             }
             value => Ok(value),
         }

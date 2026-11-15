@@ -439,7 +439,7 @@
     }
   },
   "llm.login": {
-    "description": "Run a provider's login. Without key the flow is interactive and needs a connected UI.",
+    "description": "Run a provider's login. Without key the flow is interactive and needs a connected UI; Lua callers may pass their own say/ask/choose functions.",
     "params": {
       "additionalProperties": false,
       "properties": {

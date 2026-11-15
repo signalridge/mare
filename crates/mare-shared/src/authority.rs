@@ -30,7 +30,24 @@ pub async fn inherit<F: Future>(grant: Option<Grant>, f: F) -> F::Output {
     }
 }
 
+/// Does the current work act for a connection with restricted access?
+pub fn restricted() -> bool {
+    GRANT.try_with(|_| ()).is_ok()
+}
+
 /// May the current scope's caller perform `service.method` (declared with `access`)?
 pub fn permits(service: &str, method: &str, access: &str) -> bool {
     GRANT.try_with(|grant| grant(service, method, access)).unwrap_or(true)
+}
+
+/// `tokio::task::spawn_local` for runtime work: the new task acts for whoever spawned it. Every
+/// task the host starts on behalf of Lua (spawns, select branches, timers, server handlers,
+/// output callbacks) goes through here, so a peer's scope cannot be shed by starting a task.
+#[track_caller]
+pub fn spawn_local<F>(future: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + 'static,
+    F::Output: 'static,
+{
+    tokio::task::spawn_local(inherit(current(), future))
 }

@@ -855,12 +855,12 @@ mod hook_reentrancy_tests {
         local
             .run_until(async move {
                 let k_first = k.clone();
-                let first_task = tokio::task::spawn_local(async move {
+                let first_task = mare_shared::authority::spawn_local(async move {
                     k_first.emit("first", MultiValue::new()).await;
                 });
 
                 let k_second = k.clone();
-                let second_task = tokio::task::spawn_local(async move {
+                let second_task = mare_shared::authority::spawn_local(async move {
                     first_entered_start.notified().await;
                     k_second.emit("second", MultiValue::new()).await;
                     release_first.notify_one();

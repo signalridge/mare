@@ -232,6 +232,12 @@ return function(D)
 		return llm.auth_get(llm, nil, name) ~= nil
 	end
 
+	--- has_auth(key) -> whether auth.json holds a credential under `key`; never the value, so
+	--- readiness and status checks need no access to secrets
+	function llm.has_auth(_, _, name)
+		return llm.auth_get(llm, nil, name) ~= nil
+	end
+
 	--- a value from init.lua that may name an environment variable or a command (headers,
 	--- SPEC §3.3.2: "值同样可以是环境变量或命令", pi models-configuration.md:20)
 	local value_cache = {}

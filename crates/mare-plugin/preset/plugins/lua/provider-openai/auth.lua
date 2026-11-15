@@ -16,6 +16,10 @@ return function(D)
 	local function oauth()
 		return llm:auth_get("openai-codex")
 	end
+	-- whether a ChatGPT login exists, without reading it (status and readiness checks)
+	local function has_oauth()
+		return llm:has_auth("openai-codex")
+	end
 	local function api_key()
 		return llm:api_key("openai", { "OPENAI_API_KEY" })
 	end
@@ -181,6 +185,7 @@ return function(D)
 	return {
 		llm = llm,
 		oauth = oauth,
+		has_oauth = has_oauth,
 		api_key = api_key,
 		has_key = has_key,
 		token_request = token_request,

@@ -114,7 +114,7 @@ impl Kernel {
                 let (send, recv) = tokio::sync::watch::channel(false);
                 disposals.insert(id, recv.clone());
                 let kernel = self.clone();
-                tokio::task::spawn_local(async move {
+                mare_shared::authority::spawn_local(async move {
                     struct Finished {
                         kernel: Kernel,
                         id: u64,
@@ -153,8 +153,10 @@ impl Kernel {
             entry.lifetime.cancel();
         }
         self.watchers_before_dispose(id).await;
-        // registrations held for JSON callers go with their owner, before its own hooks
+        // registrations held for JSON callers go with their owner, before its own hooks; ones that
+        // failed earlier get another attempt
         self.release_all(&plugin, registrations).await;
+        self.retry_releases().await;
         for f in disposers.into_iter().rev() {
             if let Err(e) = f.call_async::<()>(()).await {
                 self.notify_error(&plugin, "dispose hook", &e.to_string());
@@ -195,6 +197,7 @@ impl Kernel {
         for name in order.iter().rev() {
             self.dispose_plugin(name).await;
         }
+        self.retry_releases().await;
         crate::lua_env::watchdog::stop_watchdog(self.lua()).await;
     }
 

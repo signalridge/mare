@@ -198,6 +198,15 @@ impl ServiceExports {
     }
 }
 
+/// Does the provider implement `method`? An optional contract method may be absent; it is then
+/// neither listed nor callable. A raw read: no provider code runs under the kernel lock.
+fn implemented(provider: &Value, method: &str) -> bool {
+    match provider {
+        Value::Table(table) => matches!(table.raw_get::<Value>(method), Ok(Value::Function(_))),
+        _ => false,
+    }
+}
+
 /// Errors a guard raises are values `{code, message}` (SPEC 5.8.1 part two) that print as the
 /// message.
 fn failure_metatable(lua: &Lua) -> mlua::Result<Table> {
@@ -237,23 +246,19 @@ fn guard(
     let guard = lua.create_table()?;
     guard.set("typed", typed.is_some())?;
     let label = format!("{service}.{method}");
-    let requirement = super::contracts::requirement(contract, method)
-        .map(|(operation, public)| (operation.to_owned(), public.access_name().to_owned()));
+    let (name_owned, method_owned, contract_owned) = (service.to_owned(), method.to_owned(), contract.clone());
     let remote_only = spec.expose == super::contracts::Expose::Remote;
     let check = typed.map(|definition| (definition.spec.clone(), definition.arguments.clone()));
-    let (name, enter_meta, enter_label) = (service.to_owned(), meta.clone(), label.clone());
+    let (enter_meta, enter_label) = (meta.clone(), label.clone());
     guard.set(
         "enter",
         lua.create_function(move |lua, args: mlua::MultiValue| {
             if remote_only {
                 return failure(lua, &enter_meta, "method_not_found", format!("{enter_label} is remote only"));
             }
-            // work done for a peer: the operation's own authorization (SPEC 5.8.1 part six)
-            if let Some((operation, access)) = &requirement
-                && !mare_shared::authority::permits(&name, operation, access)
-            {
-                let message =
-                    format!("{enter_label} needs {name}.{operation}, not allowed for the connection this runs for");
+            // work done for a peer: default deny (SPEC 5.8.1 part six)
+            if !super::contracts::admits(&name_owned, &contract_owned, &method_owned) {
+                let message = format!("{enter_label} is not allowed for the connection this runs for");
                 return failure(lua, &enter_meta, "denied", message);
             }
             if let Some((spec, arguments)) = &check {
@@ -350,7 +355,7 @@ impl Kernel {
             let methods: BTreeMap<_, _> = exports
                 .methods
                 .iter()
-                .filter(|(_, method)| method.spec.remote())
+                .filter(|(name, method)| method.spec.remote() && implemented(&entry.value, name))
                 .map(|(name, method)| {
                     let mut item = method.spec.describe();
                     item["unconfined"] = json!(entry.unconfined);
@@ -389,7 +394,7 @@ impl Kernel {
                 .exports
                 .as_ref()
                 .and_then(|exports| exports.methods.get(method))
-                .filter(|definition| definition.spec.remote())
+                .filter(|definition| definition.spec.remote() && implemented(&entry.value, method))
                 .ok_or(ServiceCallError::MethodUnavailable)?;
             (entry.value.clone(), definition.clone(), entry.lifetime.clone(), entry.unconfined)
         };
@@ -437,8 +442,8 @@ impl Kernel {
             .as_ref()?
             .methods
             .get(method)
-            .filter(|method| method.spec.remote())
-            .map(|method| method.spec.clone())
+            .filter(|definition| definition.spec.remote() && implemented(&entry.value, method))
+            .map(|definition| definition.spec.clone())
     }
 
     /// The guard of `method` for the provider the proxy calls: the current one, or the one a
@@ -455,6 +460,41 @@ impl Kernel {
             .and_then(|exports| exports.guards.get(method))
             .map(|guard| Value::Table(guard.clone()))
             .unwrap_or(Value::Nil)
+    }
+
+    /// Would work done now be allowed to call `name.method`? Services without a full contract
+    /// carry no access rules and are allowed.
+    pub fn permitted(&self, name: &str, method: &str) -> bool {
+        let contract = {
+            let state = self.st();
+            match state.services.get(name).and_then(|v| v.iter().rev().find(|e| !e.lifetime.is_cancelled())) {
+                Some(entry) if !entry.contract.methods.is_empty() => entry.contract.clone(),
+                _ => return true,
+            }
+        };
+        super::contracts::admits(name, &contract, method)
+    }
+
+    /// Check `value` against the result contract of `name.method` without calling anything, so
+    /// a provider can validate a result before it commits a change.
+    pub fn validate_result(&self, name: &str, method: &str, value: Value) -> Result<(), String> {
+        let response = {
+            let state = self.st();
+            let entry = state
+                .services
+                .get(name)
+                .and_then(|v| v.iter().rev().find(|e| !e.lifetime.is_cancelled()))
+                .ok_or_else(|| format!("unavailable: service `{name}` has no provider"))?;
+            let definition = entry
+                .exports
+                .as_ref()
+                .and_then(|exports| exports.methods.get(method))
+                .ok_or_else(|| format!("method_not_found: `{name}.{method}` declares no result"))?;
+            definition.response.clone()
+        };
+        let json = mare_shared::lua::strict_lua_to_json(self.lua(), value)
+            .map_err(|e| format!("invalid_result: {name}.{method}: {e}"))?;
+        response.validate(&json!({"value": json})).map_err(|e| format!("invalid_result: {name}.{method}: {e}"))
     }
 
     /// A JSON caller keeps a Lua disposer by id. It belongs to the caller's ctx: the kernel
@@ -491,16 +531,38 @@ impl Kernel {
         Ok(true)
     }
 
-    /// Release every registration a disposed ctx still holds, each under its lock.
+    /// Release every registration a disposed ctx still holds, each under its lock. A disposer
+    /// that fails keeps its handle in the kernel's pending list, retried by
+    /// [`Kernel::retry_releases`] (each later disposal, and shutdown).
     pub(crate) async fn release_all(&self, plugin: &str, held: Vec<crate::Registration>) {
         for handle in held {
-            let mut held = handle.lock().await;
-            if let Some(dispose) = held.take()
-                && let Err(error) = dispose.call_async::<Value>(()).await
-            {
+            if let Err(error) = self.release_held(&handle).await {
                 self.notify_error(plugin, "registration release", &error.to_string());
+                self.st().pending_releases.push((plugin.to_owned(), handle));
             }
         }
+    }
+
+    async fn release_held(&self, handle: &crate::Registration) -> mlua::Result<()> {
+        let mut held = handle.lock().await;
+        if let Some(dispose) = held.clone() {
+            dispose.call_async::<Value>(()).await?;
+            *held = None;
+        }
+        Ok(())
+    }
+
+    /// Retry the releases that failed when their owners were disposed; returns how many are
+    /// still pending.
+    pub async fn retry_releases(&self) -> usize {
+        let pending = std::mem::take(&mut self.st().pending_releases);
+        for (plugin, handle) in pending {
+            if let Err(error) = self.release_held(&handle).await {
+                self.notify_error(&plugin, "registration release", &error.to_string());
+                self.st().pending_releases.push((plugin, handle));
+            }
+        }
+        self.st().pending_releases.len()
     }
 
     /// Remove exactly one owned provide registration. An older disposer cannot remove its

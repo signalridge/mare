@@ -266,6 +266,13 @@ async fn c11_providers_login_logout_and_usage_through_contracts() {
             assert(#out.removed == 1 and out.removed[1] == "fakeauth")
             assert(status().logged_in == false)
 
+            -- Lua callers keep passing their own I/O functions through the proxy
+            local P = C:inject("llm")
+            local said = {}
+            P:login("fakeauth", { method = "api_key", key = fake_secret, say = function(t) said[#said + 1] = t end })
+            assert(status().logged_in == true)
+            P:logout("fakeauth")
+
             -- Usage & rate_limits exports reflect session-owned usage state.
             C:emit("llm/rate-limits", {
                 provider = "fakeauth",

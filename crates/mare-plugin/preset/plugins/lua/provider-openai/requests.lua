@@ -8,6 +8,7 @@ return function(D)
 	ctx:declare_local("provider/transport")
 	local llm, oauth, api_key, has_key, fresh_oauth =
 		D.auth.llm, D.auth.oauth, D.auth.api_key, D.auth.has_key, D.auth.fresh_oauth
+	local has_oauth = D.auth.has_oauth
 	local login, revoke = D.login.login, D.login.revoke
 	local ws_off, ws_wanted, ws_response = D.websocket.ws_off, D.websocket.ws_wanted, D.websocket.ws_response
 
@@ -582,7 +583,7 @@ return function(D)
 		oauth_label = "ChatGPT",
 		revoke = revoke,
 		list_models = function()
-			if oauth() then
+			if has_oauth() then
 				return list_models_codex()
 			end
 			return list_models_at(
@@ -598,14 +599,14 @@ return function(D)
 		tool_id_policy = { max = 64 },
 		default_reasoning = true,
 		is_configured = function()
-			return oauth() ~= nil or has_key()
+			return has_oauth() or has_key()
 		end,
 		-- before a prompt's first request (SPEC §3.6 part six): a ChatGPT token about to expire
 		-- is refreshed now. Only a failure that needs a new login refuses the prompt; any
 		-- other is temporary (`retryable`): llm.prepare tries it again a little, then the
 		-- request goes with the cached token and refreshes itself (Codex manager.rs `auth()`)
 		prepare = function(_, opts)
-			if not oauth() then
+			if not has_oauth() then
 				return
 			end
 			local ok, err = pcall(fresh_oauth, false, opts and opts.cancel)
@@ -623,7 +624,7 @@ return function(D)
 			}, 0)
 		end,
 		auth_mode = function()
-			return oauth() and "chatgpt" or (has_key() and "api_key" or nil)
+			return has_oauth() and "chatgpt" or (has_key() and "api_key" or nil)
 		end,
 		route = "responses",
 		stream = stream,

@@ -360,6 +360,8 @@ return function(D)
 		if not descriptor then
 			error(err, 0)
 		end
+		-- the result is encoded and checked against the contract before anything changes
+		ctx:validate("llm", "set_model", descriptor)
 		self:select_model(caller, ref, opts and { scope = opts.scope, save = opts.save })
 		return descriptor
 	end
@@ -483,21 +485,6 @@ return function(D)
 		emit(ctx, "model/changed", { ref = m.ref, provider = m.provider, id = m.id })
 		return m
 	end
-
-	--- set_model(ref, opts?) -> the detached descriptor of the selected model. The descriptor is
-	--- built before anything changes, so a failure leaves the selection as it was.
-	function llm.set_model(self, caller, ref, opts)
-		local m = self:resolve(caller, ref)
-		if not m then
-			error("unknown model: " .. tostring(ref), 0)
-		end
-		local descriptor, err = self:capabilities(caller, m)
-		if not descriptor then
-			error(err, 0)
-		end
-		self:select_model(caller, ref, opts and { scope = opts.scope, save = opts.save })
-		return descriptor
-	end
 	--- select_effort(effort, opts?): provider plumbing (spi) behind set_effort; also takes
 	--- `checked` for history restoration
 	function llm.select_effort(self, caller, e, opts)
@@ -619,8 +606,10 @@ return function(D)
 		end
 		local out = {}
 		for _, k in ipairs({ "input", "output", "cache_read", "cache_write" }) do
-			if type(cost[k]) == "number" then
-				out[k] = cost[k]
+			-- finite numbers only: a JSON result cannot carry inf or NaN
+			local v = cost[k]
+			if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then
+				out[k] = v
 			end
 		end
 		return next(out) and out or nil

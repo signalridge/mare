@@ -68,7 +68,14 @@ fn register(lua: &Lua, (name, loader): (String, Function)) -> mlua::Result<Funct
     let mare: Table = lua.globals().get("mare")?;
     let exec: Table = mare.get("exec")?;
     let run: Function = exec.get("run")?;
-    tokio::task::spawn_local(resolve_requests(lua.clone(), name.clone(), resolver.clone(), requests, loader, run));
+    mare_shared::authority::spawn_local(resolve_requests(
+        lua.clone(),
+        name.clone(),
+        resolver.clone(),
+        requests,
+        loader,
+        run,
+    ));
     lua.create_function(move |lua, ()| {
         mare_shared::exec_ctx::check_mutation(lua, "unregister image resolver")?;
         resolver.close();

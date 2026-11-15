@@ -64,17 +64,30 @@ pub struct MethodSpec {
     /// A lua/spi method that performs a public operation of the same service (`select_model`
     /// performs `set_model`): calling it needs that operation's authorization.
     pub authorizes: Option<String>,
+    /// Option fields a Lua caller may pass as functions (`login`'s `say`/`ask`/`choose`). They
+    /// have no wire form: JSON callers never send them, the proxy does not encode them.
+    pub callbacks: Vec<String>,
 }
 
-/// What calling a method requires of the caller the work runs for: an operation name and its
-/// access. Remote methods require themselves; `authorizes` names the public operation.
-pub fn requirement<'a>(contract: &'a ServiceContract, method: &'a str) -> Option<(&'a str, &'a MethodSpec)> {
-    let spec = contract.methods.get(method)?;
-    if spec.remote() {
-        return Some((method, spec));
+/// May work done for a restricted caller (a peer's request) call `method`? Default deny: a
+/// remote method needs its own grant, a method that `authorizes` a public operation needs that
+/// operation's grant, and any other method only runs when its contract marks it
+/// `access = "peer"` (a read that is safe for any caller). Unrestricted work is not limited.
+pub fn admits(service: &str, contract: &ServiceContract, method: &str) -> bool {
+    if !mare_shared::authority::restricted() {
+        return true;
     }
-    let target = spec.authorizes.as_deref()?;
-    contract.methods.get(target).map(|public| (target, public))
+    let Some(spec) = contract.methods.get(method) else { return false };
+    if spec.remote() {
+        return mare_shared::authority::permits(service, method, spec.access_name());
+    }
+    if let Some(target) = spec.authorizes.as_deref() {
+        return contract
+            .methods
+            .get(target)
+            .is_some_and(|public| mare_shared::authority::permits(service, target, public.access_name()));
+    }
+    spec.access == Access::Peer
 }
 
 impl MethodSpec {
@@ -239,6 +252,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
                 | "registration"
                 | "optional"
                 | "authorizes"
+                | "callbacks"
         ) {
             return Err(error(service, format!("`{method}` has unknown field `{key}`")));
         }
@@ -356,6 +370,14 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
     if remote && authorizes.is_some() {
         return Err(error(service, format!("remote method `{method}` is its own operation; drop authorizes")));
     }
+    let callbacks = match table.get::<Value>("callbacks")? {
+        Value::Nil => vec![],
+        Value::Table(list) => list.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?,
+        _ => return Err(error(service, format!("`{method}` callbacks must be a list"))),
+    };
+    if !callbacks.is_empty() && !rest {
+        return Err(error(service, format!("`{method}` callbacks are fields of the trailing opts (`...`)")));
+    }
     Ok(MethodSpec {
         doc,
         expose,
@@ -369,6 +391,7 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         optional,
         typed,
         authorizes,
+        callbacks,
     })
 }
 
@@ -480,6 +503,22 @@ pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -
         if value.is_nil() {
             continue;
         }
+        // Lua-only callback fields of the opts table stay out of the encoded arguments
+        let value = match (&value, spec.order.get(index)) {
+            (Value::Table(options), None) if !spec.callbacks.is_empty() => {
+                let copy = lua.create_table()?;
+                for pair in options.pairs::<Value, Value>() {
+                    let (key, field) = pair?;
+                    let callback = matches!(&key, Value::String(k) if spec.callbacks.iter().any(|c| k.as_bytes().as_ref() == c.as_bytes()))
+                        && matches!(field, Value::Function(_));
+                    if !callback {
+                        copy.raw_set(key, field)?;
+                    }
+                }
+                Value::Table(copy)
+            }
+            _ => value,
+        };
         let value = mare_shared::lua::strict_lua_to_json(lua, value)?;
         match spec.order.get(index) {
             Some(key) => {

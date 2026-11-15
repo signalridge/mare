@@ -712,8 +712,7 @@ impl TaskHandle {
             None => None,
         };
         let task_lua = lua.clone();
-        let authority = crate::authority::current();
-        let h = tokio::task::spawn_local(crate::authority::inherit(authority, async move {
+        let h = crate::authority::spawn_local(async move {
             let r = match inherited {
                 Some(th) => match crate::exec_ctx::ThreadGuard::new(&task_lua, th.clone()) {
                     Ok(_guard) => match th.into_async::<MultiValue>(args) {
@@ -728,7 +727,7 @@ impl TaskHandle {
                 tracing::debug!("task error: {e}");
             }
             let _ = tx.send(r);
-        }));
+        });
         let abort = h.abort_handle();
         lua.create_userdata(Self {
             handle: AsyncMutex::new(Some(h)),

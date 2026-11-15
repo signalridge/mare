@@ -106,22 +106,27 @@ end}
         client.handler = lambda message: {"totals": {k: 0 for k in ["input", "output", "cache_read", "cache_write", "cost", "requests", "subscription_requests", "side_requests", "last_context", "last_cache_read"]}, "context_tokens": 7, "rate_limits": {}}
         assert client.call("usage.get", {"session_id": session})["context_tokens"] == 7
         client.handler = lambda message: message["params"]["registration_id"] + ":" + message["params"]["arguments"]["text"]
-        # the call is bound to its session: a switch while the backend answers makes it stale
+        # the call is bound to its session and holds it: a switch attempted while the backend
+        # answers is refused (retry), and the call reports the session it was bound to
         totals = {k: 0 for k in ["input", "output", "cache_read", "cache_write", "cost", "requests", "subscription_requests", "side_requests", "last_context", "last_cache_read"]}
         others = {"totals": totals, "context_tokens": 0, "set_context": {}, "cost_text": "$0", "rate_limits": {}}
+        switch_replies = []
         def switch_then_answer(message):
             if message["params"]["method"] != "get":
-                return others[message["params"]["method"]]  # other plugins reacting to the switch
+                return others[message["params"]["method"]]  # other plugins' calls
             assert message["params"].get("session_id") == session, "the callback names the bound session"
             switched = client.request("session.new", {})
             while True:
                 reply = client.read()
                 if reply.get("id") == switched:
+                    switch_replies.append(reply)
                     break
                 client.dispatch(reply)
             return {"totals": totals, "context_tokens": 7, "rate_limits": {}}
         client.handler = switch_then_answer
-        refused(lambda: client.call("usage.get", {"session_id": session}), "switched away")
+        assert client.call("usage.get", {"session_id": session})["context_tokens"] == 7
+        assert "error" in switch_replies[0] and "retry" in switch_replies[0]["error"]["message"], switch_replies
+        assert client.call("session.new", {}), "the switch succeeds once the bound call is done"
         client.handler = lambda message: message["params"]["registration_id"] + ":" + message["params"]["arguments"]["text"]
         assert client.call("services.unregister", {"id": remote_usage["id"]})["removed"] is True
         # only contracts that can cross the wire whole are remotely replaceable (API2)
