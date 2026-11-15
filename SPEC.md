@@ -1147,7 +1147,7 @@ mare.tool.command {
 **四、协议定义和兼容**
 
 - 照 Codex 的 `app-server-protocol`：协议的所有类型集中在一个 crate 里（`mare-protocol`），从 Rust 类型自动导出 JSON Schema；
-- 协议版本为 2.0；`initialize` 显式声明版本，服务端拒绝不同主版本；未声明版本按当前 2.0 契约处理。新增字段和方法不升主版本，删除或者改名必须升主版本；
+- 协议版本为 `major.minor`，当前值以 `mare rpc schema` 的 `protocolVersion` 为准；`initialize` 显式声明版本，服务端拒绝不同主版本；未声明版本按当前契约处理。新增字段和方法不升主版本，删除或者改名必须升主版本。第 5.8.1 节的统一重构完成时升到 3.0，一次改完，不留别名；
 - schema 做快照测试，协议被悄悄改动时测试失败；
 - `mare rpc schema` 打印当前协议的 JSON Schema，其他语言可以照着写客户端，或者自动生成。
 
@@ -1160,6 +1160,47 @@ mare.tool.command {
 - Headless JSON 的 `session`、`turn.failed`、`settled` 和 `lagged` 是前端保留记录名；插件事件不能用这些名字伪造控制记录。
 
 **六、测试**：一个最小的 Python 示例客户端放进测试目录，覆盖启动、发消息、收事件、注册工具并被调用、hook 拦截、中断这几步，同时当作集成测试。
+
+### 5.8.1 公开接口的唯一真相与派生（2026-11-15 定，照 Neovim 的 API 元数据；完整调查见协调记录 review/api-semantics）
+
+Lua API 和 RPC 必须**同一套语义**（概念和对象、归属和释放、错误、取消、版本），**写法可以不同**（Lua 同步风格、传函数；RPC 异步、反向请求）。同一套语义只能靠一份定义派生两边，不能靠手工同步：Neovim 的 C 定义同时生成 `vim.api` 和 msgpack-RPC，从不漂移；WezTerm 两边手写，`send-text` 和 `pane:send_text` 的默认值已经相反。
+
+**一、三层，各有唯一真相**
+
+| 层 | 唯一真相 | 派生 |
+|---|---|---|
+| 协议层：信封、`initialize`、`shutdown`、事件流、`$/cancelRequest`、通用注册与回调方法、内置事件载荷 | `mare-protocol` 的 Rust 类型（照 Codex `app-server-protocol`） | JSON Schema（`mare rpc schema`）；事件载荷的 LuaLS 类型 |
+| 领域 API：每一个服务方法 | 服务契约（`types/mare/services/contracts.lua` 扩展为完整规格：`doc`、参数和结果的 JSON Schema、参数顺序 `order`、`expose = both/lua/remote`、`access = primary/peer`、回调参数） | LuaLS 服务类型、RPC 方法和 schema 条目、文档、RPC 访问名单；Lua 与 RPC 的适配由内核在加载契约时派生，不做编译期代码生成 |
+| 原语：`mare.fs`、`mare.proc`、`mare.text`、`ui.*`、任务等 | 手写 LuaLS（同 Neovim 的 `vim.*` 便捷层） | 文档；默认只在 Lua 侧，确实需要远程时加契约条目 |
+
+和 Neovim 的差别：Neovim 的真相是 C 实现本身；mare 的服务由可替换的 Lua 插件实现，所以真相是**契约**而不是实现。第三方插件用同样方式声明自己的服务契约，`services.list` 在运行时列出全部契约（相当于 `nvim_get_api_info`）。
+
+**二、映射规则**
+
+- **命名**：操作名 `service.method`，全部 snake_case（Lua `ctx.theme:cancel_preview()`，RPC `theme.cancel_preview`）；**线上字段名也全部 snake_case**（事件、工具和服务参数原样透传，只有这条能全局成立）；内核事件名保持 `namespace/kebab-name`；通知和方法同样命名（`fs.changed`、`process.output_delta`），`$/cancelRequest` 是唯一协议级例外；下划线开头的名字不进公开类型。
+- **一个领域一个根名，以 Lua 侧的名字为准**：`pkg`（不是 `packages`）、`proc`（不是 `process`）、`spill`（不是 `save`），`commands.run`（不是 `command.run`）。CLI 子命令用同一名词。
+- **注册与释放**：Lua 返回幂等的释放函数，归属 ctx 释放时自动调用；RPC 返回 `{registration_id}`，**唯一的** `registrations.release {registration_id}` 取代各领域的 unregister / unsubscribe / unwatch；连接关闭立即释放该连接的全部注册并取消进行中的调用。
+- **回调**：契约里声明函数类型的参数及其参数和结果 schema；Lua 直接传函数，RPC 变成带 `registration_id` 的反向请求，受能力声明约束，沿用现有超时和 `$/cancelRequest`。压缩阶段、Markdown presenter 等由此自然具备远程注册能力。
+- **转换严格**：任何方向的值不能编码就让调用失败，策略类 hook 一律拒绝，不替换成 null。默认行为属于派发类别，由生产者声明（例如“必须明确决定”），RPC 层不按事件名判断。
+- **错误**：一个错误值 `{code, message, data?}`，`code` 来自统一词表（合并 `StateErrorCode`、`net`、`llm kind`、服务调用错误）；Lua 抛出带字符串形式的表，RPC 用 JSON-RPC 错误且 `data.code` 相同。预期结果（busy、conflict、stale）是结果里的 `status`，不是错误。
+- **取消**：Lua `opts.cancel`、RPC `$/cancelRequest`、两边的归属释放，结束码都是 `cancelled`。
+- **版本**：一个 API 版本同时适用于 Lua 和 RPC，`initialize` 返回、Lua 可读；保留 schema 快照测试；发布前不加 `since`、废弃级别或实验开关。
+
+**三、边缘通用接口**：某个插件先需要的能力可以进核心，条件是按能力命名、有契约和文档、任何插件可用、有归属和释放语义；核心不判断插件名，不写死某个插件的事件名或字段。
+
+**四、一致性检查**（进 `just accept`）：`expose = both` 的契约方法在 `mare rpc schema` 和生成的 LuaLS 里都存在且 schema 相同；RPC 里没有契约之外的领域方法（协议层方法是明确的短名单）；每个契约方法都由内置提供者实现；手写原语类型里的函数在运行时都存在，运行时的公开函数都有类型；生成文件是最新的。
+
+**五、迁移顺序**（每迁一个领域就删掉它的手写副本和专用 RPC 模块，不留双路径，不加别名）
+
+1. 去掉 RPC hook 参数的有损转换和按事件名的默认值（安全项，独立先做）；
+2. 契约带 schema，内核据此派生适配；先迁 `theme`、`usage`、`llm`，删除它们手写的导出、RPC 模块和协议结构；
+3. 一致性检查上线；
+4. 从契约生成 LuaLS 服务类型、RPC schema 条目和文档；
+5. 统一注册模型和回调，迁 `tools`、`commands`、`web`、`message`、压缩阶段、presenter；
+6. 迁其余领域（`session`、`mcp`、`agent` 的提示与队列、`output`、`terminal` 等），同时套用命名规则和错误词表；
+7. 全部完成后协议升到 3.0。
+
+完成后 `crates/mare-cli/src/rpc` 只剩协议层和通用桥，不再认识任何领域名。插件仓库只按契约开发，缺口反馈给核心（第 5.3 节）。不做：给原语全部开远程、从 Rust 类型生成 Lua 类型或反过来、SDK、第二种传输、通用 `mare call` 命令。
 
 ### 5.9 权限插件 `permissions`（内置插件，默认启用；两层：沙箱加审批；沙箱实现照 dsh，功能照 dsh 和 Cursor CLI）
 
