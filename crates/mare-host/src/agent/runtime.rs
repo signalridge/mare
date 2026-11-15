@@ -74,7 +74,7 @@ pub(super) struct ChildRuntimeArgs {
     pub(super) cancel: CancellationToken,
     pub(super) ev_tx: mpsc::Sender<TapEvent>,
     pub(super) steer_rx: mpsc::UnboundedReceiver<(String, Option<String>)>,
-    pub(super) res_tx: watch::Sender<Option<Result<serde_json::Value, String>>>,
+    pub(super) res_tx: watch::Sender<Option<Result<serde_json::Value, super::ChildError>>>,
     pub(super) lifecycle: Option<mpsc::UnboundedSender<ChildEvent>>,
     pub(super) registry: AgentRegistry,
     pub(super) meta: ChildEndMeta,
@@ -142,7 +142,7 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
                 let _ = transcript.close(false);
             }
             emit_child_end(&args.registry, args.lifecycle.as_ref(), args.meta, ChildEndOutcome::failed(msg.clone()));
-            let _ = args.res_tx.send(Some(Err(msg)));
+            let _ = args.res_tx.send(Some(Err(super::ChildError::Failed(msg))));
             return;
         }
     };
@@ -180,17 +180,17 @@ fn run_child_thread(mut args: ChildRuntimeArgs) {
         if let Err(e) = t.borrow_mut().close(ok)
             && res.is_ok()
         {
-            res = Err(format!("closing child transcript: {e:#}"));
+            res = Err(super::ChildError::Failed(format!("closing child transcript: {e:#}")));
         }
     }
     let ok = res.as_ref().is_ok_and(|v| v.get("error").is_none_or(serde_json::Value::is_null));
     let error = match &res {
         Ok(v) => v.get("error").and_then(|e| e.as_str()).map(str::to_string),
-        Err(e) => Some(e.clone()),
+        Err(e) => Some(e.to_string()),
     };
     let (status, status_str) = if ok {
         (AgentStatus::Completed, "completed")
-    } else if was_cancelled || error.as_deref() == Some("cancelled") {
+    } else if was_cancelled || matches!(res, Err(super::ChildError::Cancelled)) {
         (AgentStatus::Cancelled, "cancelled")
     } else {
         (AgentStatus::Failed, "failed")
@@ -226,9 +226,9 @@ struct ChildHostArgs {
     child_id: u64,
 }
 
-async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, String> {
+async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, super::ChildError> {
     if args.cancel.is_cancelled() {
-        return Err("cancelled".into());
+        return Err(super::ChildError::Cancelled);
     }
     let startup = Host::new_child(
         HostOptions {
@@ -247,11 +247,11 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, St
     );
     let host = tokio::select! {
         biased;
-        _ = args.cancel.cancelled() => return Err("cancelled".into()),
-        host = startup => host.map_err(|e| e.to_string())?,
+        _ = args.cancel.cancelled() => return Err(super::ChildError::Cancelled),
+        host = startup => host.map_err(|e| super::ChildError::Failed(e.to_string()))?,
     };
     if let Some(t) = &args.transcript {
-        crate::child_transcript::install(&host, t.clone()).map_err(|e| e.to_string())?;
+        crate::child_transcript::install(&host, t.clone()).map_err(|e| super::ChildError::Failed(e.to_string()))?;
     }
     // the child's identity (`mare.agent_id`): background jobs it starts belong to it,
     // not to the main agent (SPEC §5.7)
@@ -288,9 +288,9 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, St
         biased;
         _ = args.cancel.cancelled() => {
             let _ = host.abort().await;
-            Err("cancelled".to_string())
+            Err(super::ChildError::Cancelled)
         },
-        r = host.prompt(&args.prompt, opts) => r.map_err(|e| e.to_string()),
+        r = host.prompt(&args.prompt, opts) => r.map_err(|e| super::ChildError::Failed(e.to_string())),
     };
     steer_task.abort();
     let persist_error = host.service_table("agent").and_then(|svc| {
@@ -298,7 +298,7 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, St
     });
     host.shutdown().await;
     if let Some(error) = persist_error {
-        return Err(format!("child transcript persistence failed: {error}"));
+        return Err(super::ChildError::Failed(format!("child transcript persistence failed: {error}")));
     }
     r
 }

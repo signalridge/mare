@@ -1226,7 +1226,7 @@ impl UserData for TaskHandle {
         // task:wait() -> results... (raises the task's error)
         m.add_async_method("wait", |_, this, ()| async move {
             if let Some(rx) = this.result_rx.lock().await.take() {
-                let r = rx.await.unwrap_or_else(|_| Err(mlua::Error::runtime("task cancelled")));
+                let r = rx.await.unwrap_or_else(|_| Err(mlua::Error::runtime("cancelled")));
                 *this.result.lock().unwrap() = Some(r);
             } else if let Some(h) = this.handle.lock().await.take() {
                 let _ = h.await;

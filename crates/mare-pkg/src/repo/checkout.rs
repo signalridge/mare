@@ -37,10 +37,10 @@ pub(crate) fn flag_local_changes(o: &PkgOptions, dir: &Path, log: Log) {
 /// A clone / fetch failure with what to check: credentials are never prompted for, so a private
 /// repository the system git can't authenticate to fails right away (SPEC §3.3).
 pub(crate) fn remote_error(e: anyhow::Error, url: &str) -> anyhow::Error {
-    let msg = format!("{e:#}");
-    if msg.contains("cancelled") || msg.contains("timed out") {
+    if e.downcast_ref::<git::AbortError>().is_some() {
         return e;
     }
+    let msg = format!("{e:#}");
     if git::is_auth_failure(&msg) {
         anyhow::anyhow!(
             "authentication failed (mare never prompts for credentials; the system git's credential helper / ssh agent must have them) — check with `git ls-remote {url}`: {msg}"
@@ -52,7 +52,7 @@ pub(crate) fn remote_error(e: anyhow::Error, url: &str) -> anyhow::Error {
 
 pub(crate) fn stop_if_cancelled() -> Result<()> {
     if cancelled() {
-        bail!("cancelled");
+        return Err(git::AbortError::Cancelled { what: None }.into());
     }
     Ok(())
 }

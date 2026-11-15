@@ -75,7 +75,7 @@ pub struct AgentWaitResult {
 
 pub(crate) struct AgentEntry {
     pub info: AgentInfo,
-    pub result_rx: watch::Receiver<Option<Result<serde_json::Value, String>>>,
+    pub result_rx: watch::Receiver<Option<Result<serde_json::Value, crate::agent::ChildError>>>,
     pub cancel: CancellationToken,
     pub steer: mpsc::UnboundedSender<(String, Option<String>)>,
     pub collected: bool,
@@ -260,7 +260,7 @@ impl AgentRegistry {
             rx.wait_for(Option::is_some)
                 .await
                 .map(|value| value.clone().unwrap())
-                .unwrap_or_else(|_| Err("agent task dropped".into()))
+                .unwrap_or_else(|_| Err(crate::agent::ChildError::Failed("agent task dropped".into())))
         };
 
         let outcome = match (timeout_ms.filter(|ms| *ms > 0), cancel) {
@@ -323,7 +323,7 @@ impl AgentRegistry {
             }
             Err(err) => {
                 let status = info_status.filter(|s| *s != AgentStatus::Running).unwrap_or_else(|| {
-                    if agent_cancel.is_cancelled() || err == "cancelled" {
+                    if agent_cancel.is_cancelled() || matches!(err, crate::agent::ChildError::Cancelled) {
                         AgentStatus::Cancelled
                     } else {
                         AgentStatus::Failed
@@ -336,7 +336,7 @@ impl AgentRegistry {
                     text: None,
                     messages: None,
                     usage: None,
-                    error: Some(err),
+                    error: Some(err.to_string()),
                 }
             }
         })
@@ -362,7 +362,7 @@ mod tests {
 
     type DummyEntry = (
         AgentEntry,
-        watch::Sender<Option<Result<serde_json::Value, String>>>,
+        watch::Sender<Option<Result<serde_json::Value, crate::agent::ChildError>>>,
         mpsc::UnboundedReceiver<(String, Option<String>)>,
     );
 

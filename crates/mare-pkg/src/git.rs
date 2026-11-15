@@ -13,6 +13,27 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use tokio_util::sync::CancellationToken;
 
+/// Typed cancellation/timeout error for git and package lock operations.
+#[derive(Debug)]
+pub(crate) enum AbortError {
+    Cancelled { what: Option<String> },
+    TimedOut { what: String, secs: f64 },
+}
+
+impl std::fmt::Display for AbortError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled { what: Some(what) } => write!(f, "git {what} cancelled"),
+            Self::Cancelled { what: None } => f.write_str("cancelled"),
+            Self::TimedOut { what, secs } => {
+                write!(f, "git {what} timed out after {secs}s (mare.o.pkg.timeout) and was stopped")
+            }
+        }
+    }
+}
+
+impl std::error::Error for AbortError {}
+
 /// Variables that point git at a particular repository (`git rev-parse --local-env-vars`, minus
 /// the user's `GIT_CONFIG*`): a git hook exports them, and a mare started from one would
 /// otherwise run every package command against that repository (lazy.nvim clears `GIT_DIR`,
@@ -396,7 +417,7 @@ fn run_with(
     env: &[(&str, &str)],
 ) -> Result<String> {
     if cancelled() {
-        bail!("cancelled");
+        return Err(AbortError::Cancelled { what: None }.into());
     }
     let mut c = Command::new("git");
     if let Some(d) = dir {
@@ -421,22 +442,19 @@ fn run_with(
     let out = reader(child.stdout.take().expect("piped"));
     let err = reader(child.stderr.take().expect("piped"));
     let start = Instant::now();
+    let what = args.iter().find(|a| !a.starts_with('-')).copied().unwrap_or("git");
     let stopped = loop {
         if let Some(st) = child.try_wait().context("waiting for git")? {
             break Ok(st);
         }
         if cancelled() {
-            break Err("cancelled".to_string());
+            break Err(AbortError::Cancelled { what: Some(what.to_string()) });
         }
         if start.elapsed() >= timeout {
-            break Err(format!(
-                "timed out after {}s (mare.o.pkg.timeout) and was stopped",
-                timeout.as_secs_f64().round().max(1.0)
-            ));
+            break Err(AbortError::TimedOut { what: what.to_string(), secs: timeout.as_secs_f64().round().max(1.0) });
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let what = args.iter().find(|a| !a.starts_with('-')).copied().unwrap_or("git");
     let status = match stopped {
         Ok(st) => st,
         Err(why) => {
@@ -444,7 +462,7 @@ fn run_with(
             _job.terminate();
             kill_tree(&mut child);
             let _ = child.wait();
-            bail!("git {what} {why}");
+            return Err(why.into());
         }
     };
     // a grandchild that outlived git may still hold the pipes: don't wait on it forever

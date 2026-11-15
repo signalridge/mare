@@ -41,7 +41,7 @@ pub(crate) fn acquire_file_lock(path: &Path) -> Result<ProcessLockGuard> {
     .with_context(|| format!("opening lock {}", path.display()))?;
     loop {
         if cancelled() {
-            bail!("cancelled");
+            return Err(crate::git::AbortError::Cancelled { what: None }.into());
         }
         match f.try_lock() {
             Ok(()) => return Ok(ProcessLockGuard(Some(f))),

@@ -28,10 +28,25 @@ pub struct ChildEvents(pub mpsc::UnboundedSender<ChildEvent>);
 struct ChildBindings(std::sync::Mutex<std::collections::HashMap<u64, serde_json::Value>>);
 static NEXT_CHILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ChildError {
+    Cancelled,
+    Failed(String),
+}
+
+impl std::fmt::Display for ChildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Cancelled => f.write_str("cancelled"),
+            Self::Failed(s) => f.write_str(s),
+        }
+    }
+}
+
 pub struct AgentHandle {
     id: String,
     events: AsyncMutex<mpsc::Receiver<TapEvent>>,
-    result: watch::Receiver<Option<Result<serde_json::Value, String>>>,
+    result: watch::Receiver<Option<Result<serde_json::Value, ChildError>>>,
     cancel: CancellationToken,
     steer: mpsc::UnboundedSender<(String, Option<String>)>,
 }
@@ -61,10 +76,10 @@ impl UserData for AgentHandle {
                 .wait_for(Option::is_some)
                 .await
                 .map(|value| value.clone().unwrap())
-                .unwrap_or_else(|_| Err("agent task dropped".into()));
+                .unwrap_or_else(|_| Err(ChildError::Failed("agent task dropped".into())));
             match result {
                 Ok(v) => json_to_lua(&lua, &v),
-                Err(e) => Err(rt_err(e)),
+                Err(e) => Err(rt_err(e.to_string())),
             }
         });
         m.add_method("cancel", |_, this, ()| {
@@ -398,7 +413,7 @@ mod tests {
         let expected = outcome.clone().unwrap_or_else(|| Err("agent task dropped".into()));
         match outcome {
             Some(result) => {
-                tx.send(Some(result)).unwrap();
+                tx.send(Some(result.map_err(ChildError::Failed))).unwrap();
             }
             None => drop(tx),
         }

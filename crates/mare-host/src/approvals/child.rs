@@ -10,6 +10,46 @@ use mlua::{MultiValue, Value};
 use crate::Host;
 use crate::approvals::{approval_queue, child_events, proposed_rule, shared_rule};
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ApprovalSource {
+    Rule,
+    User,
+    Policy,
+    None,
+    Error,
+    Reviewer,
+    Cancelled,
+    ApprovalPolicy,
+}
+
+impl ApprovalSource {
+    fn from_wire(raw: Option<&str>) -> Self {
+        match raw {
+            Some("rule") => Self::Rule,
+            Some("user") => Self::User,
+            Some("policy") => Self::Policy,
+            Some("none") => Self::None,
+            Some("error") => Self::Error,
+            Some("reviewer") => Self::Reviewer,
+            Some("cancelled") => Self::Cancelled,
+            _ => Self::ApprovalPolicy,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Rule => "rule",
+            Self::User => "user",
+            Self::Policy => "policy",
+            Self::None => "none",
+            Self::Error => "error",
+            Self::Reviewer => "reviewer",
+            Self::Cancelled => "cancelled",
+            Self::ApprovalPolicy => "approval-policy",
+        }
+    }
+}
+
 impl Host {
     /// Child-agent lifecycle (mare.agent.spawn) → `agent/child-start {id, label}` /
     /// `agent/child-end {id, ok}` on this host's kernel.
@@ -217,9 +257,9 @@ impl Host {
         };
         let (mut vote, mut source, mut human_approved) = tokio::select! {
             biased;
-            _ = reply.closed() => (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), "cancelled", false),
+            _ = reply.closed() => (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), ApprovalSource::Cancelled.as_str(), false),
             decision = decision => if reply.is_closed() {
-                (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), "cancelled", false)
+                (serde_json::json!({ "decision": "deny", "reason": "sub-agent cancelled" }), ApprovalSource::Cancelled.as_str(), false)
             } else { decision },
         };
         // Rules and mandatory policy listeners may have changed while waiting. A newly observed
@@ -531,16 +571,7 @@ impl Host {
             vote["decision"] = "deny".into();
             vote["unavailable"] = true.into();
         }
-        let source = match vote["source"].as_str() {
-            Some("rule") => "rule",
-            Some("user") => "user",
-            Some("policy") => "policy",
-            Some("none") => "none",
-            Some("error") => "error",
-            Some("reviewer") => "reviewer",
-            Some("cancelled") => "cancelled",
-            _ => "approval-policy",
-        };
+        let source = ApprovalSource::from_wire(vote["source"].as_str()).as_str();
         if let Some(object) = vote.as_object_mut() {
             object.remove("source");
             object.remove("outcome");
