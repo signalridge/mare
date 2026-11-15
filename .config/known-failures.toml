@@ -10,11 +10,4 @@
 #             from another one in the same test
 # reason    = the root cause, or plainly that it is not located yet and what is known
 
-[[known]]
-test = "mare-cli::all$suite::session::resume::core_and_lookup::resume_matches_an_id_prefix_or_a_name_and_refuses_ambiguity"
-platforms = ["linux"]
-symptom = "/resume ALPHA did not switch to abc11111-x: session is"
-reason = "not located: the ambiguity notice works; /resume ALPHA leaves S:info().id unchanged (the failure prints the session and notices)"
-since = "ecfa75a8"
-ledger = "MG1"
-expires = 2026-11-29
+# (no entries: every MG1 failure is fixed or does not reproduce on every run of a clean main)
