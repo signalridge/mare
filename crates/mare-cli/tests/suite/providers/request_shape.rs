@@ -323,3 +323,309 @@ async fn anthropic_deferred_mcp_tool_search_preserves_tools_array_and_cache() {
     })
     .await
 }
+
+/// Regression after pi `anthropic-error-tool-result-images.test.ts:67-140` (#10794):
+/// Anthropic rejects error tool results that contain images, so images in `is_error` tool results
+/// are replaced with a placeholder and moved into a subsequent `user` message after all tool
+/// results of the turn.
+#[tokio::test]
+async fn anthropic_error_tool_result_splits_images_into_subsequent_user_message() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let script = r#"
+            local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local history = {
+                { role = "user", content = { { type = "text", text = "Show the screenshots" } } },
+                { role = "assistant", content = {
+                    { type = "tool_call", id = "call-1", name = "codemode", arguments = {} },
+                    { type = "tool_call", id = "call-2", name = "read", arguments = {} },
+                } },
+                { role = "tool_result", tool_call_id = "call-1", tool_name = "codemode", is_error = true,
+                  content = {
+                      { type = "text", text = "Script failed" },
+                      { type = "image", data = "AAAA", mime = "image/png" },
+                      { type = "image", data = "CCCC", mime = "image/png" },
+                      { type = "text", text = "Script error" },
+                  } },
+                { role = "tool_result", tool_call_id = "call-2", tool_name = "read", is_error = false,
+                  content = { { type = "text", text = "ok" } } },
+            }
+            return LLM:stream(nil, {
+                model = m,
+                system = "SYS",
+                messages = history,
+            }, function() end)
+        "#;
+        let f = h.lua().load(script).into_function().unwrap();
+        let _: mlua::Value = f.call_async(()).await.unwrap();
+
+        let body = server.requests().pop().expect("request recorded").json();
+        let msgs = body["messages"].as_array().unwrap();
+        let tr = msgs[2]["content"].as_array().unwrap();
+        assert_eq!(tr.len(), 5, "expected 2 tool_results + caption + 2 images: {tr:?}");
+        assert_eq!(tr[0]["type"], "tool_result");
+        assert_eq!(tr[0]["tool_use_id"], "call-1");
+        assert_eq!(tr[0]["is_error"], json!(true));
+        assert_eq!(tr[0]["content"], "Script failed\n(image attached after the tool results)\nScript error");
+        assert_eq!(tr[1]["type"], "tool_result");
+        assert_eq!(tr[1]["tool_use_id"], "call-2");
+        assert_eq!(tr[1]["is_error"], json!(false));
+        assert_eq!(tr[1]["content"], "ok");
+        assert_eq!(tr[2]["type"], "text");
+        assert_eq!(tr[2]["text"], "Images from the error result of tool call call-1 (codemode):");
+        assert_eq!(tr[3]["type"], "image");
+        assert_eq!(tr[3]["source"]["data"], "AAAA");
+        assert_eq!(tr[4]["type"], "image");
+        assert_eq!(tr[4]["source"]["data"], "CCCC");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn anthropic_error_tool_result_without_images_and_non_vision_unchanged() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/anthropic",
+            vec![Resp::sse(fixture("anthropic-text.sse")), Resp::sse(fixture("anthropic-text.sse"))],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "models": { "anthropic/claude-haiku-5-5": { "images": false } } }),
+        )
+        .await;
+        let script = r#"
+            local vision = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local no_img = assert(LLM:resolve(nil, "anthropic/claude-haiku-5-5"))
+            local history = {
+                { role = "user", content = { { type = "text", text = "run" } } },
+                { role = "assistant", content = {
+                    { type = "tool_call", id = "call_err_txt", name = "bash", arguments = {} },
+                } },
+                { role = "tool_result", tool_call_id = "call_err_txt", tool_name = "bash", is_error = true,
+                  content = { { type = "text", text = "exit 1" } } },
+            }
+            LLM:stream(nil, { model = vision, system = "SYS", messages = history }, function() end)
+            local img_history = {
+                { role = "user", content = { { type = "text", text = "run" } } },
+                { role = "assistant", content = {
+                    { type = "tool_call", id = "call_err_img", name = "codemode", arguments = {} },
+                } },
+                { role = "tool_result", tool_call_id = "call_err_img", tool_name = "codemode", is_error = true,
+                  content = { { type = "image", data = "IMG1", mime = "image/png" } } },
+            }
+            LLM:stream(nil, { model = no_img, system = "SYS", messages = img_history }, function() end)
+        "#;
+        let f = h.lua().load(script).into_function().unwrap();
+        let _: mlua::Value = f.call_async(()).await.unwrap();
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+        let b0 = reqs[0].json();
+        let tr0 = b0["messages"][2]["content"].as_array().unwrap();
+        assert_eq!(tr0.len(), 1, "plain error tool_result must stay single block: {tr0:?}");
+        assert_eq!(tr0[0]["content"], "exit 1");
+        assert_eq!(tr0[0]["is_error"], json!(true));
+
+        let b1 = reqs[1].json();
+        let tr1 = b1["messages"][2]["content"].as_array().unwrap();
+        assert_eq!(tr1.len(), 1, "no-image model must not emit trailing image blocks: {tr1:?}");
+        assert_eq!(tr1[0]["content"], "(image omitted: model does not support images)");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn openai_responses_error_tool_result_keeps_paired_image_and_drops_orphaned_image() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/openai",
+            vec![Resp::sse(fixture("openai-responses.sse")), Resp::sse(fixture("openai-responses.sse"))],
+        );
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let script = r#"
+            local m = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local paired_history = {
+                { role = "user", content = { { type = "text", text = "check" } } },
+                { role = "assistant", content = {
+                    { type = "tool_call", id = "call_1", name = "codemode", arguments = {} },
+                } },
+                { role = "tool_result", tool_call_id = "call_1", tool_name = "codemode", is_error = true,
+                  content = {
+                      { type = "text", text = "failed" },
+                      { type = "image", data = "AAAA", mime = "image/png" },
+                  } },
+            }
+            LLM:stream(nil, { model = m, system = "SYS", messages = paired_history }, function() end)
+
+            local orphaned_history = {
+                { role = "user", content = { { type = "text", text = "check" } } },
+                { role = "tool_result", tool_call_id = "call_orphan", tool_name = "codemode", is_error = true,
+                  content = {
+                      { type = "text", text = "orphan failed" },
+                      { type = "image", data = "ORPHAN", mime = "image/png" },
+                  } },
+            }
+            LLM:stream(nil, { model = m, system = "SYS", messages = orphaned_history }, function() end)
+        "#;
+        let f = h.lua().load(script).into_function().unwrap();
+        let _: mlua::Value = f.call_async(()).await.unwrap();
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+
+        // Paired error tool_result keeps its input_image inside function_call_output, with no extra user message.
+        let paired_input = reqs[0].json()["input"].as_array().unwrap().clone();
+        let fco = paired_input.iter().find(|it| it["type"] == "function_call_output").expect("function_call_output");
+        let output = fco["output"].as_array().expect("output array with input_image");
+        assert!(
+            output.iter().any(|b| b["type"] == "input_image"),
+            "expected input_image inside function_call_output: {output:?}"
+        );
+        assert_eq!(
+            paired_input.iter().filter(|it| it["role"] == "user").count(),
+            1,
+            "must not emit extra user message for OpenAI Responses: {paired_input:?}"
+        );
+
+        // Orphaned error tool_result is dropped completely by normalize, leaving 0 images.
+        let orphan_body = reqs[1].json();
+        assert!(
+            !orphan_body.to_string().contains("ORPHAN"),
+            "orphaned error tool_result image must be dropped: {orphan_body}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn opencode_go_anthropic_error_tool_result_image_preserves_unsigned_thinking() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENCODE_API_KEY", "test-opencode");
+        let server = MockServer::start().await;
+        server.route("/opencode-go", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-opencode-go": {
+                        "base_url": format!("{}/opencode-go", server.base),
+                        "model_routes": { "claude-*": "anthropic" },
+                    }
+                }
+            }),
+        )
+        .await;
+        let script = r#"
+            local m = assert(LLM:resolve(nil, "opencode-go/claude-haiku-5-5"))
+            local history = {
+                { role = "user", content = { { type = "text", text = "check" } } },
+                { role = "assistant", provider = "opencode-go", route = "anthropic", content = {
+                    { type = "thinking", text = "Need to inspect screenshot." },
+                    { type = "tool_call", id = "call_1", name = "codemode", arguments = {} },
+                } },
+                { role = "tool_result", tool_call_id = "call_1", tool_name = "codemode", is_error = true,
+                  content = {
+                      { type = "text", text = "failed" },
+                      { type = "image", data = "AAAA", mime = "image/png" },
+                  } },
+            }
+            return LLM:stream(nil, { model = m, system = "SYS", messages = history }, function() end)
+        "#;
+        let f = h.lua().load(script).into_function().unwrap();
+        let _: mlua::Value = f.call_async(()).await.unwrap();
+
+        let body = server.requests().pop().expect("request recorded").json();
+        let msgs = body["messages"].as_array().unwrap();
+        let asst_blocks = msgs[1]["content"].as_array().unwrap();
+        assert!(
+            asst_blocks.iter().any(|b| b["type"] == "thinking" && b["thinking"] == "Need to inspect screenshot."),
+            "unsigned thinking in current tool loop must be preserved: {asst_blocks:?}"
+        );
+        let tr = msgs[2]["content"].as_array().unwrap();
+        assert_eq!(tr[0]["type"], "tool_result");
+        assert_eq!(tr[0]["is_error"], json!(true));
+        assert_eq!(tr[0]["content"], "failed\n(image attached after the tool results)");
+        assert_eq!(tr[1]["type"], "text");
+        assert_eq!(tr[2]["type"], "image");
+        assert_eq!(tr[2]["source"]["data"], "AAAA");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn anthropic_mixed_textified_and_error_image_tool_results_flush_images_after_all_tool_results() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/anthropic", vec![Resp::sse(fixture("anthropic-text.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let script = r#"
+            local m = assert(LLM:resolve(nil, "anthropic/claude-sonnet-5-5"))
+            local history = {
+                { role = "user", content = { { type = "text", text = "run tools" } } },
+                { role = "assistant", content = {
+                    { type = "tool_call", id = "call_a", name = "read", arguments = {} },
+                    { type = "tool_call", id = "call_b1", name = "removed_tool_1", arguments = {} },
+                    { type = "tool_call", id = "call_b2", name = "removed_tool_2", arguments = {} },
+                    { type = "tool_call", id = "call_c", name = "bash", arguments = {} },
+                } },
+                { role = "tool_result", tool_call_id = "call_a", tool_name = "read", is_error = true,
+                  content = {
+                      { type = "text", text = "A failed" },
+                      { type = "image", data = "IMG_A", mime = "image/png" },
+                  } },
+                { role = "tool_result", tool_call_id = "call_b1", tool_name = "removed_tool_1", is_error = false,
+                  content = { { type = "text", text = "B1 text" } } },
+                { role = "tool_result", tool_call_id = "call_b2", tool_name = "removed_tool_2", is_error = false,
+                  content = { { type = "text", text = "B2 text" } } },
+                { role = "tool_result", tool_call_id = "call_c", tool_name = "bash", is_error = true,
+                  content = {
+                      { type = "text", text = "C failed" },
+                      { type = "image", data = "IMG_C", mime = "image/png" },
+                  } },
+            }
+            return LLM:stream(nil, {
+                model = m,
+                system = "SYS",
+                messages = history,
+                tools = {
+                    { name = "read", description = "r", parameters = { type = "object", properties = {} } },
+                    { name = "bash", description = "b", parameters = { type = "object", properties = {} } },
+                },
+            }, function() end)
+        "#;
+        let f = h.lua().load(script).into_function().unwrap();
+        let _: mlua::Value = f.call_async(()).await.unwrap();
+
+        let body = server.requests().pop().expect("request recorded").json();
+        let blocks = body["messages"][2]["content"].as_array().unwrap();
+        let first_non_tool_result_idx =
+            blocks.iter().position(|b| b["type"] != "tool_result").expect("non-tool_result block");
+        let last_tool_result_idx =
+            blocks.iter().rposition(|b| b["type"] == "tool_result").expect("tool_result block");
+        assert!(
+            last_tool_result_idx < first_non_tool_result_idx,
+            "all tool_result blocks must precede every non-tool_result block (textified results and displaced images): {blocks:?}"
+        );
+        assert_eq!(first_non_tool_result_idx, 2, "expected 2 tool_result blocks first: {blocks:?}");
+        let imgs: Vec<&str> =
+            blocks.iter().filter(|b| b["type"] == "image").filter_map(|b| b["source"]["data"].as_str()).collect();
+        assert_eq!(imgs, vec!["IMG_A", "IMG_C"]);
+        h.shutdown().await;
+    })
+    .await
+}

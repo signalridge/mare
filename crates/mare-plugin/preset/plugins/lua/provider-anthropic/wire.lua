@@ -31,6 +31,50 @@ local function clean_id(id)
 	return (string.gsub(id or "", "[^%w_%-]", "_"))
 end
 
+local ERROR_TOOL_IMAGE_PLACEHOLDER = "(image attached after the tool results)"
+
+--- Replace contiguous image runs with a single placeholder (pi `transform-messages.ts`, MIT).
+local function replace_images_with_placeholder(content, placeholder)
+	local result = {}
+	local prev_was_placeholder = false
+	for _, b in ipairs(content or {}) do
+		if b.type == "image" then
+			if not prev_was_placeholder then
+				result[#result + 1] = { type = "text", text = placeholder }
+			end
+			prev_was_placeholder = true
+		else
+			result[#result + 1] = b
+			prev_was_placeholder = (b.type == "text" and b.text == placeholder)
+		end
+	end
+	return result
+end
+
+--- Split images out of an error tool result (pi `transform-messages.ts:14-40`, MIT).
+local function split_error_tool_result_images(msg, tool_call_id)
+	if not msg.is_error then
+		return nil
+	end
+	local images = {}
+	for _, b in ipairs(msg.content or {}) do
+		if b.type == "image" then
+			images[#images + 1] = b
+		end
+	end
+	if #images == 0 then
+		return nil
+	end
+	local id = tool_call_id or msg.tool_call_id or ""
+	local caption = msg.tool_name and ("Images from the error result of tool call %s (%s):"):format(id, msg.tool_name)
+		or ("Images from the error result of tool call %s:"):format(id)
+	return {
+		content = replace_images_with_placeholder(msg.content, ERROR_TOOL_IMAGE_PLACEHOLDER),
+		caption = caption,
+		images = images,
+	}
+end
+
 --- convert_messages(messages, no_cache, opts?) — opts.provider: the request's provider (thinking
 --- and server blocks are replayed only to the provider that produced them; "anthropic" when
 --- omitted); opts.replay_unsigned: thinking without a signature (opencode Go's gateway returns it
@@ -79,9 +123,19 @@ function M.convert_messages(messages, no_cache, opts)
 			pending_displaced = {}
 		end
 	end
+	local function has_more_tool_results(idx)
+		for j = idx + 1, #messages do
+			local r = messages[j].role
+			if r == "tool_result" then
+				return true
+			elseif r == "assistant" then
+				return false
+			end
+		end
+		return false
+	end
 	for i, m in ipairs(messages) do
 		if m.role == "user" then
-			flush_displaced()
 			local blocks = {}
 			for _, b in ipairs(m.content) do
 				if b.type == "text" and b.text ~= "" then
@@ -96,7 +150,16 @@ function M.convert_messages(messages, no_cache, opts)
 					}
 				end
 			end
-			push("user", blocks)
+			if has_more_tool_results(i) then
+				-- Textified tool result inside a tool_result group: defer alongside displaced
+				-- error images so every tool_result block precedes non-tool_result blocks.
+				for _, b in ipairs(blocks) do
+					pending_displaced[#pending_displaced + 1] = b
+				end
+			else
+				flush_displaced()
+				push("user", blocks)
+			end
 		elseif m.role == "assistant" then
 			flush_displaced()
 			local same = m.provider == nil or m.provider == provider
@@ -127,8 +190,10 @@ function M.convert_messages(messages, no_cache, opts)
 			end
 			push("assistant", blocks)
 		elseif m.role == "tool_result" then
+			local tool_use_id = clean_id(m.tool_call_id)
+			local split = split_error_tool_result_images(m, tool_use_id)
 			local parts = {}
-			for _, b in ipairs(m.content) do
+			for _, b in ipairs(split and split.content or m.content) do
 				if b.type == "text" then
 					parts[#parts + 1] = b.text
 				end
@@ -152,7 +217,7 @@ function M.convert_messages(messages, no_cache, opts)
 				push("user", {
 					{
 						type = "tool_result",
-						tool_use_id = clean_id(m.tool_call_id),
+						tool_use_id = tool_use_id,
 						content = mare.json.array(refs),
 						is_error = false,
 					},
@@ -164,11 +229,20 @@ function M.convert_messages(messages, no_cache, opts)
 				push("user", {
 					{
 						type = "tool_result",
-						tool_use_id = clean_id(m.tool_call_id),
+						tool_use_id = tool_use_id,
 						content = text,
 						is_error = m.is_error or false,
 					},
 				})
+				if split then
+					pending_displaced[#pending_displaced + 1] = { type = "text", text = split.caption }
+					for _, img in ipairs(split.images) do
+						pending_displaced[#pending_displaced + 1] = {
+							type = "image",
+							source = { type = "base64", media_type = img.mime or "image/png", data = img.data },
+						}
+					end
+				end
 			end
 		end
 	end
