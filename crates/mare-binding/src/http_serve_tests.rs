@@ -1887,10 +1887,10 @@ async fn unread_large_body_disconnect_cancels_and_releases_permits() {
                 )
                 .unwrap();
 
-            let srv: mlua::AnyUserData = lua
-                .load(
-                    r#"
-                    return mare.http.serve {
+            let (srv, hooks) = start_serve_with_hooks(
+                &lua,
+                r#"
+                    {
                         max_connections = 1,
                         max_concurrency = 1,
                         handler = function(req)
@@ -1904,12 +1904,13 @@ async fn unread_large_body_disconnect_cancels_and_releases_permits() {
                         end
                     }
                 "#,
-                )
-                .eval_async()
-                .await
-                .unwrap();
+            )
+            .await;
 
             let addr: String = srv.call_method("addr", ()).unwrap();
+            let mut stalled_notified = std::pin::pin!(hooks.on_duplex_stalled.notified());
+            stalled_notified.as_mut().enable();
+
             let mut stream = TcpStream::connect(&addr).await.unwrap();
             let body = vec![b'a'; 128 * 1024];
             let header = format!("POST /wait HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {}\r\n\r\n", body.len());
@@ -1918,6 +1919,9 @@ async fn unread_large_body_disconnect_cancels_and_releases_permits() {
             stream.flush().await.unwrap();
 
             tokio::time::timeout(Duration::from_secs(3), started_rx).await.unwrap().unwrap();
+            tokio::time::timeout(Duration::from_secs(3), stalled_notified)
+                .await
+                .expect("64 KiB duplex must saturate before disconnect");
             drop(stream);
 
             tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
@@ -2316,6 +2320,212 @@ async fn ws_inbound_overflow_delivers_policy_close_frame() {
             deadline.await.unwrap();
             assert!(got_policy_close, "client must receive Policy(1008) Close frame on inbound overflow");
 
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn queued_expect_continue_disconnect_releases_conn_permit() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (hold_started_tx, hold_started_rx) = oneshot::channel::<()>();
+            let hold_started_tx = Arc::new(std::sync::Mutex::new(Some(hold_started_tx)));
+            let hold_release = Arc::new(tokio::sync::Notify::new());
+            let hold_release_c = hold_release.clone();
+
+            lua.globals()
+                .set(
+                    "notify_hold_started",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = hold_started_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "wait_hold_release",
+                    lua.create_async_function(move |_, ()| {
+                        let n = hold_release_c.clone();
+                        async move {
+                            n.notified().await;
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let (srv, hooks) = start_serve_with_hooks(
+                &lua,
+                r#"
+                    {
+                        max_connections = 2,
+                        max_concurrency = 1,
+                        handler = function(req)
+                            if req.path == "/hold" then
+                                notify_hold_started()
+                                wait_hold_release()
+                                return { status = 200, body = "held" }
+                            end
+                            return { status = 200, body = "ok" }
+                        end
+                    }
+                "#,
+            )
+            .await;
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+
+            // Connection 1 holds max_concurrency=1 and 1 of 2 connection permits (keep-alive).
+            let mut conn1 = TcpStream::connect(&addr).await.unwrap();
+            conn1.write_all(format!("GET /hold HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), hold_started_rx).await.unwrap().unwrap();
+
+            // Connection 2 sends Expect: 100-continue and queues for req_sem, then disconnects.
+            let mut permit_wait = std::pin::pin!(hooks.on_req_permit_wait.notified());
+            permit_wait.as_mut().enable();
+            let mut conn2 = TcpStream::connect(&addr).await.unwrap();
+            conn2
+                .write_all(
+                    format!(
+                        "POST /queued HTTP/1.1\r\nHost: {addr}\r\nExpect: 100-continue\r\nContent-Length: 100\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(3), permit_wait)
+                .await
+                .expect("queued request must enter req_sem permit wait");
+            drop(conn2);
+
+            // Release conn1's request while keeping conn1's keep-alive TCP socket open
+            // (so conn1 still holds 1 of 2 connection permits).
+            hold_release.notify_one();
+            let mut buf = [0u8; 256];
+            let n = tokio::time::timeout(Duration::from_secs(3), tokio::io::AsyncReadExt::read(&mut conn1, &mut buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(String::from_utf8_lossy(&buf[..n]).contains("held"));
+
+            // Connection 3 can only succeed if disconnected conn2 released its connection permit.
+            let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))
+                .await
+                .expect("connection permit must be released when queued request disconnects")
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "ok");
+
+            drop(conn1);
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn ws_last_frame_processing_over_20ms_not_aborted_before_next_recv() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (trigger_send_tx, trigger_send_rx) = oneshot::channel::<()>();
+            let trigger_send_rx = Arc::new(tokio::sync::Mutex::new(Some(trigger_send_rx)));
+            let (done_tx, done_rx) = oneshot::channel::<(String, String)>();
+            let done_tx = Arc::new(std::sync::Mutex::new(Some(done_tx)));
+
+            lua.globals()
+                .set(
+                    "wait_trigger_send",
+                    lua.create_async_function(move |_, ()| {
+                        let rx = trigger_send_rx.clone();
+                        async move {
+                            if let Some(rx) = rx.lock().await.take() {
+                                let _ = rx.await;
+                            }
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "sleep_ms",
+                    lua.create_async_function(|_, ms: u64| async move {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            lua.globals()
+                .set(
+                    "report_last_frame_done",
+                    lua.create_function(move |_, (msg, why): (String, String)| {
+                        if let Some(tx) = done_tx.lock().unwrap().take() {
+                            let _ = tx.send((msg, why));
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let (srv, hooks) = start_serve_with_hooks(
+                &lua,
+                r#"
+                    {
+                        handler = function(req)
+                            local ws, err = req:upgrade()
+                            assert(ws, err)
+                            wait_trigger_send()
+                            -- Trigger write-side error so reader exits without terminal while last-frame is queued.
+                            ws:send("fail")
+                            req.cancel:wait()
+                            local data, cerr = ws:recv()
+                            assert(data == "last-frame", "expected last-frame, got: " .. tostring(cerr))
+                            -- Process last frame for >20ms; must not be aborted before next recv().
+                            sleep_ms(60)
+                            local next_data, next_err = ws:recv()
+                            assert(next_data == nil, "expected closed on next recv")
+                            report_last_frame_done(data, next_err or "")
+                            return nil
+                        end
+                    }
+                "#,
+            )
+            .await;
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let (mut ws, resp) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+            assert_eq!(resp.status(), 101);
+
+            let mut pushed = std::pin::pin!(hooks.on_inbound_push.notified());
+            pushed.as_mut().enable();
+            ws.send(ClientWsMsg::Text("last-frame".into())).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), pushed)
+                .await
+                .expect("last-frame must be queued in inbound before write failure");
+
+            hooks.fail_ws_writes.store(true, std::sync::atomic::Ordering::Release);
+            let _ = trigger_send_tx.send(());
+
+            let (msg, why) = tokio::time::timeout(Duration::from_secs(3), done_rx)
+                .await
+                .expect("last-frame processing >20ms must complete before next recv observes close")
+                .unwrap();
+            assert_eq!(msg, "last-frame");
+            assert!(why.contains("closed"), "unexpected close reason: {why}");
+
+            drop(ws);
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
         .await;

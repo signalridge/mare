@@ -33,16 +33,21 @@ enum InboundTerminal {
 struct InboundState {
     queue: VecDeque<Message>,
     terminal: Option<InboundTerminal>,
+    needs_close_recv: bool,
 }
 
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct ServeTestHooks {
     pub(super) on_inbound_full: Notify,
+    pub(super) on_inbound_push: Notify,
     pub(super) on_inbound_terminal: Notify,
     pub(super) block_ws_writes: AtomicBool,
+    pub(super) fail_ws_writes: AtomicBool,
     pub(super) on_ws_write_pending: Notify,
     pub(super) write_waker: std::sync::Mutex<Option<Waker>>,
+    pub(super) on_duplex_stalled: Notify,
+    pub(super) on_req_permit_wait: Notify,
 }
 
 #[cfg(test)]
@@ -58,13 +63,20 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for TestWriteHalf<W> {
     fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
         if let Some(hooks) = &self.hooks
             && self.upgrade_phase.load(Ordering::Acquire) == self.upgraded_phase_val
-            && hooks.block_ws_writes.load(Ordering::Acquire)
         {
-            if let Ok(mut g) = hooks.write_waker.lock() {
-                *g = Some(cx.waker().clone());
+            if hooks.fail_ws_writes.load(Ordering::Acquire) {
+                return Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "injected ws write failure",
+                )));
             }
-            hooks.on_ws_write_pending.notify_waiters();
-            return Poll::Pending;
+            if hooks.block_ws_writes.load(Ordering::Acquire) {
+                if let Ok(mut g) = hooks.write_waker.lock() {
+                    *g = Some(cx.waker().clone());
+                }
+                hooks.on_ws_write_pending.notify_waiters();
+                return Poll::Pending;
+            }
         }
         Pin::new(&mut self.inner).poll_write(cx, buf)
     }
@@ -72,13 +84,20 @@ impl<W: AsyncWrite + Unpin> AsyncWrite for TestWriteHalf<W> {
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         if let Some(hooks) = &self.hooks
             && self.upgrade_phase.load(Ordering::Acquire) == self.upgraded_phase_val
-            && hooks.block_ws_writes.load(Ordering::Acquire)
         {
-            if let Ok(mut g) = hooks.write_waker.lock() {
-                *g = Some(cx.waker().clone());
+            if hooks.fail_ws_writes.load(Ordering::Acquire) {
+                return Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "injected ws write failure",
+                )));
             }
-            hooks.on_ws_write_pending.notify_waiters();
-            return Poll::Pending;
+            if hooks.block_ws_writes.load(Ordering::Acquire) {
+                if let Ok(mut g) = hooks.write_waker.lock() {
+                    *g = Some(cx.waker().clone());
+                }
+                hooks.on_ws_write_pending.notify_waiters();
+                return Poll::Pending;
+            }
         }
         Pin::new(&mut self.inner).poll_flush(cx)
     }
@@ -99,10 +118,11 @@ async fn push_inbound_data(
     if st.queue.len() < WS_QUEUE_CAPACITY {
         st.queue.push_back(msg);
         #[cfg(test)]
-        if st.queue.len() == WS_QUEUE_CAPACITY
-            && let Some(hooks) = test_hooks
-        {
-            hooks.on_inbound_full.notify_waiters();
+        if let Some(hooks) = test_hooks {
+            hooks.on_inbound_push.notify_waiters();
+            if st.queue.len() == WS_QUEUE_CAPACITY {
+                hooks.on_inbound_full.notify_waiters();
+            }
         }
         in_notify.notify_one();
         return true;
@@ -163,6 +183,7 @@ impl ServerWs {
         let inbound = Arc::new(AsyncMutex::new(InboundState {
             queue: VecDeque::with_capacity(WS_QUEUE_CAPACITY),
             terminal: None,
+            needs_close_recv: false,
         }));
         let in_notify = Arc::new(Notify::new());
         let closed = Arc::new(AtomicBool::new(false));
@@ -306,7 +327,7 @@ impl ServerWs {
             }
             {
                 let st = inbound_r.lock().await;
-                if st.queue.is_empty() && st.terminal.is_none() {
+                if st.queue.is_empty() && st.terminal.is_none() && !st.needs_close_recv {
                     drained_r.0.store(true, Ordering::Release);
                     drained_r.1.notify_waiters();
                 }
@@ -363,9 +384,9 @@ impl UserData for ServerWs {
                 {
                     let mut st = this.inbound.lock().await;
                     if let Some(msg) = st.queue.pop_front() {
-                        if st.queue.is_empty() && st.terminal.is_none() && this.closed.load(Ordering::SeqCst) {
-                            this.drained.0.store(true, Ordering::Release);
-                        }
+                        // Do not mark `drained` when popping the last queued frame; only mark
+                        // drained once the consumer observes closure on the subsequent `recv()`.
+                        st.needs_close_recv = true;
                         this.drained.1.notify_waiters();
                         return match msg {
                             Message::Text(t) => Ok((Some(lua.create_string(t.as_bytes())?), None, Some(false))),
@@ -376,6 +397,7 @@ impl UserData for ServerWs {
                     if let Some(term) = st.terminal.take() {
                         this.closed.store(true, Ordering::SeqCst);
                         if st.queue.is_empty() {
+                            st.needs_close_recv = false;
                             this.drained.0.store(true, Ordering::Release);
                             this.drained.1.notify_waiters();
                         }
@@ -391,6 +413,7 @@ impl UserData for ServerWs {
                         };
                     }
                     if this.closed.load(Ordering::SeqCst) || this.cancel.is_cancelled() {
+                        st.needs_close_recv = false;
                         this.closed.store(true, Ordering::SeqCst);
                         this.drained.0.store(true, Ordering::Release);
                         this.drained.1.notify_waiters();

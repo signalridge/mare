@@ -384,7 +384,13 @@ async fn handle_http_request(
         (None, None)
     };
 
-    let Some(permit) = acquire_permit(&ctx.req_sem, &ctx.shutdown).await else {
+    #[cfg(test)]
+    if let Some(hooks) = &ctx.test_hooks
+        && ctx.req_sem.available_permits() == 0
+    {
+        hooks.on_req_permit_wait.notify_waiters();
+    }
+    let Some(permit) = acquire_permit(&ctx.req_sem, &conn_ctx.conn_cancel).await else {
         return Ok(plain_status_response(StatusCode::SERVICE_UNAVAILABLE, "server closed"));
     };
 
@@ -483,13 +489,14 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     let mut conn_guard = CancelOnDrop::new(conn_cancel.clone());
     let upgrade_phase = Arc::new(AtomicU8::new(UPGRADE_NONE));
     let (mut read_half, write_half) = stream.into_split();
-    let (duplex_tx, duplex_rx) = tokio::io::duplex(64 * 1024);
+    let (mut duplex_tx, duplex_rx) = tokio::io::duplex(64 * 1024);
 
     let conn_cancel_pump = conn_cancel.clone();
     let upgrade_phase_pump = upgrade_phase.clone();
+    #[cfg(test)]
+    let test_hooks_pump = ctx.test_hooks.clone();
     let mut pump_guard = AbortOnDrop::new(tokio::task::spawn_local(async move {
         let mut buf = [0u8; 8192];
-        let mut writer = Some(duplex_tx);
         loop {
             let n = tokio::select! {
                 biased;
@@ -504,25 +511,37 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
                     Ok(n) => n,
                 },
             };
-            let Some(w_stream) = writer.as_mut() else {
-                // Full-duplex stall already dropped the body writer; drain remaining bytes to detect EOF.
-                continue;
-            };
             let mut written = 0;
             while written < n {
+                let mut write_fut = std::pin::pin!(duplex_tx.write(&buf[written..n]));
+                #[cfg(test)]
+                if let Some(hooks) = &test_hooks_pump {
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    if let std::task::Poll::Ready(res) = std::future::Future::poll(write_fut.as_mut(), &mut cx) {
+                        match res {
+                            Ok(0) | Err(_) => return,
+                            Ok(w) => {
+                                written += w;
+                                continue;
+                            }
+                        }
+                    }
+                    hooks.on_duplex_stalled.notify_waiters();
+                }
                 let stall = tokio::time::sleep(std::time::Duration::from_millis(200));
                 tokio::select! {
                     biased;
                     _ = conn_cancel_pump.cancelled() => return,
-                    res = w_stream.write(&buf[written..n]) => match res {
+                    res = &mut write_fut => match res {
                         Ok(0) | Err(_) => return,
                         Ok(w) => written += w,
                     },
                     _ = stall, if upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED => {
-                        // Handler is not draining the 64 KiB duplex buffer; drop writer and drain to EOF
-                        // so a disconnected client with >64 KiB unread body still cancels req.cancel.
-                        writer = None;
-                        break;
+                        // Bounded stall: handler is not draining the 64 KiB duplex buffer.
+                        // Explicitly cancel and close the connection instead of dropping the writer
+                        // and silently discarding input.
+                        conn_cancel_pump.cancel();
+                        return;
                     }
                 }
             }
