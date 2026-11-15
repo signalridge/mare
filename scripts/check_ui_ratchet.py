@@ -27,14 +27,16 @@ DEFAULT_BASELINE = ROOT / ".config/ui_ratchet.json"
 WIDGET_NAME_RE = re.compile(
     r"(?:^|_)(?:render|append|overlay|which_key|modal|notice|popup|card|status_line)(?:$|_)"
 )
-WIDGET_SIG_RE = re.compile(r"\b(?:Theme|Line|Node)\b")
+WIDGET_SIG_RE = re.compile(
+    r"\b(?:Theme|Line|Node|Span|Paragraph|Block|Rect|Frame|Buffer|Widget|Style|Text|List|Table|Scrollbar|Borders)\b|ratatui::"
+)
 FN_DEF_RE = re.compile(
     r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?(?:async[ \t]+)?fn[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b"
 )
 MODAL_ENUM_RE = re.compile(r"\bpub(?:\([^)]*\))?\s+enum\s+Modal\s*\{")
 KEYCODE_RE = re.compile(r"\bKeyCode::")
 UI_KEY_LITERAL_RE = re.compile(
-    r'"[^"]*(?:Ctrl\+|Alt\+|Shift\+|\bEsc\b|\bEnter\b|\bTab\b|\bPgUp\b|\bPgDn\b|\bBackspace\b)[^"]*"'
+    r"(?:Ctrl\+|Alt\+|Shift\+|\bEsc\b|\bEnter\b|\bTab\b|\bPgUp\b|\bPgDn\b|\bBackspace\b)"
 )
 
 
@@ -188,6 +190,54 @@ def collect_view_fns(stripped_source: str) -> list[tuple[str, str]]:
     return results
 
 
+def iter_string_literals(source: str) -> list[str]:
+    """Extract string literal contents from comment-stripped Rust source."""
+    literals: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        # Skip char literals like '"', '\'', '\x1b' without confusing lifetimes ('a).
+        if ch == "'" and i + 1 < n:
+            if source[i + 1] == "\\":
+                end = source.find("'", i + 2)
+                if end != -1 and end - i <= 8:
+                    i = end + 1
+                    continue
+            elif i + 2 < n and source[i + 2] == "'":
+                i += 3
+                continue
+        # Raw string literal: r"..." or r#"..."#
+        if ch == "r" and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
+            j = i + 1
+            while j < n and source[j] == "#":
+                j += 1
+            if j < n and source[j] == '"':
+                hashes = "#" * (j - (i + 1))
+                closing = '"' + hashes
+                end = source.find(closing, j + 1)
+                if end != -1:
+                    literals.append(source[j + 1 : end])
+                    i = end + len(closing)
+                    continue
+        # Normal string literal
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if source[j] == "\\":
+                    j += 2
+                elif source[j] == '"':
+                    literals.append(source[i + 1 : j])
+                    j += 1
+                    break
+                else:
+                    j += 1
+            i = j
+            continue
+        i += 1
+    return literals
+
+
 def is_test_path(rel_path: str) -> bool:
     parts = Path(rel_path).parts
     if "tests" in parts or "examples" in parts:
@@ -253,13 +303,14 @@ def check_repo(root: Path, baseline: dict) -> list[str]:
                     f"[hardcoded-key] `{rel}` has {count} `KeyCode::` matches (baseline max {allowed})"
                 )
 
-            if rel.startswith("crates/mare-cli/src/app/view/"):
-                lit_count = len(UI_KEY_LITERAL_RE.findall(stripped))
-                lit_allowed = max_ui_literals.get(rel, 0)
-                if lit_count > lit_allowed:
-                    violations.append(
-                        f"[hardcoded-key] `{rel}` has {lit_count} UI key-name literals (baseline max {lit_allowed})"
-                    )
+            lit_count = sum(
+                1 for lit in iter_string_literals(stripped) if UI_KEY_LITERAL_RE.search(lit)
+            )
+            lit_allowed = max_ui_literals.get(rel, 0)
+            if lit_count > lit_allowed:
+                violations.append(
+                    f"[hardcoded-key] `{rel}` has {lit_count} UI key-name literals (baseline max {lit_allowed})"
+                )
 
     return violations
 
@@ -389,6 +440,46 @@ class UiRatchetSelfTests(unittest.TestCase):
             )
             errs = check_repo(repo, self._mini_baseline())
             self.assertTrue(any("UI key-name literals" in e for e in errs), errs)
+
+    def test_non_render_prefix_ui_return_type_fails(self):
+        for ret_ty in (
+            "Vec<Span>",
+            "Span<'_>",
+            "Paragraph<'_>",
+            "Block<'_>",
+            "Rect",
+            "ratatui::text::Span<'_>",
+        ):
+            with self.subTest(ret_ty=ret_ty), tempfile.TemporaryDirectory() as d:
+                repo = self._make_mini_repo(Path(d))
+                render_rs = repo / "crates/mare-cli/src/app/view/render.rs"
+                render_rs.write_text(
+                    render_rs.read_text()
+                    + f"\nimpl App {{\n    fn paint_audit(&self) -> {ret_ty} {{ unimplemented!() }}\n}}\n",
+                    encoding="utf-8",
+                )
+                errs = check_repo(repo, self._mini_baseline())
+                self.assertTrue(any("paint_audit" in e for e in errs), (ret_ty, errs))
+
+    def test_ui_key_literal_outside_view_fails(self):
+        for rel in (
+            "crates/mare-cli/src/app/input/keys.rs",
+            "crates/mare-tui/src/queue_keys.rs",
+        ):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as d:
+                repo = self._make_mini_repo(Path(d))
+                target = repo / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                existing = target.read_text() if target.exists() else ""
+                target.write_text(
+                    existing + '\nfn hint() -> &\'static str { "Press Ctrl+Q" }\n',
+                    encoding="utf-8",
+                )
+                errs = check_repo(repo, self._mini_baseline())
+                self.assertTrue(
+                    any("UI key-name literals" in e and rel in e for e in errs),
+                    (rel, errs),
+                )
 
     def test_cfg_test_and_exempt_files_pass(self):
         with tempfile.TemporaryDirectory() as d:

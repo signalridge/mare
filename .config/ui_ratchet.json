@@ -81,9 +81,18 @@
       "crates/mare-tui/src/queue_keys.rs": 26
     },
     "max_ui_key_literals_by_file": {
+      "crates/mare-cli/src/app/input/key_help.rs": 6,
+      "crates/mare-cli/src/app/input/keys.rs": 2,
+      "crates/mare-cli/src/app/mod.rs": 2,
+      "crates/mare-cli/src/app/startup/gate.rs": 1,
       "crates/mare-cli/src/app/view/modal.rs": 11,
       "crates/mare-cli/src/app/view/render.rs": 2,
-      "crates/mare-cli/src/app/view/transcript.rs": 4
+      "crates/mare-cli/src/app/view/transcript.rs": 3,
+      "crates/mare-cli/src/doctor.rs": 1,
+      "crates/mare-cli/src/plain.rs": 3,
+      "crates/mare-cli/src/terminal.rs": 5,
+      "crates/mare-shared/src/bindings.rs": 5,
+      "crates/mare-tui/src/termdetect.rs": 2
     }
   }
 }
