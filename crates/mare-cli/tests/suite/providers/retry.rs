@@ -434,3 +434,151 @@ async fn text_streamed_before_an_idle_failure_reaches_the_sink_and_is_reset_on_r
         .await;
     }
 }
+
+#[tokio::test]
+async fn retry_emits_reset_true_after_partial_stream_and_false_before_output() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let full = fixture("openai-responses.sse");
+        let cut = full.find("it now.").unwrap() + 40;
+        server.route("/openai", vec![Resp::sse(full.clone()).cut(cut), Resp::sse(full)]);
+        server.route("/google", vec![Resp::status(500, "{}"), Resp::sse(fixture("google.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        exec(
+            &h,
+            r#"
+RESETS = {}
+mare.on("llm/retry", function(e) RESETS[#RESETS + 1] = e.reset end)
+"#,
+        )
+        .await;
+        assert_fixture_message("openai", &stream(&h, "openai/gpt-6.1-terra").await, 0);
+        assert_fixture_message("google", &stream(&h, "google/gemini-2.5-pro").await, 0);
+        let resets: Vec<bool> = eval(&h, "return RESETS").await;
+        assert_eq!(resets, [true, false], "partial stream sets reset=true; pre-output error sets reset=false");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn persist_failure_in_on_attempt_stops_without_retrying() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/google", vec![Resp::status(500, "{}"), Resp::sse(fixture("google.sse"))]);
+        server.route("/compat", vec![Resp::status(500, "{}"), Resp::sse(fixture("openai-compat.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let v_false: mlua::Value = eval(
+            &h,
+            r#"
+local m = assert(LLM:resolve(nil, "google/gemini-2.5-pro"))
+return LLM:stream(nil, {
+    model = m,
+    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+    on_attempt = function() return false end,
+}, function() end)
+"#,
+        )
+        .await;
+        let msg_false = mare_shared::lua::lua_to_json(h.lua(), v_false).unwrap();
+        assert_eq!(msg_false["stop_reason"], "error", "{msg_false}");
+        assert_eq!(msg_false["error_kind"], "persist", "{msg_false}");
+        assert_eq!(server.count("/google"), 1, "on_attempt returning false must not send a second request");
+
+        let v_err: mlua::Value = eval(
+            &h,
+            r#"
+local m = assert(LLM:resolve(nil, "deepseek/deepseek-reasoner"))
+return LLM:stream(nil, {
+    model = m,
+    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+    on_attempt = function() error("disk full") end,
+}, function() end)
+"#,
+        )
+        .await;
+        let msg_err = mare_shared::lua::lua_to_json(h.lua(), v_err).unwrap();
+        assert_eq!(msg_err["stop_reason"], "error", "{msg_err}");
+        assert_eq!(msg_err["error_kind"], "persist", "{msg_err}");
+        assert_eq!(server.count("/compat"), 1, "on_attempt throwing must not send a second request");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn llm_exponential_backoff_sequence_is_pinned_with_paused_time() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/google",
+            vec![
+                Resp::status(500, "{}"),
+                Resp::status(500, "{}"),
+                Resp::status(500, "{}"),
+                Resp::sse(fixture("google.sse")),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "llm": { "retry_base_ms": 100, "retry_max_ms": 250, "retries": 3 } } }),
+        )
+        .await;
+        exec(&h, r#"DELAYS = {}; mare.on("llm/retry", function(e) DELAYS[#DELAYS + 1] = e.delay_ms end)"#).await;
+        assert_fixture_message("google", &stream(&h, "google/gemini-2.5-pro").await, 0);
+        assert_eq!(server.count("/google"), 4);
+        let delays: Vec<f64> = eval(&h, "return DELAYS").await;
+        assert_eq!(delays.len(), 3, "{delays:?}");
+        assert!((90.0..=110.0).contains(&delays[0]), "attempt 1: {delays:?}");
+        assert!((180.0..=220.0).contains(&delays[1]), "attempt 2: {delays:?}");
+        assert!((225.0..=250.0).contains(&delays[2]), "attempt 3 clamped at cap: {delays:?}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn prepare_backoff_sequence_and_budget_are_pinned_with_paused_time() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = server.base.clone();
+        server.route(
+            "/auth/oauth/token",
+            vec![
+                Resp::status(503, r#"{"error":"temporarily_unavailable"}"#),
+                Resp::status(503, r#"{"error":"temporarily_unavailable"}"#),
+                Resp::status(200, r#"{"access_token":"new-access","refresh_token":"r2","expires_in":3600}"#),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({ "plugins": { "provider-openai": { "codex_base_url": format!("{base}/codex"), "auth_base_url": format!("{base}/auth") } } }),
+        )
+        .await;
+        let t0 = tokio::time::Instant::now();
+        let ok: bool = eval(
+            &h,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
+local ok = LLM:prepare(nil, assert(LLM:resolve(nil, "openai/gpt-6.1-terra")))
+return ok == true
+"#,
+        )
+        .await;
+        let elapsed = t0.elapsed();
+        assert!(ok, "prepare must succeed after 2 retries");
+        assert_eq!(server.count("/auth/oauth/token"), 3, "1 initial + 2 retries");
+        assert!(
+            elapsed >= std::time::Duration::from_millis(1250),
+            "prepare BACKOFF_MS = {{250, 1000}} must sleep at least 1250ms in paused time, got {elapsed:?}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

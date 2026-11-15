@@ -1077,3 +1077,42 @@ async fn reconnect_resets_progress_tracker_state() {
     let _ = inner.reconnect().await;
     assert_eq!(inner.progress_tracker.token_count(), 0, "reconnect must reset/reclaim prior tracker state");
 }
+
+#[tokio::test(start_paused = true)]
+async fn http_initialize_retry_backoff_sequence_is_pinned() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let times = Arc::new(std::sync::Mutex::new(Vec::<tokio::time::Instant>::new()));
+    let times_srv = times.clone();
+    let server = tokio::spawn(async move {
+        for _ in 0..3 {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).await;
+            times_srv.lock().unwrap().push(tokio::time::Instant::now());
+            let _ = stream
+                .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+        }
+    });
+
+    let raw = serde_json::json!({ "url": format!("http://{addr}/mcp") });
+    let spec = Spec::parse(raw.clone()).unwrap();
+    let inner = Inner::new(Spec::parse(raw).unwrap(), None);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let err = crate::mcp::conn_transport::connect_http(&spec, inner.handler(), deadline).await.err().unwrap();
+    server.abort();
+
+    let seen = times.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "1 initial + 2 retries ([250, 1000]ms), err={err}");
+    let d1 = seen[1].duration_since(seen[0]);
+    let d2 = seen[2].duration_since(seen[1]);
+    assert!(d1 >= Duration::from_millis(250) && d1 < Duration::from_millis(500), "first retry delay ~250ms: {d1:?}");
+    assert!(
+        d2 >= Duration::from_millis(1000) && d2 < Duration::from_millis(1500),
+        "second retry delay ~1000ms: {d2:?}"
+    );
+}
