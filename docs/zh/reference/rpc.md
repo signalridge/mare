@@ -807,7 +807,7 @@ take it over via the `peer/inbound` event. Never an approval.
 | `attachments` | `Attachment[]` |  | (default `[]`) |
 | `content` | `ContentPart[]` |  | Optional structured content parts (text, image, video, audio, file) alongside `attachments`. |
 | `wait` | `boolean` |  | respond only when the run finished (result in `PromptResult.result`); otherwise respond immediately and follow progress through `event` notifications (default `false`) |
-| `requestId` | `string \| null` |  | Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns the original `turnId` instead of starting another turn; the same id with different content is an error (`REQUEST_ID_CONFLICT`). At most `PROMPT_REQUEST_ID_MAX_BYTES` (1024) UTF-8 bytes; a longer id is rejected with `INVALID_PARAMS` before anything runs |
+| `requestId` | `string \| null` |  | Idempotency key: a repeated `prompt` with the same `requestId` in the same session returns the original `turnId` instead of starting another turn; the same id with different content is an error (`REQUEST_ID_CONFLICT`). Non-empty and at most `PROMPT_REQUEST_ID_MAX_BYTES` (1024) UTF-8 bytes; an empty or longer id is rejected with `INVALID_PARAMS` before anything runs |
 | `outputSchema` | `any` |  | Optional JSON Schema that the final assistant output must conform to |
 
 结果: `PromptResult`

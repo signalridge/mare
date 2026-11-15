@@ -134,7 +134,7 @@ proc.wait()
 - 不带 `wait` 时，响应立即到达，你通过 `event` 通知跟踪进度。带 `wait: true` 时，响应在这一轮结束后到达，`result` 包含 `{text, messages, usage, error?}`。
 - 如果智能体正忙，提示词会作为后续消息排队：`queued: true`，没有 `turnId`。
 - `attachments` 的条目是 `{kind?, path?, data?, mime?, url?, name?}`，`kind` 为 `file`、`image`、`video` 之一。没有可用的相应模型时，视频或音频输入会以 `-32004` 失败。
-- `requestId` 使调用在每个会话内幂等。用相同内容重复使用它，会返回第一次的 `turnId` 并带有 `duplicate: true`，且不启动新的一轮。同一个 id 搭配不同内容会以 `-32003` 失败。超过 1024 个 UTF-8 字节的 id 会在执行任何操作前以 `-32602` 拒绝。
+- `requestId` 使调用在每个会话内幂等。用相同内容重复使用它，会返回第一次的 `turnId` 并带有 `duplicate: true`，且不启动新的一轮。同一个 id 搭配不同内容会以 `-32003` 失败。空 id 或超过 1024 个 UTF-8 字节的 id 会在执行任何操作前以 `-32602` 拒绝。
 
 `steer` 把文本注入正在运行的这一轮。`follow_up` 把它排队，在这一轮之后处理。`abort` 中断这一轮并取消任何待处理的 `tool.call`。
 

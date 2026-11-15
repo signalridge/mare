@@ -693,6 +693,11 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     rid.len()
                 )));
             }
+            // An empty id cannot be retry-safe (it would dedupe nothing), and the schema says
+            // `minLength: 1`: refuse it like an oversized one instead of running unkeyed.
+            if pp.request_id.as_deref() == Some("") {
+                return Err(invalid("requestId must not be empty".to_string()));
+            }
             let check_open = || {
                 if conn.closed.get() || cancel.is_cancelled() {
                     Err(rpc_err(codes::INTERNAL_ERROR, "connection closed"))
@@ -731,7 +736,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             };
             // idempotency (SPEC §5.8): the same `requestId` in the same session returns the first
             // answer's turn instead of starting another turn
-            let dedupe_key = match pp.request_id.as_deref().filter(|r| !r.is_empty()) {
+            let dedupe_key = match pp.request_id.as_deref() {
                 Some(rid) => {
                     let info_res = tokio::select! {
                         biased;

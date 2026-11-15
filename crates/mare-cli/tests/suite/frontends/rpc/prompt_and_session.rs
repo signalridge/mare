@@ -294,6 +294,40 @@ fn oversized_prompt_request_id_is_rejected_before_execution() {
     let _ = child.wait();
 }
 
+/// An empty `requestId` is refused before anything runs (the schema says `minLength: 1`); a
+/// repeat is refused the same way, so it can never run a prompt twice unkeyed (LZ271).
+#[test]
+fn empty_prompt_request_id_is_rejected_before_execution() {
+    let home = tempfile::tempdir().unwrap();
+    let faux = home.path().join("faux.json");
+    std::fs::write(&faux, json!([{ "text": "first-scripted-answer" }]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    for attempt in 0..2 {
+        let refused = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "" }), |_| json!(null));
+        assert_eq!(refused["error"]["code"], -32602, "attempt {attempt}: {refused}");
+        assert!(refused["result"].is_null(), "attempt {attempt}: {refused}");
+        let msg = refused["error"]["message"].as_str().unwrap_or_default();
+        assert!(msg.contains("requestId"), "attempt {attempt}: {refused}");
+    }
+    // nothing ran: the first scripted answer is still unconsumed
+    let ok = c.call("prompt", json!({ "text": "hi", "wait": true, "requestId": "r-ok" }), |_| json!(null));
+    assert!(ok["result"]["turnId"].is_string(), "{ok}");
+    assert!(ok["result"]["result"].to_string().contains("first-scripted-answer"), "{ok}");
+    c.call("shutdown", json!({}), |_| json!(null));
+    let _ = child.wait();
+}
+
 /// A `session.delete` that fails leaves the session's `requestId` receipts in place: a retry of
 /// an already-answered prompt still returns the cached turn instead of running again (LZ256).
 #[test]
