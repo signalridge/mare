@@ -282,42 +282,48 @@ async fn explicit_cli_permission_overrides_resumed_session_preset_on_startup_and
 async fn unrecognized_preset_or_untrusted_preset_errors_in_safe_state() {
     local(async {
         // 1. Misspelled `cfg.preset` ("read_only") must not fall back to `auto`.
-        let env = TestEnv::new().await;
-        let mut b = env
-            .host()
-            .faux(json!([{ "text": "MUST NOT RUN" }]))
-            .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "read_only" } } }));
-        b.opts.project_trusted = true;
-        let h = b.build().await;
-        expose(&h);
-        global(&h, "P", h.service_table("permissions").unwrap());
-        assert_eq!(eval::<String>(&h, "return P:preset()").await, "off");
-        let req = h.prompt("hello", json!({})).await.unwrap();
-        assert_eq!(req["not_sent"], true, "{req}");
-        assert!(req["error"].as_str().unwrap_or_default().contains("unknown preset"), "{req}");
-        let verdict: String =
-            eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#).await;
-        assert_eq!(verdict, "deny");
-        h.shutdown().await;
+        {
+            let env = TestEnv::new().await;
+            let mut b = env
+                .host()
+                .faux(json!([{ "text": "MUST NOT RUN" }]))
+                .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "read_only" } } }));
+            b.opts.project_trusted = true;
+            let h = b.build().await;
+            expose(&h);
+            global(&h, "P", h.service_table("permissions").unwrap());
+            assert_eq!(eval::<String>(&h, "return P:preset()").await, "off");
+            let req = h.prompt("hello", json!({})).await.unwrap();
+            assert_eq!(req["not_sent"], true, "{req}");
+            assert!(req["error"].as_str().unwrap_or_default().contains("unknown preset"), "{req}");
+            let verdict: String =
+                eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#)
+                    .await;
+            assert_eq!(verdict, "deny");
+            h.shutdown().await;
+        }
 
         // 2. Invalid `cfg.untrusted_preset` ("read_only") must not be skipped.
-        let env = TestEnv::new().await;
-        let mut b = env
-            .host()
-            .faux(json!([{ "text": "MUST NOT RUN" }]))
-            .config(json!({ "plugins": { "permissions": { "enabled": true, "untrusted_preset": "read_only" } } }));
-        b.opts.project_trusted = false;
-        let h = b.build().await;
-        expose(&h);
-        global(&h, "P", h.service_table("permissions").unwrap());
-        assert_eq!(eval::<String>(&h, "return P:preset()").await, "off");
-        let req = h.prompt("hello", json!({})).await.unwrap();
-        assert_eq!(req["not_sent"], true, "{req}");
-        assert!(req["error"].as_str().unwrap_or_default().contains("unknown untrusted_preset"), "{req}");
-        let verdict: String =
-            eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#).await;
-        assert_eq!(verdict, "deny");
-        h.shutdown().await;
+        {
+            let env = TestEnv::new().await;
+            let mut b = env
+                .host()
+                .faux(json!([{ "text": "MUST NOT RUN" }]))
+                .config(json!({ "plugins": { "permissions": { "enabled": true, "untrusted_preset": "read_only" } } }));
+            b.opts.project_trusted = false;
+            let h = b.build().await;
+            expose(&h);
+            global(&h, "P", h.service_table("permissions").unwrap());
+            assert_eq!(eval::<String>(&h, "return P:preset()").await, "off");
+            let req = h.prompt("hello", json!({})).await.unwrap();
+            assert_eq!(req["not_sent"], true, "{req}");
+            assert!(req["error"].as_str().unwrap_or_default().contains("unknown untrusted_preset"), "{req}");
+            let verdict: String =
+                eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#)
+                    .await;
+            assert_eq!(verdict, "deny");
+            h.shutdown().await;
+        }
     })
     .await
 }
