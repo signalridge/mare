@@ -311,6 +311,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
+| `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | 是 |  |
 
 结果: `object`

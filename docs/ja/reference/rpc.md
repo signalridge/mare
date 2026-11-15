@@ -311,6 +311,7 @@
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
+| `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | はい |  |
 
 結果: `object`

@@ -311,6 +311,7 @@ Result: `JobsReadResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | yes |  |
 
 Result: `object`
