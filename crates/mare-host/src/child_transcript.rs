@@ -30,26 +30,31 @@ impl Transcript {
         if path.exists() {
             return Err(rt_err("child transcript identity collision"));
         }
-        let mut file = mare_store::SessionFile::open(&path).map_err(rt_err)?;
+        let mut file = mare_store::SessionFile::create_new(&path).map_err(rt_err)?;
         let now = mare_binding::task::now_ms();
-        file.append_batch(
-            &[
-                json!({"type":"session", "version":mare_store::CURRENT_VERSION, "id":id,
-                "cwd":cwd, "created":now, "parent_session":parent, "run_id":run, "seq":seq,
-                "label":spec.get("label").or_else(|| spec.get("name")),
-                "meta":{"phase":spec.get("phase"), "task":spec.get("task").or_else(|| spec.get("description"))}}),
-                json!({"type":"state", "state":"running", "timestamp":now}),
-            ],
-            true,
-        )
-        .map_err(rt_err)?;
-        let mut transcript = Self { id, file: Some(file), last: None };
-        if let Some(messages) = spec.get("messages").and_then(Json::as_array) {
+        let messages = spec.get("messages").and_then(Json::as_array);
+        let mut entries = Vec::with_capacity(2 + messages.map_or(0, Vec::len));
+        entries.push(json!({"type":"session", "version":mare_store::CURRENT_VERSION, "id":id,
+            "cwd":cwd, "created":now, "parent_session":parent, "run_id":run, "seq":seq,
+            "label":spec.get("label").or_else(|| spec.get("name")),
+            "meta":{"phase":spec.get("phase"), "task":spec.get("task").or_else(|| spec.get("description"))}}));
+        entries.push(json!({"type":"state", "state":"running", "timestamp":now}));
+        let mut last = None;
+        if let Some(messages) = messages {
             for message in messages {
-                transcript.append(message.clone()).map_err(rt_err)?;
+                let msg_id = uuid::Uuid::new_v4().to_string();
+                entries.push(json!({
+                    "type": "message",
+                    "id": msg_id,
+                    "parent": last,
+                    "timestamp": mare_binding::task::now_ms(),
+                    "message": message,
+                }));
+                last = Some(msg_id);
             }
         }
-        Ok(transcript)
+        file.append_batch(&entries, true).map_err(rt_err)?;
+        Ok(Self { id, file: Some(file), last })
     }
 
     fn append(&mut self, message: Json) -> anyhow::Result<()> {
@@ -100,4 +105,71 @@ pub fn install(host: &Host, transcript: Rc<RefCell<Transcript>>) -> mlua::Result
     let ctx = host.root.borrow::<mare_kernel::Ctx>()?.id;
     host.kernel.on_host_first(ctx, "agent/persist", f)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            let p = std::env::temp_dir().join(format!(
+                "mare-child-transcript-test-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+            ));
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn create_batches_header_state_and_forked_messages_with_parent_chain() {
+        let dir = TempDir::new();
+        let spec = json!({
+            "run_id": "run-1",
+            "seq": 2,
+            "name": "worker",
+            "messages": [
+                {"role": "user", "content": "one"},
+                {"role": "assistant", "content": "two"}
+            ]
+        });
+        let mut transcript = Transcript::create(dir.path().to_str().unwrap(), "parent-1", dir.path(), &spec).unwrap();
+        assert_eq!(
+            transcript.file.as_ref().unwrap().durable_syncs(),
+            1,
+            "child transcript startup must batch header, state, and forked messages into one durable sync"
+        );
+        let path = dir.path().join("agents/run-1").join(format!("002-{}.jsonl", transcript.id));
+        let entries = transcript.file.as_mut().unwrap().read_snapshot(None).unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0]["type"], "session");
+        assert_eq!(entries[1]["type"], "state");
+        assert_eq!(entries[2]["type"], "message");
+        assert!(entries[2]["parent"].is_null());
+        assert_eq!(entries[2]["message"]["content"], "one");
+        assert_eq!(entries[3]["type"], "message");
+        assert_eq!(entries[3]["parent"], entries[2]["id"]);
+        assert_eq!(entries[3]["message"]["content"], "two");
+        assert_eq!(transcript.last.as_deref(), entries[3]["id"].as_str());
+
+        transcript.append(json!({"role": "user", "content": "three"})).unwrap();
+        transcript.close(true).unwrap();
+
+        let reopened = mare_store::read_fork_snapshot(&path, Some(&transcript.id)).unwrap();
+        assert_eq!(reopened.len(), 6);
+        assert_eq!(reopened[4]["parent"], entries[3]["id"]);
+        assert_eq!(reopened[5]["type"], "state");
+        assert_eq!(reopened[5]["state"], "closed");
+    }
 }

@@ -20,6 +20,7 @@ thread_local! {
     pub(crate) static FAIL_NEXT_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(crate) static BEFORE_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     pub(crate) static AFTER_SNAPSHOT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static OPEN_BASELINE_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub struct SessionFile {
@@ -35,6 +36,7 @@ pub struct SessionFile {
     /// bytes of complete lines (where a failed batch is truncated back to)
     len: u64,
     stats: OpenStats,
+    durable_syncs: usize,
 }
 
 impl SessionFile {
@@ -148,19 +150,26 @@ impl SessionFile {
             // generation.ts: fsync the parent after creating)
             sync_dir(path)?;
         }
-        let file_id = crate::lock::file_id(&file)?;
-        let lock_stamp = crate::stamp(&crate::lock_path(path))?;
-        let committed = crate::lock::read_committed_prefix(path)?;
-        let needs_commit_point = !committed.is_some_and(|point| {
-            (point.dev, point.ino) == file_id
-                && point.len <= len
-                && (point.lock_dev, point.lock_ino, point.revision) == (lock_stamp.dev, lock_stamp.ino, lock_stamp.len)
-        });
-        if needs_commit_point {
-            // The marker is a rebuildable projection. Establish a durable baseline for legacy
-            // journals before any new writer can append to them.
-            file.sync_data()?;
-            crate::lock::write_committed_prefix(path, &file, len)?;
+        let mut durable_syncs = 0;
+        if len > 0 {
+            let file_id = crate::lock::file_id(&file)?;
+            let lock_stamp = crate::stamp(&crate::lock_path(path))?;
+            let committed = crate::lock::read_committed_prefix(path)?;
+            let needs_commit_point = !committed.is_some_and(|point| {
+                (point.dev, point.ino) == file_id
+                    && point.len <= len
+                    && (point.lock_dev, point.lock_ino, point.revision)
+                        == (lock_stamp.dev, lock_stamp.ino, lock_stamp.len)
+            });
+            if needs_commit_point {
+                // The marker is a rebuildable projection. Establish a durable baseline for legacy
+                // journals before any new writer can append to them.
+                #[cfg(test)]
+                OPEN_BASELINE_SYNCS.with(|c| c.set(c.get() + 1));
+                file.sync_data()?;
+                durable_syncs += 1;
+                crate::lock::write_committed_prefix(path, &file, len)?;
+            }
         }
         Ok(Self {
             path: path.to_path_buf(),
@@ -171,12 +180,18 @@ impl SessionFile {
             torn_at,
             len,
             stats,
+            durable_syncs,
         })
     }
 
     /// How this open validated the file.
     pub fn stats(&self) -> OpenStats {
         self.stats
+    }
+
+    /// Number of durable `sync_data` + commit-marker cycles performed by this handle.
+    pub fn durable_syncs(&self) -> usize {
+        self.durable_syncs
     }
 
     pub fn path(&self) -> &Path {
@@ -262,6 +277,7 @@ impl SessionFile {
             return Err(std::io::Error::other("injected fsync failure"));
         }
         self.file.sync_data()?;
+        self.durable_syncs += 1;
         self.ensure_live_identity()?;
         // JSONL is authoritative. If this rebuildable projection cannot advance, retain the last
         // known durable prefix; a fork may be refused until the next successful publication.
@@ -488,5 +504,33 @@ mod independent_snapshot_tests {
         assert_eq!(writer.file.stream_position().unwrap(), 3);
         reader.read_tail_snapshot().unwrap();
         assert_eq!(writer.file.stream_position().unwrap(), 3);
+    }
+
+    #[test]
+    fn new_session_open_skips_redundant_baseline_sync_until_first_durable_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new-session.jsonl");
+        OPEN_BASELINE_SYNCS.with(|c| c.set(0));
+        let mut writer = SessionFile::create_new(&path).unwrap();
+        assert_eq!(OPEN_BASELINE_SYNCS.with(|c| c.get()), 0);
+        assert!(
+            crate::lock::read_committed_prefix(&path).unwrap().is_none(),
+            "empty newly created session must not write a commit marker before any entries exist"
+        );
+
+        writer.append_batch(&[serde_json::json!({"type":"session", "version":2, "id":"s"})], true).unwrap();
+        assert!(crate::lock::read_committed_prefix(&path).unwrap().is_some());
+        assert_eq!(crate::read_fork_snapshot(&path, Some("s")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn legacy_non_empty_open_without_commit_marker_establishes_baseline_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy-session.jsonl");
+        std::fs::write(&path, "{\"type\":\"session\",\"version\":2,\"id\":\"s\"}\n").unwrap();
+        OPEN_BASELINE_SYNCS.with(|c| c.set(0));
+        let _writer = SessionFile::open_existing(&path, None).unwrap();
+        assert_eq!(OPEN_BASELINE_SYNCS.with(|c| c.get()), 1);
+        assert!(crate::lock::read_committed_prefix(&path).unwrap().is_some());
     }
 }
