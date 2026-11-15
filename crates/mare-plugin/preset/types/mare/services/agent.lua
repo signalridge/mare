@@ -122,6 +122,8 @@ function ToolsService:register_executor(id, definition) end
 ---@param exposure string
 ---@return table|nil
 function ToolsService:executor(exposure) end
+--- Bump the tool registry generation (e.g. after deferred tool loading changes).
+function ToolsService:touch() end
 
 ---@class mare.QueuedInput
 ---@field id string Stable inbox identity, retained by persistence and abort.

@@ -276,6 +276,7 @@ return {
 			"shell",
 			"process_env",
 			"register_executor",
+			"touch",
 		},
 		optional = {},
 	},
