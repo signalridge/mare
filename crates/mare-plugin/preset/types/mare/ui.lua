@@ -357,9 +357,9 @@ function ui.notify(text, level) end
 --- the items in place while the user is in it (an index that caught up, a list still loading),
 --- keeping the search text, the searching state and the highlighted item — found again by the
 --- item's `id`, else by its label. The index the select returns refers to the latest items.
---- `cancel`: cancelling closes the dialog and returns `nil, nil, nil, nil`.
+--- `cancel`: cancelling closes the dialog and returns `nil, "cancelled"`.
 ---@param t {title?: string, title_right?: string|mare.Line, split?: {ratio?: number, min?: integer}, items?: mare.SelectItem[], selected?: integer, filter?: string, tabs?: {name: string, items: mare.SelectItem[], selected?: integer}[], tab?: integer, kind?: "list"|"confirm", keys?: (string|{key: string, label?: string})[], body?: string|string[], vim?: boolean, cancel?: mare.Token, on_highlight?: (fun(index: integer, tab: integer): mare.Node|nil), on_open?: fun(sel: mare.SelectHandle)}
----@return integer|nil index, integer|nil tab, string|nil key, string|nil filter
+---@return integer|nil index, (integer|string)|nil tab_or_error, string|nil key, string|nil filter
 function ui.select(t) end
 
 --- `header` rows are hidden while filtering; `disabled` rows remain searchable but cannot be selected.
@@ -381,14 +381,14 @@ function SelectHandle:update(t) end
 ---@return boolean
 function SelectHandle:is_open() end
 ---@async
---- Returns `nil` when dismissed or cancelled via `cancel`.
+--- Returns `nil` when dismissed, or `nil, "cancelled"` when cancelled via `cancel`.
 ---@param t {title?: string, placeholder?: string, default?: string, secret?: boolean, cancel?: mare.Token}
----@return string|nil
+---@return string|nil, string? error
 function ui.input(t) end
 ---@async
---- Returns `nil` when dismissed or cancelled via `cancel`.
+--- Returns `nil` when dismissed, or `nil, "cancelled"` when cancelled via `cancel`.
 ---@param t {title?: string, prefill?: string, cancel?: mare.Token}
----@return string|nil
+---@return string|nil, string? error
 function ui.editor(t) end
 ---@class mare.UiQuestionOption
 ---@field label string
@@ -518,11 +518,11 @@ function ui.style_overrides() end
 ---@param name string
 ---@param spec? table
 function ui.reset_style(name, spec) end
---- Returns `false` when dismissed or cancelled via `opts.cancel`.
+--- Returns `false` when dismissed, or `nil, "cancelled"` when cancelled via `opts.cancel`.
 ---@param prompt string|{prompt?: string, title?: string, default?: boolean, cancel?: mare.Token}
 ---@param default? boolean
 ---@param opts? {cancel?: mare.Token}
----@return boolean
+---@return boolean|nil, string? error
 function ui.confirm(prompt, default, opts) end
 ---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: mare.StyleName, shell?: {placeholder?: string, private_placeholder?: string, border?: mare.StyleName}|false}
 function ui.editor_config(t) end

@@ -286,7 +286,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 };
                 let cancel = parse_cancel(&t)?;
                 if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
-                    return Ok((None, None, None, None));
+                    return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
                 }
                 let payload = serde_json::to_value(params).unwrap_or(J::Null);
                 let cancel_fut = async {
@@ -302,8 +302,8 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                     let open_fut = f.call_async::<()>(handle);
                     tokio::select! {
                         biased;
-                        _ = cancel_fut => None,
-                        res = &mut call_fut => res,
+                        _ = cancel_fut => Err(()),
+                        res = &mut call_fut => Ok(res),
                         open_res = open_fut => {
                             open_res?;
                             tokio::select! {
@@ -312,16 +312,19 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                                         Some(c) => c.cancelled().await,
                                         None => std::future::pending::<()>().await,
                                     }
-                                } => None,
-                                res = call_fut => res,
+                                } => Err(()),
+                                res = call_fut => Ok(res),
                             }
                         }
                     }
                 } else {
-                    call_with_cancel(&conn, methods::UI_SELECT, payload, cancel.as_ref()).await.ok().flatten()
+                    call_with_cancel(&conn, methods::UI_SELECT, payload, cancel.as_ref()).await
+                };
+                let Ok(r) = r else {
+                    return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
                 };
                 let r: proto::UiSelectResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-                Ok((r.index.map(|i| i + 1), r.tab.map(|t| t + 1), r.key, r.filter))
+                Ok((r.index.map(|i| i + 1), r.tab.map(|t| Value::Integer((t + 1) as i64)), r.key, r.filter))
             }
         })?,
     )?;
@@ -332,7 +335,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
         lua.create_async_function(move |_, t: Table| {
             let w = w.clone();
             async move {
-                let Some(conn) = w.upgrade() else { return Ok(None) };
+                let Some(conn) = w.upgrade() else { return Ok((None, None)) };
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiInputParams {
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
@@ -348,10 +351,10 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 )
                 .await
                 else {
-                    return Ok(None);
+                    return Ok((None, Some("cancelled".to_string())));
                 };
                 let r: proto::UiInputResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-                Ok(r.text)
+                Ok((r.text, None))
             }
         })?,
     )?;
@@ -362,7 +365,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
         lua.create_async_function(move |_, t: Table| {
             let w = w.clone();
             async move {
-                let Some(conn) = w.upgrade() else { return Ok(None) };
+                let Some(conn) = w.upgrade() else { return Ok((None, None)) };
                 let cancel = parse_cancel(&t)?;
                 let params = proto::UiEditorParams {
                     title: t.get::<Option<String>>("title")?.unwrap_or_default(),
@@ -376,10 +379,10 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 )
                 .await
                 else {
-                    return Ok(None);
+                    return Ok((None, Some("cancelled".to_string())));
                 };
                 let r: proto::UiEditorResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-                Ok(r.text)
+                Ok((r.text, None))
             }
         })?,
     )?;
@@ -456,7 +459,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
         lua.create_async_function(move |_, (prompt_or_tbl, default, opts): (Value, Option<bool>, Option<Table>)| {
             let w = w.clone();
             async move {
-                let Some(conn) = w.upgrade() else { return Ok(false) };
+                let Some(conn) = w.upgrade() else { return Ok((Value::Boolean(false), None)) };
                 let (prompt, default, cancel) = match prompt_or_tbl {
                     Value::Table(t) => {
                         let p = t
@@ -471,7 +474,7 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                         let c = opts.as_ref().map(parse_cancel).transpose()?.flatten();
                         (s.to_str()?.to_string(), default, c)
                     }
-                    _ => return Ok(false),
+                    _ => return Ok((Value::Boolean(false), None)),
                 };
                 let params = proto::UiConfirmParams { prompt, default };
                 let Ok(r) = call_with_cancel(
@@ -482,10 +485,10 @@ pub(super) fn forward_ui(conn: &Rc<Conn>) -> mlua::Result<()> {
                 )
                 .await
                 else {
-                    return Ok(false);
+                    return Ok((Value::Nil, Some("cancelled".to_string())));
                 };
                 let r: proto::UiConfirmResult = r.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
-                Ok(r.confirmed)
+                Ok((Value::Boolean(r.confirmed), None))
             }
         })?,
     )?;

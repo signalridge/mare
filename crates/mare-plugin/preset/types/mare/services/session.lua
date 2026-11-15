@@ -303,8 +303,8 @@ function UiService:renderer(kind, r) end
 ---@param spec mare.Style|string
 function UiService:style(name, spec) end
 ---@async
----@param t {title?: string, prefill?: string}
----@return string|nil
+---@param t {title?: string, prefill?: string, cancel?: mare.Token}
+---@return string|nil, string? error
 function UiService:editor(t) end
 ---@param text string
 ---@param opts? {keep_draft?: boolean, prepend?: boolean, images?: table[], image_markers?: {text:string,offset:integer}[]}
@@ -314,7 +314,7 @@ function UiService:editor_hint(text) end
 ---@param t {prompt?: string, placeholder?: string, busy_placeholder?: string, border?: string, shell?: table|false}
 function UiService:editor_config(t) end
 ---@async
----@param t {title?: string, questions: mare.UiQuestionItem[]}
+---@param t {title?: string, questions: mare.UiQuestionItem[], cancel?: mare.Token}
 ---@return mare.UiQuestionsResult|nil, string? error
 function UiService:questions(t) end
 ---@param kind string

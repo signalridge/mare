@@ -415,51 +415,107 @@ async fn ui_cancel_closes_select_input_and_confirm_dialogs() {
         let mut t = Term::new(json!([]), 80, 24).await;
         expose(&t.vt.host);
 
-        // 1. ui.select cancelled while open
+        // 1. ui.select cancelled while open -> nil, "cancelled"
         exec(
             &t.vt.host,
             r#"TOK = mare.task.token()
                R = "pending"
                C:spawn(function()
-                 local i, tab, key, flt = mare.ui.select({ title = "CancelSelect", items = { "a", "b" }, cancel = TOK })
-                 R = { i = i, tab = tab, key = key, flt = flt }
+                 local i, tab_or_err, key, flt = mare.ui.select({ title = "CancelSelect", items = { "a", "b" }, cancel = TOK })
+                 R = { i = i, err = tab_or_err, key = key, flt = flt }
                end)"#,
         )
         .await;
         t.until("select open", |s| s.contains("CancelSelect")).await;
         exec(&t.vt.host, "TOK:cancel()").await;
         t.until("select closed by cancel", |s| !s.contains("CancelSelect")).await;
-        assert!(eval::<bool>(&t.vt.host, "return type(R) == 'table' and R.i == nil").await);
+        assert!(eval::<bool>(&t.vt.host, "return type(R) == 'table' and R.i == nil and R.err == 'cancelled'").await);
 
-        // 2. ui.input cancelled while open
+        // 2. ui.input cancelled while open -> nil, "cancelled"
         exec(
             &t.vt.host,
             r#"TOK2 = mare.task.token()
                R2 = "pending"
                C:spawn(function()
-                 R2 = mare.ui.input({ title = "CancelInput", cancel = TOK2 })
+                 local v, err = mare.ui.input({ title = "CancelInput", cancel = TOK2 })
+                 R2 = { v = v, err = err }
                end)"#,
         )
         .await;
         t.until("input open", |s| s.contains("CancelInput")).await;
         exec(&t.vt.host, "TOK2:cancel()").await;
         t.until("input closed by cancel", |s| !s.contains("CancelInput")).await;
-        assert!(eval::<bool>(&t.vt.host, "return R2 == nil").await);
+        assert!(eval::<bool>(&t.vt.host, "return type(R2) == 'table' and R2.v == nil and R2.err == 'cancelled'").await);
 
-        // 3. ui.confirm cancelled while open
+        // 3. ui.confirm cancelled while open -> nil, "cancelled" (distinct from user choosing No -> false)
         exec(
             &t.vt.host,
             r#"TOK3 = mare.task.token()
                R3 = "pending"
                C:spawn(function()
-                 R3 = mare.ui.confirm("CancelConfirm?", true, { cancel = TOK3 })
+                 local ok, err = mare.ui.confirm("CancelConfirm?", true, { cancel = TOK3 })
+                 R3 = { ok = ok, err = err }
                end)"#,
         )
         .await;
         t.until("confirm open", |s| s.contains("CancelConfirm?")).await;
         exec(&t.vt.host, "TOK3:cancel()").await;
         t.until("confirm closed by cancel", |s| !s.contains("CancelConfirm?")).await;
-        assert!(eval::<bool>(&t.vt.host, "return R3 == false").await);
+        assert!(eval::<bool>(&t.vt.host, "return type(R3) == 'table' and R3.ok == nil and R3.err == 'cancelled'").await);
+
+        // 4. ui.select cancelled while on_open hangs -> modal closes and handle:is_open() == false
+        exec(
+            &t.vt.host,
+            r#"TOK4 = mare.task.token()
+               R4 = "pending"
+               H_HANG = nil
+               C:spawn(function()
+                 local i = mare.ui.select({
+                   title = "HangOnOpen",
+                   items = { "a", "b" },
+                   cancel = TOK4,
+                   on_open = function(sel)
+                     H_HANG = sel
+                     mare.task.sleep(60000)
+                   end,
+                 })
+                 R4 = { i = i }
+               end)"#,
+        )
+        .await;
+        t.until("HangOnOpen open", |s| s.contains("HangOnOpen")).await;
+        exec(&t.vt.host, "TOK4:cancel()").await;
+        t.until("HangOnOpen closed by cancel", |s| !s.contains("HangOnOpen")).await;
+        assert!(
+            eval::<bool>(
+                &t.vt.host,
+                "return type(R4) == 'table' and R4.i == nil and H_HANG ~= nil and not H_HANG:is_open()"
+            )
+            .await
+        );
+
+        // 5. ui.select cancelled while on_highlight hangs -> modal closes cleanly
+        exec(
+            &t.vt.host,
+            r#"TOK5 = mare.task.token()
+               R5 = "pending"
+               C:spawn(function()
+                 local i = mare.ui.select({
+                   title = "HangHighlight",
+                   items = { "a", "b" },
+                   cancel = TOK5,
+                   on_highlight = function()
+                     mare.task.sleep(60000)
+                   end,
+                 })
+                 R5 = { i = i }
+               end)"#,
+        )
+        .await;
+        t.until("HangHighlight open", |s| s.contains("HangHighlight")).await;
+        exec(&t.vt.host, "TOK5:cancel()").await;
+        t.until("HangHighlight closed by cancel", |s| !s.contains("HangHighlight")).await;
+        assert!(eval::<bool>(&t.vt.host, "return type(R5) == 'table' and R5.i == nil").await);
     })
     .await
 }
@@ -610,6 +666,10 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
             "unexpected Q_RES: {:?}",
             eval::<String>(&t.vt.host, "return mare.json.encode({Q_RES, Q_ERR})").await
         );
+        let q3_json = eval::<String>(&t.vt.host, "return mare.json.encode(Q_RES.answers.q3)").await;
+        let q4_json = eval::<String>(&t.vt.host, "return mare.json.encode(Q_RES.answers.q4)").await;
+        assert!(q3_json.contains("\"selected\":[]"), "empty selected must serialize as []: {q3_json}");
+        assert!(q4_json.contains("\"selected\":[]"), "empty selected must serialize as []: {q4_json}");
 
         // Dismiss with Esc
         exec(
@@ -642,6 +702,27 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
         exec(&t.vt.host, "QTOK:cancel()").await;
         t.until("cancel dialog closed", |s| !s.contains("CancelMe?")).await;
         assert!(eval::<bool>(&t.vt.host, "return C_RES == nil and C_ERR == 'cancelled'").await);
+
+        // Wait lifecycle: ui.questions registers ui/wait-start..ui/wait-end so concurrent waits are tracked
+        exec(
+            &t.vt.host,
+            r#"WAIT_STARTS = 0
+               WAIT_ENDS = 0
+               mare.on("ui/wait-start", function(ev) if ev.kind == "questions" then WAIT_STARTS = WAIT_STARTS + 1 end end)
+               mare.on("ui/wait-end", function(ev) if ev.kind == "questions" then WAIT_ENDS = WAIT_ENDS + 1 end end)
+               C:spawn(function()
+                 W_RES, W_ERR = mare.ui.questions({
+                   title = "WaitTest",
+                   questions = { { id = "qw", question = "WaitQ?", options = { { label = "Ok" } } } },
+                 })
+               end)"#,
+        )
+        .await;
+        t.until("WaitQ open", |s| s.contains("WaitQ?")).await;
+        assert_eq!(eval::<(i64, i64)>(&t.vt.host, "return WAIT_STARTS, WAIT_ENDS").await, (1, 0));
+        t.key(KeyCode::Enter, Modifiers::NONE);
+        t.until("WaitQ closed", |s| !s.contains("WaitQ?")).await;
+        assert_eq!(eval::<(i64, i64)>(&t.vt.host, "return WAIT_STARTS, WAIT_ENDS").await, (1, 1));
     })
     .await
 }

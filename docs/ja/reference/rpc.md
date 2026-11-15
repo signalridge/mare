@@ -4,7 +4,7 @@
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
-プロトコルバージョン: **2.2**
+プロトコルバージョン: **2.3**
 
 ## メソッド（クライアント → mare）
 
@@ -311,7 +311,6 @@
 
 | フィールド | 型 | 必須 | 説明 |
 |---|---|---|---|
-| `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | はい |  |
 
 結果: `object`
@@ -1908,6 +1907,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 |---|---|---|---|
 | `title` | `string` |  | (default `""`) |
 | `placeholder` | `string` |  | (default `""`) |
+| `default` | `string \| null` |  |  |
 | `secret` | `boolean` |  | (default `false`) |
 
 結果: `UiInputResult`

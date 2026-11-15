@@ -4,7 +4,7 @@
 
 > 本页由 `scripts/gen_docs.py` 从代码生成，请勿手工修改。说明文字来自代码，保持英文。
 
-协议版本: **2.2**
+协议版本: **2.3**
 
 ## 方法（客户端 → mare）
 
@@ -311,7 +311,6 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | 是 |  |
 
 结果: `object`
@@ -1908,6 +1907,7 @@ No answer (timeout, disconnect, error, invalid result) counts as `deny`.
 |---|---|---|---|
 | `title` | `string` |  | (default `""`) |
 | `placeholder` | `string` |  | (default `""`) |
+| `default` | `string \| null` |  |  |
 | `secret` | `boolean` |  | (default `false`) |
 
 结果: `UiInputResult`

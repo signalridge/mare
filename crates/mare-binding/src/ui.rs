@@ -378,7 +378,7 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
     let s = sh!();
     ui.set(
         "select",
-        lua.create_async_function(move |_, t: Table| {
+        lua.create_async_function(move |lua, t: Table| {
             let s = s.clone();
             async move {
                 let title: String = t.get::<Option<String>>("title")?.unwrap_or_default();
@@ -449,12 +449,12 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                 let on_open = t.get::<Option<mlua::Function>>("on_open")?;
                 let cancel = parse_cancel(&t)?;
                 if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
-                    return Ok((None, None, None, None));
+                    return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
                 }
                 let token = if on_open.is_some() { s.next_id.fetch_add(1, Ordering::Relaxed) } else { 0 };
                 let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
                 let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
-                let (tx, rx) = oneshot::channel();
+                let (tx, mut rx) = oneshot::channel();
                 let cmd = UiCmd::Select {
                     title,
                     title_right,
@@ -474,20 +474,45 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                     modal_id,
                 };
                 if !s.send(cmd) {
+                    open.store(false, Ordering::SeqCst);
                     return Ok((None, None, None, None));
                 }
+                let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true, open: Some(open) };
+                let mut early_reply: Option<Result<Option<mare_shared::ui::SelectReply>, ()>> = None;
                 if let Some(f) = &on_open {
-                    let handle = crate::ui_select::SelectHandle { token, ui: s.clone(), open: open.clone() };
-                    f.call_async::<()>(handle).await?;
+                    let handle = crate::ui_select::SelectHandle {
+                        token,
+                        ui: s.clone(),
+                        open: guard.open.as_ref().expect("set").clone(),
+                    };
+                    let open_fut = f.call_async::<()>(handle);
+                    tokio::select! {
+                        biased;
+                        _ = cancel_or_pending(cancel.as_ref()) => {
+                            return Ok((None, Some(Value::String(lua.create_string("cancelled")?)), None, None));
+                        }
+                        r = &mut rx => {
+                            guard.armed = false;
+                            early_reply = Some(Ok(r.ok().flatten()));
+                        }
+                        res = open_fut => {
+                            res?;
+                        }
+                    }
                 }
-                let reply = wait_select(&s, modal_id, rx, on_highlight.as_ref(), Some(hrx), cancel.as_ref())
-                    .await
-                    .unwrap_or(None);
-                open.store(false, Ordering::SeqCst);
+                let reply_res = match early_reply {
+                    Some(r) => r,
+                    None => {
+                        wait_select_with_guard(&s, &mut guard, rx, on_highlight.as_ref(), Some(hrx), cancel.as_ref())
+                            .await
+                    }
+                };
+                drop(guard);
                 // -> index (1-based), tab (1-based), key (when an extra key chose the item), and
                 // the search text then (re-open a picker after an action without losing it)
-                Ok(match reply {
-                    Some(r) => {
+                Ok(match reply_res {
+                    Err(()) => (None, Some(Value::String(lua.create_string("cancelled")?)), None, None),
+                    Ok(Some(r)) => {
                         // a Ctrl key comes back as "ctrl+d", the way it was asked for
                         let key = r.key.map(|c| {
                             if c == '\t' {
@@ -498,9 +523,9 @@ pub fn install(lua: &Lua, mare: &Table, ui: Table, shared: Arc<UiShared>) -> mlu
                                 c.to_string()
                             }
                         });
-                        (Some(r.index + 1), Some(r.tab + 1), key, Some(r.filter))
+                        (Some(r.index + 1), Some(Value::Integer((r.tab + 1) as i64)), key, Some(r.filter))
                     }
-                    None => (None, None, None, None),
+                    Ok(None) => (None, None, None, None),
                 })
             }
         })?,
@@ -859,10 +884,14 @@ struct ModalCancelGuard {
     ui: Arc<UiShared>,
     modal_id: u64,
     armed: bool,
+    open: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
 impl Drop for ModalCancelGuard {
     fn drop(&mut self) {
+        if let Some(open) = &self.open {
+            open.store(false, Ordering::SeqCst);
+        }
         if self.armed && self.modal_id != 0 {
             self.ui.send(UiCmd::CancelModal { modal_id: self.modal_id });
         }
@@ -881,13 +910,24 @@ async fn cancel_or_pending(cancel: Option<&tokio_util::sync::CancellationToken>)
 pub(crate) async fn wait_select(
     s: &Arc<UiShared>,
     modal_id: u64,
+    rx: oneshot::Receiver<Option<mare_shared::ui::SelectReply>>,
+    on_highlight: Option<&mlua::Function>,
+    hrx: Option<tokio::sync::mpsc::UnboundedReceiver<(usize, usize)>>,
+    cancel: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<Option<mare_shared::ui::SelectReply>, ()> {
+    let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true, open: None };
+    wait_select_with_guard(s, &mut guard, rx, on_highlight, hrx, cancel).await
+}
+
+async fn wait_select_with_guard(
+    s: &Arc<UiShared>,
+    guard: &mut ModalCancelGuard,
     mut rx: oneshot::Receiver<Option<mare_shared::ui::SelectReply>>,
     on_highlight: Option<&mlua::Function>,
     mut hrx: Option<tokio::sync::mpsc::UnboundedReceiver<(usize, usize)>>,
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<Option<mare_shared::ui::SelectReply>, ()> {
-    let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true };
-    let res = loop {
+    loop {
         tokio::select! {
             r = &mut rx => {
                 guard.armed = false;
@@ -909,17 +949,27 @@ pub(crate) async fn wait_select(
                     }
                 }
                 let f = on_highlight.expect("checked");
-                if let Ok(v) = f.call_async::<Value>((index + 1, tab + 1)).await
-                    && !v.is_nil()
-                    && let Ok(node) = node_from(&s.theme.read().unwrap().clone(), v)
-                {
-                    s.send(UiCmd::SelectPreview { tab, index, node });
+                let hl_fut = f.call_async::<Value>((index + 1, tab + 1));
+                tokio::select! {
+                    r = &mut rx => {
+                        guard.armed = false;
+                        break Ok(r.ok().flatten());
+                    }
+                    _ = cancel_or_pending(cancel) => {
+                        break Err(());
+                    }
+                    hl_res = hl_fut => {
+                        if let Ok(v) = hl_res
+                            && !v.is_nil()
+                            && let Ok(node) = node_from(&s.theme.read().unwrap().clone(), v)
+                        {
+                            s.send(UiCmd::SelectPreview { tab, index, node });
+                        }
+                    }
                 }
             }
         }
-    };
-    drop(guard);
-    res
+    }
 }
 
 /// Wait for an `Input` reply with `cancel` token support.
@@ -930,7 +980,7 @@ pub(crate) async fn wait_input(
     mut rx: oneshot::Receiver<Option<String>>,
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<Option<String>, ()> {
-    let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true };
+    let mut guard = ModalCancelGuard { ui: s.clone(), modal_id, armed: true, open: None };
     let res = tokio::select! {
         r = &mut rx => {
             guard.armed = false;
@@ -942,10 +992,14 @@ pub(crate) async fn wait_input(
     res
 }
 
-async fn run_input_modal(s: &Arc<UiShared>, t: Table, is_editor: bool) -> mlua::Result<Option<String>> {
+async fn run_input_modal(
+    s: &Arc<UiShared>,
+    t: Table,
+    is_editor: bool,
+) -> mlua::Result<(Option<String>, Option<String>)> {
     let cancel = parse_cancel(&t)?;
     if cancel.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
-        return Ok(None);
+        return Ok((None, Some("cancelled".to_string())));
     }
     let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
@@ -965,7 +1019,10 @@ async fn run_input_modal(s: &Arc<UiShared>, t: Table, is_editor: bool) -> mlua::
         modal_id,
     });
     if !ok {
-        return Ok(None);
+        return Ok((None, None));
     }
-    Ok(wait_input(s, modal_id, rx, cancel.as_ref()).await.unwrap_or(None))
+    Ok(match wait_input(s, modal_id, rx, cancel.as_ref()).await {
+        Ok(text) => (text, None),
+        Err(()) => (None, Some("cancelled".to_string())),
+    })
 }

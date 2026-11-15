@@ -4,7 +4,7 @@ Every method, notification and callback of `mare --rpc`, taken from `mare rpc sc
 
 > This page is generated from the code by `scripts/gen_docs.py`. Do not edit it by hand.
 
-Protocol version: **2.2**
+Protocol version: **2.3**
 
 ## Methods (client → mare)
 
@@ -311,7 +311,6 @@ Result: `JobsReadResult`
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `ref` | `string` |  | describe this model instead (hidden or unlisted ones too); the selection is unchanged |
 | `session_id` | `string` | yes |  |
 
 Result: `object`
@@ -1908,6 +1907,7 @@ Result: `UiEditorResult`
 |---|---|---|---|
 | `title` | `string` |  | (default `""`) |
 | `placeholder` | `string` |  | (default `""`) |
+| `default` | `string \| null` |  |  |
 | `secret` | `boolean` |  | (default `false`) |
 
 Result: `UiInputResult`

@@ -707,13 +707,16 @@ function ui.confirm(prompt, default, opts)
 		prompt = opts.prompt or opts.title or ""
 		default = opts.default
 	end
-	local i = ui.select({
+	local i, err = ui.select({
 		title = prompt,
 		kind = "confirm",
 		items = { "Yes", "No" },
 		selected = default == false and 2 or 1,
 		cancel = opts and opts.cancel or nil,
 	})
+	if i == nil and err == "cancelled" then
+		return nil, "cancelled"
+	end
 	return i == 1
 end
 
@@ -723,7 +726,7 @@ end
 -- ({kind, title, id}); nested calls (confirm → select) in one coroutine report only the
 -- outermost one.
 do
-	local WAIT = { select = true, input = true, confirm = true }
+	local WAIT = { select = true, input = true, confirm = true, editor = true, questions = true }
 	local impl, cache = {}, {}
 	local wrapped = setmetatable({}, { __mode = "k" }) -- wrapper -> implementation
 	-- nesting is per coroutine: two plugins asking at once are two waits, each ending its own

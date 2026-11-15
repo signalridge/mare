@@ -57,8 +57,18 @@ struct PlainBlock {
 
 /// A question waiting for the next input line.
 enum Pending {
-    Select { choices: Vec<usize>, default: usize, confirm: bool, reply: oneshot::Sender<Option<SelectReply>> },
-    Input { reply: oneshot::Sender<Option<String>> },
+    Select {
+        modal_id: u64,
+        choices: Vec<usize>,
+        default: usize,
+        confirm: bool,
+        reply: oneshot::Sender<Option<SelectReply>>,
+    },
+    Input {
+        modal_id: u64,
+        default: String,
+        reply: oneshot::Sender<Option<String>>,
+    },
 }
 
 struct Plain<'a, W: Write> {
@@ -182,7 +192,7 @@ impl<W: Write> Plain<'_, W> {
                     self.prompt();
                 }
             }
-            UiCmd::Select { title, items, selected, kind, body, reply, tabs, tab, .. } => {
+            UiCmd::Select { title, items, selected, kind, body, reply, tabs, tab, modal_id, .. } => {
                 if self.pending.is_some() {
                     // Plain mode has one response slot. Don't drop an older question by
                     // replacing it with a later dialog that arrived before EOF was observed.
@@ -236,13 +246,13 @@ impl<W: Write> Plain<'_, W> {
                     }
                     let _ = write!(self.out, "choose 1-{} (Enter: {}, q: cancel)> ", choices.len(), default + 1);
                     let _ = self.out.flush();
-                    self.pending = Some(Pending::Select { choices, default, confirm, reply });
+                    self.pending = Some(Pending::Select { modal_id, choices, default, confirm, reply });
                     return;
                 }
                 let _ = self.out.flush();
-                self.pending = Some(Pending::Select { choices: vec![], default: selected, confirm, reply });
+                self.pending = Some(Pending::Select { modal_id, choices: vec![], default: selected, confirm, reply });
             }
-            UiCmd::Input { title, secret, reply, .. } => {
+            UiCmd::Input { title, default, secret, reply, modal_id, .. } => {
                 if self.pending.is_some() {
                     let _ = reply.send(None);
                     return;
@@ -250,9 +260,23 @@ impl<W: Write> Plain<'_, W> {
                 if secret {
                     self.say("(this terminal can't hide what you type)");
                 }
-                let _ = write!(self.out, "{title}> ");
+                if default.is_empty() {
+                    let _ = write!(self.out, "{title}> ");
+                } else {
+                    let _ = write!(self.out, "{title} [default: {default}]> ");
+                }
                 let _ = self.out.flush();
-                self.pending = Some(Pending::Input { reply });
+                self.pending = Some(Pending::Input { modal_id, default, reply });
+            }
+            UiCmd::CancelModal { modal_id } if modal_id != 0 => {
+                let matches = matches!(
+                    &self.pending,
+                    Some(Pending::Select { modal_id: id, .. } | Pending::Input { modal_id: id, .. }) if *id == modal_id
+                );
+                if matches {
+                    self.pending = None;
+                    self.say("(cancelled)");
+                }
             }
             UiCmd::Exit | UiCmd::ExitForce => self.quit = true,
             // cursor, color and terminal-control features have nothing to do here
@@ -264,7 +288,7 @@ impl<W: Write> Plain<'_, W> {
     fn cancel_pending(&mut self) {
         self.ui.responder.store(false, std::sync::atomic::Ordering::Relaxed);
         match self.pending.take() {
-            Some(Pending::Input { reply }) => {
+            Some(Pending::Input { reply, .. }) => {
                 let _ = reply.send(None);
             }
             Some(Pending::Select { reply, .. }) => {
@@ -279,8 +303,9 @@ impl<W: Write> Plain<'_, W> {
         let Some(p) = self.pending.take() else { return false };
         let t = line.trim();
         match p {
-            Pending::Input { reply } => {
-                let _ = reply.send(Some(line.to_string()));
+            Pending::Input { default, reply, .. } => {
+                let out = if line.is_empty() && !default.is_empty() { default } else { line.to_string() };
+                let _ = reply.send(Some(out));
             }
             Pending::Select { confirm: true, reply, default, .. } => {
                 let pick = match t.to_ascii_lowercase().as_str() {
@@ -552,5 +577,42 @@ mod tests {
                 host.shutdown().await;
             })
             .await;
+    }
+
+    #[test]
+    fn plain_cancel_modal_clears_pending_and_input_default_works() {
+        let ui = UiShared::new();
+        let mut out = Vec::new();
+        let mut p = Plain { out: &mut out, ui, blocks: HashMap::new(), pending: None, working: None, quit: false };
+
+        // 1. Input with modal_id=42 is cancelled by CancelModal { modal_id: 42 }, freeing pending slot
+        let (tx1, _rx1) = oneshot::channel();
+        p.handle(UiCmd::Input {
+            title: "First".into(),
+            placeholder: "".into(),
+            default: "".into(),
+            secret: false,
+            reply: tx1,
+            modal_id: 42,
+        });
+        assert!(p.pending.is_some());
+        p.handle(UiCmd::CancelModal { modal_id: 99 }); // non-matching id leaves it open
+        assert!(p.pending.is_some());
+        p.handle(UiCmd::CancelModal { modal_id: 42 });
+        assert!(p.pending.is_none());
+
+        // 2. Subsequent Input with default returns default on empty line
+        let (tx2, mut rx2) = oneshot::channel();
+        p.handle(UiCmd::Input {
+            title: "Second".into(),
+            placeholder: "".into(),
+            default: "prefilled".into(),
+            secret: false,
+            reply: tx2,
+            modal_id: 43,
+        });
+        assert!(p.answer(""));
+        assert_eq!(rx2.try_recv().unwrap(), Some("prefilled".to_string()));
+        assert!(String::from_utf8_lossy(&out).contains("[default: prefilled]"));
     }
 }

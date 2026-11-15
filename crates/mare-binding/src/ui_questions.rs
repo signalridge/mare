@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use mlua::{Lua, Table, Value};
+use mlua::{Lua, LuaSerdeExt, Table, Value};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -35,14 +35,20 @@ struct QuestionAnswer {
     skipped: bool,
 }
 
+enum StepError {
+    Cancelled,
+    Unavailable,
+}
+
 enum StepOutcome {
     Answered(QuestionAnswer),
     Dismissed,
     Cancelled,
+    Unavailable,
 }
 
 pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlua::Result<(Value, Option<String>)> {
-    if !s.connected() {
+    if !s.can_respond() {
         return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
     }
     let cancel = parse_cancel(&t)?;
@@ -72,7 +78,15 @@ pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlu
         }
 
         let outcome = if q.options.is_empty() {
-            ask_custom_input(s, &q.question, &cancel).await
+            let input_title = if q.question.is_empty() {
+                q_title.clone()
+            } else if q_title == q.question {
+                q.question.clone()
+            } else {
+                format!("{q_title}: {}", q.question)
+            };
+            let placeholder = q.preview.as_deref().filter(|p| !p.is_empty()).unwrap_or("Enter answer...");
+            ask_custom_input(s, &input_title, placeholder, &cancel).await
         } else if q.multi_select {
             ask_multi_select(s, &q_title, &body, q, &cancel).await
         } else {
@@ -90,6 +104,9 @@ pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlu
             StepOutcome::Cancelled => {
                 return Ok((Value::Nil, Some("cancelled".to_string())));
             }
+            StepOutcome::Unavailable => {
+                return Ok((Value::Nil, Some("ui.questions: no UI responder".to_string())));
+            }
         }
     }
 
@@ -99,6 +116,7 @@ pub(crate) async fn run_questions(lua: &Lua, s: &Arc<UiShared>, t: Table) -> mlu
         for (id, ans) in answers {
             let entry = lua.create_table()?;
             let sel = lua.create_table()?;
+            sel.set_metatable(Some(lua.array_metatable()))?;
             for (i, s) in ans.selected.into_iter().enumerate() {
                 sel.set(i + 1, s)?;
             }
@@ -164,9 +182,12 @@ async fn send_select(
     items: Vec<SelectItem>,
     selected: usize,
     cancel: &Option<CancellationToken>,
-) -> Result<Option<usize>, ()> {
+) -> Result<Option<usize>, StepError> {
+    if !s.can_respond() {
+        return Err(StepError::Unavailable);
+    }
     if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
-        return Err(());
+        return Err(StepError::Cancelled);
     }
     let modal_id = s.next_id.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = oneshot::channel();
@@ -189,12 +210,24 @@ async fn send_select(
         modal_id,
     });
     if !ok {
-        return Ok(None);
+        return Err(StepError::Unavailable);
     }
-    wait_select(s, modal_id, rx, None, None, cancel.as_ref()).await.map(|opt| opt.map(|r| r.index))
+    match wait_select(s, modal_id, rx, None, None, cancel.as_ref()).await {
+        Err(()) => Err(StepError::Cancelled),
+        Ok(None) if !s.can_respond() => Err(StepError::Unavailable),
+        Ok(opt) => Ok(opt.map(|r| r.index)),
+    }
 }
 
-async fn ask_custom_input(s: &Arc<UiShared>, title: &str, cancel: &Option<CancellationToken>) -> StepOutcome {
+async fn ask_custom_input(
+    s: &Arc<UiShared>,
+    title: &str,
+    placeholder: &str,
+    cancel: &Option<CancellationToken>,
+) -> StepOutcome {
+    if !s.can_respond() {
+        return StepOutcome::Unavailable;
+    }
     if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
         return StepOutcome::Cancelled;
     }
@@ -202,19 +235,20 @@ async fn ask_custom_input(s: &Arc<UiShared>, title: &str, cancel: &Option<Cancel
     let (tx, rx) = oneshot::channel();
     let ok = s.send(UiCmd::Input {
         title: title.to_string(),
-        placeholder: "Enter custom answer...".to_string(),
+        placeholder: placeholder.to_string(),
         default: String::new(),
         secret: false,
         reply: tx,
         modal_id,
     });
     if !ok {
-        return StepOutcome::Dismissed;
+        return StepOutcome::Unavailable;
     }
     match wait_input(s, modal_id, rx, cancel.as_ref()).await {
         Ok(Some(text)) => {
             StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: Some(text), skipped: false })
         }
+        Ok(None) if !s.can_respond() => StepOutcome::Unavailable,
         Ok(None) => StepOutcome::Dismissed,
         Err(()) => StepOutcome::Cancelled,
     }
@@ -236,14 +270,15 @@ async fn ask_single_select(
     items.push(SelectItem { label: "Skip".to_string(), ..Default::default() });
 
     match send_select(s, title.to_string(), body.to_vec(), items, 0, cancel).await {
-        Err(()) => StepOutcome::Cancelled,
+        Err(StepError::Cancelled) => StepOutcome::Cancelled,
+        Err(StepError::Unavailable) => StepOutcome::Unavailable,
         Ok(None) => StepOutcome::Dismissed,
         Ok(Some(i)) if i < q.options.len() => StepOutcome::Answered(QuestionAnswer {
             selected: vec![q.options[i].label.clone()],
             custom: None,
             skipped: false,
         }),
-        Ok(Some(i)) if i == q.options.len() => ask_custom_input(s, &q.question, cancel).await,
+        Ok(Some(i)) if i == q.options.len() => ask_custom_input(s, &q.question, "Enter custom answer...", cancel).await,
         Ok(Some(_)) => StepOutcome::Answered(QuestionAnswer { selected: vec![], custom: None, skipped: true }),
     }
 }
@@ -276,7 +311,8 @@ async fn ask_multi_select(
         items.push(SelectItem { label: "Skip".to_string(), ..Default::default() });
 
         match send_select(s, title.to_string(), body.to_vec(), items, cursor, cancel).await {
-            Err(()) => return StepOutcome::Cancelled,
+            Err(StepError::Cancelled) => return StepOutcome::Cancelled,
+            Err(StepError::Unavailable) => return StepOutcome::Unavailable,
             Ok(None) => return StepOutcome::Dismissed,
             Ok(Some(i)) if i < q.options.len() => {
                 checked[i] = !checked[i];
@@ -293,7 +329,7 @@ async fn ask_multi_select(
                 return StepOutcome::Answered(QuestionAnswer { selected, custom: None, skipped: false });
             }
             Ok(Some(i)) if i == q.options.len() + 1 => {
-                return match ask_custom_input(s, &q.question, cancel).await {
+                return match ask_custom_input(s, &q.question, "Enter custom answer...", cancel).await {
                     StepOutcome::Answered(mut ans) => {
                         ans.selected = q
                             .options
