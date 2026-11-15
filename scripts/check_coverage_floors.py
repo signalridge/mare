@@ -9,6 +9,20 @@ SPEC §3.7.1 #14 (inspired by dsh `test:coverage` per-file thresholds):
 - New files not yet listed in `.config/coverage-floors.toml` must meet the
   median of existing floors.
 - Floors are ratchet-only (may only increase, never decrease).
+
+Bootstrap rule (first merge):
+- When `--prev-floors` is not provided, the checker compares against
+  `--git-ratchet-ref` (default `main`).
+- If that base ref resolves to a valid git commit and does not yet contain
+  `.config/coverage-floors.toml`, the checker enters the explicit **bootstrap**
+  branch: the current commit establishes the initial baseline, all discovered
+  sources must meet their declared floors (or the baseline median if unlisted),
+  and subsequent commits once the base ref has the baseline can only raise or
+  keep floors, never lower.
+- Any non-bootstrap bypass when a base baseline exists (empty
+  `--git-ratchet-ref`, nonexistent git ref, missing `--prev-floors` file, or
+  pointing `--git-ratchet-ref` at an older ref without a baseline while `main`
+  already has one) is rejected with exit code 1.
 """
 
 from __future__ import annotations
@@ -286,6 +300,17 @@ def run_live_measurement(repo_root: Path) -> tuple[dict[str, float], list[str]]:
         return measured, all_sources
 
 
+def git_ref_exists(repo_root: Path, git_ref: str) -> bool:
+    proc = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"{git_ref}^{{commit}}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
 def git_show_floors(repo_root: Path, git_ref: str, rel_path: str) -> dict[str, float] | None:
     proc = subprocess.run(
         ["git", "show", f"{git_ref}:{rel_path}"],
@@ -298,6 +323,44 @@ def git_show_floors(repo_root: Path, git_ref: str, rel_path: str) -> dict[str, f
         return None
     data = tomllib.loads(proc.stdout)
     return {str(k): float(v) for k, v in data.get("files", {}).items()}
+
+
+def resolve_prev_floors(
+    repo_root: Path,
+    floors_path: Path,
+    prev_floors_path: Path | None,
+    git_ratchet_ref: str,
+) -> tuple[dict[str, float] | None, str]:
+    """Resolve the prior baseline for ratchet checks, or enter explicit bootstrap mode."""
+    if prev_floors_path is not None:
+        if not prev_floors_path.exists():
+            raise ValueError(f"previous floors file missing: {prev_floors_path}")
+        return load_floors(prev_floors_path), f"ratchet (prev-floors: {prev_floors_path})"
+
+    ref = git_ratchet_ref.strip()
+    if not ref:
+        raise ValueError("ratchet ref is empty; non-bootstrap bypass is not allowed without --prev-floors")
+    if not git_ref_exists(repo_root, ref):
+        raise ValueError(f"ratchet git ref {ref!r} does not exist; cannot verify baseline")
+
+    try:
+        rel_floors = floors_path.resolve().relative_to(repo_root.resolve()).as_posix()
+    except ValueError as exc:
+        raise ValueError(
+            f"floors path {floors_path} is outside repo root {repo_root}; cannot resolve git baseline"
+        ) from exc
+
+    prev_floors = git_show_floors(repo_root, ref, rel_floors)
+    if prev_floors is not None:
+        return prev_floors, f"ratchet ({ref}:{rel_floors})"
+
+    if ref != "main" and git_ref_exists(repo_root, "main") and git_show_floors(repo_root, "main", rel_floors) is not None:
+        raise ValueError(
+            f"non-bootstrap bypass rejected: {ref!r} has no {rel_floors}, but 'main' already has a baseline"
+        )
+
+    # Bootstrap branch: base ref exists and has no baseline file yet.
+    return None, f"bootstrap (no baseline at {ref}:{rel_floors}; establishing initial baseline)"
 
 
 class CoverageFloorsSelfTests(unittest.TestCase):
@@ -424,18 +487,137 @@ class CoverageFloorsSelfTests(unittest.TestCase):
             rs_cov = parse_llvm_cov_json(cov_json, root)
             self.assertAlmostEqual(rs_cov["crates/mare-config/src/lib.rs"], 80.0)
 
+    def test_bootstrap_missing_base_baseline_and_reject_bypass(self) -> None:
+        import contextlib
+        import io
 
-def main() -> int:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def git(*git_args: str) -> str:
+                proc = subprocess.run(
+                    ["git", *git_args],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return proc.stdout.strip()
+
+            def write_cov_json(coverages: dict[str, tuple[int, int]]) -> Path:
+                files = []
+                for rel, (covered, count) in coverages.items():
+                    files.append(
+                        {
+                            "filename": str(root / rel),
+                            "summary": {
+                                "lines": {
+                                    "count": count,
+                                    "covered": covered,
+                                    "percent": 100.0 if count == 0 else (100.0 * covered / count),
+                                }
+                            },
+                        }
+                    )
+                cov_path = root / "cov.json"
+                cov_path.write_text(json.dumps({"data": [{"files": files}]}), encoding="utf-8")
+                return cov_path
+
+            def run_cli(cli_args: list[str]) -> tuple[int, str, str]:
+                out = io.StringIO()
+                err = io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = main(cli_args, repo_root=root)
+                return rc, out.getvalue(), err.getvalue()
+
+            git("init", "-b", "main")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test User")
+
+            rs_a = root / "crates" / "a" / "src" / "lib.rs"
+            rs_a.parent.mkdir(parents=True)
+            rs_a.write_text("pub fn a() {}\n", encoding="utf-8")
+            git("add", "crates/a/src/lib.rs")
+            git("commit", "-m", "initial commit without coverage floors")
+            pre_baseline_sha = git("rev-parse", "HEAD")
+
+            # Feature branch establishes initial baseline while main has no floors file.
+            git("checkout", "-b", "feat/bootstrap")
+            floors_path = root / ".config" / "coverage-floors.toml"
+            write_floors_toml(floors_path, {"crates/a/src/lib.rs": 50.0})
+
+            cov_ok = write_cov_json({"crates/a/src/lib.rs": (5, 10)})
+            rc, out, err = run_cli(
+                ["--floors", str(floors_path), "--coverage-json", str(cov_ok), "--git-ratchet-ref", "main"]
+            )
+            self.assertEqual(rc, 0, msg=f"stdout={out}\nstderr={err}")
+            self.assertIn("bootstrap", out)
+
+            # During bootstrap, failing a declared floor still fails.
+            cov_low = write_cov_json({"crates/a/src/lib.rs": (4, 10)})
+            rc, out, err = run_cli(
+                ["--floors", str(floors_path), "--coverage-json", str(cov_low), "--git-ratchet-ref", "main"]
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("40.00% < 50.00% (floor)", err)
+
+            # Merge initial baseline into main.
+            git("add", ".config/coverage-floors.toml")
+            git("commit", "-m", "establish initial coverage floors")
+            git("checkout", "main")
+            git("merge", "--ff-only", "feat/bootstrap")
+
+            # Subsequent commit adds a new file with 0% coverage AND registers 0% in floors:
+            # must be rejected at the CLI entry point when main already has a baseline.
+            git("checkout", "-b", "feat/after-bootstrap")
+            rs_b = root / "crates" / "b" / "src" / "lib.rs"
+            rs_b.parent.mkdir(parents=True)
+            rs_b.write_text("pub fn b() {}\n", encoding="utf-8")
+            write_floors_toml(floors_path, {"crates/a/src/lib.rs": 50.0, "crates/b/src/lib.rs": 0.0})
+            cov_zero_new = write_cov_json({"crates/a/src/lib.rs": (5, 10), "crates/b/src/lib.rs": (0, 10)})
+
+            rc, out, err = run_cli(
+                ["--floors", str(floors_path), "--coverage-json", str(cov_zero_new), "--git-ratchet-ref", "main"]
+            )
+            self.assertEqual(rc, 1)
+            self.assertIn("below baseline median 50.00%", err)
+            self.assertIn("0.00% < 50.00% (new-file median)", err)
+
+            # Non-bootstrap bypasses must be rejected when base baseline exists.
+            for bypass_args in (
+                ["--git-ratchet-ref", ""],
+                ["--git-ratchet-ref", "nonexistent-ref"],
+                ["--git-ratchet-ref", pre_baseline_sha],
+                ["--prev-floors", str(root / "missing-prev.toml")],
+            ):
+                rc, out, err = run_cli(
+                    ["--floors", str(floors_path), "--coverage-json", str(cov_zero_new), *bypass_args]
+                )
+                self.assertEqual(rc, 1, msg=f"expected bypass {bypass_args} to fail; stdout={out} stderr={err}")
+
+            # Legitimate subsequent commit raising/meeting median passes in ratchet mode.
+            write_floors_toml(floors_path, {"crates/a/src/lib.rs": 50.0, "crates/b/src/lib.rs": 60.0})
+            cov_good_new = write_cov_json({"crates/a/src/lib.rs": (5, 10), "crates/b/src/lib.rs": (6, 10)})
+            rc, out, err = run_cli(
+                ["--floors", str(floors_path), "--coverage-json", str(cov_good_new), "--git-ratchet-ref", "main"]
+            )
+            self.assertEqual(rc, 0, msg=f"stdout={out}\nstderr={err}")
+            self.assertIn("ratchet", out)
+            self.assertNotIn("bootstrap", out)
+
+
+def main(argv: list[str] | None = None, repo_root: Path | None = None) -> int:
+    effective_root = REPO_ROOT if repo_root is None else repo_root
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="Run unit self-tests")
-    parser.add_argument("--floors", type=Path, default=DEFAULT_FLOORS_PATH)
+    parser.add_argument("--floors", type=Path, default=effective_root / ".config" / "coverage-floors.toml")
     parser.add_argument("--prev-floors", type=Path, default=None)
     parser.add_argument("--git-ratchet-ref", default="main", help="Git ref for ratchet check")
     parser.add_argument("--coverage-json", type=Path, default=None)
     parser.add_argument("--lua-cov-dir", type=Path, default=None)
     parser.add_argument("--run", action="store_true", help="Run cargo llvm-cov + Lua coverage")
     parser.add_argument("--write-floors", action="store_true", help="Write/ratchet floors TOML")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.self_test:
         suite = unittest.defaultTestLoader.loadTestsFromTestCase(CoverageFloorsSelfTests)
@@ -443,12 +625,12 @@ def main() -> int:
         return 0 if result.wasSuccessful() else 1
 
     if args.run:
-        measured, all_sources = run_live_measurement(REPO_ROOT)
+        measured, all_sources = run_live_measurement(effective_root)
     elif args.coverage_json is not None:
-        all_sources = discover_all_sources(REPO_ROOT)
-        measured = parse_llvm_cov_json(args.coverage_json, REPO_ROOT)
+        all_sources = discover_all_sources(effective_root)
+        measured = parse_llvm_cov_json(args.coverage_json, effective_root)
         if args.lua_cov_dir is not None:
-            measured.update(parse_lua_cov_dir(args.lua_cov_dir, REPO_ROOT, discover_lua_sources(REPO_ROOT)))
+            measured.update(parse_lua_cov_dir(args.lua_cov_dir, effective_root, discover_lua_sources(effective_root)))
     else:
         parser.error("specify --self-test, --run, or --coverage-json")
 
@@ -467,26 +649,33 @@ def main() -> int:
         return 1
 
     floors = load_floors(args.floors)
-    prev_floors: dict[str, float] | None = None
+    try:
+        prev_floors, mode = resolve_prev_floors(
+            effective_root,
+            args.floors,
+            args.prev_floors,
+            args.git_ratchet_ref,
+        )
+    except ValueError as exc:
+        print(f"coverage floors FAILED: {exc}", file=sys.stderr)
+        return 1
+
     ratchet_errors: list[str] = []
-    if args.prev_floors is not None:
-        prev_floors = load_floors(args.prev_floors)
+    if prev_floors is not None:
         ratchet_errors = check_ratchet(floors, prev_floors, set(all_sources))
-    elif args.git_ratchet_ref:
-        rel_floors = args.floors.resolve().relative_to(REPO_ROOT.resolve()).as_posix()
-        prev_floors = git_show_floors(REPO_ROOT, args.git_ratchet_ref, rel_floors)
-        if prev_floors is not None:
-            ratchet_errors = check_ratchet(floors, prev_floors, set(all_sources))
 
     failures, median_floor = check_coverage(measured, floors, all_sources, prev_floors=prev_floors)
     all_errors = ratchet_errors + failures
     if all_errors:
-        print(f"coverage floors FAILED ({len(all_errors)} violations, median={median_floor:.2f}%):", file=sys.stderr)
+        print(
+            f"coverage floors FAILED [{mode}] ({len(all_errors)} violations, median={median_floor:.2f}%):",
+            file=sys.stderr,
+        )
         for err in all_errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
-    print(f"coverage floors OK: {len(all_sources)} files checked (median floor {median_floor:.2f}%)")
+    print(f"coverage floors OK [{mode}]: {len(all_sources)} files checked (median floor {median_floor:.2f}%)")
     return 0
 
 
