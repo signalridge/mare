@@ -97,7 +97,13 @@ impl Body for ReceiverStreamBody {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        self.rx.poll_recv(cx)
+        let res = self.rx.poll_recv(cx);
+        if let Poll::Ready(None) = res {
+            // Normal end of stream: `req.cancel` must only fire when the body is dropped early
+            // (client disconnect/abort), not when hyper drops a fully-sent body.
+            self._cancel_guard.disarm();
+        }
+        res
     }
 }
 
