@@ -7,58 +7,6 @@ use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-struct FloodBarrier {
-    addr: std::net::SocketAddr,
-    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    rx: std::sync::mpsc::Receiver<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl FloodBarrier {
-    fn spawn(listener: std::net::TcpListener) -> Self {
-        Self::spawn_with_done(listener, None)
-    }
-
-    fn spawn_with_done(
-        listener: std::net::TcpListener,
-        done: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-    ) -> Self {
-        let addr = listener.local_addr().unwrap();
-        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let cancelled_thread = std::sync::Arc::clone(&cancelled);
-        let (tx, rx) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            let res = listener.accept();
-            if !cancelled_thread.load(std::sync::atomic::Ordering::Acquire) {
-                let _ = tx.send(res);
-            }
-            if let Some(done) = done {
-                done.store(true, std::sync::atomic::Ordering::Release);
-            }
-        });
-        Self { addr, cancelled, rx, thread: Some(thread) }
-    }
-
-    fn recv_timeout(
-        &self,
-        timeout: Duration,
-    ) -> Result<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>, std::sync::mpsc::RecvTimeoutError> {
-        self.rx.recv_timeout(timeout)
-    }
-}
-
-impl Drop for FloodBarrier {
-    fn drop(&mut self) {
-        self.cancelled.store(true, std::sync::atomic::Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            if !thread.is_finished() {
-                let _ = std::net::TcpStream::connect(self.addr);
-            }
-            let _ = thread.join();
-        }
-    }
-}
-
 pub(super) struct Pressure {
     pub(super) child: ChildGroup,
     output: BufReader<std::fs::File>,
@@ -131,7 +79,7 @@ impl Pressure {
 
     fn accept_flood_barrier(&mut self, timeout: Duration) -> std::net::TcpStream {
         let listener = self.flood_listener.take().expect("flood_listener already taken");
-        let barrier = FloodBarrier::spawn(listener);
+        let barrier = AcceptBarrier::spawn(listener);
         barrier.recv_timeout(timeout).expect("producer stopped polling behind stdout").unwrap().0
     }
     pub(super) fn blocked(&mut self) {
@@ -236,7 +184,7 @@ fn flood_barrier_thread_is_reclaimed_on_drop() {
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let finished = Arc::new(AtomicBool::new(false));
-    let barrier = FloodBarrier::spawn_with_done(listener, Some(Arc::clone(&finished)));
+    let barrier = AcceptBarrier::spawn_with_done(listener, Some(Arc::clone(&finished)));
     drop(barrier);
     assert!(finished.load(Ordering::Acquire), "listener thread was not joined/reclaimed on drop");
 }

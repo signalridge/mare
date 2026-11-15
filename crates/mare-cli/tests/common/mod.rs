@@ -39,6 +39,56 @@ impl Drop for ChildGroup {
     }
 }
 
+/// Single-connection TCP listener barrier whose background `accept()` thread is woken and joined on drop.
+pub struct AcceptBarrier {
+    addr: std::net::SocketAddr,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AcceptBarrier {
+    pub fn spawn(listener: std::net::TcpListener) -> Self {
+        Self::spawn_with_done(listener, None)
+    }
+
+    pub fn spawn_with_done(listener: std::net::TcpListener, done: Option<Arc<std::sync::atomic::AtomicBool>>) -> Self {
+        let addr = listener.local_addr().unwrap();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_thread = Arc::clone(&cancelled);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let res = listener.accept();
+            if !cancelled_thread.load(std::sync::atomic::Ordering::Acquire) {
+                let _ = tx.send(res);
+            }
+            if let Some(done) = done {
+                done.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
+        Self { addr, cancelled, rx, thread: Some(thread) }
+    }
+
+    pub fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>, std::sync::mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+}
+
+impl Drop for AcceptBarrier {
+    fn drop(&mut self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            if !thread.is_finished() {
+                let _ = std::net::TcpStream::connect(self.addr);
+            }
+            let _ = thread.join();
+        }
+    }
+}
+
 /// Lua is !Send: everything touching the VM runs on a LocalSet (actor model).
 pub async fn local<F: Future>(f: F) -> F::Output {
     tokio::task::LocalSet::new().run_until(f).await
