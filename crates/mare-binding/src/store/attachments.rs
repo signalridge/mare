@@ -64,14 +64,14 @@ fn same_attachment_file(a: &std::fs::File, b: &std::fs::File) -> std::io::Result
     Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 type AttachmentDirectorySyncHook = Box<dyn Fn(&Path) -> std::io::Result<()>>;
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 struct BeforeAttachmentDirectorySync(AttachmentDirectorySyncHook);
 
 /// Per-VM fault/ordering seam; not installed into the Lua API.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 pub fn before_attachment_directory_sync(lua: &Lua, callback: impl Fn(&Path) -> std::io::Result<()> + 'static) {
     lua.set_app_data(BeforeAttachmentDirectorySync(Box::new(callback)));
 }
@@ -134,11 +134,11 @@ pub(super) fn install_staged_attachments(lua: &Lua, stage: &StagingDir, journal:
             std::fs::File::open(installed)?.sync_all()?;
         }
     }
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     if let Some(callback) = lua.remove_app_data::<BeforeAttachmentDirectorySync>() {
         (callback.0)(journal)?;
     }
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(any(debug_assertions, test)))]
     let _ = lua;
     publication.sync()?;
     stage.directories.sync()

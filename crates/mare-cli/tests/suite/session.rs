@@ -9,6 +9,7 @@ mod branching;
 mod crash;
 mod damaged_fork;
 mod edit_results;
+#[cfg(debug_assertions)]
 mod fork_durability;
 mod lifecycle;
 mod metadata_and_transitions;
