@@ -128,7 +128,6 @@
 ---@field unavailable_for? fun(model: mare.Model): string|nil
 
 ---@class mare.LlmService
----@field EFFORTS string[]
 local LlmService = {}
 --- Required lifecycle fallback for a session model that cannot be restored.
 ---@return mare.Model|nil
@@ -146,6 +145,31 @@ function LlmService:side_requests_pending(session_id) end
 function LlmService:register_provider(p) end
 ---@return mare.Provider[]
 function LlmService:providers() end
+--- A provider's merged config (`mare.config.providers[name]`); may carry secrets.
+---@param name string
+---@return table|nil
+function LlmService:provider_config(name) end
+--- The login io for an interactive login: `lio` completed with the connected UI's say/ask/choose.
+---@param lio? table
+---@return table
+function LlmService:login_io(lio) end
+--- Whether this frontend cannot open a browser (headless, SSH): logins pick a device flow.
+---@return boolean
+function LlmService:no_browser() end
+--- The built-in effort levels, lowest first ("off" … "max").
+---@return string[]
+function LlmService:efforts() end
+--- Where a provider's API key would come from ("init.lua command", "env NAME", "auth.json", …),
+--- or nil; never the secret, never runs a command.
+---@param name string
+---@param envs? string[] the provider's default variable names
+---@return string|nil
+function LlmService:api_key_source(name, envs) end
+--- Fetch a provider's model catalogue now (also done in the background when it is stale).
+---@param name string
+---@param opts? {force?: boolean, configured?: boolean}
+---@return integer|table
+function LlmService:refresh_models(name, opts) end
 ---@param name string
 ---@return mare.Provider|nil
 function LlmService:provider(name) end

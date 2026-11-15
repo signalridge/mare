@@ -55,19 +55,17 @@ end
 -- Errors raised here are values {code, message}, like the kernel's guard errors.
 local ERROR = { __name = "mare.Error", __tostring = function(e) return e.code .. ": " .. e.message end }
 local function deny(name, k, level)
-  error(setmetatable({ code = "denied", message = ("%s.%s is not in its contract; not allowed for the connection this runs for")
+  error(setmetatable({ code = "denied", message = ("%s.%s is not in its contract")
     :format(name, tostring(k)) }, ERROR), level)
 end
 -- Authorize a call before anything reads the implementation (a provider's __index runs no code
 -- for a refused call). The guard of the provider being called (`pinned` for a view that holds
--- one): nil = no full contract; false = a full contract without this method, refused for a peer;
+-- one): nil = no full contract; false = a full contract without this method, refused for every
+-- caller (SPEC 5.8.1: the contract is the whole public surface);
 -- a guard checks the caller's grant and the arguments. A withdrawn pinned provider is refused.
 local function admit(name, k, pinned, ...)
   local g = guard(name, k, pinned)
-  if g == false then
-    if restricted() then deny(name, k, 4) end
-    return nil
-  end
+  if g == false then deny(name, k, 4) end
   if g == nil then
     if pinned ~= nil then
       error(setmetatable({ code = "unavailable",
@@ -96,13 +94,13 @@ local function finish(g, fn, cur, caller, ...)
   if failure ~= nil then error(failure, 3) end
   return value
 end
--- For work done for a peer, a key a full contract does not declare is refused before the
--- provider is read; a declared method is handed out without reading it.
-local function restricted_key(name, k, pinned)
-  if not restricted() then return nil end
+-- Under a full contract a key it does not declare is refused before the provider is read, for
+-- every caller. A declared method is handed out without reading the provider for work done for
+-- a peer; trusted callers read it (an optional method a provider lacks reads as nil).
+local function contract_key(name, k, pinned)
   local g = guard(name, k, pinned)
   if g == false then deny(name, k, 3) end
-  return g ~= nil
+  return g ~= nil and restricted()
 end
 -- `ctx:service(name)` outside the provider's own unrestricted code: the selected provider,
 -- pinned (identity is stable per provider), called like the implementation itself
@@ -131,7 +129,7 @@ local function pinned_view(name, impl)
   p = setmetatable({}, {
     __index = function(_, k)
       if type(k) == "string" then check(name, k) end
-      if restricted_key(name, k, impl) then return bind(k) end
+      if contract_key(name, k, impl) then return bind(k) end
       local v = impl[k]
       if type(v) ~= "function" then return v end
       return bind(k)
@@ -184,7 +182,7 @@ local function make_proxy(name, caller)
       -- A provider's __index may run arbitrary Lua. Check before resolving it, not only
       -- when the bound function is called.
       if type(k) == "string" then check(name, k) end
-      if restricted_key(name, k, nil) then return bind(k) end
+      if contract_key(name, k, nil) then return bind(k) end
       local v = current(name)[k]
       if type(v) ~= "function" then return v end
       return bind(k)
@@ -336,6 +334,28 @@ impl Kernel {
                             "service `{name}` optional method `{method}` must be a function"
                         )));
                     }
+                }
+            }
+            // a full contract is the whole public surface: a function it does not declare is
+            // either declared (lua/spi) or kept local to the provider (SPEC 5.8.1 part one)
+            if !contract.methods.is_empty() {
+                let mut undeclared = BTreeSet::new();
+                for pair in table.clone().pairs::<Value, Value>() {
+                    let (key, value) = pair?;
+                    if let (Value::String(key), Value::Function(_)) = (&key, &value) {
+                        let key = key.to_string_lossy();
+                        if !contract.methods.contains_key(&key) {
+                            undeclared.insert(format!("`{key}`"));
+                        }
+                    }
+                }
+                if !undeclared.is_empty() {
+                    let one = undeclared.len() == 1;
+                    let list = undeclared.into_iter().collect::<Vec<_>>().join(", ");
+                    let (noun, verb, them) = if one { ("method", "is", "it") } else { ("methods", "are", "them") };
+                    return Err(mlua::Error::runtime(format!(
+                        "service `{name}` {noun} {list} {verb} not in its contract (declare {them}, or keep {them} local to the provider)"
+                    )));
                 }
             }
             Ok(implemented)

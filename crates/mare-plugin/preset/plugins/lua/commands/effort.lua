@@ -55,7 +55,7 @@ function M.set(ctx, level, opts)
 	opts = opts or {}
 	level = string.lower(string.match(tostring(level or ""), "^%s*(.-)%s*$"))
 	local m = ctx.llm:current()
-	local all = (m and ctx.llm.effort_options and ctx.llm:effort_options(m)) or ctx.llm.EFFORTS
+	local all = (m and ctx.llm.effort_options and ctx.llm:effort_options(m)) or ctx.llm:efforts()
 	if not table.find(all, level) then
 		return nil, ("unknown effort %q — one of %s"):format(level, table.concat(all, ", "))
 	end

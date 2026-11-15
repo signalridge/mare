@@ -151,7 +151,9 @@ return {
 		local lib = require("mare_lib")
 
 		local llm = {}
-		llm.EFFORTS = EFFORTS
+		function llm.efforts(_, _)
+			return table.copy(EFFORTS)
+		end
 
 		-- structural submodules (plugins/lua/llm/), loaded here in dependency order (llm.prepare,
 		-- llm.provider_failure and llm.readiness stay lazy)
@@ -219,7 +221,7 @@ return {
 					end,
 					provider_failure = provider_failure,
 					how_to_login = function(name)
-						return llm.how_to_login(llm, ctx, name)
+						return D.how_to_login(name)
 					end,
 				})
 			return ready_state

@@ -28,8 +28,10 @@ class AcceptanceTempTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(
             prefix="mare-accept-preexisting-", dir=native_path("/tmp")
         ) as old:
-            # "nobinary": no debug mare binary, so the required docs check cannot run
-            leaks = ("none", "legacy", "hidden", "askpass", "nobinary")
+            # "nobinary": cargo reports no mare executable, so the required docs check cannot
+            # run, and the stale debug/mare in the shared target directory must not stand in;
+            # "triple": CARGO_BUILD_TARGET puts the binary under a target-triple directory
+            leaks = ("none", "legacy", "hidden", "askpass", "nobinary", "triple")
             # Creating real dangling symlinks requires optional Windows privileges.
             if not WINDOWS:
                 leaks += ("symlink",)
@@ -56,6 +58,8 @@ class AcceptanceTempTests(unittest.TestCase):
                             "#!/bin/sh\n"
                             'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
                             'case "$*" in *--doc*) echo "test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured";; esac\n'
+                            # the build reports where the binary went, as real cargo does (accept.sh made the target absolute)
+                            'case "$1 $MAKE_LEAK" in "build nobinary") ;; build*) printf \'{"reason":"compiler-artifact","target":{"kind":["bin"],"crate_types":["bin"],"name":"mare"},"executable":"%s"}\\n\' "$CARGO_TARGET_DIR/${CARGO_BUILD_TARGET:+$CARGO_BUILD_TARGET/}debug/mare";; esac\n'
                             'printf "%s|%s|%s|%s|%s\\n" "$CARGO_TARGET_DIR" "$TMPDIR" "$TEMP" "$TMP" "$MBX_DISABLE" >> "$LOG"\n'
                             'case "$MAKE_LEAK" in legacy) mkdir -p "$RESIDUE";; hidden) mkdir -p "$TMPDIR/.tmp-leak";; askpass) mkdir -p "$TMPDIR/mare-askpass-leak";; symlink) ln -sf missing "$TMPDIR/dangling";; esac\n'
                         )
@@ -85,11 +89,18 @@ class AcceptanceTempTests(unittest.TestCase):
                         MAKE_LEAK=leak,
                         RESIDUE=shell_path(residue),
                     )
-                    if leak != "nobinary":
-                        binary = root / target_relative / "debug" / "mare"
-                        binary.parent.mkdir(parents=True)
+                    if leak == "triple":
+                        env["CARGO_BUILD_TARGET"] = "x86_64-unknown-linux-gnu"
+                    # a binary at the guessable debug/mare in every case, stale for "triple"
+                    # and "nobinary"; the triple-directory binary only where cargo puts one
+                    built = [root / target_relative / "debug" / "mare"]
+                    if leak == "triple":
+                        built.append(root / target_relative / env["CARGO_BUILD_TARGET"] / "debug" / "mare")
+                    for binary in built:
+                        binary.parent.mkdir(parents=True, exist_ok=True)
                         binary.write_text("#!/bin/sh\nexit 0\n")
                         binary.chmod(0o755)
+                    expected_bin = shell_path(built[-1].resolve())
                     temp_root = root / "home" / "mare-tmp"
                     sibling = temp_root / "parallel-owned"
                     sibling.mkdir(parents=True)
@@ -106,7 +117,7 @@ class AcceptanceTempTests(unittest.TestCase):
                         )
                         self.assertEqual(
                             result.returncode,
-                            int(leak != "none"),
+                            int(leak not in ("none", "triple")),
                             result.stdout + result.stderr,
                         )
                         self.assertTrue(Path(old).exists())
@@ -119,13 +130,19 @@ class AcceptanceTempTests(unittest.TestCase):
                         # doctest totals come from the doctest step, not a later one
                         self.assertIn("- doctests: 3 passed, 0 failed, 1 ignored", result.stdout)
                         self.assertEqual(
-                            "| generated docs current | FAIL (no debug mare binary" in result.stdout,
+                            "| generated docs current | FAIL (cargo reported no mare executable)" in result.stdout,
                             leak == "nobinary",
                             result.stdout,
                         )
                         self.assertIn("PTY cleanup selftests", result.stdout)
                         invocations = (root / "commands").read_text().splitlines()
                         self.assertIn("scripts/test_accept.py", invocations)
+                        # the docs check runs with the binary cargo built, never a stale guess
+                        docs = [i for i in invocations if i.startswith("scripts/gen_docs.py")]
+                        self.assertEqual(
+                            docs,
+                            [] if leak == "nobinary" else [f"scripts/gen_docs.py --mare {expected_bin} --check"],
+                        )
                         if WINDOWS:
                             self.assertNotIn(
                                 "crates/mare-cli/tests/test_pty_cleanup.py", invocations

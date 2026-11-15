@@ -139,17 +139,6 @@ return function(D)
 		end
 		return best and best.ref or nil
 	end
-	function llm.aliases(_, caller)
-		local out = {}
-		for a in pairs(BUILTIN_ALIASES) do
-			out[a] = llm.alias_target(llm, caller, a)
-		end
-		for a, ref in pairs(mare.config.model_aliases or {}) do
-			out[a] = ref
-		end
-		return out
-	end
-
 	function llm.resolve(_, caller, ref)
 		if not ref or ref == "" then
 			return nil
@@ -513,7 +502,7 @@ return function(D)
 				state.scoped_cleared[scope][m.ref] = nil
 			end
 			if save then
-				self:remember_scoped_param(caller, scope, m.ref, "effort", e)
+				D.remember_scoped_param(scope, m.ref, "effort", e)
 			end
 		end
 		local updates_global = scope == nil or (opts and opts.also_global)
@@ -574,7 +563,7 @@ return function(D)
 				if state.scoped_cleared and state.scoped_cleared[scope] then
 					state.scoped_cleared[scope][m.ref] = nil
 				end
-				self:remember_scoped_param(caller, scope, m.ref, "effort", nil)
+				D.remember_scoped_param(scope, m.ref, "effort", nil)
 			end
 		end
 		if state.active_scope == scope then

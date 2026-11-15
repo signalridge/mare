@@ -551,7 +551,9 @@ async fn a_peer_cannot_reach_undeclared_methods_and_is_refused_before_the_provid
         assert_eq!(bind_reads, 0, "binding a declared method read the provider");
         assert!(ok, "a declared, granted method still works");
         assert!(!login, "llm.login_api_key is not in the contract: refused for a peer");
-        exec(&host, "assert(PROBE.secret ~= nil, 'host code is not restricted')").await;
+        // the contract is the whole surface: host code is refused an undeclared method too
+        // (REV-BASE p1), and still reaches a declared one
+        exec(&host, "assert(not pcall(function() return PROBE.secret end), 'an undeclared method reached host code')").await;
         host.shutdown().await;
     })
     .await

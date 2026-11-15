@@ -125,7 +125,7 @@ return function(D)
 		-- or the variable, not /login) or the provider's `login_hint` (SPEC §3.3.2); a key
 		-- command is always tried. The agent's prompts are refused earlier, by request/ready.
 		local missing = readiness.missing_credentials(p, pcfg, function(name)
-			return llm.how_to_login(llm, caller, name)
+			return D.how_to_login(name)
 		end)
 		if missing then
 			return {

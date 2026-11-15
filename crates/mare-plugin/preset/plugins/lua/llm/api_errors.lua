@@ -11,9 +11,6 @@ return function(D)
 	llm.transform_messages = function(_, _, messages, model, tools, policy)
 		return transform_messages(messages, model, tools, policy)
 	end
-	llm.retry_after_from_text = function(_, _, message)
-		return lib.retry_after_from_text(message)
-	end
 
 	--- close_response(resp): release a provider response's connection now instead of at GC. A
 	--- response without `close` (a transport plugin's, a reused WebSocket) is left alone.

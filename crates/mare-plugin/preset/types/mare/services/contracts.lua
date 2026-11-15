@@ -256,7 +256,7 @@ return {
 			"persist_error",
 			"notify",
 		},
-		optional = { "queue_custom" },
+		optional = { "queue_custom", "continue" },
 	},
 	["approvals"] = {
 		required = {
@@ -276,7 +276,6 @@ return {
 	},
 	["changes"] = { required = { "turns", "diffs", "rewind" }, optional = {} },
 	["commands"] = { required = { "register", "local_only", "alias", "run", "list", "get" }, optional = {} },
-	["output"] = { required = { "read_bytes" }, optional = {} },
 	["compact"] = {
 		required = { "run", "register_stage", "measure", "abort" },
 		optional = { "threshold", "busy", "offload_images" },
@@ -391,6 +390,16 @@ return {
 			-- Internal methods: default access primary, so work done for a peer cannot call them;
 			-- plain reads without secrets or side effects are marked access = "peer".
 			register_provider = {},
+			-- used by provider plugins: a provider's config (it may carry secrets), the login io
+			-- for an interactive flow, whether a browser can be opened
+			provider_config = {},
+			login_io = {},
+			no_browser = { access = "peer" },
+			-- where a provider's key would come from, never the secret; refresh a provider's
+			-- model catalogue now
+			api_key_source = {},
+			refresh_models = {},
+			efforts = { access = "peer" },
 			providers = { access = "peer" },
 			provider = {},
 			models = { access = "peer" },
@@ -483,7 +492,7 @@ return {
 	},
 	["mcp"] = {
 		required = { "status" },
-		optional = { "list", "connect", "reconnect", "resources", "read", "prompts", "get" },
+		optional = { "list", "connect", "reconnect", "resources", "read", "prompts", "get", "catalog" },
 	},
 	["output"] = {
 		required = { "register", "list", "save", "read", "remove", "save_bytes", "read_bytes" },
@@ -592,7 +601,7 @@ return {
 			"register_executor",
 			"touch",
 		},
-		optional = {},
+		optional = { "env_policy", "executor" },
 	},
 	["ui"] = {
 		required = {
@@ -616,6 +625,11 @@ return {
 			"markdown_cancel",
 			"markdown_forget",
 			"markdown_presenters",
+			"editor",
+			"set_editor",
+			"editor_hint",
+			"editor_config",
+			"questions",
 		},
 	},
 	["update-check"] = { required = { "check" }, optional = {} },
@@ -655,6 +669,14 @@ return {
 				doc = "Latest subscription quota per provider (the llm/rate-limits event).",
 				access = "peer",
 				result = { type = "object", additionalProperties = rate_limit },
+			},
+			quota_lines = {
+				doc = "Subscription quota as display lines, one per window (/status, the statusline).",
+				access = "peer",
+				result = {
+					type = "array",
+					items = object({ text = string, warning = boolean, gauge = number }, { "text" }),
+				},
 			},
 		},
 	},

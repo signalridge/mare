@@ -226,9 +226,11 @@ function Ctx:call_service(service, method, arguments, opts) end
 ---@overload fun(self: mare.Ctx, name: "jobs"): mare.JobsService|nil
 ---@overload fun(self: mare.Ctx, name: "llm"): mare.LlmService|nil
 ---@overload fun(self: mare.Ctx, name: "mcp"): McpService|nil
+---@overload fun(self: mare.Ctx, name: "output"): mare.OutputService|nil
 ---@overload fun(self: mare.Ctx, name: "permissions"): mare.PermissionsService|nil
 ---@overload fun(self: mare.Ctx, name: "pkg"): PkgService|nil
 ---@overload fun(self: mare.Ctx, name: "review"): ReviewService|nil
+---@overload fun(self: mare.Ctx, name: "sandbox"): mare.SandboxService|nil
 ---@overload fun(self: mare.Ctx, name: "session"): mare.SessionService|nil
 ---@overload fun(self: mare.Ctx, name: "status"): mare.StatusService|nil
 ---@overload fun(self: mare.Ctx, name: "tools"): mare.ToolsService|nil

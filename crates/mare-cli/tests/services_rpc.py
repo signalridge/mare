@@ -95,7 +95,7 @@ end}
         assert client.call("services.unregister", {"id": replacement["id"]})["removed"] is False
         # a remote backend implements an existing contract (here the built-in, session-scoped
         # usage service): it omits the schemas and inherits scope, access and every method
-        usage_methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits"]
+        usage_methods = ["get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines"]
         refused(lambda: client.call("services.register", {"name": "usage", "replace": True, "methods": {"get": {}}}))
         refused(lambda: client.call("services.register", {"name": "usage", "replace": True,
             "methods": {m: ({"result": {"type": "string"}} if m == "get" else {}) for m in usage_methods}}), "differs")

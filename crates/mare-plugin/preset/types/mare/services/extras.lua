@@ -38,7 +38,7 @@ function CopyService:align_tables(md) end
 ---@class UpdateCheckService
 local UpdateCheckService = {}
 ---@return {latest: string, current: string, newer: boolean}|nil, string|nil reason
-function UpdateCheckService.check() end
+function UpdateCheckService:check() end
 
 ---@class ChangesService
 local ChangesService = {}

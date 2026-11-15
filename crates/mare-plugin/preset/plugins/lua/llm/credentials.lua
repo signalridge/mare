@@ -94,13 +94,12 @@ return function(D)
 		end
 		return "run " .. login
 	end
-	llm.how_to_login = function(_, _, name)
-		return how_to_login(name)
-	end
+	-- shared by the llm modules; not part of the service
+	D.how_to_login = how_to_login
 
 	--- login_status() -> one row per provider: { provider, label, logged_in, method, account,
 	--- expires, source, overridden = { source, ... }, hint }
-	function llm.login_status(_, caller)
+	local function login_status(caller)
 		local rows = {}
 		for _, p in ipairs(llm.providers(llm, caller)) do
 			-- asking the provider first registers its default variable names
@@ -138,7 +137,7 @@ return function(D)
 	--- login status`, doctor), plus a warning line for every overridden source
 	function llm.status_lines(_, caller)
 		local out = {}
-		for _, r in ipairs(llm.login_status(llm, caller)) do
+		for _, r in ipairs(login_status(caller)) do
 			local line
 			if r.no_key then
 				line = ("%s: no key needed"):format(r.provider)
@@ -203,7 +202,7 @@ return function(D)
 		end
 		local rows = {}
 		local matched = false
-		for _, r in ipairs(self:login_status(caller)) do
+		for _, r in ipairs(login_status(caller)) do
 			if provider_name == nil or r.provider == provider_name then
 				matched = true
 				local overridden = {}

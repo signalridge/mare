@@ -66,7 +66,8 @@ return function(D)
 	end
 
 	--- remember_scoped_param(scope, ref, name, value) — state.json `scoped_model_params[scope][ref][name]`
-	function llm.remember_scoped_param(_, _, scope, ref, name, value)
+	--- (shared by the llm modules; not part of the service)
+	function D.remember_scoped_param(scope, ref, name, value)
 		if type(scope) ~= "string" or scope == "" or type(ref) ~= "string" or ref == "" then
 			return
 		end

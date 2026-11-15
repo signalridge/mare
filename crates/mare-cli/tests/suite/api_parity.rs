@@ -6,6 +6,7 @@
 use crate::common::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 fn preset() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../mare-plugin/preset")
@@ -278,6 +279,26 @@ fn provider_problems(host: &mare_host::Host) -> Vec<String> {
         .map(|name| format!("no built-in provider for `{name}`"))
         .collect();
     problems.extend(host.kernel.problems().into_iter().filter(|p| p.contains("service contract")));
+    problems.extend(undeclared_functions(host));
+    problems
+}
+
+/// Functions a full-contract provider's live implementation has but its contract does not
+/// declare, looked at after startup: also what a provider added after `provide`.
+fn undeclared_functions(host: &mare_host::Host) -> Vec<String> {
+    let mut problems = vec![];
+    for (name, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
+        let Some(table) = host.service_table(name) else { continue };
+        for pair in table.pairs::<mlua::Value, mlua::Value>() {
+            let (key, value) = pair.unwrap();
+            if let (mlua::Value::String(key), mlua::Value::Function(_)) = (key, value) {
+                let key = key.to_string_lossy();
+                if !contract.methods.contains_key(&key) {
+                    problems.push(format!("`{name}` implementation has `{key}`, which its contract does not declare"));
+                }
+            }
+        }
+    }
     problems
 }
 
@@ -314,6 +335,47 @@ async fn a_provider_missing_a_required_method_fails_the_provider_check() {
         assert!(refused);
         let problems = provider_problems(&host);
         assert!(problems.iter().any(|p| p.contains("usage") && p.contains("requires method")), "{problems:?}");
+        host.shutdown().await;
+    })
+    .await
+}
+
+/// Counter-test: under a full contract the implementation table has nothing the contract does
+/// not declare. A usage provider with an extra function is refused and reported; a key the
+/// contract does not declare is refused through the service view for every caller, not only for
+/// work done for a peer.
+#[tokio::test]
+async fn a_full_contract_refuses_methods_it_does_not_declare() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        let refused: String = eval(
+            &host,
+            r#"local impl = {}
+               for _, m in ipairs({ "get", "totals", "context_tokens", "set_context", "cost_text", "rate_limits", "quota_lines" }) do
+                 impl[m] = function() end
+               end
+               impl.reset = function() end
+               local ok, e = pcall(C.provide, C, "usage", impl)
+               return ok and "accepted" or tostring(e)"#,
+        )
+        .await;
+        assert!(refused.contains("service `usage` method `reset` is not in its contract"), "{refused}");
+        let problems = provider_problems(&host);
+        assert!(problems.iter().any(|p| p.contains("`reset` is not in its contract")), "{problems:?}");
+        let read: String = eval(
+            &host,
+            r#"local ok, e = pcall(function() return C:service("usage").cost_of end)
+               return ok and "read" or tostring(e)"#,
+        )
+        .await;
+        assert_eq!(read, "denied: usage.cost_of is not in its contract");
+        // a function added to the live implementation after `provide` is found too
+        let usage = host.service_table("usage").unwrap();
+        usage.raw_set("late", host.kernel.lua().create_function(|_, ()| Ok(())).unwrap()).unwrap();
+        let problems = undeclared_functions(&host);
+        assert_eq!(problems, ["`usage` implementation has `late`, which its contract does not declare"]);
         host.shutdown().await;
     })
     .await
@@ -363,22 +425,43 @@ fn internal_by_public() -> BTreeMap<String, BTreeSet<String>> {
 
 /// Per service, never pooled: a service's spi methods must be declared on an internal class that
 /// extends that service's own public class, so another service's same-named method cannot hide a
-/// missing declaration.
+/// missing declaration. A name-only contract (`required`/`optional`, not yet migrated) says
+/// nothing about exposure: each name is declared on the public class or an internal one
+/// extending it, and the public class declares nothing outside the contract.
 fn luals_problems(
     contracts: &BTreeMap<String, mare_kernel::ServiceContract>,
-    classes: &BTreeMap<String, String>,
-    public: &BTreeMap<String, BTreeSet<String>>,
-    internal: &BTreeMap<String, BTreeSet<String>>,
+    classes: &BTreeMap<String, BTreeSet<String>>,
+    public: &Methods,
+    internal: &Methods,
 ) -> Vec<String> {
     use mare_kernel::contracts::Expose;
     let mut problems = vec![];
-    for (service, contract) in contracts.iter().filter(|(_, c)| !c.methods.is_empty()) {
-        let Some(class) = classes.get(service) else {
-            problems.push(format!("ctx.lua has no field for service `{service}`"));
+    for (service, contract) in contracts {
+        let Some(class_set) = classes.get(service) else {
+            problems.push(format!("ctx.lua types no class for service `{service}`"));
             continue;
         };
-        let declared = public.get(class).cloned().unwrap_or_default();
-        let spi = internal.get(class).cloned().unwrap_or_default();
+        // one service may be typed by several classes (a ctx field and an inject overload)
+        let class = class_set.iter().cloned().collect::<Vec<_>>().join("|");
+        let union = |by: &Methods| -> BTreeSet<String> {
+            class_set.iter().flat_map(|c| by.get(c).cloned().unwrap_or_default()).collect()
+        };
+        let (declared, spi) = (union(public), union(internal));
+        if contract.methods.is_empty() {
+            let names: BTreeSet<&String> = contract.required.iter().chain(&contract.optional).collect();
+            for name in &names {
+                if !declared.contains(*name) && !spi.contains(*name) {
+                    problems
+                        .push(format!("{service}.{name} is not declared on {class} or an internal class extending it"));
+                }
+            }
+            for method in &declared {
+                if !names.contains(method) {
+                    problems.push(format!("{class}:{method} is declared but not in the `{service}` contract"));
+                }
+            }
+            continue;
+        }
         for (method, spec) in &contract.methods {
             match spec.expose {
                 Expose::Remote => {}
@@ -403,14 +486,42 @@ fn luals_problems(
     problems
 }
 
-#[test]
-fn contract_methods_and_luals_service_types_agree() {
+type Methods = BTreeMap<String, BTreeSet<String>>;
+
+/// Service -> the classes ctx.lua types it with: `---@field <service> <Class>` and
+/// `---@overload fun(self: mare.Ctx, name: "<service>"): <Class>|nil` (ctx:inject).
+fn luals_inputs() -> (BTreeMap<String, BTreeSet<String>>, Methods, Methods) {
     let ctx = std::fs::read_to_string(preset().join("types/mare/services/ctx.lua")).unwrap();
     let field = regex::Regex::new(r"(?m)^---@field ([\w-]+) ([\w.]+)").unwrap();
-    let classes: BTreeMap<String, String> =
-        field.captures_iter(&ctx).map(|c| (c[1].to_owned(), c[2].to_owned())).collect();
-    let problems = luals_problems(&contracts(), &classes, &luals_methods("types"), &internal_by_public());
+    let inject =
+        regex::Regex::new(r#"(?m)^---@overload fun\(self: mare\.Ctx, name: "([\w-]+)"\): ([\w.]+)\|nil"#).unwrap();
+    let mut classes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for c in field.captures_iter(&ctx).chain(inject.captures_iter(&ctx)) {
+        classes.entry(c[1].to_owned()).or_default().insert(c[2].to_owned());
+    }
+    (classes, luals_methods("types"), internal_by_public())
+}
+
+#[test]
+fn contract_methods_and_luals_service_types_agree() {
+    let (classes, public, internal) = luals_inputs();
+    let problems = luals_problems(&contracts(), &classes, &public, &internal);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// Counter-test: a name-only contract (permissions: `required`/`optional`) is checked too;
+/// dropping `PermissionsService:set` from its LuaLS class fails.
+#[test]
+fn a_name_only_contract_is_checked_against_its_luals_class() {
+    let contracts = contracts();
+    let permissions = &contracts["permissions"];
+    assert!(permissions.methods.is_empty() && permissions.required.iter().any(|n| n == "set"));
+    let (classes, mut public, internal) = luals_inputs();
+    let class = classes["permissions"].iter().next().unwrap().clone();
+    assert_eq!(classes["permissions"].len(), 1);
+    assert!(public.get_mut(&class).unwrap().remove("set"), "{class} declares set");
+    let problems = luals_problems(&contracts, &classes, &public, &internal);
+    assert_eq!(problems, [format!("permissions.set is not declared on {class} or an internal class extending it")]);
 }
 
 /// Counter-test: two services with a same-named spi method; dropping one service's declaration
@@ -423,7 +534,8 @@ fn a_same_named_spi_method_of_another_service_does_not_hide_a_missing_declaratio
         .eval()
         .unwrap();
     let contracts = mare_kernel::contracts::parse_contracts(&lua, value).unwrap();
-    let classes: BTreeMap<String, String> = [("a".into(), "A".into()), ("b".into(), "B".into())].into_iter().collect();
+    let classes: BTreeMap<String, BTreeSet<String>> =
+        [("a".into(), ["A".into()].into()), ("b".into(), ["B".into()].into())].into_iter().collect();
     let both: BTreeMap<String, BTreeSet<String>> =
         [("A".into(), ["snap".into()].into()), ("B".into(), ["snap".into()].into())].into_iter().collect();
     assert!(luals_problems(&contracts, &classes, &BTreeMap::new(), &both).is_empty());
@@ -486,20 +598,47 @@ const UNTYPED_RUNTIME: &[(&str, &str)] = &[
     ("mare.exec.reject_nul_path", "internal helper of the sandboxed io wrappers (API6: private)"),
 ];
 
+/// The last line of the init.lua checks: reaching it proves every check before it ran and held.
+const INIT_RAN: &str = "api parity: every init.lua check ran";
+
+/// Run `assert(type(name) == 'function')` for each name in a real init.lua; the config error
+/// the host reports (the file always ends by raising INIT_RAN).
+async fn init_lua_checks(names: &[&str]) -> String {
+    let env = TestEnv::new().await;
+    let mut checks: String = names
+        .iter()
+        .map(|name| format!("assert(type({name}) == 'function', '{name} is not a function in init.lua')\n"))
+        .collect();
+    let _ = writeln!(checks, "error('{INIT_RAN}')");
+    std::fs::create_dir_all(env.config_dir()).unwrap();
+    std::fs::write(env.config_dir().join("init.lua"), checks).unwrap();
+    // a config error is the expected outcome here, so not the builder's no-problems host
+    let host = mare_host::Host::new(env.host().user_config(false).faux(json!([])).opts).await.unwrap();
+    let error = host.config_error().expect("init.lua ran and raised its last line");
+    host.shutdown().await;
+    error
+}
+
+/// Counter-test: a config-time function that does not exist fails the init.lua checks, which
+/// therefore really run.
+#[tokio::test]
+async fn a_missing_config_time_function_fails_the_init_lua_checks() {
+    local(async {
+        let error = init_lua_checks(&["mare.model", "mare.no_such_config_function"]).await;
+        assert!(error.contains("mare.no_such_config_function is not a function in init.lua"), "{error}");
+        assert!(!error.contains(INIT_RAN), "{error}");
+    })
+    .await
+}
+
 #[tokio::test]
 async fn primitive_types_match_the_runtime_both_ways() {
     local(async {
-        let env = TestEnv::new().await;
         // the init.lua-only functions exist where they are documented to
-        let checks: String = CONFIG_ONLY
-            .iter()
-            .map(|name| format!("assert(type({name}) == 'function', '{name} is not a function in init.lua')\n"))
-            .collect();
-        std::fs::create_dir_all(env.home.path().join("config")).unwrap();
-        std::fs::write(env.home.path().join("config/init.lua"), checks).unwrap();
+        let error = init_lua_checks(CONFIG_ONLY).await;
+        assert!(error.contains(INIT_RAN) && !error.contains("is not a function"), "{error}");
+        let env = TestEnv::new().await;
         let host = env.host().faux(json!([])).build().await;
-        let config_errors: Vec<_> = host.kernel.problems().into_iter().filter(|p| p.contains("init.lua")).collect();
-        assert!(config_errors.is_empty(), "{config_errors:?}");
         let runtime: String = eval(
             &host,
             r#"

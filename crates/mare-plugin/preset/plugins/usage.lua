@@ -81,6 +81,12 @@ return {
 			return (u.input or 0) + (u.cache_read or 0) + (u.cache_write or 0) + (u.output or 0)
 		end
 
+		-- provider-only helpers stay local: the contract is the service's whole surface
+		local function reset()
+			zero()
+			ctx:emit("usage/changed", U)
+		end
+
 		local usage = {}
 		function usage.totals(_, _)
 			return U
@@ -89,18 +95,11 @@ return {
 		function usage.context_tokens(_, _)
 			return U.last_context
 		end
-		function usage.reset(_, _)
-			zero()
-			ctx:emit("usage/changed", U)
-		end
 		function usage.set_context(_, _, n, opts)
 			U.last_context = n
 			if not (opts and opts.notify == false) then
 				ctx:emit("usage/changed", U)
 			end
-		end
-		usage.cost_of = function(_, _, model, u)
-			return cost_of(model, u)
 		end
 		--- rate_limits() -> { [provider] = {primary?, secondary?, credits?, limit_name?, reached?, at} }
 		function usage.rate_limits(_, _)
@@ -131,8 +130,6 @@ return {
 			end
 			return s
 		end
-		ctx:provide("usage", usage)
-
 		ctx:on("agent/message", function(ev)
 			local m = ev.message
 			if m.role ~= "assistant" or not m.usage then
@@ -249,7 +246,7 @@ return {
 			ctx:emit("usage/changed", U)
 		end)
 		ctx:on("session/new", function()
-			usage.reset(usage, ctx)
+			reset()
 		end)
 
 		local function k(n)
@@ -323,6 +320,8 @@ return {
 			end
 			return out
 		end
+		-- provided once every method of its contract is defined
+		ctx:provide("usage", usage)
 
 		if ctx.commands then
 			if ctx.commands.alias then

@@ -286,6 +286,9 @@ function UsageService:cost_text(fmt) end
 --- Latest subscription quota per provider (the `llm/rate-limits` event).
 ---@return table<string, {primary?: {used_percent: number, window_minutes?: number, reset_at?: number}, secondary?: table, credits?: string, reached?: string, at: number}>
 function UsageService:rate_limits() end
+--- Subscription quota as display lines, one per window (/status, the statusline).
+---@return {text: string, warning?: boolean, gauge?: number}[]
+function UsageService:quota_lines() end
 
 ---@class mare.UiService
 local UiService = {}
@@ -313,6 +316,14 @@ function UiService:action(name, fn, opts) end
 ---@param spec {title: string, markdown: string, kind?: string, id?: string, persist?: boolean, after_entry_id?: string, meta?: table}
 ---@return integer|boolean|nil, string? error
 function UiService:card(spec) end
+--- A renderer (`mare.ui.renderer`), removed when the plugin is disposed.
+---@param kind string "tool:<name>", "message:user", "message:assistant", "message:thinking"
+---@param r mare.Renderer
+function UiService:renderer(kind, r) end
+--- Set a named style (`mare.ui.style`); the previous value returns when the plugin is disposed.
+---@param name mare.StyleName
+---@param spec mare.Style|string
+function UiService:style(name, spec) end
 ---@async
 ---@param t {title?: string, prefill?: string}
 ---@return string|nil
