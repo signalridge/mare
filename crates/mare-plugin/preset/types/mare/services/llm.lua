@@ -205,26 +205,6 @@ function LlmService:ready(model) end
 ---@return string? reason
 function LlmService:prepare(model, opts) end
 
---- Admit the target budget before changing model/defaults; a compaction error preserves the old
---- selection. Returns the selected model's descriptor (as `capabilities`), built before anything
---- changes. RPC `llm.set_model`.
----@async
----@param ref string
----@param opts? {save?: boolean, scope?: "session"|"global"}
----@return table descriptor
-function LlmService:set_model(ref, opts) end
---- Every visible model's descriptor, sorted by ref. RPC `llm.list_models`.
----@return {data: table[]}
-function LlmService:list_models() end
---- The descriptor of the session's current model, or with `ref` of any model the providers
---- resolve (hidden ones and ids a provider serves without listing them); never changes the
---- selection. Raises when none is selected or `ref` resolves to nothing. RPC `llm.get_model`.
----@param ref? string
----@return table
-function LlmService:get_model(ref) end
---- Providers and their masked login state. RPC `llm.list_providers`.
----@return {data: table[]}
-function LlmService:list_providers() end
 ---@return string|nil effort clamped to the current model (including active_scope override if set)
 function LlmService:effort() end
 ---@param model? mare.Model|string
@@ -232,12 +212,6 @@ function LlmService:effort() end
 function LlmService:global_effort(model) end
 ---@return string|nil
 function LlmService:raw_effort() end
---- Sets effort for the current model (`save ~= false` persists to state.json; `save = false` is session-only).
---- With `scope`, stores a scoped override (`scoped_model_params[scope][ref].effort`); `also_global = true` also updates the global per-model selection.
---- `persistence` ("session"|"global") validates session-only vs state.json persistence.
----@param effort string
----@param opts? {save?: boolean, scope?: string, persistence?: "session"|"global", also_global?: boolean, checked?: boolean}
-function LlmService:set_effort(effort, opts) end
 ---@param scope string
 ---@param model? mare.Model|string
 ---@return string|nil effort clamped to the model for this scope
@@ -436,17 +410,6 @@ function LlmService:auth_get(key) end
 ---@param opts? {locked?: boolean, expected?: table} expected compares the current persisted record under the same lock; mismatch writes nothing
 ---@return boolean committed
 function LlmService:auth_set(key, value, opts) end
---- Run a provider's login (`io`: say/ask/choose/key/method; defaults to the TUI), then refresh
---- its model list. SPEC §3.3.2.
----@async
----@param provider string
----@param io? {say?: fun(text: string), ask?: (fun(title: string, opts?: table): string|nil), choose?: (fun(title: string, items: table[]): integer|nil), key?: string, method?: "chatgpt"|"device"|"api_key"|"auto"}
-function LlmService:login(provider, io) end
---- Remove every stored credential of a provider (its `auth_keys`), revoking tokens first.
----@async
----@param provider string
----@return {removed: string[], warnings: string[], kept: string[]}
-function LlmService:logout(provider) end
 --- Providers with something stored in auth.json.
 ---@return string[]
 function LlmService:logged_in() end

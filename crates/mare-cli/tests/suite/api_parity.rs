@@ -725,3 +725,67 @@ async fn primitive_types_match_the_runtime_both_ways() {
     })
     .await
 }
+
+fn service_classes() -> BTreeMap<String, String> {
+    let ctx = std::fs::read_to_string(preset().join("types/mare/services/ctx.lua")).unwrap();
+    let field = regex::Regex::new(r"(?m)^---@field ([\w-]+) ([\w.]+)").unwrap();
+    field.captures_iter(&ctx).map(|c| (c[1].to_owned(), c[2].to_owned())).collect()
+}
+
+/// The LuaLS service types generated from the contracts are current (SPEC 5.8.1 part four):
+/// `types/mare/services/<service>.gen.lua` equals what the contract generates now, and no
+/// generated file outlives its contract. `UPDATE_GENERATED=1` rewrites them.
+#[test]
+fn generated_luals_are_current() {
+    let dir = preset().join("types/mare/services");
+    let classes = service_classes();
+    let mut expected = BTreeSet::new();
+    for (service, contract) in contracts().iter().filter(|(_, c)| !c.methods.is_empty()) {
+        let class = classes.get(service).unwrap_or_else(|| panic!("ctx.lua has no field for `{service}`"));
+        let text = mare_kernel::contracts::luals_types(service, class, contract);
+        let path = dir.join(format!("{service}.gen.lua"));
+        expected.insert(path.clone());
+        if std::env::var_os("UPDATE_GENERATED").is_some() {
+            std::fs::write(&path, &text).unwrap();
+        }
+        let current = std::fs::read_to_string(&path).unwrap_or_default();
+        assert!(
+            current == text,
+            "{} is stale: UPDATE_GENERATED=1 cargo test -p mare-cli generated_luals_are_current",
+            path.display()
+        );
+    }
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().ends_with(".gen.lua") {
+            assert!(expected.contains(&path), "{} has no contract behind it", path.display());
+        }
+    }
+}
+
+/// Counter-test: changing only a parameter's or the result's type (not a method name) changes
+/// the generated declaration, so the freshness check fails on a stale signature.
+#[test]
+fn a_type_only_change_changes_the_generated_declaration() {
+    let render = |param: &str, result: &str| {
+        let lua = mlua::Lua::new();
+        let value: mlua::Value = lua
+            .load(format!(
+                "return {{ s = {{ methods = {{ f = {{ doc = 'f', expose = 'both', order = {{ 'x' }}, \
+                 params = {{ type = 'object', properties = {{ x = {{ type = '{param}' }} }}, additionalProperties = false }}, \
+                 result = {{ type = '{result}' }} }} }} }} }}"
+            ))
+            .eval()
+            .unwrap();
+        let contracts = mare_kernel::contracts::parse_contracts(&lua, value).unwrap();
+        mare_kernel::contracts::luals_types("s", "S", &contracts["s"])
+    };
+    let base = render("string", "string");
+    assert!(
+        base.contains("---@param x? string")
+            && base.contains("---@return string")
+            && base.contains("function M:f(x) end")
+    );
+    assert_ne!(base, render("integer", "string"), "a parameter type change must show");
+    assert_ne!(base, render("string", "boolean"), "a result type change must show");
+}

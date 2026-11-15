@@ -267,28 +267,6 @@ function CompactService:offload_images(opts) end
 
 ---@class mare.UsageService
 local UsageService = {}
---- Totals, context tokens and rate limits of the session in one detached object (RPC `usage.get`).
----@return {totals: table, context_tokens: integer, rate_limits: table<string, table>}
-function UsageService:get() end
---- The session's totals: reset by a new session, recounted from the session file on resume.
----@return {input: integer, output: integer, cache_read: integer, cache_write: integer, cost: number, requests: integer, subscription_requests: integer, side_requests: integer, last_context: integer, last_cache_read: integer}
-function UsageService:totals() end
----@return integer
-function UsageService:context_tokens() end
---- Update the current conversation context token estimate and emit usage/changed.
----@param tokens integer
----@param opts? {notify?:boolean} notify=false is synchronous and event-free for guarded publication
-function UsageService:set_context(tokens, opts) end
---- "$0.1234", "subscription, not billed", or both when the session mixes them.
----@param fmt? string numeric formatting pattern (default "$%.4f")
----@return string
-function UsageService:cost_text(fmt) end
---- Latest subscription quota per provider (the `llm/rate-limits` event).
----@return table<string, {primary?: {used_percent: number, window_minutes?: number, reset_at?: number}, secondary?: table, credits?: string, reached?: string, at: number}>
-function UsageService:rate_limits() end
---- Subscription quota as display lines, one per window (/status, the statusline).
----@return {text: string, warning?: boolean, gauge?: number}[]
-function UsageService:quota_lines() end
 
 ---@class mare.UiService
 local UiService = {}
