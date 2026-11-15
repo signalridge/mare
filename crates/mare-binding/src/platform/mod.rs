@@ -180,6 +180,10 @@ impl Terminal {
     pub fn exit_status(&mut self) -> io::Result<Option<TerminalExitStatus>> {
         self.imp.exit_status()
     }
+    #[cfg(unix)]
+    pub(crate) fn exit_watcher(&self) -> term::ExitRx {
+        self.imp.exit_watcher()
+    }
     pub fn try_wait(&mut self) -> io::Result<Option<u32>> {
         self.imp.try_wait()
     }

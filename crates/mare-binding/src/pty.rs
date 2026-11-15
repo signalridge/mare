@@ -147,12 +147,24 @@ impl Pty {
         }
     }
 
+    /// Wait until the underlying process has an exit status recorded (Unix native PTY).
+    async fn wait_exit(&self) {
+        #[cfg(unix)]
+        if let Inner::Native { term, .. } = &self.inner {
+            let mut rx = term.lock().unwrap().exit_watcher();
+            let _ = rx.wait_for(|v| v.is_some()).await;
+        }
+    }
+
     /// Read the next output chunk from the terminal, returning `None` at EOF/exit.
     pub async fn read_chunk(&self) -> Option<Vec<u8>> {
         let mut rx = self.rx.lock().await;
         loop {
             tokio::select! {
                 chunk = rx.recv() => {
+                    if chunk.is_none() {
+                        self.wait_exit().await;
+                    }
                     return chunk;
                 }
                 _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {

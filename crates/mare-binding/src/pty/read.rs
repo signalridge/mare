@@ -21,7 +21,12 @@ impl Pty {
         let mut rx = self.rx.lock().await;
         loop {
             tokio::select! {
-                chunk = rx.recv() => return self.accept_chunk(lua, chunk),
+                chunk = rx.recv() => {
+                    if chunk.is_none() {
+                        self.wait_exit().await;
+                    }
+                    return self.accept_chunk(lua, chunk);
+                }
                 _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => {
                     if self.try_wait()?.is_some() {
                         tokio::time::sleep(std::time::Duration::from_millis(30)).await;

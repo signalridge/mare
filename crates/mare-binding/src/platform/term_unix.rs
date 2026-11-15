@@ -4,11 +4,15 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+
+pub(crate) type ExitRx =
+    tokio::sync::watch::Receiver<Option<Result<super::TerminalExitStatus, (io::ErrorKind, String)>>>;
 
 pub struct Imp {
     pub(super) master: File,
-    child: Child,
+    pid: u32,
+    exit_rx: ExitRx,
 }
 
 fn winsize(cols: u16, rows: u16) -> libc::winsize {
@@ -203,31 +207,62 @@ impl Imp {
         // no process has been launched and the caller can safely release its sandbox resources.
         let reader = clone_master(&master)?;
         let writer = Writer(clone_master(&master)?);
-        let child = crate::trees::spawn_std_registered(&mut cmd)?;
+        let mut child = crate::trees::spawn_std_registered(&mut cmd)?;
         // the slave copies were moved into `cmd`: drop it so only the child holds the slave
         drop(cmd);
-        Ok((Self { master, child }, Box::new(reader), Box::new(writer)))
+        let pid = child.id();
+        let (exit_tx, exit_rx) = tokio::sync::watch::channel(None);
+        if let Err(e) = std::thread::Builder::new().name("mare-pty-wait".into()).spawn(move || {
+            use std::os::unix::process::ExitStatusExt;
+            let res =
+                child.wait().map(|s| (s.code().map(|c| c as u32), s.signal())).map_err(|e| (e.kind(), e.to_string()));
+            let _ = exit_tx.send(Some(res));
+        }) {
+            if let Ok(raw_pid) = i32::try_from(pid) {
+                unsafe {
+                    libc::kill(raw_pid, libc::SIGKILL);
+                    libc::waitpid(raw_pid, std::ptr::null_mut(), 0);
+                }
+            }
+            return Err(e);
+        }
+        Ok((Self { master, pid, exit_rx }, Box::new(reader), Box::new(writer)))
     }
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        self.pid
+    }
+    pub(crate) fn exit_watcher(&self) -> ExitRx {
+        self.exit_rx.clone()
     }
     pub fn exit_status(&mut self) -> io::Result<Option<super::TerminalExitStatus>> {
-        use std::os::unix::process::ExitStatusExt;
-        Ok(self.child.try_wait()?.map(|s| (s.code().map(|c| c as u32), s.signal())))
+        match self.exit_rx.borrow().as_ref() {
+            None => Ok(None),
+            Some(Ok(st)) => Ok(Some(*st)),
+            Some(Err((kind, msg))) => Err(io::Error::new(*kind, msg.as_str())),
+        }
     }
     pub fn try_wait(&mut self) -> io::Result<Option<u32>> {
-        Ok(self.child.try_wait()?.map(|s| s.code().map(|c| c as u32).unwrap_or(1)))
+        Ok(self.exit_status()?.map(|(code, _)| code.unwrap_or(1)))
     }
     pub fn kill(&mut self) -> io::Result<()> {
-        match self.child.kill() {
-            Ok(()) => Ok(()),
-            Err(_) if matches!(self.child.try_wait(), Ok(Some(_))) => Ok(()),
-            Err(e) => Err(e),
+        if self.exit_rx.borrow().is_some() {
+            return Ok(());
         }
+        let Ok(pid) = i32::try_from(self.pid) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "pid overflows pid_t"));
+        };
+        if unsafe { libc::kill(pid, libc::SIGKILL) } == -1 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ESRCH) || self.exit_rx.borrow().is_some() {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        Ok(())
     }
     /// Kernel terminal ownership, verified against the session we created.
     pub fn foreground(&self) -> io::Result<Option<(u32, Option<bool>)>> {
-        if self.child.id() > i32::MAX as u32 {
+        if self.pid > i32::MAX as u32 {
             return Ok(None);
         }
         let pgid = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
@@ -235,7 +270,7 @@ impl Imp {
             return Ok(None);
         }
         let sid = unsafe { libc::getsid(pgid) };
-        if sid != self.child.id() as i32 {
+        if sid != self.pid as i32 {
             return Ok(None);
         }
         Ok(Some((pgid as u32, input_waiting(pgid))))
@@ -250,12 +285,12 @@ impl Imp {
             _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "unsupported foreground signal")),
         };
         let (pgid, _) = self.foreground()?.ok_or_else(|| io::Error::other("PTY_FOREGROUND_UNKNOWN"))?;
-        if sig == libc::SIGKILL && (pgid == self.child.id() || Some(pgid) == protected_pgid) {
+        if sig == libc::SIGKILL && (pgid == self.pid || Some(pgid) == protected_pgid) {
             return Err(io::Error::other("refusing SIGKILL on terminal shell; use stop"));
         }
         // Recheck immediately before delivery. No arbitrary process id enters this API.
         if unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) } != pgid as i32
-            || unsafe { libc::getsid(pgid as i32) } != self.child.id() as i32
+            || unsafe { libc::getsid(pgid as i32) } != self.pid as i32
         {
             return Err(io::Error::other("PTY_FOREGROUND_CHANGED"));
         }
