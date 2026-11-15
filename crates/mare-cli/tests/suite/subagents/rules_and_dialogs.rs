@@ -477,3 +477,86 @@ async fn child_auto_review_preserves_empty_arrays_and_null_fields_end_to_end() {
     })
     .await;
 }
+
+/// After `ui.questions` and `ui.editor` time out via `mare.task.timeout`, a real sub-agent
+/// approval (which blocks on `UiWaits::until_idle()` in `approvals/child.rs`) must not hang:
+/// the approval dialog opens, is answered, the child's approved tool call executes, and every
+/// wait ID records `start` then `end` exactly once even with yielding wait listeners.
+#[tokio::test]
+async fn child_approval_completes_after_questions_and_editor_timeouts() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = parent(&env, "read-only", touch_script("made.txt")).await;
+        let (q_ok, e_ok, child_done, child_ok, approvals, log, ids): (
+            bool,
+            bool,
+            bool,
+            bool,
+            i64,
+            Vec<String>,
+            Vec<i64>,
+        ) = eval(
+            &h,
+            r#"local wait_log, wait_ids = {}, {}
+               mare.on("ui/wait-start", function(ev)
+                   mare.task.sleep(20)
+                   table.insert(wait_log, "start:" .. tostring(ev.id))
+                   table.insert(wait_ids, ev.id)
+               end)
+               mare.on("ui/wait-end", function(ev)
+                   mare.task.sleep(20)
+                   table.insert(wait_log, "end:" .. tostring(ev.id))
+               end)
+               mare.ui.connected = function() return true end
+               mare.ui.questions = function() mare.task.sleep(500) end
+               mare.ui.editor = function() mare.task.sleep(500) end
+               local approvals = 0
+               mare.ui.select = function()
+                   approvals = approvals + 1
+                   return nil, nil, "y"
+               end
+
+               local q_ok = mare.task.timeout(30, function()
+                   mare.ui.questions({ title = "TimeoutQ" })
+               end)
+               local e_ok = mare.task.timeout(30, function()
+                   mare.ui.editor({ title = "TimeoutE" })
+               end)
+
+               local child_done, child_ok = mare.task.timeout(5000, function()
+                   return SPAWN({ prompt = "touch", label = "one", permission = "read-only" })
+               end)
+
+               local settle = mare.task.now() + 500
+               while #wait_log < 6 and mare.task.now() < settle do
+                   mare.task.sleep(10)
+               end
+               return q_ok, e_ok, child_done, child_ok == true, approvals, wait_log, wait_ids"#,
+        )
+        .await;
+        assert!(!q_ok, "questions should have timed out");
+        assert!(!e_ok, "editor should have timed out");
+        assert!(child_done, "sub-agent approval must not hang in until_idle() after timeouts");
+        assert!(child_ok, "child agent should succeed after approval");
+        assert_eq!(approvals, 1, "expected 1 child approval dialog");
+        assert!(env.cwd.join("made.txt").exists(), "approved child tool call should have run");
+        assert_eq!(ids.len(), 3, "expected 3 distinct wait starts, got ids={ids:?} log={log:?}");
+        assert_ne!(ids[0], ids[1]);
+        assert_ne!(ids[1], ids[2]);
+        assert_ne!(ids[0], ids[2]);
+        assert_eq!(
+            log,
+            vec![
+                format!("start:{}", ids[0]),
+                format!("end:{}", ids[0]),
+                format!("start:{}", ids[1]),
+                format!("end:{}", ids[1]),
+                format!("start:{}", ids[2]),
+                format!("end:{}", ids[2]),
+            ],
+            "start/end hooks must complete in order and exactly once per wait id"
+        );
+        h.shutdown().await;
+    })
+    .await;
+}
