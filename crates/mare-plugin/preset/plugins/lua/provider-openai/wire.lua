@@ -468,6 +468,25 @@ end
 function M.new_parser(sink)
 	local stream = require("mare_lib")
 	local P = { content = {}, tools = {}, usage = nil, stop = "stop", text_idx = {}, error = nil }
+	local has_text_part, need_part_sep, last_text_key = false, false, nil
+
+	local function emit_text_delta(d)
+		local delta = d.delta
+		if type(delta) ~= "string" or delta == "" then
+			if delta ~= nil then
+				sink({ type = "text_delta", delta = delta })
+			end
+			return
+		end
+		local key = tostring(d.item_id or "") .. ":" .. tostring(d.content_index or 0)
+		if has_text_part and (need_part_sep or (last_text_key ~= nil and last_text_key ~= key)) then
+			sink({ type = "text_delta", delta = "\n\n" })
+		end
+		has_text_part = true
+		need_part_sep = false
+		last_text_key = key
+		sink({ type = "text_delta", delta = delta })
+	end
 
 	function P.feed(ev)
 		local data = ev.data or ""
@@ -482,7 +501,9 @@ function M.new_parser(sink)
 		local t = d.type or ev.event
 		if t == "response.output_item.added" then
 			local item = d.item or {}
-			if item.type == "function_call" or item.type == "custom_tool_call" then
+			if item.type == "message" then
+				has_text_part, need_part_sep, last_text_key = false, false, nil
+			elseif item.type == "function_call" or item.type == "custom_tool_call" then
 				P.tools[item.id or item.call_id] = stream.stream_record(
 					{ id = item.call_id, name = item.name, args = "" },
 					{ "args" }
@@ -512,13 +533,18 @@ function M.new_parser(sink)
 				})
 			end
 		elseif t == "response.output_text.delta" then
-			sink({ type = "text_delta", delta = d.delta })
+			emit_text_delta(d)
+		elseif t == "response.content_part.done" then
+			local part_type = type(d.part) == "table" and d.part.type or nil
+			if has_text_part and (part_type == nil or part_type == "output_text" or part_type == "refusal") then
+				need_part_sep = true
+			end
 		elseif t == "response.reasoning_summary_text.delta" or t == "response.reasoning_text.delta" then
 			sink({ type = "thinking_delta", delta = d.delta })
 		elseif t == "response.reasoning_summary_part.done" then
 			sink({ type = "thinking_delta", delta = "\n\n" })
 		elseif t == "response.refusal.delta" then
-			sink({ type = "text_delta", delta = d.delta })
+			emit_text_delta(d)
 		elseif t == "response.function_call_arguments.delta" or t == "response.custom_tool_call_input.delta" then
 			local tc = P.tools[d.item_id]
 			if tc then
@@ -537,9 +563,13 @@ function M.new_parser(sink)
 					{ type = "thinking", text = table.concat(parts, "\n\n"), signature = mare.json.encode(item) }
 				)
 			elseif item.type == "message" then
+				has_text_part, need_part_sep, last_text_key = false, false, nil
 				local parts, citations, annotations, offset = {}, {}, {}, 0
 				for _, c in ipairs(item.content or {}) do
 					if c.type == "output_text" then
+						if #parts > 0 then
+							offset = offset + 2
+						end
 						local t = c.text or ""
 						parts[#parts + 1] = t
 						if type(c.annotations) == "table" then
@@ -567,12 +597,15 @@ function M.new_parser(sink)
 						end
 						offset = offset + #t
 					elseif c.type == "refusal" then
+						if #parts > 0 then
+							offset = offset + 2
+						end
 						local r = c.refusal or ""
 						parts[#parts + 1] = r
 						offset = offset + #r
 					end
 				end
-				local block = { type = "text", text = table.concat(parts) }
+				local block = { type = "text", text = table.concat(parts, "\n\n") }
 				if #annotations > 0 then
 					block.annotations = annotations
 				end

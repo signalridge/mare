@@ -453,3 +453,144 @@ async fn openai_hosted_web_search_coexists_with_web_search_function_tool() {
     })
     .await
 }
+
+/// Regression: OpenAI Responses SSE decoding must preserve `\n`, `\n\n`, and paragraph breaks
+/// across `response.output_text.delta`, multiple `content_part`s, and `response.output_item.done`
+/// (adapted from dsh `packages/subagent/subagent-codex/tests/responses-fixture.ts:116-140` and
+/// pi-mono `packages/ai/test/openai-codex-stream.test.ts:67-76`).
+#[tokio::test]
+async fn openai_responses_sse_preserves_newlines_and_content_parts() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ev = |t: &str, d: Value| format!("event: {t}\ndata: {d}\n\n");
+
+        // 1. Single output_text part with explicit `\n`, `\n\n`, and standalone newline deltas.
+        let sse_deltas = [
+            ev(
+                "response.output_item.added",
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "id": "msg_1", "type": "message", "role": "assistant", "status": "in_progress", "content": [] }
+                }),
+            ),
+            ev(
+                "response.content_part.added",
+                json!({
+                    "type": "response.content_part.added",
+                    "item_id": "msg_1",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "part": { "type": "output_text", "text": "" }
+                }),
+            ),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "第一段第一行" })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "\n" })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "第一段第二行\n\n" })),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_1", "output_index": 0, "content_index": 0, "delta": "第二段" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_1", "output_index": 0, "content_index": 0, "part": { "type": "output_text", "text": "第一段第一行\n第一段第二行\n\n第二段" } })),
+            ev(
+                "response.output_item.done",
+                json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": {
+                        "id": "msg_1",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{ "type": "output_text", "text": "第一段第一行\n第一段第二行\n\n第二段", "annotations": [] }]
+                    }
+                }),
+            ),
+            ev("response.completed", json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 5, "output_tokens": 5 } } })),
+        ]
+        .concat();
+
+        // 2. Multiple content_part blocks in one message item (each part without trailing `\n\n`).
+        let sse_multipart = [
+            ev(
+                "response.output_item.added",
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "id": "msg_2", "type": "message", "role": "assistant", "status": "in_progress", "content": [] }
+                }),
+            ),
+            ev(
+                "response.content_part.added",
+                json!({
+                    "type": "response.content_part.added",
+                    "item_id": "msg_2",
+                    "output_index": 0,
+                    "content_index": 0,
+                    "part": { "type": "output_text", "text": "" }
+                }),
+            ),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_2", "output_index": 0, "content_index": 0, "delta": "段落一" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_2", "output_index": 0, "content_index": 0, "part": { "type": "output_text", "text": "段落一" } })),
+            ev(
+                "response.content_part.added",
+                json!({
+                    "type": "response.content_part.added",
+                    "item_id": "msg_2",
+                    "output_index": 0,
+                    "content_index": 1,
+                    "part": { "type": "output_text", "text": "" }
+                }),
+            ),
+            ev("response.output_text.delta", json!({ "type": "response.output_text.delta", "item_id": "msg_2", "output_index": 0, "content_index": 1, "delta": "段落二" })),
+            ev("response.content_part.done", json!({ "type": "response.content_part.done", "item_id": "msg_2", "output_index": 0, "content_index": 1, "part": { "type": "output_text", "text": "段落二" } })),
+            ev(
+                "response.output_item.done",
+                json!({
+                    "type": "response.output_item.done",
+                    "output_index": 0,
+                    "item": {
+                        "id": "msg_2",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            { "type": "output_text", "text": "段落一", "annotations": [] },
+                            { "type": "output_text", "text": "段落二", "annotations": [] }
+                        ]
+                    }
+                }),
+            ),
+            ev("response.completed", json!({ "type": "response.completed", "response": { "usage": { "input_tokens": 5, "output_tokens": 5 } } })),
+        ]
+        .concat();
+
+        server.route("/openai", vec![Resp::sse(sse_deltas), Resp::sse(sse_multipart)]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let out_json: String = eval(
+            &h,
+            r#"
+            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local function run_one()
+                local chunks = {}
+                local msg = LLM:stream(nil, {
+                    model = oa, system = "S",
+                    messages = { { role = "user", content = { { type = "text", text = "hi" } } } },
+                }, function(e)
+                    if e.type == "text_delta" then
+                        chunks[#chunks + 1] = e.delta
+                    end
+                end)
+                return { streamed = table.concat(chunks), final = LLM:text_of(nil, msg) }
+            end
+            return mare.json.encode({ r1 = run_one(), r2 = run_one() })
+            "#,
+        )
+        .await;
+        let out: Value = serde_json::from_str(&out_json).unwrap();
+        assert_eq!(out["r1"]["streamed"], "第一段第一行\n第一段第二行\n\n第二段");
+        assert_eq!(out["r1"]["final"], "第一段第一行\n第一段第二行\n\n第二段");
+        assert_eq!(out["r2"]["streamed"], "段落一\n\n段落二");
+        assert_eq!(out["r2"]["final"], "段落一\n\n段落二");
+
+        h.shutdown().await;
+    })
+    .await
+}
