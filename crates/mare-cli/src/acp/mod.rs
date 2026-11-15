@@ -196,11 +196,17 @@ async fn serve(tx: mpsc::UnboundedSender<Req>) -> agent_client_protocol::Result<
             async move |req: CloseSessionRequest, responder, _conn| {
                 let (rtx, rrx) = oneshot::channel();
                 let _ = tx_close.send(Req::CloseSession { session: req.session_id.to_string(), reply: rtx });
-                match rrx.await {
-                    Ok(Ok(())) => responder.respond(CloseSessionResponse::new()),
-                    Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
-                    Err(_) => channel_closed(responder),
-                }
+                // the connection dispatches incoming messages one handler at a time: await the
+                // close result in a separate task so slow session shutdown never blocks other
+                // sessions' requests or approval replies
+                tokio::spawn(async move {
+                    let _ = match rrx.await {
+                        Ok(Ok(())) => responder.respond(CloseSessionResponse::new()),
+                        Ok(Err(e)) => responder.respond_with_error(e.into_rpc()),
+                        Err(_) => channel_closed(responder),
+                    };
+                });
+                Ok(())
             },
             agent_client_protocol::on_receive_request!(),
         )
@@ -401,7 +407,20 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
         }
     })?;
     let mut sessions: HashMap<String, SessionEntry> = HashMap::new();
-    while let Some(req) = rx.recv().await {
+    let mut closing: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
+    let (close_done_tx, mut close_done_rx) = mpsc::unbounded_channel::<String>();
+    loop {
+        let req = tokio::select! {
+            biased;
+            Some(sid) = close_done_rx.recv() => {
+                closing.remove(&sid);
+                continue;
+            }
+            req = rx.recv() => {
+                let Some(req) = req else { break; };
+                req
+            }
+        };
         match req {
             Req::NewSession { cwd, additional_directories, mcp_servers, conn, reply } => {
                 if !additional_directories.is_empty() {
@@ -461,6 +480,10 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("session is already active: {session_id}"))));
                     continue;
                 }
+                if closing.contains_key(&session_id) {
+                    let _ = reply.send(Err(AcpErr::InvalidParams(format!("session is closing: {session_id}"))));
+                    continue;
+                }
                 let Some(persisted) = find_session(&session_id) else {
                     let _ = reply.send(Err(AcpErr::InvalidParams(format!("session is not resumable: {session_id}"))));
                     continue;
@@ -501,21 +524,31 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
                 }
             }
             Req::ListSessions { cwd, cursor, reply } => {
-                let active: HashSet<String> = sessions.keys().cloned().collect();
+                let mut active: HashSet<String> = sessions.keys().cloned().collect();
+                active.extend(closing.keys().cloned());
                 let res = list_sessions(cwd.as_deref(), cursor.as_deref(), &active).map_err(AcpErr::InvalidParams);
                 let _ = reply.send(res);
             }
             Req::CloseSession { session, reply } => {
                 let Some(entry) = sessions.remove(&session) else {
-                    let _ = reply.send(Err(AcpErr::InvalidParams(format!("unknown session `{session}`"))));
+                    let msg = if closing.contains_key(&session) {
+                        format!("session is already closing: {session}")
+                    } else {
+                        format!("unknown session `{session}`")
+                    };
+                    let _ = reply.send(Err(AcpErr::InvalidParams(msg)));
                     continue;
                 };
                 entry.cancel.cancel();
-                tokio::task::spawn_local(async move {
+                let done_tx = close_done_tx.clone();
+                let sid = session.clone();
+                let handle = tokio::task::spawn_local(async move {
                     let _ = entry.host.abort().await;
                     entry.host.shutdown().await;
+                    let _ = done_tx.send(sid);
                     let _ = reply.send(Ok(()));
                 });
+                closing.insert(session, handle);
             }
             Req::SetConfigOption { session, config_id, value, reply } => {
                 let Some(entry) = sessions.get(&session) else {
@@ -586,6 +619,9 @@ pub async fn run(opts: HostOptions, strict_config: bool) -> Result<i32> {
         entry.cancel.cancel();
         let _ = entry.host.abort().await;
         entry.host.shutdown().await;
+    }
+    for (_, handle) in closing {
+        let _ = handle.await;
     }
     let _ = proto.join();
     Ok(0)

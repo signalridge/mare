@@ -674,3 +674,147 @@ fn acp_client_mcp_declarations_are_isolated_and_cleaned_up_per_session() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[test]
+fn acp_slow_close_does_not_block_other_session_or_allow_premature_resume() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+
+    let home = tempfile::tempdir().unwrap();
+    let faux_path = home.path().join("faux.json");
+    std::fs::write(
+        &faux_path,
+        json!([
+            { "text": "turn-0" },
+            { "tool_calls": [{ "name": "write", "arguments": { "path": "out.txt", "content": "ok-b" } }] },
+            { "text": "b-done" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let plugin_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    std::fs::write(
+        plugin_dir.join("slow_close.lua"),
+        format!(
+            r#"return {{
+  name = "slow-close",
+  apply = function(C)
+    C:on("app/shutdown", function()
+      if mare.fs.exists(mare.cwd .. "/.slow-close") then
+        mare.http.request({{
+          url = "http://127.0.0.1:{port}/barrier",
+          timeout_ms = 30000,
+        }})
+      end
+    end, {{ timeout_ms = false }})
+  end,
+}}"#
+        ),
+    )
+    .unwrap();
+
+    let dir_a = tempfile::tempdir().unwrap();
+    let dir_b = tempfile::tempdir().unwrap();
+    let cwd_a = dunce::canonicalize(dir_a.path()).unwrap();
+    let cwd_b = dunce::canonicalize(dir_b.path()).unwrap();
+    std::fs::write(cwd_a.join(".slow-close"), "1").unwrap();
+
+    let mut child = Command::new(mare_bin())
+        .args(["--model", "faux/echo", "--permission", "read-only", "--approval-policy", "ask", "acp"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &faux_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let _ = rpc.call("initialize", json!({ "protocolVersion": 1, "clientCapabilities": {} }), |_| json!(null));
+
+    let s_a =
+        rpc.call("session/new", json!({ "cwd": cwd_a, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let s_b =
+        rpc.call("session/new", json!({ "cwd": cwd_b, "mcpServers": [] }), |_| json!(null))["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+    // Persist session A so it is resumable once closed, and advance session B past turn 0.
+    let p_a = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": s_a, "prompt": [{ "type": "text", "text": "persist a" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(p_a["result"]["stopReason"], "end_turn", "{p_a}");
+    let p_b_init = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": s_b, "prompt": [{ "type": "text", "text": "init b" }] }),
+        |_| json!(null),
+    );
+    assert_eq!(p_b_init["result"]["stopReason"], "end_turn", "{p_b_init}");
+
+    // Start closing session A; its app/shutdown hook will block on the HTTP barrier.
+    let close_id = rpc.request("session/close", json!({ "sessionId": s_a }));
+    let (mut barrier_stream, _) = listener.accept().unwrap();
+    let mut req_buf = [0u8; 512];
+    let _ = barrier_stream.read(&mut req_buf);
+
+    // While session A is mid-shutdown:
+    // 1. Resuming session A must be rejected (still closing).
+    let resume_during =
+        rpc.call("session/resume", json!({ "sessionId": s_a, "cwd": cwd_a, "mcpServers": [] }), |_| json!(null));
+    assert_eq!(resume_during["error"]["code"], -32602, "{resume_during}");
+
+    // 2. Listing sessions must exclude the still-closing session A.
+    let list_during = rpc.call("session/list", json!({ "cwd": cwd_a }), |_| json!(null));
+    let during_arr = list_during["result"]["sessions"].as_array().unwrap();
+    assert!(!during_arr.iter().any(|e| e["sessionId"] == s_a), "closing session must not be listed: {list_during}");
+
+    // 3. Session B prompt + approval reply must complete without being blocked by session A's close.
+    let mut saw_perm_b = false;
+    let p_b = rpc.call(
+        "session/prompt",
+        json!({ "sessionId": s_b, "prompt": [{ "type": "text", "text": "write b" }] }),
+        |m| {
+            if m["method"] == "session/request_permission" {
+                assert_eq!(m["params"]["sessionId"], s_b, "{m}");
+                saw_perm_b = true;
+                json!({ "outcome": { "outcome": "selected", "optionId": "allow-once" } })
+            } else {
+                json!(null)
+            }
+        },
+    );
+    assert!(saw_perm_b, "session B must receive and answer permission request while session A is closing");
+    assert_eq!(p_b["result"]["stopReason"], "end_turn", "{p_b}");
+    assert_eq!(std::fs::read_to_string(cwd_b.join("out.txt")).unwrap(), "ok-b");
+
+    // Release the barrier so session A finishes closing.
+    barrier_stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+    drop(barrier_stream);
+
+    let close_resp = rpc.wait(close_id, |_| json!(null));
+    assert!(close_resp.get("result").is_some(), "close should succeed after barrier release: {close_resp}");
+
+    // Once closed, session A is listed and can be resumed.
+    let list_after = rpc.call("session/list", json!({ "cwd": cwd_a }), |_| json!(null));
+    let after_arr = list_after["result"]["sessions"].as_array().unwrap();
+    assert!(after_arr.iter().any(|e| e["sessionId"] == s_a), "closed session should be listed: {list_after}");
+
+    let resume_after =
+        rpc.call("session/resume", json!({ "sessionId": s_a, "cwd": cwd_a, "mcpServers": [] }), |_| json!(null));
+    assert!(resume_after.get("result").is_some(), "closed session should resume cleanly: {resume_after}");
+
+    drop(rpc);
+    let _ = child.kill();
+    let _ = child.wait();
+}
