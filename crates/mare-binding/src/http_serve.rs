@@ -514,7 +514,11 @@ enum PeerGone {
 
 /// Resolves once the peer half-closed (FIN, unless `ignore_fin`) or reset the connection, even
 /// while unread request bytes are still pending in the socket.
-async fn peer_gone(read_half: &tokio::net::tcp::OwnedReadHalf, ignore_fin: bool) -> PeerGone {
+async fn peer_gone(
+    read_half: &tokio::net::tcp::OwnedReadHalf,
+    ignore_fin: bool,
+    #[cfg(test)] test_hooks: Option<&ws::ServeTestHooks>,
+) -> PeerGone {
     let sock: &TcpStream = read_half.as_ref();
     loop {
         match sock.ready(tokio::io::Interest::READABLE).await {
@@ -527,6 +531,10 @@ async fn peer_gone(read_half: &tokio::net::tcp::OwnedReadHalf, ignore_fin: bool)
                 }
                 if !ignore_fin {
                     return PeerGone::Fin;
+                }
+                #[cfg(test)]
+                if let Some(hooks) = test_hooks {
+                    hooks.on_fin_ignored.notify_waiters();
                 }
             }
             Ok(_) => {}
@@ -621,7 +629,12 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
                             conn_cancel_pump.cancel();
                             return;
                         }
-                        gone = peer_gone(&read_half, fin_seen) => {
+                        gone = peer_gone(
+                            &read_half,
+                            fin_seen,
+                            #[cfg(test)]
+                            test_hooks_pump.as_deref(),
+                        ) => {
                             peer_eof_pump.0.store(true, Ordering::Release);
                             peer_eof_pump.1.notify_waiters();
                             if gone == PeerGone::Reset && upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
@@ -647,7 +660,18 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
             tokio::select! {
                 biased;
                 _ = conn_cancel_pump.cancelled() => {}
-                gone = peer_gone(&read_half, true) => {
+                gone = peer_gone(
+                    &read_half,
+                    true,
+                    #[cfg(test)]
+                    test_hooks_pump.as_deref(),
+                ) => {
+                    #[cfg(test)]
+                    if let Some(hooks) = &test_hooks_pump
+                        && gone == PeerGone::Reset
+                    {
+                        hooks.on_half_closed_reset.notify_waiters();
+                    }
                     if gone == PeerGone::Reset && upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
                         conn_cancel_pump.cancel();
                     }

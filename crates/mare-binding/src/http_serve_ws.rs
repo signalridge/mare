@@ -50,6 +50,10 @@ pub(super) struct ServeTestHooks {
     pub(super) on_duplex_stalled: Notify,
     pub(super) on_peer_half_close: Notify,
     pub(super) on_peer_eof_read: Notify,
+    /// A stall/half-close probe saw the FIN and deliberately did not treat it as a disconnect.
+    pub(super) on_fin_ignored: Notify,
+    /// The half-close watcher observed a reset.
+    pub(super) on_half_closed_reset: Notify,
     pub(super) on_backpressure_stall_timeout: Notify,
     pub(super) on_req_permit_wait: Notify,
 }

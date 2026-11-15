@@ -587,8 +587,13 @@ async fn reset_after_half_close_cancels_and_releases_permits() {
             assert!(cancelled_rx.try_recv().is_err(), "a half-close alone must not cancel");
 
             // Then an abortive close (RST): no body backpressure, so no stall timer is involved.
+            let mut reset_seen = std::pin::pin!(hooks.on_half_closed_reset.notified());
+            reset_seen.as_mut().enable();
             stream.set_zero_linger().unwrap();
             drop(stream);
+            tokio::time::timeout(Duration::from_secs(3), reset_seen)
+                .await
+                .expect("half-close watcher must observe the reset");
             tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
                 .await
                 .expect("RST after half-close must cancel req.cancel")
@@ -599,6 +604,94 @@ async fn reset_after_half_close_cancels_and_releases_permits() {
                 .unwrap();
             assert_eq!(resp.status(), 200);
             assert_eq!(resp.text().await.unwrap(), "ok");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn fin_only_half_close_keeps_request_alive_and_response_readable() {
+    use tokio::io::AsyncReadExt;
+
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
+            lua.globals()
+                .set(
+                    "notify_started",
+                    lua.create_function(move |_, ()| {
+                        if let Some(tx) = started_tx.lock().unwrap().take() {
+                            let _ = tx.send(());
+                        }
+                        Ok(())
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            let (release_tx, release_rx) = oneshot::channel::<()>();
+            let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+            lua.globals()
+                .set(
+                    "wait_release",
+                    lua.create_async_function(move |_, ()| {
+                        let rx = release_rx.clone();
+                        async move {
+                            if let Some(rx) = rx.lock().await.take() {
+                                let _ = rx.await;
+                            }
+                            Ok(())
+                        }
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+
+            let (srv, hooks) = start_serve_with_hooks(
+                &lua,
+                r#"
+                    {
+                        handler = function(req)
+                            notify_started()
+                            wait_release()
+                            -- Reported from inside the handler, after the server observed the FIN.
+                            return { status = 200, body = "done:" .. tostring(req.cancel:is_cancelled()) }
+                        end
+                    }
+                "#,
+            )
+            .await;
+            let addr: String = srv.call_method("addr", ()).unwrap();
+
+            let mut stream = TcpStream::connect(&addr).await.unwrap();
+            stream.write_all(b"GET /wait HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), started_rx).await.unwrap().unwrap();
+
+            // Sync points: the pump read the FIN, then the half-close watcher probed the socket
+            // and deliberately kept the request alive.
+            let mut eof_read = std::pin::pin!(hooks.on_peer_eof_read.notified());
+            eof_read.as_mut().enable();
+            let mut fin_ignored = std::pin::pin!(hooks.on_fin_ignored.notified());
+            fin_ignored.as_mut().enable();
+            stream.shutdown().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(3), eof_read).await.expect("server must read the FIN");
+            tokio::time::timeout(Duration::from_secs(3), fin_ignored)
+                .await
+                .expect("half-close watcher must probe the FIN and keep the request");
+
+            // Client stays open (read side) and receives the full response.
+            let _ = release_tx.send(());
+            let mut resp = Vec::new();
+            tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut resp))
+                .await
+                .expect("full response after FIN-only half-close")
+                .unwrap();
+            let resp = String::from_utf8_lossy(&resp);
+            assert!(resp.starts_with("HTTP/1.1 200"), "unexpected response: {resp}");
+            assert!(resp.ends_with("done:false"), "req.cancel must not fire on a FIN-only half-close: {resp}");
 
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
