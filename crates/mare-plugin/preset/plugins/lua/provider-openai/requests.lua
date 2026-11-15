@@ -115,6 +115,7 @@ return function(D)
 		if
 			type(lossless) ~= "table"
 			or codex_models.is_array(lossless)
+			or codex_models.has_error_field(lossless)
 			or not codex_models.validate_models_payload(lossless.models)
 		then
 			error("openai GET /codex/models: invalid response", 0)

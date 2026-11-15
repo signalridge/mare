@@ -82,8 +82,14 @@ function M.is_array(t)
 	return count == n
 end
 
+function M.has_error_field(t)
+	local err = type(t) == "table" and t.error or nil
+	local json_null = mare and mare.json and mare.json.null
+	return err ~= nil and err ~= json_null and err ~= false
+end
+
 function M.is_valid_model_item(m)
-	if type(m) ~= "table" or M.is_array(m) then
+	if type(m) ~= "table" or M.is_array(m) or M.has_error_field(m) then
 		return false
 	end
 	local has_slug = type(m.slug) == "string" and m.slug ~= ""
