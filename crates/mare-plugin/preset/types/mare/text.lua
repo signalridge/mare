@@ -204,6 +204,26 @@ function mare.text.dangerous(cmd, opts) end
 ---@return string, boolean truncated
 function mare.text.retain(s, opts) end
 
+--- Strictly decode at most 5 MB using a declared WHATWG charset (default UTF-8).
+--- Unknown charsets and malformed sequences raise an error; no replacement characters.
+---@param bytes string
+---@param charset? string
+---@param opts? {final?: boolean} final=false accepts an incomplete trailing character in a bounded prefix; malformed sequences still raise
+---@return string
+function mare.text.decode(bytes, charset, opts) end
+
+--- Convert HTML on a worker thread, skipping script/style/head/template/noscript and embedded content.
+--- Parsed hidden/aria-hidden, hidden inputs and inline display/visibility remove their subtrees.
+--- External stylesheets/computed CSS are not evaluated. Hidden/template nodes still count toward work limits.
+--- max_tags bounds parse complexity (100000); DOM traversal checks max_nodes (50000)
+--- and max_depth (128) before recursive conversion. Ordinary wide pages are supported.
+--- Input and output ceilings are 5 MB and 1 MB; truncation preserves UTF-8.
+---@async
+---@param html string
+---@param opts? {max_bytes?: integer, max_output_bytes?: integer, max_tags?: integer, max_nodes?: integer, max_depth?: integer}
+---@return string markdown, boolean truncated
+function mare.text.html_to_markdown(html, opts) end
+
 --- Explicit VM-local sensitive text projection. No environment, disk, or credential discovery.
 --- Only registered exact UTF-8 values are covered; binary/encoded data and opaque userdata are not.
 --- Registrations are trusted local capabilities, not an authorization or exfiltration filter.

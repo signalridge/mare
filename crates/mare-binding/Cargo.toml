@@ -74,6 +74,8 @@ chardetng.workspace = true # Codex exec_output detect_encoding; 1.0 API (guess w
 yaml-rust2.workspace = true
 vt100.workspace = true
 rrule = "0.14.0"
+htmd.workspace = true
+markup5ever_rcdom.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 codepage.workspace = true

@@ -1,0 +1,453 @@
+//! General byte decoding and bounded HTML conversion, independent of retrieval providers.
+use mare_shared::lua::rt_err;
+use mlua::{Lua, Table};
+
+const MAX_INPUT: usize = 5_000_000;
+const MAX_OUTPUT: usize = 1_000_000;
+const MAX_TAGS: usize = 100_000;
+const MAX_NODES: usize = 50_000;
+const MAX_DEPTH: usize = 128;
+static HTML_WORKERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+
+fn resolve_encoding(charset: &str) -> Result<&'static encoding_rs::Encoding, &'static str> {
+    if let Some(encoding) = encoding_rs::Encoding::for_label(charset.as_bytes()) {
+        return Ok(encoding);
+    }
+    if charset
+        .split(|c: char| c.is_ascii_whitespace() || c == ',')
+        .filter(|part| !part.is_empty())
+        .any(|part| encoding_rs::Encoding::for_label(part.as_bytes()) == Some(encoding_rs::UTF_8))
+    {
+        return Ok(encoding_rs::UTF_8);
+    }
+    Err("unknown charset")
+}
+
+fn decode(bytes: &[u8], charset: &str, final_chunk: bool) -> Result<String, &'static str> {
+    if bytes.len() > MAX_INPUT {
+        return Err("text input exceeds 5000000 bytes");
+    }
+    let encoding = resolve_encoding(charset)?;
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let capacity =
+        decoder.max_utf8_buffer_length_without_replacement(bytes.len()).ok_or("decoded text exceeds capacity")?;
+    let mut text = String::with_capacity(capacity);
+    let (result, read) = decoder.decode_to_string_without_replacement(bytes, &mut text, final_chunk);
+    if result != encoding_rs::DecoderResult::InputEmpty || read != bytes.len() {
+        return Err("malformed text for declared charset");
+    }
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+}
+
+// Behavior reference: dsh packages/web/tool-web/src/fetch.ts
+// @fcc0ad462172522aaf5c93a7b2e01f6b9f0b0159:30-47. Independent Rust implementation.
+fn non_visible(node: &htmd::Node) -> bool {
+    let markup5ever_rcdom::NodeData::Element { name, attrs, .. } = &node.data else { return false };
+    if matches!(
+        name.local.as_ref(),
+        "script" | "style" | "head" | "noscript" | "template" | "iframe" | "object" | "embed"
+    ) {
+        return true;
+    }
+    attrs.borrow().iter().any(|attribute| {
+        let key = attribute.name.local.as_ref();
+        let value = attribute.value.as_ref();
+        key == "hidden"
+            || (key == "aria-hidden" && value.eq_ignore_ascii_case("true"))
+            || (name.local.as_ref() == "input" && key == "type" && value.eq_ignore_ascii_case("hidden"))
+            || (key == "style"
+                && value.split(';').any(|declaration| {
+                    let Some((property, value)) = declaration.split_once(':') else { return false };
+                    let property = property.trim();
+                    let value = value.trim().to_ascii_lowercase();
+                    let value = value.strip_suffix("!important").unwrap_or(&value).trim_end();
+                    (property.eq_ignore_ascii_case("display") && value == "none")
+                        || (property.eq_ignore_ascii_case("visibility") && matches!(value, "hidden" | "collapse"))
+                }))
+    })
+}
+
+fn table_alignment(cell: &std::rc::Rc<htmd::Node>) -> &'static str {
+    let markup5ever_rcdom::NodeData::Element { attrs, .. } = &cell.data else {
+        return "---";
+    };
+    let mut align = None;
+    for attr in attrs.borrow().iter() {
+        let key = attr.name.local.as_ref();
+        if key == "align" {
+            align = Some(attr.value.trim().to_ascii_lowercase());
+            break;
+        }
+        if key == "style" {
+            for decl in attr.value.split(';') {
+                if let Some((prop, val)) = decl.split_once(':')
+                    && prop.trim().eq_ignore_ascii_case("text-align")
+                {
+                    let val = val.trim().to_ascii_lowercase();
+                    let val = val.strip_suffix("!important").unwrap_or(&val).trim_end().to_owned();
+                    align = Some(val);
+                }
+            }
+        }
+    }
+    match align.as_deref() {
+        Some("left") => ":---",
+        Some("right") => "---:",
+        Some("center") => ":---:",
+        _ => "---",
+    }
+}
+
+fn format_table_cell(content: &str) -> String {
+    let trimmed = content.trim();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut prev_cr = false;
+    for ch in trimmed.chars() {
+        match ch {
+            '\r' => {
+                out.push_str("<br>");
+                prev_cr = true;
+            }
+            '\n' => {
+                if !prev_cr {
+                    out.push_str("<br>");
+                }
+                prev_cr = false;
+            }
+            '|' => {
+                out.push_str("\\|");
+                prev_cr = false;
+            }
+            _ => {
+                out.push(ch);
+                prev_cr = false;
+            }
+        }
+    }
+    out
+}
+
+fn format_table_row(cells: &[String], cols: usize) -> String {
+    let mut line = String::from("|");
+    for i in 0..cols {
+        let cell = cells.get(i).map(String::as_str).unwrap_or("");
+        line.push(' ');
+        line.push_str(cell);
+        line.push_str(" |");
+    }
+    line.push('\n');
+    line
+}
+
+fn extract_tr_cells(
+    handlers: &dyn htmd::element_handler::Handlers,
+    tr: &std::rc::Rc<htmd::Node>,
+) -> (Vec<String>, Vec<&'static str>, bool) {
+    let mut cells = Vec::new();
+    let mut aligns = Vec::new();
+    let mut all_th = true;
+    for child in tr.children.borrow().iter() {
+        let markup5ever_rcdom::NodeData::Element { name, .. } = &child.data else {
+            continue;
+        };
+        let tag = name.local.as_ref();
+        if tag != "th" && tag != "td" {
+            continue;
+        }
+        if tag != "th" {
+            all_th = false;
+        }
+        aligns.push(table_alignment(child));
+        let rendered = handlers.handle(child).map(|r| r.content).unwrap_or_default();
+        cells.push(format_table_cell(&rendered));
+    }
+    let header_only = all_th && !cells.is_empty();
+    (cells, aligns, header_only)
+}
+
+fn render_gfm_table(
+    handlers: &dyn htmd::element_handler::Handlers,
+    element: htmd::Element,
+) -> Option<htmd::element_handler::HandlerResult> {
+    let mut captions = Vec::new();
+    let mut rows: Vec<(Vec<String>, Vec<&'static str>, bool)> = Vec::new();
+    for child in element.node.children.borrow().iter() {
+        let markup5ever_rcdom::NodeData::Element { name, .. } = &child.data else {
+            continue;
+        };
+        match name.local.as_ref() {
+            "caption" => {
+                if let Some(res) = handlers.handle(child) {
+                    let cap = res.content.trim().to_owned();
+                    if !cap.is_empty() {
+                        captions.push(cap);
+                    }
+                }
+            }
+            "thead" | "tbody" | "tfoot" => {
+                let in_thead = name.local.as_ref() == "thead";
+                for row_node in child.children.borrow().iter() {
+                    if let markup5ever_rcdom::NodeData::Element { name, .. } = &row_node.data
+                        && name.local.as_ref() == "tr"
+                    {
+                        let (cells, aligns, all_th) = extract_tr_cells(handlers, row_node);
+                        if !cells.is_empty() {
+                            rows.push((cells, aligns, in_thead || all_th));
+                        }
+                    }
+                }
+            }
+            "tr" => {
+                let (cells, aligns, all_th) = extract_tr_cells(handlers, child);
+                if !cells.is_empty() {
+                    rows.push((cells, aligns, all_th));
+                }
+            }
+            _ => {}
+        }
+    }
+    if rows.is_empty() && captions.is_empty() {
+        return None;
+    }
+    let cols = rows.iter().map(|(c, _, _)| c.len()).max().unwrap_or(0);
+    if cols == 0 {
+        let fallback = captions.join("\n");
+        return if fallback.is_empty() { None } else { Some(format!("\n\n{fallback}\n\n").into()) };
+    }
+    let mut out = String::from("\n\n");
+    for cap in captions {
+        out.push_str(&cap);
+        out.push('\n');
+    }
+    let has_header = rows.first().is_some_and(|(_, _, is_header)| *is_header);
+    for (idx, (cells, aligns, _)) in rows.iter().enumerate() {
+        out.push_str(&format_table_row(cells, cols));
+        if idx == 0 && has_header {
+            let sep: Vec<String> = (0..cols).map(|i| aligns.get(i).copied().unwrap_or("---").to_owned()).collect();
+            out.push_str(&format_table_row(&sep, cols));
+        }
+    }
+    out.push('\n');
+    Some(out.into())
+}
+
+fn html(
+    input: &str,
+    max_input: usize,
+    max_output: usize,
+    max_tags: usize,
+    max_nodes: usize,
+    max_depth: usize,
+) -> Result<(String, bool), String> {
+    if input.len() > max_input {
+        return Err("HTML input exceeds max_bytes".into());
+    }
+    // Coarse parser work budget before DOM allocation. Counting all '<' also counts
+    // text/comments is conservative; actual depth is checked on the parsed DOM below.
+    if input.bytes().filter(|b| *b == b'<').take(max_tags + 1).count() > max_tags {
+        return Err("HTML exceeds max_tags complexity budget".into());
+    }
+    let converter = htmd::HtmlToMarkdown::builder()
+        .options(htmd::options::Options {
+            bullet_list_marker: htmd::options::BulletListMarker::Dash,
+            ul_bullet_spacing: 1,
+            ..Default::default()
+        })
+        .skip_tags(vec!["script", "style", "head", "template", "noscript"])
+        .add_handler(vec!["table"], render_gfm_table)
+        .build();
+    let tree = converter.html_to_tree(input).map_err(|e| e.to_string())?;
+    let mut pending = vec![(tree.clone(), 0usize)];
+    let mut count = 0usize;
+    while let Some((node, depth)) = pending.pop() {
+        count += 1;
+        if count > max_nodes {
+            return Err("HTML exceeds max_nodes complexity budget".into());
+        }
+        if depth > max_depth {
+            return Err("HTML exceeds max_depth complexity budget".into());
+        }
+        pending.extend(node.children.borrow().iter().map(|child| (child.clone(), depth + 1)));
+        if let markup5ever_rcdom::NodeData::Element { template_contents, .. } = &node.data
+            && let Some(contents) = template_contents.borrow().as_ref()
+        {
+            pending.push((contents.clone(), depth + 1));
+        }
+    }
+    // Count the entire parsed tree first: hidden subtrees do not evade resource
+    // ceilings. Then prune using the parser's attributes, never regex over HTML.
+    let mut visible = vec![tree.clone()];
+    while let Some(node) = visible.pop() {
+        let mut children = node.children.borrow_mut();
+        children.retain(|child| !non_visible(child));
+        visible.extend(children.iter().cloned());
+    }
+    let output = converter.tree_to_markdown(&tree);
+    let truncated = output.len() > max_output;
+    Ok((String::from_utf8_lossy(super::cut(output.as_bytes(), max_output, false, false)).into_owned(), truncated))
+}
+
+pub(super) fn install(lua: &Lua, t: &Table) -> mlua::Result<()> {
+    t.set(
+        "decode",
+        lua.create_function(|_, (bytes, charset, opts): (mlua::LuaString, Option<String>, Option<Table>)| {
+            let final_chunk = opts.map(|o| o.get::<Option<bool>>("final")).transpose()?.flatten().unwrap_or(true);
+            decode(&bytes.as_bytes(), charset.as_deref().unwrap_or("utf-8"), final_chunk).map_err(rt_err)
+        })?,
+    )?;
+    t.set(
+        "html_to_markdown",
+        lua.create_async_function(|_, (input, opts): (String, Option<Table>)| {
+            let get = |key, default, ceiling| -> mlua::Result<usize> {
+                let n = opts.as_ref().map(|o| o.get::<Option<usize>>(key)).transpose()?.flatten().unwrap_or(default);
+                if n == 0 || n > ceiling {
+                    return Err(rt_err(format!("{key} must be in 1..={ceiling}")));
+                }
+                Ok(n)
+            };
+            let limits = (
+                get("max_bytes", MAX_INPUT, MAX_INPUT),
+                get("max_output_bytes", MAX_OUTPUT, MAX_OUTPUT),
+                get("max_tags", MAX_TAGS, MAX_TAGS),
+                get("max_nodes", MAX_NODES, MAX_NODES),
+                get("max_depth", MAX_DEPTH, MAX_DEPTH),
+            );
+            async move {
+                let (a, b, c, d, e) = (limits.0?, limits.1?, limits.2?, limits.3?, limits.4?);
+                let permit = HTML_WORKERS.acquire().await.map_err(rt_err)?;
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    html(&input, a, b, c, d, e)
+                })
+                .await
+                .map_err(rt_err)?
+                .map_err(rt_err)
+            }
+        })?,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn web_text_decode_is_strict_and_supports_declared_charsets() {
+        assert_eq!(decode(b"caf\xe9", "windows-1252", true).unwrap(), "café");
+        assert_eq!(decode(b"\xff\xfeh\0i\0", "utf-16le", true).unwrap(), "hi");
+        assert!(decode(b"\xff", "utf-8", true).is_err());
+        assert!(decode(b"hi", "unknown", true).is_err());
+    }
+    #[test]
+    fn web_html_filters_declared_hidden_subtrees_without_interpreting_visible_text() {
+        let input = r#"<main>
+            <p>visible before</p><section hidden="false"><p>hidden boolean child</p></section>
+            <aside aria-hidden="TRUE">hidden aria</aside><input type="HIDDEN" value="hidden input">
+            <div style="DISPLAY : NoNe !IMPORTANT">hidden display</div>
+            <p style="color:red; visibility: hidden">hidden visibility</p>
+            <span style="visibility:COLLAPSE!important">hidden collapse</span>
+            <iframe>hidden frame</iframe><object>hidden object</object><embed src="hidden embed">
+            <p aria-hidden="false" style="display:block;visibility:visible">visible after</p>
+            <pre>&lt;p hidden&gt;visible literal&lt;/p&gt;</pre>
+        </main>"#;
+        let (markdown, truncated) = html(input, MAX_INPUT, MAX_OUTPUT, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap();
+        for visible in ["visible before", "visible after", "visible literal"] {
+            assert!(markdown.contains(visible), "missing {visible}: {markdown}");
+        }
+        for hidden in [
+            "hidden boolean child",
+            "hidden aria",
+            "hidden input",
+            "hidden display",
+            "hidden visibility",
+            "hidden collapse",
+            "hidden frame",
+            "hidden object",
+            "hidden embed",
+        ] {
+            assert!(!markdown.contains(hidden), "leaked {hidden}: {markdown}");
+        }
+        assert!(!truncated);
+        let hidden_flood = format!("<section hidden>{}</section>", "<p>hidden</p>".repeat(100));
+        assert!(html(&hidden_flood, MAX_INPUT, MAX_OUTPUT, MAX_TAGS, 50, MAX_DEPTH).unwrap_err().contains("max_nodes"));
+        let template_flood = format!("<template>{}</template>", "<p>hidden</p>".repeat(100));
+        assert!(
+            html(&template_flood, MAX_INPUT, MAX_OUTPUT, MAX_TAGS, 50, MAX_DEPTH).unwrap_err().contains("max_nodes")
+        );
+    }
+    #[test]
+    fn web_html_removes_hidden_content_preserves_tables_and_bounds_work() {
+        let (text, truncated) = html("<h1>Title</h1><script>secret</script><style>css</style><table><tr><th>A</th></tr><tr><td>B</td></tr></table>", MAX_INPUT, MAX_OUTPUT, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap();
+        assert!(text.contains("Title") && text.contains("| A |") && text.contains("| B |"), "{text}");
+        assert!(!text.contains("secret") && !text.contains("css") && !truncated);
+        assert!(html(&"<div>".repeat(257), MAX_INPUT, MAX_OUTPUT, MAX_TAGS, MAX_NODES, MAX_DEPTH).is_err());
+        assert_eq!(html("界界", MAX_INPUT, 4, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap(), ("界".into(), true));
+        assert!(!html("text", MAX_INPUT, 4, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap().1);
+    }
+}
+
+#[cfg(test)]
+mod broad_pages {
+    use super::*;
+    #[test]
+    fn web_html_accepts_wide_pages_and_rejects_node_floods() {
+        let page = format!("<main>{}</main>", "<p>ordinary paragraph</p>".repeat(2000));
+        let (md, cut) = html(&page, MAX_INPUT, MAX_OUTPUT, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap();
+        assert_eq!(md.matches("ordinary paragraph").count(), 2000);
+        assert!(!cut);
+        assert!(html(&page, MAX_INPUT, MAX_OUTPUT, MAX_TAGS, 100, MAX_DEPTH).unwrap_err().contains("max_nodes"));
+    }
+}
+
+#[cfg(test)]
+mod decoding_prefixes {
+    use super::*;
+    #[test]
+    fn web_decode_partial_tail_is_not_a_malformed_sequence() {
+        for (bytes, encoding, expected) in [
+            (b"a\xe7\x95".as_slice(), "utf-8", "a"),
+            (b"a\0b".as_slice(), "utf-16le", "a"),
+            (b"a\0\0\xd8".as_slice(), "utf-16le", "a"),
+            (b"A\x82".as_slice(), "shift_jis", "A"),
+        ] {
+            assert_eq!(decode(bytes, encoding, false).unwrap(), expected);
+            assert!(decode(bytes, encoding, true).is_err());
+        }
+        for (bytes, encoding) in [
+            (b"\xe0\x80".as_slice(), "utf-8"),
+            (b"\0\xd8A\0".as_slice(), "utf-16le"),
+            (b"\x82 ".as_slice(), "shift_jis"),
+        ] {
+            assert!(decode(bytes, encoding, false).is_err());
+        }
+        assert_eq!(decode("café".as_bytes(), "utf-8, latin1", true).unwrap(), "café");
+        assert!(decode(b"\xff", "utf-8, latin1", true).is_err());
+    }
+
+    #[test]
+    fn web_html_table_and_max_tags_parity() {
+        let table = r#"<table>
+            <thead><tr><th align="left">Col1</th><th style="text-align: right">Col2</th><th align="center">Col3</th></tr></thead>
+            <tbody>
+                <tr><td colspan="999999">a|b</td><td>line1<br>line2</td><td>mid</td></tr>
+                <tr style="display:none"><td>hidden</td><td>row</td><td>x</td></tr>
+            </tbody>
+        </table>
+        <table><tr><td>headerless-1</td><td>headerless-2</td></tr></table>
+        <table><tr><th>Key</th><td>Val</td></tr></table>
+        <ul><li>item</li></ul>"#;
+        let (md, truncated) = html(table, MAX_INPUT, MAX_OUTPUT, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap();
+        assert!(!truncated);
+        assert!(md.contains("| Col1 | Col2 | Col3 |"), "{md}");
+        assert!(md.contains("| :--- | ---: | :---: |"), "{md}");
+        assert!(md.contains("| a\\|b |"), "{md}");
+        assert!(md.contains("line1") && md.contains("line2"), "{md}");
+        assert!(!md.contains("hidden"), "{md}");
+        assert!(md.contains("| headerless-1 | headerless-2 |"), "{md}");
+        assert!(md.contains("| Key | Val |"), "{md}");
+        assert!(md.contains("- item"), "{md}");
+        assert!(
+            html("<p>a</p><p>b</p>", MAX_INPUT, MAX_OUTPUT, 3, MAX_NODES, MAX_DEPTH).unwrap_err().contains("max_tags")
+        );
+    }
+}

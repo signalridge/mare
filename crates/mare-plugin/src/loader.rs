@@ -33,6 +33,7 @@ macro_rules! builtins {
             "terminal",
             "jobs",
             "web",
+            "web-fetch-http",
             "mcp",
             "agent",
             "message",

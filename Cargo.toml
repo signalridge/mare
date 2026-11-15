@@ -139,6 +139,8 @@ rustls = { version = "0.23", default-features = false }
 rustls-platform-verifier = "0.7"
 encoding_rs = "0.8"
 chardetng = "1.0"
+htmd = "0.5"
+markup5ever_rcdom = "0.38"
 codepage = "0.1"
 windows-sys = "0.61"
 # session metadata index (SPEC §6.7 会话列表): rebuildable from the session files; bundled SQLite

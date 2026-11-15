@@ -3,6 +3,7 @@
 
 mod edit;
 mod truncate;
+mod web;
 
 use std::path::PathBuf;
 
@@ -299,6 +300,7 @@ pub fn install(lua: &Lua, mare: &Table, cwd: PathBuf) -> mlua::Result<()> {
     register_token_and_style_ops(lua, &t)?;
     edit::register_edit_ops(lua, &t, cwd)?;
     register_line_ops(lua, &t)?;
+    web::install(lua, &t)?;
     mare.set("text", t)?;
     Ok(())
 }

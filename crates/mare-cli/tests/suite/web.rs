@@ -11,7 +11,7 @@ async fn web_service_contract_runs_in_child_headless_and_rpc_hosts() {
     local(async {
         for mode in [mare_shared::ui::Mode::Child, mare_shared::ui::Mode::Print, mare_shared::ui::Mode::Rpc] {
             let env = TestEnv::new().await;
-            let mut builder = env.host().no_session();
+            let mut builder = env.host().no_session().config(json!({"builtins": {"disabled": ["web-fetch-http"]}}));
             builder.opts.mode = mode;
             let h = builder.build().await;
             expose(&h);
@@ -132,7 +132,13 @@ async fn web_registry_selects_at_execution_and_revokes_inflight_calls() {
  end}"#,
         )
         .unwrap();
-        let h = env.host().user_plugins().no_session().build().await;
+        let h = env
+            .host()
+            .user_plugins()
+            .no_session()
+            .config(json!({"builtins": {"disabled": ["web-fetch-http"]}}))
+            .build()
+            .await;
         expose(&h);
         let ok: bool = eval(
             &h,
@@ -183,7 +189,7 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
         h.kernel.reload(Some("web-choice")).await.unwrap();
         let (count, search): (usize, String) =
             eval(&h, "return #W:providers(nil, 'fetch'), W:selection(nil, 'search').reason").await;
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
         assert_eq!(search, "disabled");
         h.shutdown().await;
     })
@@ -194,7 +200,12 @@ async fn web_configured_selection_and_backend_reload_are_explicit() {
 async fn web_remote_backend_refused_inside_sandbox_execution() {
     local(async {
         let env = TestEnv::new().await;
-        let h = env.host().no_session().build().await;
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({"plugins": {"web": {"fetch_provider": "remote"}}}))
+            .build()
+            .await;
         expose(&h);
         let (ok, err): (bool, String) = eval(
             &h,
@@ -220,6 +231,12 @@ async fn web_remote_backend_refused_inside_sandbox_execution() {
 #[test]
 fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
     let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(home.path().join("config")).unwrap();
+    std::fs::write(
+        home.path().join("config/init.lua"),
+        r#"mare.setup({ builtins = { disabled = { "web-fetch-http" } } })"#,
+    )
+    .unwrap();
     let mut child = mare_cmd()
         .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
         .env("MARE_HOME", home.path())
@@ -303,6 +320,167 @@ fn web_rpc_providers_selection_register_call_unregister_and_cancel() {
         true
     );
     assert_eq!(rpc.call("web.providers", json!({ "kind": "fetch" }), |_| json!(null))["result"], json!([]));
+
+    assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
+    drop(rpc);
+    assert!(child.wait().unwrap().success());
+}
+
+fn resp_with(status: u16, content_type: &str, body: impl Into<String>) -> Resp {
+    let mut r = Resp::status(status, body);
+    r.headers = vec![("content-type".into(), content_type.into())];
+    r
+}
+
+#[tokio::test]
+async fn web_builtin_http_text_is_available_without_extras_and_extracts_content() {
+    local(async {
+        let server = MockServer::start().await;
+        server.route("/plain", vec![resp_with(200, "text/plain; charset=utf-8", "hello 世界")]);
+        server.route(
+            "/html",
+            vec![resp_with(
+                200,
+                "text/html; charset=utf-8",
+                "<h1>Title</h1><script>secret</script><p hidden>hidden-p</p><p>visible</p><table><tr><th>A</th><th>B</th></tr><tr><td>1</td><td>2</td></tr></table>",
+            )],
+        );
+        server.route("/binary", vec![resp_with(200, "application/octet-stream", "binary")]);
+        server.route("/not-found", vec![resp_with(404, "text/plain", "nope")]);
+        server.route("/long", vec![resp_with(200, "text/plain", "x".repeat(500))]);
+
+        let env = TestEnv::new().await;
+        let h = env
+            .host()
+            .no_session()
+            .config(json!({"plugins": {"web-fetch-http": {"max_output_bytes": 100}}}))
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "BASE", server.base.clone());
+        let (sel_id, plain_content, html_content, bin_err, nf_err, long_len, long_trunc): (
+            String,
+            String,
+            String,
+            String,
+            String,
+            usize,
+            bool,
+        ) = eval(
+            &h,
+            r#"
+            local sel = C.web:selection("fetch")
+            local tok = { cancel = mare.task.token() }
+            local plain = C.web:fetch({ url = BASE .. "/plain" }, tok)
+            local html = C.web:fetch({ url = BASE .. "/html" }, tok)
+            local ok_bin, err_bin = pcall(function() return C.web:fetch({ url = BASE .. "/binary" }, tok) end)
+            assert(not ok_bin)
+            local ok_nf, err_nf = pcall(function() return C.web:fetch({ url = BASE .. "/not-found" }, tok) end)
+            assert(not ok_nf)
+            local long = C.web:fetch({ url = BASE .. "/long" }, tok)
+            return sel.id or tostring(sel.reason), plain.content, html.content, tostring(err_bin), tostring(err_nf), #long.content, long.truncated == true
+        "#,
+        )
+        .await;
+        assert_eq!(sel_id, "http-text");
+        assert_eq!(plain_content, "hello 世界");
+        assert!(html_content.contains("Title") && html_content.contains("visible"), "{html_content}");
+        assert!(html_content.contains("| A | B |") && html_content.contains("| 1 | 2 |"), "{html_content}");
+        assert!(!html_content.contains("secret") && !html_content.contains("hidden-p"), "{html_content}");
+        assert!(bin_err.contains("WEB_UNSUPPORTED_CONTENT_TYPE"), "{bin_err}");
+        assert!(nf_err.contains("WEB_HTTP_STATUS"), "{nf_err}");
+        assert_eq!(long_len, 100);
+        assert!(long_trunc);
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn web_builtin_http_text_respects_netauth_ssrf_and_offline_guard() {
+    local(async {
+        let server = MockServer::start().await;
+        server.route("/plain", vec![resp_with(200, "text/plain; charset=utf-8", "loopback-ok")]);
+
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        global(&h, "BASE", server.base.clone());
+        let (ok_priv, err_priv, ok_fake, err_fake, ok_allow, allow_content): (
+            bool,
+            String,
+            bool,
+            String,
+            bool,
+            String,
+        ) = eval(
+            &h,
+            r#"
+                local tok = { cancel = mare.task.token() }
+                local ok1, err1 = mare.exec.run(
+                    { sandbox = { level = "workspace-write", network = { allow = { "127.0.0.1" } } } },
+                    function()
+                        return pcall(function()
+                            return C.web:fetch({ url = BASE .. "/plain" }, tok)
+                        end)
+                    end
+                )
+                local ok2, err2 = mare.exec.run(
+                    { sandbox = { level = "workspace-write", network = { allow = { "198.18.0.5" } } } },
+                    function()
+                        return pcall(function()
+                            return C.web:fetch({ url = "http://198.18.0.5/plain" }, tok)
+                        end)
+                    end
+                )
+                local ok3, res3 = mare.exec.run(
+                    { sandbox = { level = "workspace-write", network = { allow = { "127.0.0.1" }, allow_local = true } } },
+                    function()
+                        return pcall(function()
+                            return C.web:fetch({ url = BASE .. "/plain" }, tok)
+                        end)
+                    end
+                )
+                return ok1, tostring(err1), ok2, tostring(err2), ok3, type(res3) == "table" and res3.content or tostring(res3)
+            "#,
+        )
+        .await;
+        assert!(!ok_priv && err_priv.contains("WEB_BLOCKED_URL"), "{err_priv}");
+        assert!(!ok_fake && err_fake.contains("WEB_BLOCKED_URL"), "{err_fake}");
+        assert!(ok_allow && allow_content == "loopback-ok", "{allow_content}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn web_rpc_builtin_http_text_works_by_default() {
+    let server = MockServer::start().await;
+    server.route("/page", vec![resp_with(200, "text/html; charset=utf-8", "<h1>Hello</h1><p>World</p>")]);
+
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--model", "faux/echo", "--no-session", "--yolo", "--rpc"])
+        .env("MARE_HOME", home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+
+    let _init = rpc.call("initialize", json!({}), |_| json!(null));
+    let providers = rpc.call("web.providers", json!({ "kind": "fetch" }), |_| json!(null))["result"].clone();
+    assert_eq!(providers, json!([{ "id": "http-text", "available": true, "unconfined": false }]));
+    assert_eq!(rpc.call("web.selection", json!({ "kind": "fetch" }), |_| json!(null))["result"]["id"], "http-text");
+
+    let ok_fetch = rpc.call("web.fetch", json!({ "url": format!("{}/page", server.base) }), |_| json!(null));
+    let content = ok_fetch["result"]["content"].as_str().unwrap_or("");
+    assert!(content.contains("Hello") && content.contains("World"), "{ok_fetch}");
+
+    let blocked = rpc.call("web.fetch", json!({ "url": "https://user:pass@127.0.0.1/secret" }), |_| json!(null));
+    let err_msg = blocked["error"]["message"].as_str().unwrap_or("");
+    assert!(err_msg.contains("WEB_BLOCKED_URL"), "{blocked}");
 
     assert_eq!(rpc.call("shutdown", json!({}), |_| json!(null))["result"]["ok"], true);
     drop(rpc);
