@@ -623,6 +623,93 @@ impl<R: std::io::BufRead, W: std::io::Write> LineRpc<R, W> {
     }
 }
 
+/// Non-blocking line-delimited JSON-RPC client backed by a reader thread so `read_timeout`
+/// genuinely respects deadlines even when the child process hangs without writing EOF.
+pub struct TimedLineRpc<W: std::io::Write> {
+    rx: std::sync::mpsc::Receiver<Result<Value, String>>,
+    pub w: W,
+    pub next: u64,
+}
+
+impl<W: std::io::Write> TimedLineRpc<W> {
+    pub fn new(mut r: impl std::io::BufRead + Send + 'static, w: W) -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            loop {
+                let mut line = String::new();
+                match r.read_line(&mut line) {
+                    Ok(0) => {
+                        let _ = tx.send(Err("connection closed (EOF)".to_string()));
+                        break;
+                    }
+                    Ok(_) => {
+                        let parsed =
+                            serde_json::from_str::<Value>(&line).map_err(|e| format!("not JSON ({e}): {line}"));
+                        let is_err = parsed.is_err();
+                        if tx.send(parsed).is_err() || is_err {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(format!("read error: {e}")));
+                        break;
+                    }
+                }
+            }
+        });
+        Self { rx, w, next: 0 }
+    }
+
+    pub fn send(&mut self, v: Value) {
+        writeln!(self.w, "{v}").unwrap();
+        self.w.flush().unwrap();
+    }
+
+    pub fn read_timeout(&mut self, deadline: std::time::Instant) -> Result<Value, String> {
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        match self.rx.recv_timeout(rem) {
+            Ok(res) => res,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err("timed out waiting for RPC line".to_string()),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("connection closed (EOF)".to_string()),
+        }
+    }
+
+    pub fn request(&mut self, method: &str, params: Value) -> u64 {
+        self.next += 1;
+        let id = self.next;
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
+    }
+
+    pub fn wait_timeout(
+        &mut self,
+        id: u64,
+        timeout: std::time::Duration,
+        mut on_call: impl FnMut(&Value) -> Value,
+    ) -> Result<Value, String> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let m = self.read_timeout(deadline)?;
+            if m.get("method").is_some() {
+                if let Some(cid) = m.get("id") {
+                    let result = on_call(&m);
+                    self.send(json!({ "jsonrpc": "2.0", "id": cid, "result": result }));
+                }
+                continue;
+            }
+            if m["id"] == id {
+                return Ok(m);
+            }
+        }
+    }
+
+    pub fn call(&mut self, method: &str, params: Value, on_call: impl FnMut(&Value) -> Value) -> Value {
+        let id = self.request(method, params);
+        self.wait_timeout(id, std::time::Duration::from_secs(30), on_call)
+            .unwrap_or_else(|e| panic!("RPC call `{method}` failed: {e}"))
+    }
+}
+
 /// The `mare` binary under test.
 pub fn mare_bin() -> &'static str {
     env!("CARGO_BIN_EXE_mare")

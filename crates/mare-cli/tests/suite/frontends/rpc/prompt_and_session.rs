@@ -779,39 +779,103 @@ fn primary_rpc_prompt_resets_jobs_max_wakeups() {
         .current_dir(home.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
     c.call("events.subscribe", json!({ "include": ["agent/end", "agent/error", "agent/start"] }), |_| json!(null));
 
-    fn wait_end<R: std::io::BufRead, W: std::io::Write>(c: &mut LineRpc<R, W>, expected: &str) {
-        let mut seen = Vec::new();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            let m = c.read();
-            if m["method"] == "event" {
-                let ty = m["params"]["type"].as_str().unwrap_or("");
-                if ty == "agent/end" && m["params"]["data"]["text"] == expected {
-                    assert!(m["params"]["data"]["error"].is_null(), "unexpected agent/end error: {m}");
-                    return;
-                }
-                seen.push(m);
-            }
-        }
-        panic!("timed out waiting for agent/end `{expected}`; seen: {seen:?}");
-    }
-
     let p1 = c.call("prompt", json!({ "text": "start 1", "wait": true }), |_| json!(null));
     assert!(p1.get("error").is_none(), "{p1}");
-    wait_end(&mut c, "woke-1");
+    wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
     // Exhausted max_wakeups=1; a second primary RPC prompt must reset the counter.
     let p2 = c.call("prompt", json!({ "text": "start 2", "wait": true }), |_| json!(null));
     assert!(p2.get("error").is_none(), "{p2}");
-    wait_end(&mut c, "woke-2");
+    wait_end(&mut c, &mut child, "woke-2", std::time::Duration::from_secs(10)).unwrap_or_else(|e| panic!("{e}"));
 
     c.call("shutdown", json!({}), |_| json!(null));
     let _ = child.wait();
+}
+
+fn kill_and_collect_diagnostics(child: &mut std::process::Child) -> String {
+    // Kill first so draining stderr / reaping cannot block on a hung child or open pipe.
+    let _ = child.kill();
+    let status = child.wait().map(|s| s.to_string()).unwrap_or_else(|e| format!("wait err: {e}"));
+    let mut stderr = String::new();
+    if let Some(mut err) = child.stderr.take() {
+        use std::io::Read as _;
+        let _ = err.read_to_string(&mut stderr);
+    }
+    format!("status={status}; stderr={stderr:?}")
+}
+
+fn wait_end<W: std::io::Write>(
+    c: &mut TimedLineRpc<W>,
+    child: &mut std::process::Child,
+    expected: &str,
+    timeout: std::time::Duration,
+) -> Result<(), String> {
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match c.read_timeout(deadline) {
+            Ok(m) => {
+                if m["method"] == "event" {
+                    let ty = m["params"]["type"].as_str().unwrap_or("");
+                    if ty == "agent/end" && m["params"]["data"]["text"] == expected {
+                        if !m["params"]["data"]["error"].is_null() {
+                            let diag = kill_and_collect_diagnostics(child);
+                            return Err(format!("unexpected agent/end error: {m}; {diag}"));
+                        }
+                        return Ok(());
+                    }
+                    seen.push(m);
+                }
+            }
+            Err(reason) => {
+                let diag = kill_and_collect_diagnostics(child);
+                return Err(format!("timed out waiting for agent/end `{expected}` ({reason}); {diag}; seen: {seen:?}"));
+            }
+        }
+    }
+}
+
+/// Regression test (TDD, scenario inspired by Codex `codex-rs/utils/pty/src/child_tests.rs:18-42`):
+/// when a child process hangs without writing EOF, `wait_end` must return by the deadline,
+/// kill the child first, and then collect stderr diagnostics without blocking on child exit or EOF.
+#[cfg(unix)]
+#[test]
+fn wait_end_times_out_and_kills_hung_child_before_collecting_diagnostics() {
+    let mut child = Command::new("sh")
+        .args(["-c", "echo hung-diag >&2; exec sleep 60"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    let mut c = TimedLineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = wait_end(&mut c, &mut child, "woke-1", std::time::Duration::from_millis(200));
+        let exited = child.try_wait().map(|s| s.is_some()).unwrap_or(false);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = tx.send((res, exited));
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok((res, exited)) => {
+            let err = res.expect_err("expected timeout failure, got Ok");
+            assert!(exited, "child {pid} should already be killed and reaped on timeout: {err}");
+            assert!(err.contains("hung-diag"), "expected stderr diagnostics in error: {err}");
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            panic!("wait_end hung past 2s watchdog for pid {pid} (timeout=200ms did not fire)");
+        }
+        Err(e) => {
+            panic!("watchdog recv error: {e}");
+        }
+    }
 }
