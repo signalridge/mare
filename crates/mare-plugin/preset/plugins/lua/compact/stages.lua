@@ -177,6 +177,7 @@ return function(D)
 			over = before > limit,
 			force_prune = reason == "overflow",
 		}
+		local version_before = S.version
 		local did, summarized, errs = false, false, {}
 		local ok, perr = pcall(function()
 			if my_token:is_cancelled() then
@@ -242,6 +243,7 @@ return function(D)
 			errs[#errs + 1] = tostring(perr)
 		end
 		local after = measure()
+		local progressed = (did or S.version > version_before) and after < before
 		local success
 		if reason == "model_switch" then
 			success = not cancelled and ok and after < limit
@@ -282,6 +284,10 @@ return function(D)
 		elseif reason == "auto" then
 			-- below the threshold, or a summary was written (what's left is the kept tail)
 			success = after <= limit or summarized
+		elseif reason == "overflow" then
+			-- overflow retries when a summary succeeded or persisted projections shrank the context;
+			-- without progress (or on cancel / stop) it must not loop
+			success = not cancelled and not st.stop and (summarized or progressed)
 		else
 			success = summarized
 		end
@@ -323,7 +329,7 @@ return function(D)
 			split = st.split,
 			mid_turn = st.mid_turn,
 			error = err,
-			changed = did,
+			changed = did or S.version > version_before,
 			cancelled = cancelled or nil,
 		})
 		ctx:emit("compact/after", {

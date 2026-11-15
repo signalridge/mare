@@ -31,26 +31,31 @@ function M.create(ctx, cfg, S)
 	--- what every request carries besides the messages: the system prompt and the tool
 	--- declarations (Codex history.rs estimate_token_count adds the base instructions). Tool
 	--- declarations can change in place, so count the actual definitions on every measurement.
-	function m.overhead(model, strict)
+	function m.overhead(model)
 		if not model then
-			local okm, cur = pcall(ctx.llm.current, ctx.llm)
-			model = okm and cur or nil
+			model = ctx.llm:current()
 		end
 		model = S.target_model or model
 		local system, defs = "", {}
 		if ctx.context then
-			local ok, sp = pcall(ctx.context.system_prompt, ctx.context, model)
-			if not ok and (strict or S.target_model) then
-				error(sp)
+			local sp, err = ctx.context:system_prompt(model)
+			if sp == nil and err ~= nil then
+				error(err)
 			end
-			system = ok and type(sp) == "string" and sp or ""
+			if type(sp) ~= "string" then
+				error("context:system_prompt did not return a string")
+			end
+			system = sp
 		end
 		if ctx.tools then
-			local ok, d = pcall(ctx.tools.definitions, ctx.tools, model)
-			if not ok and (strict or S.target_model) then
-				error(d)
+			local d, err = ctx.tools:definitions(model)
+			if d == nil and err ~= nil then
+				error(err)
 			end
-			defs = ok and type(d) == "table" and d or {}
+			if type(d) ~= "table" then
+				error("tools:definitions did not return a table")
+			end
+			defs = d
 		end
 		local breakdown = { system = tokens(system), tools = #defs > 0 and tokens(defs) or 0 }
 		return breakdown.system + breakdown.tools, breakdown

@@ -396,3 +396,153 @@ async fn an_overlong_summary_request_trims_tool_results_before_dropping_anything
     })
     .await
 }
+
+/// Summary model window/limit failure falls back once to the current model and records both usages
+/// (Codex `codex-rs/core/src/compact_model_fallback.rs:9-35`).
+#[tokio::test]
+async fn summary_model_window_or_limit_failure_falls_back_to_current_model_and_records_both_usages() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": {
+            "auto": false,
+            "keep_recent_tokens": 1,
+            "recent_user_tokens": 0,
+            "summary_model": "faux/echo2",
+            "stages": ["local"]
+        } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, &long_history(3)).await;
+        exec(
+            &h,
+            r##"local m = A:messages(nil)
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+               A:set_messages(nil, m)
+               MODELS, USAGES, MODE = {}, {}, "rate_limit"
+               C:on("llm/usage", function(ev)
+                   USAGES[#USAGES + 1] = { model = ev.model, purpose = ev.purpose, input = ev.usage and ev.usage.input }
+               end)
+               L.complete = function(self, caller, req)
+                   MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
+                   if #MODELS == 1 then
+                       C:emit("llm/usage", {
+                           usage = { input = 111, output = 7 },
+                           model = req.model.ref,
+                           provider = req.model.provider,
+                           purpose = req.purpose,
+                       })
+                       return {
+                           role = "assistant",
+                           stop_reason = "error",
+                           error = MODE == "rate_limit" and "rate limit exceeded" or "context length exceeded",
+                           error_kind = MODE,
+                       }
+                   end
+                   C:emit("llm/usage", {
+                       usage = { input = 222, output = 13 },
+                       model = req.model.ref,
+                       provider = req.model.provider,
+                       purpose = req.purpose,
+                   })
+                   return {
+                       role = "assistant",
+                       stop_reason = "stop",
+                       content = { { type = "text", text = '## Summary\nFALLBACK-OK' } },
+                   }
+               end"##,
+        )
+        .await;
+        let (ok, err, models, usages, text): (bool, String, Vec<String>, String, String) = eval(
+            &h,
+            r#"local ok, err = K:run(nil)
+               return ok == true, tostring(err), MODELS, mare.json.encode(USAGES), mare.json.encode(A:messages(nil))"#,
+        )
+        .await;
+        assert!(ok, "fallback to current model must succeed: {err}");
+        assert_eq!(models, vec!["faux/echo2", "faux/echo"]);
+        assert!(text.contains("FALLBACK-OK"), "{text}");
+        let parsed: Vec<serde_json::Value> = serde_json::from_str(&usages).unwrap();
+        assert_eq!(parsed.len(), 2, "both attempts must record usage: {usages}");
+        assert_eq!(parsed[0]["model"], "faux/echo2");
+        assert_eq!(parsed[0]["input"], 111);
+        assert_eq!(parsed[0]["purpose"], "compact");
+        assert_eq!(parsed[1]["model"], "faux/echo");
+        assert_eq!(parsed[1]["input"], 222);
+        assert_eq!(parsed[1]["purpose"], "compact");
+
+        // Window failure (context_overflow) also falls back once to current model.
+        exec(&h, &long_history(3)).await;
+        let (ok2, err2, models2): (bool, String, Vec<String>) = eval(
+            &h,
+            r#"local m = A:messages(nil)
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL2" } } }
+               A:set_messages(nil, m)
+               MODELS, MODE = {}, "context_overflow"
+               local ok, err = K:run(nil)
+               return ok == true, tostring(err), MODELS"#,
+        )
+        .await;
+        assert!(ok2, "context_overflow fallback must succeed: {err2}");
+        assert_eq!(models2, vec!["faux/echo2", "faux/echo"]);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Counter-example: policy refusal and cancellation never fall back to the current model
+/// (Codex `codex-rs/core/src/compact_model_fallback.rs:15-22`, `tests/suite/compact.rs:1451`).
+#[tokio::test]
+async fn summary_model_policy_refusal_and_cancellation_do_not_fall_back() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": {
+            "auto": false,
+            "keep_recent_tokens": 1,
+            "recent_user_tokens": 0,
+            "summary_model": "faux/echo2",
+            "stages": ["local"]
+        } } });
+        let h = env.host().faux(json!([])).config(cfg).no_session().build().await;
+        expose(&h);
+        global(&h, "L", h.service_table("llm").unwrap());
+        global(&h, "K", h.service_table("compact").unwrap());
+        exec(&h, &long_history(3)).await;
+        exec(
+            &h,
+            r#"local m = A:messages(nil)
+               m[#m + 1] = { role = "user", content = { { type = "text", text = "TAIL" } } }
+               A:set_messages(nil, m)
+               MODELS, KIND = {}, "policy"
+               L.complete = function(self, caller, req)
+                   MODELS[#MODELS + 1] = req.model and req.model.ref or "nil"
+                   if KIND == "aborted" then
+                       return { role = "assistant", stop_reason = "aborted" }
+                   end
+                   return {
+                       role = "assistant",
+                       stop_reason = "error",
+                       error = "blocked by policy",
+                       error_kind = KIND,
+                   }
+               end"#,
+        )
+        .await;
+        let (ok1, err1, models1): (bool, String, Vec<String>) =
+            eval(&h, r#"local ok, err = K:run(nil); return ok == true, tostring(err), MODELS"#).await;
+        assert!(!ok1 && err1.contains("policy"), "policy refusal must fail: {err1}");
+        assert_eq!(models1, vec!["faux/echo2"], "policy refusal must not fall back");
+
+        let (ok2, err2, models2): (bool, String, Vec<String>) = eval(
+            &h,
+            r#"MODELS, KIND = {}, "aborted"
+               local ok, err = K:run(nil); return ok == true, tostring(err), MODELS"#,
+        )
+        .await;
+        assert!(!ok2 && err2.contains("cancelled"), "cancellation must fail: {err2}");
+        assert_eq!(models2, vec!["faux/echo2"], "cancellation must not fall back");
+        h.shutdown().await;
+    })
+    .await
+}

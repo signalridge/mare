@@ -949,3 +949,108 @@ async fn register_stage_out_of_order_disposal_does_not_resurrect_or_leak_summary
     })
     .await
 }
+
+/// Overflow retries when pre-summary pruning persisted progress even if the summary stage fails
+/// (dsh `packages/compaction/compaction-basic/src/index.ts:240-257`).
+#[tokio::test]
+async fn overflow_retries_when_prune_persisted_progress_even_if_summary_fails() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("big.txt"), "line of filler text\n".repeat(3000)).unwrap();
+        let cfg = json!({ "plugins": { "compact": {
+            "auto": false, "keep_recent_tokens": 1, "prune_tool_result_chars": 2000,
+            "prune_protect_tokens": 100, "prune_min_saving_tokens": 1000,
+            "stages": ["prune", "local"] } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let summary_fail = json!({ "error": "summarizer down", "retryable": false });
+        let script = json!([
+            { "tool_calls": [{ "name": "read", "arguments": { "path": "big.txt" } }] },
+            { "text": "read it" },
+            overflow,
+            summary_fail,
+            { "text": "after-prune-retry" }
+        ]);
+        let h = env.host().faux(script).config(cfg).build().await;
+        expose(&h);
+        h.prompt("read big.txt", json!({})).await.unwrap();
+        let res = h.prompt("continue", json!({})).await.unwrap();
+        assert!(res["error"].is_null(), "{res}");
+        assert_eq!(res["text"], "after-prune-retry", "{res}");
+        let (pruned, path): (bool, String) = eval(
+            &h,
+            "return mare.json.encode(A:messages(nil)):find('tool result middle pruned', 1, true) ~= nil, S:info(nil).path",
+        )
+        .await;
+        assert!(pruned, "the pruned tool result must stay in effect");
+        h.shutdown().await;
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.lines().any(|l| l.contains(r#""type":"prune""#)), "prune must be persisted");
+        assert!(!raw.lines().any(|l| l.contains(r#""type":"compaction""#)), "summary failed so no compaction entry");
+    })
+    .await
+}
+
+/// Counter-example: without persisted progress, overflow compaction must not retry or loop
+/// (dsh `packages/compaction/compaction-basic/src/index.ts:266-268`).
+#[tokio::test]
+async fn overflow_does_not_loop_when_no_progress_is_persisted() {
+    local(async {
+        let env = TestEnv::new().await;
+        let cfg = json!({ "plugins": { "compact": { "auto": false, "stages": ["noop", "local"] } } });
+        let overflow = json!({ "error": "context length exceeded", "kind": "context_overflow", "retryable": false });
+        let h = env
+            .host()
+            .faux(json!([overflow, overflow, { "text": "must-not-reach" }]))
+            .config(cfg)
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "L", h.service_table("llm").unwrap());
+        exec(
+            &h,
+            r#"AGENT_CALLS = 0
+               local stream = L.stream
+               L.stream = function(self, caller, req, sink)
+                   if req.purpose ~= "compact" then AGENT_CALLS = AGENT_CALLS + 1 end
+                   return stream(self, caller, req, sink)
+               end
+               K:register_stage(nil, "noop", function() return true end)
+               K:register_stage(nil, "local", function() return false, "no summary" end, { summary = true })"#,
+        )
+        .await;
+        let res = h.prompt("hello", json!({})).await.unwrap();
+        let calls: i64 = eval(&h, "return AGENT_CALLS").await;
+        assert_eq!(calls, 1, "no progress must not retry or loop: {res}");
+        assert!(res["error"].as_str().unwrap_or_default().contains("context length exceeded"), "{res}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn measure_propagates_error_instead_of_returning_zero() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([])).no_session().build().await;
+        expose(&h);
+        global(&h, "K", h.service_table("compact").unwrap());
+        global(&h, "CTX", h.service_table("context").unwrap());
+        let (ok1, err1, ok2, err2): (bool, String, bool, String) = eval(
+            &h,
+            r#"CTX.system_prompt = function() error("measure-boom") end
+               local ok1, err1 = pcall(K.measure, K)
+               local ok2, err2 = pcall(K.measure, K, nil, { by_source = true })
+               return ok1, tostring(err1), ok2, tostring(err2)"#,
+        )
+        .await;
+        assert!(!ok1 && err1.contains("measure-boom"), "measure() must fail loudly: ok={ok1} err={err1}");
+        assert!(
+            !ok2 && err2.contains("measure-boom"),
+            "measure({{by_source=true}}) must fail loudly: ok={ok2} err={err2}"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

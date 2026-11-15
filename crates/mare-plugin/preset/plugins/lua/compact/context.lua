@@ -14,18 +14,23 @@ return function(D)
 	--- {system, instructions, skills, tools, messages, tool_results, images, total}
 	local function breakdown()
 		local out = { system = 0, instructions = 0, skills = 0, tools = 0, messages = 0, tool_results = 0, images = 0 }
-		local okm, model = pcall(ctx.llm.current, ctx.llm)
-		model = okm and model or nil
+		local model = ctx.llm:current()
 		local _, oh = overhead(model)
 		out.tools = oh.tools
 		if ctx.context then
 			local sys = oh.system
-			local okf, files = pcall(ctx.context.files, ctx.context)
-			for _, f in ipairs(okf and files or {}) do
+			local files, ferr = ctx.context:files()
+			if files == nil and ferr ~= nil then
+				error(ferr)
+			end
+			for _, f in ipairs(files or {}) do
 				out.instructions = out.instructions + tokens(f.content or "")
 			end
-			local oks, skills = pcall(ctx.context.skills, ctx.context)
-			for _, sk in ipairs(oks and skills or {}) do
+			local skills, serr = ctx.context:skills()
+			if skills == nil and serr ~= nil then
+				error(serr)
+			end
+			for _, sk in ipairs(skills or {}) do
 				out.skills = out.skills + tokens((sk.name or "") .. ": " .. (sk.description or ""))
 			end
 			out.system = math.max(0, sys - out.instructions - out.skills)

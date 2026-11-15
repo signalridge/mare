@@ -175,18 +175,23 @@ return function(D)
 		return c
 	end
 
-	--- Summarize `units` (pi incremental summary, dsh cache-friendly replay): the request replays
-	--- the current system prompt, tool declarations and the protected prefix (earlier summary,
-	--- preserved user messages) followed by the units, with the instruction as the last user
-	--- message; tool_choice = none (once more without tools if the model still calls one). Too
-	--- long → cut every tool result to 2000 characters (pi), then drop the oldest unit and retry
-	--- (Codex compact.rs:310-316); `prefix` is never dropped. Returns summary, dropped (units) |
-	--- nil, err, kind.
-	local function summarize(prefix, units, instruction)
-		local model = summary_model()
-		local b = budgets(model)
+	local FALLBACK_KINDS = {
+		context_overflow = true,
+		too_large = true,
+		payload_too_large = true,
+		rate_limit = true,
+		quota = true,
+		usage_limit = true,
+	}
+
+	local function summarize_with_model(model, prefix, units_in, instruction, allow_fallback)
+		local b, berr = budgets(model)
 		if not b then
-			return nil, select(2, budgets(model))
+			return nil, berr
+		end
+		local units = {}
+		for i, u in ipairs(units_in) do
+			units[i] = u
 		end
 		local out_cap = math.min(cfg.summary_max_tokens or b.headroom, model.max_output or b.headroom)
 		local input_budget = b.window - out_cap
@@ -227,6 +232,7 @@ return function(D)
 				err = "the summary request is longer than the window"
 			else
 				s, err, kind = request({
+					model = model,
 					system = system,
 					tools = tools,
 					tool_choice = "none",
@@ -237,27 +243,65 @@ return function(D)
 			if s then
 				return s, dropped
 			end
-			local trimmable = false
-			if kind == "context_overflow" and not trimmed then
-				for _, m in ipairs(flatten(units)) do
-					trimmable = trimmable or trim_result(m) ~= m
-				end
-			end
 			if kind == "tool_call" and #tools > 0 and not without_tools then
 				tools, without_tools = {}, true
-			elseif trimmable then
-				trimmed = true
-			elseif kind == "context_overflow" and #units > 0 then
-				dropped[#dropped + 1] = table.remove(units, 1)
-			else
-				local alt =
-					ctx:waterfall("compact/summary-error", { error = err, kind = kind, messages = flatten(units) })
-				if type(alt) == "table" and type(alt.summary) == "string" and alt.summary:find("%S") then
-					return alt.summary, dropped
-				end
+			elseif allow_fallback and FALLBACK_KINDS[kind] then
 				return nil, err, kind
+			else
+				local trimmable = false
+				if kind == "context_overflow" and not trimmed then
+					for _, m in ipairs(flatten(units)) do
+						trimmable = trimmable or trim_result(m) ~= m
+					end
+				end
+				if trimmable then
+					trimmed = true
+				elseif kind == "context_overflow" and #units > 0 then
+					dropped[#dropped + 1] = table.remove(units, 1)
+				else
+					return nil, err, kind
+				end
 			end
 		end
+	end
+
+	--- Summarize `units` (pi incremental summary, dsh cache-friendly replay): the request replays
+	--- the current system prompt, tool declarations and the protected prefix (earlier summary,
+	--- preserved user messages) followed by the units, with the instruction as the last user
+	--- message; tool_choice = none (once more without tools if the model still calls one). Too
+	--- long → cut every tool result to 2000 characters (pi), then drop the oldest unit and retry
+	--- (Codex compact.rs:310-316); `prefix` is never dropped. If a configured summary model
+	--- fails due to window or limit/quota, retry once with the current model (never on policy
+	--- refusal or cancellation; usage is recorded for both attempts). Returns summary, dropped
+	--- (units) | nil, err, kind.
+	local function summarize(prefix, units, instruction)
+		local current = ctx.llm:current()
+		local primary = summary_model()
+		local can_fallback = current ~= nil and primary ~= nil and primary.ref ~= current.ref
+		local s, dropped, kind = summarize_with_model(primary, prefix, units, instruction, can_fallback)
+		if s then
+			return s, dropped
+		end
+		if can_fallback and FALLBACK_KINDS[kind] and not (S.token and S.token:is_cancelled()) then
+			ctx:log(
+				"warn",
+				("summary model %s failed (%s); retrying with current model %s"):format(
+					primary.ref,
+					kind or tostring(dropped),
+					current.ref
+				)
+			)
+			local s2, dropped2, kind2 = summarize_with_model(current, prefix, units, instruction, false)
+			if s2 then
+				return s2, dropped2
+			end
+			dropped, kind = dropped2, kind2
+		end
+		local alt = ctx:waterfall("compact/summary-error", { error = dropped, kind = kind, messages = flatten(units) })
+		if type(alt) == "table" and type(alt.summary) == "string" and alt.summary:find("%S") then
+			return alt.summary, {}
+		end
+		return nil, dropped, kind
 	end
 
 	return {
