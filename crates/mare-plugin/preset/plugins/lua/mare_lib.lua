@@ -344,6 +344,9 @@ function M.truncate_utf8(s, opts)
 		return mare.text.cut(s, max_chars, { unit = "chars" }), true
 	end
 	local max_bytes = opts.max_bytes
+	if max_bytes == nil then
+		return s, false
+	end
 	if #s <= max_bytes then
 		return s, false
 	end

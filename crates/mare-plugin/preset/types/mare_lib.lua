@@ -102,9 +102,9 @@ function M.policy_binding(call, info) end
 function M.validate_inbox(inbox) end
 
 --- Truncate `s` on a UTF-8 boundary by lines/bytes (`max_lines`), code points (`max_chars`),
---- or bytes (`max_bytes`). Returns `(text, truncated)`.
+--- or bytes (`max_bytes`). Returns `(text, truncated)` (or `(s, false)` when no limit is set).
 ---@param s string
----@param opts {max_lines?: integer, max_bytes?: integer, max_chars?: integer, keep?: "head"|"tail"|"middle", max_line_chars?: integer, suffix?: string, force_suffix?: boolean, floor_one_char?: boolean}
+---@param opts? {max_lines?: integer, max_bytes?: integer, max_chars?: integer, keep?: "head"|"tail"|"middle", max_line_chars?: integer, suffix?: string, force_suffix?: boolean, floor_one_char?: boolean}
 ---@return string, boolean
 function M.truncate_utf8(s, opts) end
 

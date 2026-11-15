@@ -273,6 +273,17 @@ async fn builtin_implementation_modules_load_on_first_use() {
         )
         .await;
         assert_eq!(st, "true,5,true,5");
+        // truncate_utf8: empty/omitted opts is a no-op (no max_* field required); max_bytes caps cleanly
+        let trunc: String = eval(
+            &h,
+            r#"local f = require("mare_lib").truncate_utf8
+            local a, ac = f("hello", {})
+            local b, bc = f("hello")
+            local c, cc = f("hello", { max_bytes = 3 })
+            return table.concat({ a, tostring(ac), b, tostring(bc), c, tostring(cc) }, ",")"#,
+        )
+        .await;
+        assert_eq!(trunc, "hello,false,hello,false,hel,true");
         h.shutdown().await;
     })
     .await
