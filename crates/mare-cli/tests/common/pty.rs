@@ -352,7 +352,13 @@ impl PtySession {
             {
                 return val;
             }
-            assert!(Instant::now() < end, "timed out waiting for file {}; screen:\n{}", p.display(), self.screen());
+            assert!(
+                Instant::now() < end,
+                "timed out waiting for file {}; screen:\n{}\nraw tail: {:?}",
+                p.display(),
+                self.screen(),
+                tail(&self.text(), 600)
+            );
             std::thread::sleep(POLL_INTERVAL);
         }
     }

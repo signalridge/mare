@@ -35,12 +35,6 @@ max_lines = 291
 # --- Migrating to Rust (M11-LANG) ---
 
 [[file]]
-path = "crates/mare-cli/tests/presentation_pty.py"
-category = "migrating"
-max_lines = 284
-id = "L2"
-
-[[file]]
 path = "crates/mare-cli/tests/themes_pty.py"
 category = "migrating"
 max_lines = 116
