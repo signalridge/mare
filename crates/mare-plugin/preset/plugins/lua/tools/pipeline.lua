@@ -205,6 +205,14 @@ return function(D)
 					end
 					local a =
 						approve(frozen, info, verdict, opts.approve, opts.cancel, snap.policy_version, schema:value())
+					if registry[call.name] ~= def or not definition_current(def) then
+						return {
+							content = "Tool call blocked: declared tool definition changed",
+							is_error = true,
+							refused = true,
+						},
+							frozen
+					end
 					if a.decision == "retry" then
 						goto retry
 					end
@@ -498,6 +506,12 @@ return function(D)
 		if not def then
 			return { content = "Unknown tool: " .. tostring(call.name), is_error = true }
 		end
+		-- per-call token: track from guarded execution (including pending approval waits)
+		-- so revoking/unregistering the tool cancels pending approvals immediately
+		running = def._running
+		if running then
+			running[tok] = true
+		end
 		local info = {
 			side_effect = def.side_effect,
 			idempotent = def.idempotent,
@@ -572,11 +586,6 @@ return function(D)
 		end
 		if not approval_current() then
 			return changed_refusal(), frozen
-		end
-		-- per-call token: cancelled by the caller (Esc) or by the tool's owner being disposed
-		running = def._running
-		if running then
-			running[tok] = true
 		end
 		if mare.agent and mare.agent.permission_lift then
 			mare.agent.permission_lift(frozen)

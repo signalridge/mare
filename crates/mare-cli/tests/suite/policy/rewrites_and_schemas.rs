@@ -328,6 +328,46 @@ async fn tool_shadow_is_revoked_with_its_parent_and_approval_does_not_transfer()
 }
 
 #[tokio::test]
+async fn revoking_a_tool_cancels_its_pending_approval_wait() {
+    local(async {
+        let (finished, refused, content, ran): (bool, bool, String, i64) = policy_eval(
+            r#"
+            local entered_tx, entered_rx = mare.task.channel()
+            local ran = 0
+            local revoke = T:register(C, "revoke_pending_approval_probe", {
+                description = "probe",
+                parameters = { type = "object" },
+                execute = function() ran = ran + 1; return "ok" end,
+            })
+            C:on("tool/before", function(call)
+                if call.name == "revoke_pending_approval_probe" then return "ask" end
+            end)
+            local pending = mare.task.spawn(function()
+                return T:execute(nil, { id = "r1", name = "revoke_pending_approval_probe", arguments = {} }, {
+                    approve = function(_, _, _, cancel)
+                        entered_tx:send(true)
+                        cancel:wait()
+                        return { decision = "deny", reason = "approval cancelled", source = "cancelled" }
+                    end,
+                })
+            end)
+            entered_rx:recv()
+            revoke()
+            local finished, result = mare.task.timeout(2000, function() return pending:wait() end)
+            return finished, finished and result.is_error == true and result.refused == true,
+                finished and result.content or "", ran
+        "#,
+        )
+        .await;
+        assert!(finished, "revoking the tool must cancel the pending approval wait promptly");
+        assert!(refused, "expected refused error result, got: {content}");
+        assert!(content.contains("blocked"), "{content}");
+        assert_eq!(ran, 0);
+    })
+    .await
+}
+
+#[tokio::test]
 async fn concurrent_dynamic_tool_calls_use_their_own_declaration() {
     local(async {
         let (a, b, wrong_a, wrong_b, ran): (String, String, bool, bool, i64) = policy_eval(r#"
