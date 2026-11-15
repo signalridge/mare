@@ -124,7 +124,7 @@ strip = false
 **模块结构（2026-11-11 用户要求，常设规则）**：开发时要为以后的开发着想，文件不能越写越肥，项目结构和模块划分要始终保持清楚：
 - 一个文件只做一件事；加新功能时先想它属于哪个模块，没有合适的模块就新建，而不是往最大的文件里追加；
 - Rust 照 Codex 的 `tui/src/chatwidget/`（按职责拆成目录加多个文件）和 Yazi 的多 crate 结构；内置 Lua 插件照第 3.2.1 节的两层结构（入口只做注册，实现放 `lua/<名字>/`：结构性子模块在 `apply` 开头加载，已有的实现模块按需加载）；
-- 每一批改动的报告里列出新增和修改文件的行数；一个文件超过约 1000 行（Rust）或 800 行（Lua）时要说明为什么还不拆，或者在同一批里拆开；超线文件的说明登记在 `.config/file-size.toml`，由 `just accept` 检查（第 3.7.1 节第 8 条）；
+- 每一批改动的报告里列出新增和修改文件的行数；一个文件超过约 1000 行（Rust）或 800 行（Lua）时要说明为什么还不拆，或者在同一批里拆开；超线文件的说明登记在 `.config/file-size.toml`，由 `just accept` 检查（第 3.7.1 节第 8 条）；测试支撑代码同样按职责拆分：`crates/mare-cli/tests/common/` 下进程、HTTP mock、RPC、PTY、屏障各一个文件，测试不各自实现这些驱动。
 - 拆分本身不改行为：只搬代码、改可见性和模块路径，测试不改；拆分方案（目录结构和每个文件的职责）先给出，并说明参考了哪个项目的同类结构。
 
 ### 2.2 平台支持：macOS、Linux、Windows
@@ -781,11 +781,14 @@ provider 终态和参数校验 → 调度 → 策略和审批 → 能力匹配 �
 | 8 | 文件超过第 2.1 节的行数时，在 `.config/file-size.toml` 登记理由与台账 ID；未登记或超过登记值即失败 | `file size` | linux、macos | 执行待落地 |
 | 9 | 测试等待用实际条件、事件或有上限的轮询；测试代码新增固定 sleep 必须写明理由（`sleep-ok`） | `new sleeps` | linux、macos | 执行待落地 |
 | 10 | 测试回收自己创建的进程；仍握着测试输出句柄的残留子进程使测试失败。不宣称覆盖所有孤儿进程 | `nextest`（`leak-timeout`）、`temporary-file cleanup` | 全部 | 执行待落地 |
+| 11 | 驱动 mare 进程的测试（PTY、RPC）用 Rust 写在测试二进制里，共用 `tests/common` 的一个 PTY 驱动和一个 RPC 会话；仓库里的 Python 文件逐个登记在 `.config/python-files.toml`（类别、行数上限；待迁文件带台账 ID），未登记、超上限、登记后已删除即失败。eval 任务的共用验证辅助文件不提交副本 | `python inventory` | linux、macos | 执行待落地 |
 
 约定：
 - 屏障与测试事件的语义（到达、释放、取消、不丢唤醒、按会话或请求隔离）由 M8 规定；M11 负责夹具、执行器和上表第 5、6 条的证据。统一的接缝 API 在 M8 定稿后设计。
 - faux 脚本格式（含 `delay_ms`）保持不变；线协议场景用测试里的脚本化 HTTP/SSE 服务器。
-- PTY 测试等待它实际要用的产物（例如 `ui/caps` 回调写出的能力报告），等待期间继续读取终端并回答探测；新的 PTY 测试用 Rust 驱动。
+- PTY 测试等待它实际要用的产物：测试用公开 API 在 init.lua 里监听 `ui/ready` 或 `ui/caps` 并写出文件，驱动等这个文件；等待期间继续读取终端并回答探测。PTY 与 RPC 测试都用 Rust 驱动；逐字节断言在 Windows 上不适用的用例写明原因。
+- 语言分工：驱动被测进程的测试和生成器用 Rust（生成器是库函数，新鲜度由测试逐字节比较，`MARE_GEN=write` 时写入）；Lua 侧回归由 Rust 测试在 mare 自己的运行时里执行；不接触 mare 进程的静态检查和验收自测可用只依赖标准库的 Python；eval 的 Harbor 适配器和容器内验证器用 Python。不设 xtask。
+- eval 的验证器只读被测 mare 留下的日志，不调用 mare；被测对象不当裁判。
 - 私有期质量 CI 手动触发；`v*` 标签触发发布。公开后改为 push main 跑三平台、PR 跑 Linux，并在当时的 main 上手动跑一次。
 
 ## 4. Provider（参考 pi-ai，按协议实现，不按厂商）
@@ -1252,7 +1255,7 @@ mare.tool.command {
 - `--rpc` 主 stdio 的 stdin EOF 或读取错误等同连接关闭：取消活动回合、结束待回复回调并关闭 RPC 服务。peer EOF 只断开该 peer，不取消共享回合；一次性提示使用 headless `-p`。
 - Headless JSON 的 `session`、`turn.failed`、`settled` 和流记录 `snapshot`、`lagged`、`dropped` 是保留记录名；插件事件不能用这些名字伪造控制记录。
 
-**六、测试**：一个最小的 Python 示例客户端放进测试目录，覆盖启动、发消息、收事件、注册工具并被调用、hook 拦截、中断这几步，同时当作集成测试。
+**六、测试**：一个最小的 Python 示例客户端（`examples/rpc/client.py`，只用标准库，不超过 200 行）覆盖启动、发消息、收事件、注册工具并被调用、hook 拦截、中断这几步，作为文档示例并由一条测试运行；其余 RPC 集成场景用 Rust 测试。
 
 ### 5.8.1 公开接口的唯一真相与派生（2026-11-15 定，照 Neovim 的 API 元数据；完整调查见协调记录 review/api-semantics）
 
