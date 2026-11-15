@@ -262,7 +262,11 @@ impl Host {
             .await
             .ok()
             .and_then(|values| values.into_iter().next())
-            .map(|value| mare_shared::lua::lua_to_json(lua, value))
+            .map(|value| {
+                // Strict and bounded while walking the Lua value: an oversized history or a
+                // non-JSON field fails this review (deny) instead of allocating or dropping.
+                mare_shared::lua::strict_lua_to_json_bounded(lua, value, mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES)
+            })
             .transpose()?
             .unwrap_or_default();
         let action = lua.create_table()?;
@@ -571,6 +575,81 @@ mod tests {
                 let (vote, source) = host.review_child_approval(false, &call, &info, &verdict).await.unwrap();
                 assert_eq!(vote["decision"], "allow", "unexpected vote: {vote}");
                 assert_eq!(source, "reviewer");
+
+                host.shutdown().await;
+                let _ = std::fs::remove_dir_all(&dir);
+            })
+            .await;
+    }
+
+    /// History beyond the lossless node budget, or carrying a non-JSON field, fails the review
+    /// (the caller turns it into a deny) before the reviewer sees a partial or lossy copy.
+    #[tokio::test]
+    async fn review_child_approval_rejects_over_budget_or_non_json_history() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let dir = std::env::temp_dir().join(format!("mare-child-history-budget-{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let host = Host::new(crate::HostOptions {
+                    cwd: dir.clone(),
+                    mode: mare_plugin::Mode::Print,
+                    config: serde_json::json!({
+                        "model": "faux/echo",
+                        "plugins": {
+                            "permissions": { "enabled": false },
+                            "approvals": { "reviewer": "fixture" }
+                        }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: serde_json::json!({"no_session":true}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+                let lua = host.lua();
+                let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                lua.globals().set("child_budget_ctx", ctx).unwrap();
+                lua.globals().set("MAX_NODES", mare_shared::lua::HISTORY_LOSSLESS_MAX_NODES).unwrap();
+                lua.load(
+                    r#"
+                    REVIEWED = 0
+                    local approvals = assert(child_budget_ctx:inject("approvals"))
+                    approvals:register_reviewer("fixture", function()
+                        REVIEWED = REVIEWED + 1
+                        return { decision = "allow" }
+                    end)
+                    function SET_HISTORY(kind)
+                        local agent = assert(child_budget_ctx:inject("agent"))
+                        if kind == "big" then
+                            -- each text part is 3 nodes: just over the budget in one message
+                            local parts = {}
+                            for i = 1, MAX_NODES // 3 + 1 do
+                                parts[i] = { type = "text", text = "x" }
+                            end
+                            agent:set_messages({ { role = "user", content = parts } }, { notify = false })
+                        else
+                            agent:set_messages({ { role = "user", content = { { type = "text", text = "hi" } },
+                                extra = function() end } }, { notify = false })
+                        end
+                    end
+                    "#,
+                )
+                .exec()
+                .unwrap();
+
+                let call = serde_json::json!({"id":"c1","name":"bash","arguments":{"command":"echo hi"}});
+                let info = serde_json::json!({});
+                let verdict = serde_json::json!({"decision":"ask"});
+                for kind in ["big", "function"] {
+                    lua.load(format!("SET_HISTORY('{kind}')")).exec_async().await.unwrap();
+                    let error =
+                        host.review_child_approval(false, &call, &info, &verdict).await.unwrap_err().to_string();
+                    let expected = if kind == "big" { "exceeds resource limit" } else { "unsupported JSON value" };
+                    assert!(error.contains(expected), "{kind}: {error}");
+                }
+                assert_eq!(lua.load("return REVIEWED").eval::<i64>().unwrap(), 0);
 
                 host.shutdown().await;
                 let _ = std::fs::remove_dir_all(&dir);

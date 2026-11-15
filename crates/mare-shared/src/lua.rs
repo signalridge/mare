@@ -130,7 +130,23 @@ pub fn json_to_lua_lossless(lua: &Lua, value: &serde_json::Value) -> mlua::Resul
 }
 
 /// [`json_to_lua_lossless`] with an explicit node budget for the lossless roundtrip check.
+/// The node budget is checked on the parsed JSON before any Lua value is allocated, with the
+/// same node and depth accounting as [`strict_lua_to_json_bounded`].
 pub fn json_to_lua_lossless_bounded(lua: &Lua, value: &serde_json::Value, max_nodes: usize) -> mlua::Result<Value> {
+    fn within_budget(v: &serde_json::Value, depth: usize, budget: &mut usize) -> bool {
+        if depth > 64 || *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        match v {
+            serde_json::Value::Array(items) => items.iter().all(|v| within_budget(v, depth + 1, budget)),
+            serde_json::Value::Object(map) => map.values().all(|v| within_budget(v, depth + 1, budget)),
+            _ => true,
+        }
+    }
+    if !within_budget(value, 0, &mut { max_nodes }) {
+        return Err(rt_err("$: JSON value exceeds resource limit"));
+    }
     let result = lua.to_value_with(value, SerializeOptions::new())?;
     let roundtrip = strict_lua_to_json_bounded(lua, result.clone(), max_nodes)?;
     if !crate::schema::json_equal(value, &roundtrip) {
@@ -882,5 +898,24 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("$/properties/n/const"), "{error}");
+    }
+
+    #[test]
+    fn lossless_json_to_lua_rejects_over_budget_before_allocating() {
+        let lua = mlua::Lua::new();
+        let big = serde_json::Value::Array((0..200_000).map(serde_json::Value::from).collect());
+        lua.gc_collect().unwrap();
+        lua.gc_stop();
+        let before = lua.used_memory();
+        let error = super::json_to_lua_lossless_bounded(&lua, &big, 1_000).unwrap_err().to_string();
+        let grown = lua.used_memory().saturating_sub(before);
+        assert!(error.contains("exceeds resource limit"), "{error}");
+        // A 200k-element Lua array would take megabytes; the budget check allocates nothing.
+        assert!(grown < 64 * 1024, "allocated {grown} bytes before rejecting");
+        let deep = (0..70).fold(serde_json::json!(1), |v, _| serde_json::json!([v]));
+        assert!(super::json_to_lua_lossless_bounded(&lua, &deep, 1_000).is_err());
+        let fits = serde_json::json!({"a": [1, 2, {"b": null}]});
+        assert!(super::json_to_lua_lossless_bounded(&lua, &fits, 6).is_ok());
+        assert!(super::json_to_lua_lossless_bounded(&lua, &fits, 5).is_err());
     }
 }
