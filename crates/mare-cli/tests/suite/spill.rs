@@ -235,6 +235,58 @@ async fn result_waterfall_checked_fails_closed_when_listener_throws() {
 }
 
 #[tokio::test]
+async fn result_waterfall_receives_resolved_route_without_route_snapshot() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        expose(&h);
+        let (saw_route, wire_route): (String, String) = eval(
+            &h,
+            r#"
+            local llm = assert(C:inject("llm"))
+            llm:register_wire("route-probe-wire", function() end, { route = "responses" })
+            llm:register_provider({
+                name = "route-probe-provider",
+                is_configured = function() return true end,
+                route = "gw-resolved-route",
+                routes = {
+                    ["gw-resolved-route"] = { wire = "route-probe-wire" },
+                },
+                models = {
+                    { id = "m1", name = "m1" },
+                },
+            })
+            assert(llm:set_model("route-probe-provider/m1"))
+            local current = assert(llm:current())
+            local resolved_gw, _, resolved_wire = llm:route_of(current)
+            local observed
+            C:on("tool/result", function(result, call, budget)
+                if call.name == "route-probe-tool" then
+                    observed = budget.route
+                end
+                return result
+            end)
+            C.tools:register("route-probe-tool", {
+                description = "test",
+                parameters = { type = "object", properties = {} },
+                side_effect = "read",
+                idempotent = true,
+                execute = function() return { content = "ok" } end,
+            })
+            local r = C.tools:execute({ id = "route-1", name = "route-probe-tool", arguments = {} }, {})
+            assert(not r.is_error, tostring(r.content))
+            return tostring(observed), tostring(resolved_gw) .. ":" .. tostring(resolved_wire)
+        "#,
+        )
+        .await;
+        assert_eq!(saw_route, "gw-resolved-route");
+        assert_eq!(wire_route, "gw-resolved-route:responses");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
 async fn spill_storage_honors_deny_read_and_restrict_read() {
     local(async {
         let env = TestEnv::new().await;

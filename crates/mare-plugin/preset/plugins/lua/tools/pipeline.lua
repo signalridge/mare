@@ -680,6 +680,10 @@ return function(D)
 				if opts.on_settled then
 					opts.on_settled(mare.json.decode_lossless(mare.json.encode_strict(frozen)), table.copy(info))
 				end
+				local route = route_desc and table.copy(route_desc) or nil
+				if route == nil and llm_svc and model then
+					route = llm_svc.route_of and llm_svc:route_of(model) or model.route
+				end
 				local finished, display, canonical = pcall(D.results.finish, result, captured, def, frozen, opts, {
 					max_bytes = retention_max_bytes,
 					cancel = tok,
@@ -691,7 +695,7 @@ return function(D)
 					attempt = frozen.attempt,
 					call_id = frozen.id,
 					cwd = frozen.cwd,
-					route = route_desc and table.copy(route_desc) or nil,
+					route = route,
 					route_snapshot = route_snapshot,
 				})
 				if not finished then
