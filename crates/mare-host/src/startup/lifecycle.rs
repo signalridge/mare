@@ -273,6 +273,7 @@ impl Host {
             plugin_failures: std::cell::RefCell::new(failures),
             reloaded: std::cell::Cell::new(false),
             startup_problems: std::cell::RefCell::new(vec![]),
+            session_cancel: std::cell::RefCell::new(cancel.child_token()),
             cancel,
             waits,
         });
@@ -292,6 +293,7 @@ impl Host {
             mare_binding::netauth::set_approver(host.lua(), Some(approver));
         }
         host.install_wait_hook()?;
+        host.install_session_cancel_hook()?;
         host.forward_child_events();
         // The interactive TUI emits app/ready itself *after* its first frame, so session restore
         // (-c / -r) and other app/ready work never delay the input box (SPEC §3.2.1).
@@ -306,6 +308,19 @@ impl Host {
         let mare: Table = lua.globals().get("mare")?;
         request_gate::install(self, &mare)?;
         introspect::install(self, &mare)?;
+        Ok(())
+    }
+
+    fn install_session_cancel_hook(self: &Arc<Self>) -> Result<()> {
+        let weak = Arc::downgrade(self);
+        let cb = self.lua().create_function(move |_, _: MultiValue| {
+            if let Some(host) = weak.upgrade() {
+                host.rotate_session_cancel();
+            }
+            Ok(())
+        })?;
+        let root_id = self.root.borrow::<mare_kernel::Ctx>()?.id;
+        self.kernel.on(root_id, "session/changed", cb, 0)?;
         Ok(())
     }
 

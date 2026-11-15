@@ -755,8 +755,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }
         methods::SESSION_NEW => {
-            call_service(host, "session", "new", vec![]).await.map_err(internal)?;
-            let info = call_service(host, "session", "info", vec![]).await.map_err(internal)?;
+            super::call_service_scoped(host, "session", "new", vec![], false).await?;
+            let info = super::call_service_scoped(host, "session", "info", vec![], false).await?;
             track_active_session(conn, &info);
             Ok(info)
         }
@@ -773,8 +773,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     None => internal(e),
                 }
             })?;
-            call_service(host, "session", "load", vec![J::String(path)]).await.map_err(internal)?;
-            let info = call_service(host, "session", "info", vec![]).await.map_err(internal)?;
+            super::call_service_scoped(host, "session", "load", vec![J::String(path)], false).await?;
+            let info = super::call_service_scoped(host, "session", "info", vec![], false).await?;
             track_active_session(conn, &info);
             Ok(info)
         }
@@ -784,8 +784,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 Some(id) => vec![J::String(id)],
                 None => vec![J::Null, J::Bool(true)],
             };
-            call_service(host, "session", "fork", args).await.map_err(internal)?;
-            let info = call_service(host, "session", "info", vec![]).await.map_err(internal)?;
+            super::call_service_scoped(host, "session", "fork", args, false).await?;
+            let info = super::call_service_scoped(host, "session", "info", vec![], false).await?;
             track_active_session(conn, &info);
             Ok(info)
         }
@@ -826,14 +826,14 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             } else if options.get("source").is_none() {
                 options["source"] = json!("rpc");
             }
-            call_service(
+            super::call_service_scoped(
                 host,
                 "agent",
                 "try_prompt",
                 vec![J::String(pp.text), json!({"session_id": pp.session_id, "generation": pp.generation}), options],
+                true,
             )
             .await
-            .map_err(internal)
         }
         methods::SESSION_TRANSITION => {
             let mut input: proto::mutation::TransitionParams = params_req(p).map_err(invalid)?;
@@ -876,31 +876,31 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if input.defer {
                 opts["defer"] = J::Bool(true);
             }
-            call_service(host, "session", "transition", vec![input.spec, opts]).await.map_err(internal)
+            super::call_service_scoped(host, "session", "transition", vec![input.spec, opts], true).await
         }
         methods::SESSION_RENAME => {
             let rp: proto::SessionRenameParams = params_req(p).map_err(invalid)?;
             let opts = rp.session.map(|s| json!({ "session": s })).unwrap_or(J::Null);
-            call_service(host, "session", "rename", vec![J::String(rp.name), opts]).await.map_err(internal)
+            super::call_service_scoped(host, "session", "rename", vec![J::String(rp.name), opts], true).await
         }
         methods::SESSION_LABEL => {
             let lp: proto::SessionLabelParams = params_req(p).map_err(invalid)?;
             let opts = lp.target.map(|t| json!({ "target": t })).unwrap_or(J::Null);
-            call_service(host, "session", "label", vec![J::String(lp.label), opts]).await.map_err(internal)
+            super::call_service_scoped(host, "session", "label", vec![J::String(lp.label), opts], true).await
         }
         methods::SESSION_ARCHIVE => {
             let ap: proto::SessionArchiveParams = params(p).map_err(invalid)?;
             let opts = ap.session.map(|s| json!({ "session": s })).unwrap_or(J::Null);
-            call_service(host, "session", "archive", vec![opts]).await.map_err(internal)
+            super::call_service_scoped(host, "session", "archive", vec![opts], true).await
         }
         methods::SESSION_UNARCHIVE => {
             let up: proto::SessionUnarchiveParams = params_req(p).map_err(invalid)?;
-            call_service(host, "session", "unarchive", vec![J::String(up.session)]).await.map_err(internal)
+            super::call_service_scoped(host, "session", "unarchive", vec![J::String(up.session)], false).await
         }
         methods::SESSION_DELETE => {
             let dp: proto::SessionDeleteParams = params(p).map_err(invalid)?;
             let arg = dp.session.map(J::String).unwrap_or(J::Null);
-            let res = call_service(host, "session", "delete", vec![arg]).await.map_err(internal)?;
+            let res = super::call_service_scoped(host, "session", "delete", vec![arg], false).await?;
             clear_deleted_session_prompt_requests(&conn.session_id, &res);
             Ok(res)
         }
@@ -918,7 +918,24 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let mut mv = mlua::MultiValue::new();
             mv.push_back(json_to_lua(lua, &before).map_err(|e| internal(e.into()))?);
             mv.push_back(json_to_lua(lua, &J::Object(opts)).map_err(|e| internal(e.into()))?);
-            let mut r = host.call_service("session", "rewind", mv).await.map_err(|e| internal(coded(lua, e)))?;
+            let req_cancel = super::request_cancel();
+            let session_cancel = host.session_cancel_token();
+            let mut r = match mare_shared::cancel::or_cancel_both(
+                host.call_service("session", "rewind", mv),
+                &req_cancel,
+                Some(&session_cancel),
+            )
+            .await
+            {
+                Ok(res) => res.map_err(|e| internal(coded(lua, e)))?,
+                Err(_) => {
+                    return Err(proto::RpcError {
+                        code: codes::SERVICE_CANCELLED,
+                        message: "`session.rewind` cancelled".to_owned(),
+                        data: Some(json!({ "code": "cancelled" })),
+                    });
+                }
+            };
             match r.pop_front() {
                 Some(mlua::Value::Nil) | None => {
                     let err = r
@@ -955,6 +972,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::PROMPT => {
             let cancel = super::request_cancel();
+            let session_cancel = host.session_cancel_token();
             let pp: proto::PromptParams = params_req(p).map_err(invalid)?;
             if let Some(rid) = &pp.request_id
                 && rid.len() > PROMPT_REQUEST_ID_MAX_BYTES
@@ -970,7 +988,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 return Err(invalid("requestId must not be empty".to_string()));
             }
             let check_open = || {
-                if conn.closed.get() || cancel.is_cancelled() {
+                if conn.closed.get() || cancel.is_cancelled() || session_cancel.is_cancelled() {
                     Err(proto::RpcError::coded("cancelled", "connection closed"))
                 } else {
                     Ok(())
@@ -985,11 +1003,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             // a blocked startup (`-c` / `--resume` found no session) refuses prompts instead of
             // holding them or running them in a silent new session (SPEC §3.3, §5.3.2); the
             // block lifts with `session.new` / `session.resume`
-            let resume_err = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(proto::RpcError::coded("cancelled", "connection closed")),
-                err = crate::headless::resume_error(host) => err,
-            };
+            let resume_err = mare_shared::cancel::or_cancel_both(
+                crate::headless::resume_error(host),
+                &cancel,
+                Some(&session_cancel),
+            )
+            .await
+            .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))?;
             if let Some(err) = resume_err {
                 return Err(proto::RpcError::coded(
                     "unavailable",
@@ -1015,11 +1035,13 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let mut expected_session: Option<J> = None;
             let pending_key = match pp.request_id.as_deref() {
                 Some(rid) => {
-                    let info_res = tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => return Err(proto::RpcError::coded("cancelled", "connection closed")),
-                        info = call_service(host, "session", "info", vec![]) => info,
-                    };
+                    let info_res = mare_shared::cancel::or_cancel_both(
+                        call_service(host, "session", "info", vec![]),
+                        &cancel,
+                        Some(&session_cancel),
+                    )
+                    .await
+                    .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))?;
                     let info = info_res.ok();
                     let sid = info
                         .as_ref()
@@ -1350,6 +1372,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         }
         methods::COMMAND_RUN => {
             let cancel = super::request_cancel();
+            let session_cancel = host.session_cancel_token();
             let cp: proto::CommandRunParams = params_req(p).map_err(invalid)?;
             if conn.primary && host.kernel.listener_count("frontend/abort-turn") == 0 {
                 return Err(proto::RpcError::coded("unsupported", "agent does not support turn-scoped cancellation"));
@@ -1363,13 +1386,15 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             }
             // TUI-only commands (e.g. /lua runs code in mare's Lua state) are never reachable
             // over RPC or a peer connection (SPEC §5.2 lua-console)
-            let local_res = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(proto::RpcError::coded("cancelled", "connection closed")),
-                res = call_service(host, "commands", "local_only", vec![J::String(cp.text.clone())]) => res,
-            };
+            let local_res = mare_shared::cancel::or_cancel_both(
+                call_service(host, "commands", "local_only", vec![J::String(cp.text.clone())]),
+                &cancel,
+                Some(&session_cancel),
+            )
+            .await
+            .map_err(|_| proto::RpcError::coded("cancelled", "connection closed"))?;
             let local_only = local_res.ok().and_then(|v| v.as_bool()).unwrap_or(false);
-            if conn.closed.get() || cancel.is_cancelled() {
+            if conn.closed.get() || cancel.is_cancelled() || session_cancel.is_cancelled() {
                 return Err(proto::RpcError::coded("cancelled", "connection closed"));
             }
             if local_only {

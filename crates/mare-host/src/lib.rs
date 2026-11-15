@@ -91,6 +91,8 @@ pub struct Host {
     startup_problems: std::cell::RefCell<Vec<String>>,
     /// cancelled on shutdown: package operations (git) started by the host stop with it
     cancel: tokio_util::sync::CancellationToken,
+    /// cancelled when the active session is switched, closed, or the host shuts down
+    session_cancel: std::cell::RefCell<tokio_util::sync::CancellationToken>,
     /// open `mare.ui.select/input/confirm` waits, so a sub-agent's approval dialog never replaces
     /// a dialog that is already open (the TUI shows one modal at a time)
     waits: std::rc::Rc<UiWaits>,
@@ -135,5 +137,22 @@ impl Host {
             Some(Value::Table(t)) => Some(t),
             _ => None,
         }
+    }
+
+    /// Root host cancellation token, cancelled when the host shuts down.
+    pub fn cancel_token(&self) -> &tokio_util::sync::CancellationToken {
+        &self.cancel
+    }
+
+    /// Cancellation token for the currently active session (cancelled on switch, close, or shutdown).
+    pub fn session_cancel_token(&self) -> tokio_util::sync::CancellationToken {
+        self.session_cancel.borrow().clone()
+    }
+
+    /// Cancel the current session token and install a fresh child token for the next session.
+    pub fn rotate_session_cancel(&self) {
+        let next = self.cancel.child_token();
+        let prev = std::mem::replace(&mut *self.session_cancel.borrow_mut(), next);
+        prev.cancel();
     }
 }

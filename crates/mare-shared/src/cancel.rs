@@ -131,6 +131,26 @@ impl<F: Future> OrCancelExt for F {
     }
 }
 
+/// Races `fut` against up to two cancellation tokens (e.g. connection/request and session).
+pub async fn or_cancel_both<F: Future>(
+    fut: F,
+    primary: &CancellationToken,
+    secondary: Option<&CancellationToken>,
+) -> Result<F::Output, Stop> {
+    if primary.is_cancelled() || secondary.is_some_and(CancellationToken::is_cancelled) {
+        return Err(Stop::Cancelled);
+    }
+    match secondary {
+        Some(sec) => tokio::select! {
+            biased;
+            _ = primary.cancelled() => Err(Stop::Cancelled),
+            _ = sec.cancelled() => Err(Stop::Cancelled),
+            res = fut => Ok(res),
+        },
+        None => fut.or_cancel(primary).await,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

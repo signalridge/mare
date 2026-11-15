@@ -147,6 +147,7 @@ async fn serve_inner<R, W>(
         out_budget,
         out_slots: Arc::new(tokio::sync::Semaphore::new(OUT_QUEUE)),
         pending: RefCell::new(HashMap::new()),
+        conn_cancel: host.cancel_token().child_token(),
         requests: RefCell::new(HashMap::new()),
         service_registrations: RefCell::new(HashMap::new()),
         command_registrations: RefCell::new(HashMap::new()),
@@ -426,7 +427,7 @@ async fn serve_inner<R, W>(
                     conn.send(&Message::error(Some(id), codes::INVALID_REQUEST, "duplicate in-flight request ID"));
                     continue;
                 }
-                let cancel = tokio_util::sync::CancellationToken::new();
+                let cancel = conn.conn_cancel.child_token();
                 conn.requests.borrow_mut().insert(id.clone(), cancel.clone());
                 conn.inflight.set(conn.inflight.get() + 1);
                 let c = conn.clone();
@@ -492,15 +493,10 @@ async fn serve_inner<R, W>(
     if conn.output_lost.get() || input_closed {
         conn.closed.set(true);
     }
-    for token in conn.requests.borrow().values() {
-        token.cancel();
-    }
+    conn.conn_cancel.cancel();
     conn.cancel_pending(None, "disconnected");
     conn.closed.set(true);
     if !primary || conn.output_lost.get() || signaled || input_closed || conn.shutdown.get() {
-        for cancel in conn.requests.borrow().values() {
-            cancel.cancel();
-        }
         // Let cancelled pre-start request tasks observe closure before checking host state.
         tokio::task::yield_now().await;
     }
@@ -564,6 +560,7 @@ async fn serve_inner<R, W>(
         }
     }
     conn.cancel_pending(None, "disconnected");
+    wait_conn_inflight(&conn, Duration::from_millis(4000)).await;
     fs_rpc::cleanup_watches(&conn).await;
     proc_rpc::cleanup_procs(&conn).await;
     restore_ui(&conn);
@@ -577,6 +574,28 @@ async fn serve_inner<R, W>(
     drop(out_tx);
     if !writer_finished {
         let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
+    }
+}
+
+/// Wait for all cancelled in-flight request handlers on a disconnected connection to exit.
+async fn wait_conn_inflight(conn: &Conn, grace: Duration) {
+    let deadline = tokio::time::Instant::now() + grace;
+    while conn.inflight.get() > 0 {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            tracing::warn!(inflight = conn.inflight.get(), "rpc: connection closed with stop_unconfirmed requests");
+            break;
+        }
+        let notified = conn.inflight_notify.notified();
+        if conn.inflight.get() == 0 {
+            break;
+        }
+        if tokio::time::timeout(remaining, notified).await.is_err() {
+            if conn.inflight.get() > 0 {
+                tracing::warn!(inflight = conn.inflight.get(), "rpc: connection closed with stop_unconfirmed requests");
+            }
+            break;
+        }
     }
 }
 
@@ -1118,9 +1137,16 @@ pub(super) mod tests {
                     json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
                 )
                 .await;
-                tokio::select! {
-                    _ = entered_pre_start.notified() => {}
-                    msg = rpc_read(&mut cr) => panic!("prompt returned early instead of entering pre-start: {msg}"),
+                loop {
+                    tokio::select! {
+                        _ = entered_pre_start.notified() => break,
+                        msg = rpc_read(&mut cr) => {
+                            if msg["method"] == "event" {
+                                continue;
+                            }
+                            panic!("prompt returned early instead of entering pre-start: {msg}");
+                        }
+                    }
                 }
 
                 // Close stdin (EOF) while the prompt request is still in its pre-start phase, and
@@ -1345,6 +1371,263 @@ pub(super) mod tests {
                     "primary connection close must not clear prompt request cache"
                 );
                 dispatch::remove_prompt_requests_session(&sid);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn rpc_connection_close_cancels_and_waits_for_inflight_requests() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let dir = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "agent": { "enabled": false }, "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let release_cleanup = Arc::new(tokio::sync::Notify::new());
+                let cleanup_done = Arc::new(AtomicBool::new(false));
+                {
+                    let lua = host.lua();
+                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                    let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+                    let busy_fn = lua.create_function(|_, _: mlua::MultiValue| Ok(false)).unwrap();
+                    host.kernel.on(ctx_id, "frontend/busy", busy_fn, 0).unwrap();
+                    let abort_turn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
+                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn, 0).unwrap();
+
+                    let entered_c = entered.clone();
+                    let release_c = release_cleanup.clone();
+                    let done_c = cleanup_done.clone();
+                    let prompt_fn = lua
+                        .create_async_function(move |lua, _: mlua::MultiValue| {
+                            let entered = entered_c.clone();
+                            let release = release_c.clone();
+                            let done = done_c.clone();
+                            async move {
+                                entered.notify_one();
+                                release.notified().await;
+                                done.store(true, Ordering::SeqCst);
+                                mare_shared::lua::json_to_lua(&lua, &json!({ "text": "done" }))
+                            }
+                        })
+                        .unwrap();
+                    host.kernel.on(ctx_id, "frontend/prompt", prompt_fn, 0).unwrap();
+                }
+
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let mut server_task =
+                    tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let _ = rpc_read_reply(&mut cr, 1).await;
+
+                // Start a `prompt` with `wait: true` so the request task stays in flight until `prompt_fn` finishes.
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hi","wait":true}}))
+                    .await;
+                entered.notified().await;
+
+                // Close the connection while the request is in flight.
+                drop(cw);
+                drop(cr);
+                tokio::task::yield_now().await;
+                assert!(!server_task.is_finished(), "serve must wait for in-flight request to finish");
+
+                // Release the handler and verify `serve` completes only after cleanup_done is true.
+                release_cleanup.notify_one();
+                tokio::time::timeout(Duration::from_secs(5), &mut server_task).await.unwrap().unwrap();
+                assert!(cleanup_done.load(Ordering::SeqCst), "serve must wait for in-flight request cleanup");
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn rpc_session_scoped_request_observes_session_cancellation() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let dir = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "agent": { "enabled": false }, "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({ "no_session": true }),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let entered = Arc::new(tokio::sync::Notify::new());
+                {
+                    let lua = host.lua();
+                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                    let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+                    let entered_c = entered.clone();
+                    let busy_fn = lua
+                        .create_async_function(move |_, _: mlua::MultiValue| {
+                            let entered = entered_c.clone();
+                            async move {
+                                entered.notify_one();
+                                std::future::pending::<()>().await;
+                                Ok(false)
+                            }
+                        })
+                        .unwrap();
+                    host.kernel.on(ctx_id, "frontend/busy", busy_fn, 0).unwrap();
+                    let abort_turn = lua.create_function(|_, _: mlua::MultiValue| Ok(true)).unwrap();
+                    host.kernel.on(ctx_id, "frontend/abort-turn", abort_turn, 0).unwrap();
+                }
+
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let _ = rpc_read_reply(&mut cr, 1).await;
+
+                rpc_send(
+                    &mut cw,
+                    json!({"jsonrpc":"2.0","id":2,"method":"prompt","params":{"text":"hello","wait":false}}),
+                )
+                .await;
+                entered.notified().await;
+
+                // Rotate session cancel (as on session switch/close).
+                host.rotate_session_cancel();
+                let reply = rpc_read_reply(&mut cr, 2).await;
+                assert_eq!(reply["error"]["code"], codes::SERVICE_CANCELLED, "{reply}");
+                assert_eq!(reply["error"]["message"], "cancelled", "{reply}");
+
+                drop(cw);
+                drop(cr);
+                tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
+                host.shutdown().await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn rpc_post_commit_session_switch_completion_continues_after_caller_cancel() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let _host_guard = HOST_LOCK.lock().await;
+                let dir = tempfile::tempdir().unwrap();
+                let host = Host::new(mare_host::HostOptions {
+                    cwd: dir.path().to_owned(),
+                    mode: mare_plugin::Mode::Print,
+                    config: json!({
+                        "model": "faux/echo",
+                        "plugins": { "permissions": { "enabled": false } }
+                    }),
+                    load_init: false,
+                    project_trusted: false,
+                    args: json!({}),
+                    no_user_plugins: true,
+                })
+                .await
+                .unwrap();
+
+                let before_id = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+
+                let switch_complete = Arc::new(AtomicBool::new(false));
+                let switch_complete_notify = Arc::new(tokio::sync::Notify::new());
+                let hold_completion_entered = Arc::new(tokio::sync::Notify::new());
+                let release_completion = Arc::new(tokio::sync::Notify::new());
+                {
+                    let lua = host.lua();
+                    let ctx = mare_kernel::root_ctx(&host.kernel).unwrap();
+                    let ctx_id = ctx.borrow::<mare_kernel::Ctx>().unwrap().id;
+
+                    // Hook `session/new` (emitted inside `finish_switch` on `st.ctx` AFTER commit)
+                    // so we can cancel the RPC caller while post-commit completion is in progress.
+                    let entered = hold_completion_entered.clone();
+                    let release = release_completion.clone();
+                    let on_new = lua
+                        .create_async_function(move |_, _: mlua::MultiValue| {
+                            let entered = entered.clone();
+                            let release = release.clone();
+                            async move {
+                                entered.notify_one();
+                                release.notified().await;
+                                Ok(())
+                            }
+                        })
+                        .unwrap();
+                    host.kernel.on(ctx_id, "session/new", on_new, 0).unwrap();
+
+                    let done = switch_complete.clone();
+                    let done_notify = switch_complete_notify.clone();
+                    let on_complete = lua
+                        .create_function(move |_, _: mlua::MultiValue| {
+                            done.store(true, Ordering::SeqCst);
+                            done_notify.notify_waiters();
+                            Ok(())
+                        })
+                        .unwrap();
+                    host.kernel.on(ctx_id, "session/switch-complete", on_complete, 0).unwrap();
+                }
+
+                let (client, server) = tokio::io::duplex(65536);
+                let (sr, sw) = tokio::io::split(server);
+                let server_task = tokio::task::spawn_local(serve(host.clone(), sr, sw, true, std::future::pending()));
+                let (cr, mut cw) = tokio::io::split(client);
+                let mut cr = BufReader::new(cr);
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+                let _ = rpc_read_reply(&mut cr, 1).await;
+
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":2,"method":"session.new","params":{}})).await;
+                // Wait until `session.new` has committed and entered post-commit completion on `st.ctx`.
+                hold_completion_entered.notified().await;
+
+                // Cancel the RPC caller's request while post-commit completion is running.
+                rpc_send(&mut cw, json!({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":2}})).await;
+                let reply = rpc_read_reply(&mut cr, 2).await;
+                assert_eq!(reply["error"]["code"], codes::SERVICE_CANCELLED, "{reply}");
+
+                // Release post-commit completion and verify it finishes without rolling back.
+                release_completion.notify_one();
+                tokio::time::timeout(Duration::from_secs(5), switch_complete_notify.notified()).await.unwrap();
+                assert!(switch_complete.load(Ordering::SeqCst), "post-commit completion must finish");
+
+                let after_id = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string();
+                assert_ne!(after_id, before_id, "committed session switch must not roll back");
+
+                drop(cw);
+                drop(cr);
+                tokio::time::timeout(Duration::from_secs(5), server_task).await.unwrap().unwrap();
+                host.shutdown().await;
             })
             .await;
     }

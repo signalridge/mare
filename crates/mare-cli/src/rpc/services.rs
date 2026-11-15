@@ -105,8 +105,15 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     if instance.as_ref().map(|(id, _)| id.as_str()) != Some(named.as_str()) {
         return Err(unknown());
     }
+    let session_cancel = conn.host.session_cancel_token();
     let call = conn.host.kernel.call_service_export(conn.ctx.clone(), service, method, arguments, request_cancel());
-    let value = CALL_SESSION.scope(named.clone(), call).await.map_err(error);
+    let value =
+        match mare_shared::cancel::OrCancelExt::or_cancel(CALL_SESSION.scope(named.clone(), call), &session_cancel)
+            .await
+        {
+            Ok(res) => res.map_err(error),
+            Err(_) => Err(failure(codes::SERVICE_CANCELLED, "cancelled", format!("`{service}.{method}` cancelled"))),
+        };
     let after = open_session(conn).await;
     drop(hold);
     let value = value?;

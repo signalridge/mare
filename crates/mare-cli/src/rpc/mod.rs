@@ -145,6 +145,8 @@ struct Conn {
     out_budget: Arc<tokio::sync::Semaphore>,
     out_slots: Arc<tokio::sync::Semaphore>,
     pending: Pending,
+    /// connection-wide cancellation token (child of host root token); cancelled on disconnect
+    conn_cancel: tokio_util::sync::CancellationToken,
     requests: RefCell<HashMap<RequestId, tokio_util::sync::CancellationToken>>,
     service_registrations: RefCell<HashMap<String, services::Registration>>,
     command_registrations: RefCell<HashMap<String, commands::Registration>>,
@@ -479,6 +481,31 @@ pub(crate) async fn call_service(host: &Host, service: &str, method: &str, args:
         Some(Value::Nil) | None => J::Null,
         Some(v) => lua_to_json(lua, v)?,
     })
+}
+
+pub(crate) async fn call_service_scoped(
+    host: &Host,
+    service: &str,
+    method: &str,
+    args: Vec<J>,
+    session_scoped: bool,
+) -> Result<J, proto::RpcError> {
+    let req_cancel = request_cancel();
+    let session_cancel = session_scoped.then(|| host.session_cancel_token());
+    match mare_shared::cancel::or_cancel_both(
+        call_service(host, service, method, args),
+        &req_cancel,
+        session_cancel.as_ref(),
+    )
+    .await
+    {
+        Ok(res) => res.map_err(|e| proto::RpcError { code: codes::INTERNAL_ERROR, message: e.to_string(), data: None }),
+        Err(_) => Err(proto::RpcError {
+            code: codes::SERVICE_CANCELLED,
+            message: format!("`{service}.{method}` cancelled"),
+            data: Some(json!({ "code": "cancelled" })),
+        }),
+    }
 }
 
 fn ok() -> J {
