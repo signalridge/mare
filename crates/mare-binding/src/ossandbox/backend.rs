@@ -377,7 +377,8 @@ impl Policy {
         if caps.contains(&Cap::FsHostProtect) && mask_in_args {
             return true;
         }
-        if caps.contains(&Cap::FsRead)
+        if !matches!(backend, Backend::WinUser)
+            && caps.contains(&Cap::FsRead)
             && self.restrict_read
             && let Some(read_set) = crate::read_mask::effective_read_set(self, extra_binds)
         {
@@ -392,19 +393,17 @@ impl Policy {
         let protect_unavailable = self.profile.is_some() || (backend == Backend::Bwrap && self.bwrap_metadata_gap());
         let mask_in_args = self.profile.is_none()
             && match backend {
-                Backend::Bwrap => !super::protected::host_protected().into_iter().any(|entry| {
-                    entry.on_gap == super::protected::GapAction::Refuse && {
-                        let resolved = crate::realpath::resolve(&entry.path);
-                        resolved.starts_with("/proc") || resolved.starts_with("/dev")
-                    }
-                }),
+                Backend::Bwrap => !super::protected::host_protected_unmaskable(),
                 Backend::Seatbelt => true,
                 Backend::WinUser => crate::winsandbox_user::host_protect_covered(),
                 _ => false,
             };
         let host_protect_satisfied = self.host_protect_satisfied(backend, &[], mask_in_args);
-        self.required()
-            .into_iter()
+        let mut req = self.required();
+        if backend == Backend::Bwrap && !mask_in_args && !req.contains(&Cap::FsHostProtect) {
+            req.push(Cap::FsHostProtect);
+        }
+        req.into_iter()
             .filter(|c| {
                 if *c == Cap::FsHostProtect {
                     return !host_protect_satisfied;

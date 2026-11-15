@@ -271,7 +271,6 @@ pub fn default_deny_read(home: &Path, local_appdata: Option<&Path>, appdata: Opt
         ".config/gcloud",
         ".config/gh",
         ".config/mare/auth.json",
-        ".local/state/mare/host",
     ]
     .iter()
     .map(|p| home.join(p))
@@ -294,14 +293,7 @@ pub fn default_deny_read(home: &Path, local_appdata: Option<&Path>, appdata: Opt
 pub fn env_default_deny_read() -> Vec<PathBuf> {
     let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
     let home = env("USERPROFILE").or_else(|| env("HOME")).unwrap_or_default();
-    let mut v = default_deny_read(&home, env("LOCALAPPDATA").as_deref(), env("APPDATA").as_deref());
-    for entry in crate::ossandbox::protected::host_protected() {
-        let key = path_key(&entry.path);
-        if !v.iter().any(|existing| path_key(existing) == key) {
-            v.push(entry.path);
-        }
-    }
-    v
+    default_deny_read(&home, env("LOCALAPPDATA").as_deref(), env("APPDATA").as_deref())
 }
 
 /// Case-insensitive comparison key of a Windows path.

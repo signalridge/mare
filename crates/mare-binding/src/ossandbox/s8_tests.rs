@@ -264,6 +264,10 @@ fn run_with_mare_home_subprocess(env_key: &str, test_name: &str) {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for line in stderr.lines().filter(|l| l.contains("SKIPPED:")) {
+        eprintln!("{line}");
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -498,12 +502,13 @@ fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
 
         if backend() == Backend::None {
             eprintln!("SKIPPED: fs_host_protect_gates_landlock_and_winacl_when_token_exists (landlock unavailable)");
-            std::process::exit(0);
+            std::process::exit(42);
         }
         assert!(matches!(backend(), Backend::Landlock { .. }));
         assert!(!backend().caps().contains(&Cap::FsHostProtect));
 
-        // 1. Token absent -> policy does not require fs_host_protect, real restricted command runs.
+        // 1. Token absent -> policy does not require fs_host_protect, real restricted command runs
+        //    and cannot write inside ReadOnly workspace.
         assert_eq!(
             super::protected::secret_status(&super::protected::host_protected()[0]),
             super::protected::SecretStatus::Absent
@@ -511,16 +516,24 @@ fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
         assert!(!p.required().contains(&Cap::FsHostProtect));
         let prep_absent = Prepared::from_policy(p.clone(), &ws).unwrap();
         assert_ne!(prep_absent.report(&Lua::new()).unwrap().get::<String>("enforcement").unwrap(), "partial");
-        let out_absent =
-            spawn_landlock_wrapped(prep_absent.wrap("/bin/sh", &["-c".into(), "echo ABSENT_OK".into()]), &ws);
-        assert!(out_absent.status.success(), "landlock absent run failed: {out_absent:?}");
+        let denied_file = ws.join("readonly_denied.txt");
+        let cmd_absent = format!("echo ABSENT_OK; touch {} && echo WROTE_UNEXPECTED", denied_file.display());
+        let out_absent = spawn_landlock_wrapped(prep_absent.wrap("/bin/sh", &["-c".into(), cmd_absent]), &ws);
+        assert!(!out_absent.status.success(), "ReadOnly write must fail: {out_absent:?}");
         assert!(String::from_utf8_lossy(&out_absent.stdout).contains("ABSENT_OK"));
+        assert!(!String::from_utf8_lossy(&out_absent.stdout).contains("WROTE_UNEXPECTED"));
+        assert!(!denied_file.exists());
 
-        // 2. Producer gate refuses creating token without explicit accept_partial, writing NO files.
+        // 2. Producer gate and rotate_host_token_with_partial refuse without explicit accept_partial, writing NO files.
         let err = super::protected::producer_gate(false).unwrap_err();
         assert!(err.contains("fs_host_protect"), "{err}");
-        assert!(!host_dir.exists(), "producer_gate refusal must not create host dir");
+        let rot_err = crate::http_serve::rotate_host_token_with_partial(false).unwrap_err();
+        assert!(rot_err.contains("fs_host_protect"), "{rot_err}");
+        assert!(!host_dir.exists(), "producer refusal must not create host dir");
         assert!(super::protected::producer_gate(true).is_ok());
+        assert!(crate::http_serve::rotate_host_token_with_partial(true).is_ok());
+        assert!(token_file.exists());
+        std::fs::remove_dir_all(&host_dir).unwrap();
 
         // 3. Unreadable empty host_dir (W3 Unknown) -> treated as Present -> refuses unless accepted.
         std::fs::create_dir_all(&host_dir).unwrap();
@@ -590,7 +603,17 @@ fn fs_host_protect_gates_landlock_and_winacl_when_token_exists() {
         .env("MARE_HOME", &mare_home)
         .output()
         .unwrap();
-    assert!(out.status.success(), "landlock child failed: {out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if out.status.code() == Some(42) {
+        for line in stderr.lines().filter(|l| l.contains("SKIPPED:")) {
+            eprintln!("{line}");
+        }
+        let require_landlock =
+            crate::ossandbox::landlock_abi().is_some() || std::env::var_os("MARE_TEST_REQUIRE_LANDLOCK").is_some();
+        assert!(!require_landlock, "Landlock is expected in this environment, but child skipped: {stderr}");
+        return;
+    }
+    assert!(out.status.success(), "landlock child failed: {out:?}\nstderr:\n{stderr}");
 }
 
 #[test]
@@ -647,13 +670,20 @@ fn winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command() {
 
     let p = make(&Lua::new(), ws, &[]).unwrap().with_level(Level::ReadOnly).unwrap();
     let prep_absent = Prepared::from_policy(p.clone(), ws).unwrap();
-    let w_absent = prep_absent.wrap("cmd", &["/C".into(), "echo WINACL_ABSENT".into()]);
+    let denied_file = ws.join("winacl_denied.txt");
+    let cmd_absent = format!("echo WINACL_ABSENT & echo x > \"{}\"", denied_file.display());
+    let w_absent = prep_absent.wrap("cmd", &["/C".into(), cmd_absent]);
     let out_absent = std::process::Command::new(&w_absent.prog).args(&w_absent.args).output().unwrap();
-    assert!(out_absent.status.success(), "{out_absent:?}");
+    assert!(String::from_utf8_lossy(&out_absent.stdout).contains("WINACL_ABSENT"), "{out_absent:?}");
+    assert!(!denied_file.exists(), "ReadOnly WinAcl must deny write to workspace");
 
+    let rot_err = crate::http_serve::rotate_host_token_with_partial(false).unwrap_err();
+    assert!(rot_err.contains("fs_host_protect"), "{rot_err}");
     let token_file = mare_shared::paths::host_token_file();
-    mare_shared::private::create_dir_all(token_file.parent().unwrap()).unwrap();
-    std::fs::write(&token_file, "secret").unwrap();
+    assert!(!token_file.exists(), "producer refusal must not create token file");
+
+    assert!(crate::http_serve::rotate_host_token_with_partial(true).is_ok());
+    assert!(token_file.exists());
 
     let err = Prepared::from_policy(p.clone(), ws).err().unwrap().to_string();
     assert!(err.contains("fs_host_protect"), "{err}");
@@ -665,6 +695,7 @@ fn winacl_default_tier_gates_fs_host_protect_and_spawns_restricted_command() {
     let w_partial = prep_partial.wrap("cmd", &["/C".into(), "echo WINACL_PARTIAL".into()]);
     let out_partial = std::process::Command::new(&w_partial.prog).args(&w_partial.args).output().unwrap();
     assert!(out_partial.status.success(), "{out_partial:?}");
+    assert!(String::from_utf8_lossy(&out_partial.stdout).contains("WINACL_PARTIAL"), "{out_partial:?}");
 }
 
 #[tokio::test]
@@ -721,4 +752,242 @@ async fn fs_walk_and_index_prune_host_token_dir_under_exec_ctx() {
     assert!(!direct_ok, "walking host_dir directly must be refused");
     assert!(indexed.iter().any(|p| p == "visible.txt"), "index must include visible.txt: {indexed:?}");
     assert!(!indexed.iter().any(|p| p.contains("host") || p.contains("token")), "index leaked host dir: {indexed:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_blocks_parent_dir_rename_and_symlink_escape() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    if backend() != Backend::Bwrap {
+        eprintln!("SKIPPED: bwrap_blocks_parent_dir_rename_and_symlink_escape (backend is {})", backend().name());
+        return;
+    }
+    const CHILD: &str = "MARE_TEST_BWRAP_PARENT_ESCAPE";
+    let Ok(ws_str) = std::env::var(CHILD) else {
+        run_with_mare_home_subprocess(CHILD, "bwrap_blocks_parent_dir_rename_and_symlink_escape");
+        return;
+    };
+    let ws = std::path::Path::new(&ws_str);
+    let mare_home = std::path::PathBuf::from(std::env::var("MARE_HOME").unwrap());
+    let state_dir = mare_home.join("state");
+    let evil_dir = ws.join("evil");
+    std::fs::create_dir_all(evil_dir.join("host")).unwrap();
+
+    // 1. Real process barrier test: token does not exist yet when bwrap starts.
+    // Child attempts to rename `state` or `mare_home` and replace with symlink to `evil`,
+    // then waits for parent to create token, and tries to read it.
+    let p = make(&Lua::new(), ws, &[]).unwrap();
+    let prep = Prepared::from_policy(p.clone(), ws).unwrap();
+    let token_file = mare_shared::paths::host_token_file();
+    let script = format!(
+        "set +e; \
+         mv \"{state}\" \"{state}.old\" 2>/dev/null && ln -s \"{evil}\" \"{state}\"; \
+         mv \"{mh}\" \"{mh}.old\" 2>/dev/null && ln -s \"{evil}\" \"{mh}\"; \
+         echo READY; \
+         read _go; \
+         test ! -r \"{tok}\" && test ! -r \"{evil}/host/token\" && echo BLOCKED",
+        state = state_dir.display(),
+        mh = mare_home.display(),
+        evil = evil_dir.display(),
+        tok = token_file.display(),
+    );
+    let w = prep.wrap("/bin/sh", &["-c".into(), script]);
+    let mut child = Command::new(&w.prog)
+        .args(&w.args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    stdout.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "READY", "bwrap child did not reach READY barrier");
+
+    // Parent creates the token after child tried to redirect parent dirs.
+    let tok = crate::http_serve::ensure_host_token_at(&token_file).unwrap();
+    assert_eq!(tok.len(), 43);
+
+    writeln!(child.stdin.as_mut().unwrap(), "go").unwrap();
+    let mut rest = String::new();
+    stdout.read_line(&mut rest).unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "bwrap child failed (parent rename/symlink escape succeeded?): {status:?}");
+    assert_eq!(rest.trim(), "BLOCKED");
+
+    // 2. Symlinked ancestor inside writable root cannot be locked -> refused unless accept_partial.
+    let link_home = ws.join("symlink-home");
+    std::os::unix::fs::symlink(ws.join("real-target"), &link_home).unwrap();
+    std::fs::create_dir_all(ws.join("real-target")).unwrap();
+    let orig_home = std::env::var_os("MARE_HOME").unwrap();
+    // SAFETY: single-threaded test subprocess, no concurrent env readers.
+    unsafe { std::env::set_var("MARE_HOME", &link_home) };
+    let err = Prepared::from_policy(p.clone(), ws).err().unwrap().to_string();
+    assert!(err.contains("fs_host_protect"), "symlinked MARE_HOME ancestor must be refused: {err}");
+    unsafe { std::env::set_var("MARE_HOME", orig_home) };
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    if backend() != Backend::Bwrap {
+        eprintln!(
+            "SKIPPED: bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created (backend is {})",
+            backend().name()
+        );
+        return;
+    }
+    let Ok(shm_ws) = tempfile::tempdir_in("/dev/shm") else {
+        eprintln!("SKIPPED: /dev/shm not writable");
+        return;
+    };
+    const CHILD: &str = "MARE_TEST_BWRAP_DEV_SHM_GAP";
+    if let Ok(ws_str) = std::env::var(CHILD) {
+        let ws = std::path::Path::new(&ws_str);
+        let token_file = mare_shared::paths::host_token_file();
+        let p = make(&Lua::new(), ws, &[]).unwrap();
+
+        // Token is absent, yet path under /dev/shm cannot be masked -> both producer_gate and Prepared refuse.
+        let gate_err = super::protected::producer_gate(false).unwrap_err();
+        assert!(gate_err.contains("fs_host_protect"), "{gate_err}");
+        let prep_err = Prepared::from_policy(p.clone(), ws).err().unwrap().to_string();
+        assert!(prep_err.contains("fs_host_protect"), "{prep_err}");
+
+        // With explicit accept_partial, Prepared reports PARTIAL and producer_gate(true) succeeds.
+        let mut accepted = p;
+        accepted.accept_partial.push(Cap::FsHostProtect);
+        let prep = Prepared::from_policy(accepted, ws).unwrap();
+        assert_eq!(prep.report(&Lua::new()).unwrap().get::<String>("enforcement").unwrap(), "partial");
+        assert!(super::protected::producer_gate(true).is_ok());
+
+        // Start bwrap before token exists, create token after start -> confirms /dev/shm is exposed!
+        let script = format!("echo READY; read _go; cat \"{}\"", token_file.display());
+        let w = prep.wrap("/bin/sh", &["-c".into(), script]);
+        let mut child =
+            Command::new(&w.prog).args(&w.args).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        assert_eq!(line.trim(), "READY");
+        let tok = crate::http_serve::ensure_host_token_at(&token_file).unwrap();
+        writeln!(child.stdin.as_mut().unwrap(), "go").unwrap();
+        let mut read_tok = String::new();
+        stdout.read_line(&mut read_tok).unwrap();
+        let status = child.wait().unwrap();
+        assert!(status.success());
+        assert_eq!(read_tok.trim(), tok);
+        return;
+    }
+
+    let mare_home = shm_ws.path().join("mare-home");
+    std::fs::create_dir_all(&mare_home).unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "ossandbox::s8_tests::bwrap_treats_dev_shm_unmaskable_path_as_gap_even_before_token_created"])
+        .env(CHILD, shm_ws.path())
+        .env("MARE_HOME", &mare_home)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "dev/shm child failed: {out:?}\nstderr:\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection() {
+    if backend() != Backend::Bwrap {
+        eprintln!(
+            "SKIPPED: bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection (backend is {})",
+            backend().name()
+        );
+        return;
+    }
+    const CHILD: &str = "MARE_TEST_BWRAP_ANCESTOR_DENY_READ";
+    let Ok(ws_str) = std::env::var(CHILD) else {
+        run_with_mare_home_subprocess(CHILD, "bwrap_recognizes_ancestor_deny_read_mask_without_relaxing_protection");
+        return;
+    };
+    let ws = std::path::Path::new(&ws_str);
+    let token_file = mare_shared::paths::host_token_file();
+    let state_dir = token_file.parent().unwrap().parent().unwrap().to_path_buf();
+    let mare_home = state_dir.parent().unwrap().to_path_buf();
+    let tok = crate::http_serve::ensure_host_token_at(&token_file).unwrap();
+    std::fs::write(state_dir.join("sibling-secret"), "hidden").unwrap();
+    std::fs::write(ws.join("control.txt"), "visible").unwrap();
+
+    // `deny_read` masks `state_dir` (ancestor of `host_token_dir`). Accept only `fs_deny_read`,
+    // NOT `fs_host_protect` — Prepared must recognize the ancestor mask satisfies `fs_host_protect`.
+    let lua = Lua::new();
+    let mut p = make(&lua, ws, &[state_dir.to_str().unwrap()]).unwrap();
+    p.accept_partial.push(Cap::FsDenyRead);
+    let prep = Prepared::from_policy(p, ws).unwrap();
+    let report = prep.report(&lua).unwrap();
+    let unavailable: Vec<String> =
+        report.get::<mlua::Table>("unavailable").unwrap().sequence_values::<String>().map(|v| v.unwrap()).collect();
+    assert!(
+        !unavailable.iter().any(|c| c == "fs_host_protect"),
+        "ancestor deny_read mask must satisfy fs_host_protect, got unavailable={unavailable:?}"
+    );
+
+    // Positive & negative controls inside real bwrap child:
+    // - control.txt is readable
+    // - token_file and sibling-secret are unreadable
+    // - parent `mare_home` cannot be renamed/redirected
+    let script = format!(
+        "test \"$(cat '{ctrl}')\" = visible && test ! -r '{tokf}' && test ! -r '{sib}' && ! mv '{mh}' '{mh}.old' 2>/dev/null",
+        ctrl = ws.join("control.txt").display(),
+        tokf = token_file.display(),
+        sib = state_dir.join("sibling-secret").display(),
+        mh = mare_home.display(),
+    );
+    let w = prep.wrap("/bin/sh", &["-c".into(), script]);
+    let out = std::process::Command::new(&w.prog).args(&w.args).output().unwrap();
+    assert!(out.status.success(), "bwrap ancestor deny_read check failed: {out:?}");
+    assert_eq!(std::fs::read_to_string(&token_file).unwrap(), tok);
+}
+
+#[test]
+fn strict_list_on_ancestor_of_host_token_dir_trims_protected_subtree() {
+    const CHILD: &str = "MARE_TEST_STRICT_LIST_ANCESTOR";
+    let Ok(ws_str) = std::env::var(CHILD) else {
+        run_with_mare_home_subprocess(CHILD, "strict_list_on_ancestor_of_host_token_dir_trims_protected_subtree");
+        return;
+    };
+    let ws = std::path::Path::new(&ws_str);
+    let token_file = mare_shared::paths::host_token_file();
+    let host_dir = token_file.parent().unwrap().to_path_buf();
+    let state_dir = host_dir.parent().unwrap().to_path_buf();
+    mare_shared::private::create_dir_all(&host_dir).unwrap();
+    std::fs::write(&token_file, "secret").unwrap();
+    std::fs::write(state_dir.join("visible.txt"), "ok").unwrap();
+
+    let p = make(&Lua::new(), ws, &[]).unwrap();
+    let entries = crate::fs::list_dir_entries(&state_dir, Some(&p), true).unwrap();
+    assert!(entries.iter().any(|(name, _)| name == "visible.txt"), "expected visible.txt in {entries:?}");
+    assert!(!entries.iter().any(|(name, _)| name == "host"), "protected host dir must be trimmed: {entries:?}");
+
+    let direct_err = crate::fs::list_dir_entries(&host_dir, Some(&p), true).unwrap_err();
+    assert_eq!(direct_err.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn windows_enhanced_w4b_not_applied_and_no_defaults_keeps_host_protect() {
+    let ws = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut p = make(&Lua::new(), ws.path(), &[]).unwrap().with_level(Level::ReadOnly).unwrap();
+    p.restrict_read = true;
+    // W4(b) read-allowlist inference must NOT satisfy `fs_host_protect` on Backend::WinUser
+    // when `host_protect_covered()` is false (enhanced_win adds grants rather than excluding).
+    if !crate::winsandbox_user::host_protect_covered() {
+        assert!(!p.host_protect_satisfied(Backend::WinUser, &[], false));
+    }
+    let defaults = crate::winsandbox_user::default_deny_read(home.path(), None, None);
+    assert!(
+        !defaults.iter().any(|d| d.to_string_lossy().replace('\\', "/").ends_with(".local/state/mare/host")),
+        "default_deny_read must not hardcode .local/state/mare/host"
+    );
 }

@@ -712,37 +712,83 @@ return {
 
 #[test]
 fn token_rotate_creates_0600_token_and_rotates_without_printing_secret() {
-    let home = tempfile::tempdir().unwrap();
-    let token_path = home.path().join("state").join("host").join("token");
+    let assert_rotate_pair = |extra_env: &[(&str, &str)], extra_args: &[&str]| {
+        let home = tempfile::tempdir().unwrap();
+        let token_path = home.path().join("state").join("host").join("token");
 
-    let out1 = mare_cmd()
-        .args(["token", "rotate"])
-        .env("MARE_HOME", home.path())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(out1.status.success(), "{}", String::from_utf8_lossy(&out1.stderr));
-    let tok1 = std::fs::read_to_string(&token_path).unwrap();
-    assert_eq!(tok1.len(), 43);
-    assert!(!String::from_utf8_lossy(&out1.stdout).contains(&tok1));
-    assert!(!String::from_utf8_lossy(&out1.stderr).contains(&tok1));
+        let mut args1 = vec!["token", "rotate"];
+        args1.extend_from_slice(extra_args);
+        let mut cmd1 = mare_cmd();
+        cmd1.args(&args1).env("MARE_HOME", home.path()).stdin(Stdio::null());
+        for (k, v) in extra_env {
+            cmd1.env(k, v);
+        }
+        let out1 = cmd1.output().unwrap();
+        assert!(out1.status.success(), "{}", String::from_utf8_lossy(&out1.stderr));
+        let tok1 = std::fs::read_to_string(&token_path).unwrap();
+        assert_eq!(tok1.len(), 43);
+        assert!(!String::from_utf8_lossy(&out1.stdout).contains(&tok1));
+        assert!(!String::from_utf8_lossy(&out1.stderr).contains(&tok1));
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(std::fs::metadata(&token_path).unwrap().permissions().mode() & 0o777, 0o600);
-        assert_eq!(std::fs::metadata(token_path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&token_path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(token_path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+
+        let mut cmd2 = mare_cmd();
+        cmd2.args(&args1).env("MARE_HOME", home.path()).stdin(Stdio::null());
+        for (k, v) in extra_env {
+            cmd2.env(k, v);
+        }
+        let out2 = cmd2.output().unwrap();
+        assert!(out2.status.success(), "{}", String::from_utf8_lossy(&out2.stderr));
+        let tok2 = std::fs::read_to_string(&token_path).unwrap();
+        assert_eq!(tok2.len(), 43);
+        assert_ne!(tok1, tok2);
+        assert!(!String::from_utf8_lossy(&out2.stdout).contains(&tok2));
+        assert!(!String::from_utf8_lossy(&out2.stderr).contains(&tok2));
+    };
+
+    let assert_refused = |extra_env: &[(&str, &str)], extra_args: &[&str]| {
+        let home = tempfile::tempdir().unwrap();
+        let token_path = home.path().join("state").join("host").join("token");
+        let mut args = vec!["token", "rotate"];
+        args.extend_from_slice(extra_args);
+        let mut cmd = mare_cmd();
+        cmd.args(&args).env("MARE_HOME", home.path()).stdin(Stdio::null());
+        for (k, v) in extra_env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "expected refusal, got success");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("SANDBOX_INSUFFICIENT"), "{stderr}");
+        assert!(stderr.contains("fs_host_protect"), "{stderr}");
+        assert!(!token_path.exists(), "refused token rotate must not create {}", token_path.display());
+    };
+
+    // 1. Default host backend: succeeds only if fs_host_protect is natively available; otherwise strictly refuses
+    //    until `--accept-partial fs_host_protect` is passed.
+    if mare_binding::ossandbox::protected::host_protect_available() {
+        assert_rotate_pair(&[], &[]);
+    } else {
+        assert_refused(&[], &[]);
+        assert_rotate_pair(&[], &["--accept-partial", "fs_host_protect"]);
     }
 
-    let out2 = mare_cmd()
-        .args(["token", "rotate"])
-        .env("MARE_HOME", home.path())
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
-    assert!(out2.status.success(), "{}", String::from_utf8_lossy(&out2.stderr));
-    let tok2 = std::fs::read_to_string(&token_path).unwrap();
-    assert_eq!(tok2.len(), 43);
-    assert_ne!(tok1, tok2);
-    assert!(!String::from_utf8_lossy(&out2.stdout).contains(&tok2));
+    // 2. All platforms: narrowed caps without fs_host_protect strictly refuse unless explicitly accepted.
+    let no_host_caps = [("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket")];
+    assert_refused(&no_host_caps, &[]);
+    assert_refused(&no_host_caps, &["--accept-partial", "fs_protect"]);
+    assert_rotate_pair(&no_host_caps, &["--accept-partial", "fs_host_protect"]);
+
+    // 3. Linux Landlock backend (if available): strictly refuses without --accept-partial, succeeds with it.
+    #[cfg(target_os = "linux")]
+    if mare_binding::ossandbox::landlock_abi().is_some() {
+        let ll_env = [("MARE_SANDBOX_BACKEND", "landlock")];
+        assert_refused(&ll_env, &[]);
+        assert_rotate_pair(&ll_env, &["--accept-partial", "fs_host_protect"]);
+    }
 }

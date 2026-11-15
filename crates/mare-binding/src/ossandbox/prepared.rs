@@ -385,11 +385,11 @@ impl Prepared {
             }
         }
         let mut required_caps = policy.required_for_paths(&protected_paths);
-        let host_dir_ok =
-            if backend == Backend::Bwrap { super::protected::ensure_host_protected_dirs().is_ok() } else { true };
-        if !host_dir_ok && !required_caps.contains(&Cap::FsHostProtect) {
-            required_caps.push(Cap::FsHostProtect);
-        }
+        let host_dir_ok = if backend == Backend::Bwrap {
+            !super::protected::host_protected_unmaskable() && super::protected::ensure_host_protected_dirs().is_ok()
+        } else {
+            true
+        };
         let available = backend.caps();
         let bwrap_protection = super::bwrap::ProtectionPlan { binds, masks, grants };
         #[cfg(target_os = "linux")]
@@ -418,12 +418,17 @@ impl Prepared {
                     let mount_refs: Option<Vec<&Path>> =
                         (!extra_binds.is_empty()).then(|| extra_binds.iter().map(PathBuf::as_path).collect());
                     let args = policy.bwrap_args_with_plan(cwd, mount_refs.as_deref(), Some(&bwrap_protection));
-                    host_dir_ok && super::bwrap::args_mask_host_protected(&args)
+                    host_dir_ok
+                        && super::bwrap::args_mask_host_protected(&policy, &args, Some(&bwrap_protection.grants))
                 }
                 Backend::Seatbelt => super::seatbelt::profile_masks_host_protected(&policy.seatbelt(None)),
                 Backend::WinUser => crate::winsandbox_user::host_protect_covered(),
                 _ => false,
             };
+        if backend == Backend::Bwrap && (!host_dir_ok || !mask_in_args) && !required_caps.contains(&Cap::FsHostProtect)
+        {
+            required_caps.push(Cap::FsHostProtect);
+        }
         let host_protect_satisfied = policy.host_protect_satisfied(backend, &extra_binds, mask_in_args);
         let missing_caps: Vec<Cap> = required_caps
             .iter()

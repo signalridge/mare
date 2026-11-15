@@ -207,7 +207,7 @@ async fn runtime_token_persisted_0600_cookie_exchange_and_immediate_rotation() {
             assert_eq!(resp.headers().get("referrer-policy").unwrap().to_str().unwrap(), "no-referrer");
             let set_cookie = resp.headers().get("set-cookie").unwrap().to_str().unwrap().to_string();
             let port = addr.rsplit(':').next().unwrap();
-            let expected_prefix = format!("mare_session_{port}=");
+            let expected_prefix = format!("mare_session_{port}_");
             assert!(set_cookie.starts_with(&expected_prefix), "{set_cookie}");
             assert!(set_cookie.contains("HttpOnly"), "{set_cookie}");
             assert!(set_cookie.contains("SameSite=Strict"), "{set_cookie}");
@@ -557,10 +557,15 @@ fn host_token_path_is_protected_by_sandbox_policies() {
     let token_dir = token_file.parent().unwrap();
     assert!(sbpl.contains(token_dir.to_string_lossy().as_ref()), "seatbelt profile must deny host token dir");
 
+    let registered = crate::ossandbox::protected::host_protected();
+    assert!(
+        registered.iter().any(|e| e.path == token_dir && e.on_gap == crate::ossandbox::protected::GapAction::Refuse),
+        "host_protected registry must include host token dir with Refuse: {registered:?}"
+    );
     let win_defaults = crate::winsandbox::enhanced::default_deny_read(Path::new("/home/u"), None, None);
     assert!(
-        win_defaults.iter().any(|p| p.ends_with("mare/host") || p.ends_with(r"mare\host")),
-        "windows default_deny_read must include host token dir: {win_defaults:?}"
+        !win_defaults.iter().any(|p| p.ends_with("mare/host") || p.ends_with(r"mare\host")),
+        "host token dir must be registered in host_protected, not user default_deny_read: {win_defaults:?}"
     );
 }
 
@@ -738,4 +743,129 @@ async fn trusted_hosts_allows_normalized_proxy_host_and_rejects_untrusted() {
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })
         .await;
+}
+
+fn run_http_serve_host_protect_child(mare_home: &Path) {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(
+        tokio::task::LocalSet::new().run_until(async {
+            let lua = setup_lua();
+            let token_file = mare_shared::paths::host_token_file();
+            assert!(!token_file.exists(), "token file must not exist before test");
+
+            // 1. Omitted token without accept_partial must refuse and write NO token file.
+            let err_default: String = lua
+                .load(r#"local s, e = mare.http.serve { handler = function() return nil end }; assert(s == nil); return e"#)
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(err_default.contains("SANDBOX_INSUFFICIENT"), "{err_default}");
+            assert!(err_default.contains("fs_host_protect"), "{err_default}");
+            assert!(!token_file.exists(), "refused serve must not create token file");
+
+            // 2. Accepting a different capability (fs_protect) must still refuse fs_host_protect.
+            let err_other: String = lua
+                .load(
+                    r#"
+                    local s, e = mare.http.serve {
+                        accept_partial = { "fs_protect" },
+                        handler = function() return nil end,
+                    }
+                    assert(s == nil)
+                    return e
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+            assert!(err_other.contains("SANDBOX_INSUFFICIENT"), "{err_other}");
+            assert!(err_other.contains("fs_host_protect"), "{err_other}");
+            assert!(!token_file.exists(), "refused serve must not create token file");
+
+            // 3. Static custom token does not use <state>/host/token and succeeds without accept_partial.
+            let static_srv = start_server(
+                &lua,
+                r#"{ token = "static-custom-tok", handler = function() return { status = 200, body = "static" } end }"#,
+            )
+            .await;
+            let static_addr: String = static_srv.call_method("addr", ()).unwrap();
+            let resp = reqwest::Client::new()
+                .get(format!("http://{static_addr}/"))
+                .header("authorization", "Bearer static-custom-tok")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert!(!token_file.exists(), "static token must not create runtime token file");
+            static_srv.call_async_method::<()>("close", ()).await.unwrap();
+
+            // 4. Explicit accept_partial = { "fs_host_protect" } succeeds, creates 0600 token, and serves.
+            let srv = start_server(
+                &lua,
+                r#"{ accept_partial = { "fs_host_protect" }, handler = function() return { status = 200, body = "accepted" } end }"#,
+            )
+            .await;
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            assert!(token_file.exists(), "accepted serve must create runtime token file under {}", mare_home.display());
+            let tok = std::fs::read_to_string(&token_file).unwrap();
+            assert_eq!(tok.len(), 43);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&token_file).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+            let resp = reqwest::Client::new()
+                .get(format!("http://{addr}/"))
+                .header("authorization", format!("Bearer {tok}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "accepted");
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        }),
+    );
+}
+
+#[test]
+fn http_serve_enforces_fs_host_protect_strictly_unless_accepted() {
+    const CHILD: &str = "MARE_TEST_HTTP_SERVE_FS_HOST_PROTECT";
+    if let Ok(home_str) = std::env::var(CHILD) {
+        run_http_serve_host_protect_child(Path::new(&home_str));
+        std::process::exit(0);
+    }
+
+    // 1. All platforms: narrowing caps to omit fs_host_protect must strictly refuse unless accepted.
+    let home_caps = tempfile::tempdir().unwrap();
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "http_serve::sec_tests::http_serve_enforces_fs_host_protect_strictly_unless_accepted"])
+        .env(CHILD, home_caps.path())
+        .env("MARE_HOME", home_caps.path())
+        .env("MARE_SANDBOX_CAPS", "fs_read,fs_write,net_block,net_proxy,unix_socket")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "narrowed caps child failed: {out:?}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Linux Landlock backend (if available): real Landlock backend lacks fs_host_protect and must refuse unless accepted.
+    #[cfg(target_os = "linux")]
+    if crate::ossandbox::landlock_abi().is_some() {
+        let home_ll = tempfile::tempdir().unwrap();
+        let out_ll = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "http_serve::sec_tests::http_serve_enforces_fs_host_protect_strictly_unless_accepted"])
+            .env(CHILD, home_ll.path())
+            .env("MARE_HOME", home_ll.path())
+            .env("MARE_SANDBOX_BACKEND", "landlock")
+            .env_remove("MARE_SANDBOX_CAPS")
+            .output()
+            .unwrap();
+        assert!(
+            out_ll.status.success(),
+            "landlock child failed: {out_ll:?}\nstderr:\n{}",
+            String::from_utf8_lossy(&out_ll.stderr)
+        );
+    }
 }

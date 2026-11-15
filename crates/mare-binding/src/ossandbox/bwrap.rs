@@ -81,25 +81,12 @@ impl Policy {
             let s = p.to_string_lossy().into_owned();
             a.extend(["--ro-bind".into(), s.clone(), s]);
         }
-        // Apply denies after every host bind and bridge mount. Also mask registered host secret
-        // paths from `protected::host_protected()` unconditionally so confined commands cannot
-        // read tokens even if generated after the sandbox starts.
-        let mut covered: Vec<PathBuf> = Vec::new();
-        let mut entries: Vec<_> = self.deny_read.iter().collect();
-        entries.sort_by_key(|d| d.target.components().count());
-        for d in entries {
-            let p = d.target.as_path();
-            if p.starts_with("/proc") || p.starts_with("/dev") || covered.iter().any(|parent| p.starts_with(parent)) {
-                continue;
-            }
-            let s = p.to_string_lossy().into_owned();
-            if d.is_dir == Some(true) {
-                a.extend(["--perms".into(), "000".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
-                covered.push(p.to_path_buf());
-            } else if d.is_dir == Some(false) {
-                a.extend(["--ro-bind".into(), "/dev/null".into(), s]);
-            }
-        }
+        // Lock down parent directories of `host_protected` inside any writable bind BEFORE
+        // `deny_read` and `host_protected` masks so a confined process cannot rename a parent
+        // directory (e.g. `MARE_HOME/state`) and replace it with a symlink.
+        let writable_binds = bwrap_writable_binds(self, plan.map(|p| p.grants.as_slice()));
+        let mut parent_ro_binds: Vec<PathBuf> = Vec::new();
+        let mut host_entries: Vec<(super::protected::HostPath, PathBuf)> = Vec::new();
         for entry in super::protected::host_protected() {
             if entry.shape == super::protected::HostShape::Dir {
                 if let Err(e) = mare_shared::private::create_dir_all(&entry.path) {
@@ -130,10 +117,48 @@ impl Policy {
                 }
             }
             let resolved = crate::realpath::resolve(&entry.path);
-            if resolved.starts_with("/proc")
-                || resolved.starts_with("/dev")
-                || covered.iter().any(|parent| resolved.starts_with(parent))
-            {
+            if resolved.starts_with("/proc") || resolved.starts_with("/dev") {
+                continue;
+            }
+            if entry.shape == super::protected::HostShape::Dir {
+                for w in &writable_binds {
+                    if has_symlink_ancestor_under(&entry.path, w) {
+                        continue;
+                    }
+                    if let Some(lock_target) = parent_lock_target(&resolved, w)
+                        && !parent_ro_binds.contains(&lock_target)
+                    {
+                        parent_ro_binds.push(lock_target);
+                    }
+                }
+            }
+            host_entries.push((entry, resolved));
+        }
+        for p in &parent_ro_binds {
+            let s = p.to_string_lossy().into_owned();
+            a.extend(["--ro-bind".into(), s.clone(), s]);
+        }
+        // Apply denies after every host bind and bridge mount. Also mask registered host secret
+        // paths from `protected::host_protected()` unconditionally so confined commands cannot
+        // read tokens even if generated after the sandbox starts.
+        let mut covered: Vec<PathBuf> = Vec::new();
+        let mut entries: Vec<_> = self.deny_read.iter().collect();
+        entries.sort_by_key(|d| d.target.components().count());
+        for d in entries {
+            let p = d.target.as_path();
+            if p.starts_with("/proc") || p.starts_with("/dev") || covered.iter().any(|parent| p.starts_with(parent)) {
+                continue;
+            }
+            let s = p.to_string_lossy().into_owned();
+            if d.is_dir == Some(true) {
+                a.extend(["--perms".into(), "000".into(), "--tmpfs".into(), s.clone(), "--remount-ro".into(), s]);
+                covered.push(p.to_path_buf());
+            } else if d.is_dir == Some(false) {
+                a.extend(["--ro-bind".into(), "/dev/null".into(), s]);
+            }
+        }
+        for (entry, resolved) in host_entries {
+            if covered.iter().any(|parent| resolved.starts_with(parent)) {
                 continue;
             }
             let s = resolved.to_string_lossy().into_owned();
@@ -159,9 +184,68 @@ impl Policy {
     }
 }
 
-/// Whether `args` contains the unconditional `--perms 000 --tmpfs <dir> --remount-ro <dir>` mask
-/// for every `Refuse` `Dir` entry in [`super::protected::host_protected`] (W4(a)).
-pub(super) fn args_mask_host_protected(args: &[String]) -> bool {
+fn bwrap_writable_binds(policy: &Policy, grants: Option<&[PathBuf]>) -> Vec<PathBuf> {
+    let mut binds = Vec::new();
+    if policy.level == Level::WorkspaceWrite {
+        binds.extend(policy.workspace_roots());
+        match grants {
+            Some(g) => binds.extend(g.iter().cloned()),
+            None => binds.extend(policy.granted_in_protected()),
+        }
+    }
+    binds.extend(passthrough_dirs());
+    binds
+}
+
+fn has_symlink_ancestor_under(path: &Path, root: &Path) -> bool {
+    let root_res = crate::realpath::resolve(root);
+    let mut cur = path.parent();
+    while let Some(anc) = cur {
+        if anc == root || anc == root_res {
+            break;
+        }
+        if (anc.starts_with(root) || anc.starts_with(&root_res))
+            && std::fs::symlink_metadata(anc).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return true;
+        }
+        cur = anc.parent();
+    }
+    false
+}
+
+fn parent_lock_target(resolved_protected: &Path, writable_root: &Path) -> Option<PathBuf> {
+    let w_res = crate::realpath::resolve(writable_root);
+    if !resolved_protected.starts_with(&w_res) || resolved_protected == w_res {
+        return None;
+    }
+    let rel = resolved_protected.strip_prefix(&w_res).ok()?;
+    let first = rel.components().next()?;
+    let target = w_res.join(first);
+    (target != resolved_protected).then_some(target)
+}
+
+/// Whether `args` contains an unconditional `--perms 000 --tmpfs <dir> --remount-ro <dir>` mask
+/// covering every `Refuse` `Dir` entry in [`super::protected::host_protected`] (either directly or
+/// via an ancestor `deny_read` mask) AND locks down any parent directory inside writable binds
+/// against rename/symlink redirection (W4(a)).
+pub(super) fn args_mask_host_protected(policy: &Policy, args: &[String], grants: Option<&[PathBuf]>) -> bool {
+    let masked_dirs: Vec<&Path> = args
+        .windows(6)
+        .filter_map(|w| {
+            if w[0] == "--perms" && w[1] == "000" && w[2] == "--tmpfs" && w[4] == "--remount-ro" && w[3] == w[5] {
+                Some(Path::new(w[3].as_str()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    let ro_binds: Vec<&Path> = args
+        .windows(3)
+        .filter_map(|w| if w[0] == "--ro-bind" && w[1] == w[2] { Some(Path::new(w[1].as_str())) } else { None })
+        .collect();
+    let writable_binds = bwrap_writable_binds(policy, grants);
+
     super::protected::host_protected()
         .into_iter()
         .filter(|e| e.on_gap == super::protected::GapAction::Refuse && e.shape == super::protected::HostShape::Dir)
@@ -170,8 +254,25 @@ pub(super) fn args_mask_host_protected(args: &[String]) -> bool {
             if resolved.starts_with("/proc") || resolved.starts_with("/dev") {
                 return false;
             }
-            let s = resolved.to_string_lossy();
-            let needle = ["--perms", "000", "--tmpfs", s.as_ref(), "--remount-ro", s.as_ref()];
-            args.windows(needle.len()).any(|w| w.iter().map(String::as_str).eq(needle.iter().copied()))
+            if !std::fs::symlink_metadata(&entry.path)
+                .is_ok_and(|m| !m.file_type().is_symlink() && m.file_type().is_dir())
+            {
+                return false;
+            }
+            if !masked_dirs.iter().any(|m| resolved.starts_with(m)) {
+                return false;
+            }
+            writable_binds.iter().all(|w| {
+                if has_symlink_ancestor_under(&entry.path, w) {
+                    return false;
+                }
+                match parent_lock_target(&resolved, w) {
+                    Some(lock_target) => {
+                        masked_dirs.iter().any(|m| lock_target.starts_with(m))
+                            || ro_binds.contains(&lock_target.as_path())
+                    }
+                    None => true,
+                }
+            })
         })
 }

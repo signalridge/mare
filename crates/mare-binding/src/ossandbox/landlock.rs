@@ -6,13 +6,13 @@ use super::Policy;
 use super::roots::passthrough_dirs;
 
 #[cfg(target_os = "linux")]
-pub(super) fn landlock_abi() -> Option<i64> {
+pub fn landlock_abi() -> Option<i64> {
     // landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION) → ABI version
     let v = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u8>(), 0usize, 1u32) };
     (v >= 1).then_some(v)
 }
 #[cfg(all(unix, not(target_os = "linux")))]
-pub(super) fn landlock_abi() -> Option<i64> {
+pub fn landlock_abi() -> Option<i64> {
     None
 }
 

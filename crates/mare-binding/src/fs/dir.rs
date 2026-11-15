@@ -52,6 +52,12 @@ pub(super) fn build_glob(patterns: &[String]) -> mlua::Result<globset::GlobSet> 
     gb.build().map_err(rt_err)
 }
 
+/// The host runtime secret directory (WEB-A, SPEC 5.13) is hidden from listings: skipped
+/// silently, never reported as a policy denial that would reveal it exists.
+fn host_protected(policies: &[crate::ossandbox::Policy], path: &Path) -> bool {
+    policies.iter().any(|p| p.is_host_protected_path(path))
+}
+
 pub(super) fn list_dir_entries_checked(
     dir: &Path,
     policies: &[crate::ossandbox::Policy],
@@ -87,6 +93,9 @@ pub(super) fn list_dir_entries_checked(
                 };
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let child_path = opened_dir.join(&name);
+                if host_protected(policies, &child_path) {
+                    continue;
+                }
                 if super::read::check_policies_read(policies, &child_path, policy_cwd).is_err() {
                     if strict {
                         return Err(std::io::Error::new(
@@ -107,6 +116,10 @@ pub(super) fn list_dir_entries_checked(
         }
     }
 
+    // The directory itself must be readable, as on the no-follow path.
+    if let Err(e) = super::read::check_policies_read(policies, dir, policy_cwd) {
+        return if strict { Err(e) } else { Ok((Vec::new(), false)) };
+    }
     let rd = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) if strict => return Err(e),
@@ -119,6 +132,9 @@ pub(super) fn list_dir_entries_checked(
             Err(_) => continue,
         };
         let path = entry.path();
+        if host_protected(policies, &path) {
+            continue;
+        }
         if super::read::check_policies_read(policies, &path, policy_cwd).is_err() {
             if strict {
                 return Err(std::io::Error::new(
@@ -186,6 +202,9 @@ fn list_dir_entries_from_fd(
         }
         let name = String::from_utf8_lossy(bytes).into_owned();
         let child_path = opened_dir.join(&name);
+        if host_protected(policies, &child_path) {
+            continue;
+        }
         if super::read::check_policies_read(policies, &child_path, policy_cwd).is_err() {
             if strict {
                 return Err(std::io::Error::new(
@@ -218,7 +237,7 @@ unsafe fn errno_location() -> *mut libc::c_int {
 }
 
 #[allow(dead_code)]
-pub(super) fn list_dir_entries(
+pub(crate) fn list_dir_entries(
     dir: &Path,
     policy: Option<&crate::ossandbox::Policy>,
     strict: bool,

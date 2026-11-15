@@ -98,6 +98,8 @@ pub(crate) fn failed_spawn_tree_alive(pid: Option<u32>) -> bool {
     crate::platform::tree_alive(pid)
 }
 
+#[cfg(unix)]
+pub use landlock::landlock_abi;
 pub use prepared::{Prepared, Wrapped, ensure_supported};
 pub use prexec::SocketBlock;
 #[cfg(target_os = "linux")]

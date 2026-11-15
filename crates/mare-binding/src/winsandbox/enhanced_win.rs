@@ -542,9 +542,16 @@ pub fn setup(opts: &SetupOpts, log: &mut dyn FnMut(&str)) -> Result<SetupState, 
         .filter(|e| e.shape == crate::ossandbox::protected::HostShape::Dir)
         .map(|e| e.path)
         .collect();
+    let mut all_deny: Vec<PathBuf> = Vec::new();
+    let mut seen_deny = std::collections::HashSet::new();
+    for p in opts.deny_read.iter().chain(protected_dirs.iter()) {
+        if seen_deny.insert(super::path_key(p)) {
+            all_deny.push(p.clone());
+        }
+    }
     let mut denied = vec![];
-    for p in &opts.deny_read {
-        if protected_dirs.iter().any(|d| d == p) && !p.exists() {
+    for p in &all_deny {
+        if protected_dirs.iter().any(|d| super::path_key(d) == super::path_key(p)) && !p.exists() {
             if let Err(e) = mare_shared::private::create_dir_all(p) {
                 log(&format!("deny-read create {}: {e}", p.display()));
                 continue;

@@ -10,6 +10,8 @@ mod read;
 mod tests;
 mod write;
 
+#[cfg(test)]
+pub(crate) use dir::list_dir_entries;
 pub use lua_api::install;
 pub use no_follow::{normalize_lexical, open_dir_no_follow, open_no_follow, opened_path};
 #[cfg(any(test, debug_assertions))]

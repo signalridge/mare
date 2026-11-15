@@ -16,6 +16,8 @@ use super::{ServeBody, plain_status_response};
 const TOKEN_BYTES: usize = 32;
 const SESSION_COOKIE_NAME: &str = "mare_session";
 const MAX_COOKIE_SESSIONS: usize = 1024;
+const MAX_FAILURE_ENTRIES: usize = 1024;
+const FAILURE_ENTRY_TTL: Duration = Duration::from_secs(300);
 const MAX_CONSECUTIVE_AUTH_FAILURES: u32 = 5;
 const AUTH_LOCKOUT_DURATION: Duration = Duration::from_secs(30);
 
@@ -27,6 +29,7 @@ pub(super) enum TokenSource {
 
 struct FailureState {
     count: u32,
+    last_seen: Instant,
     locked_until: Option<Instant>,
 }
 
@@ -35,6 +38,7 @@ struct AuthInner {
     last_token: Option<String>,
     sessions: VecDeque<String>,
     failures: HashMap<IpAddr, FailureState>,
+    aggregate_failure: Option<FailureState>,
 }
 
 pub(super) struct AuthState {
@@ -100,6 +104,14 @@ fn acquire_token_lock(path: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// Whether `token` is a canonical unpadded 32-byte base64url string (43 chars).
+pub(super) fn is_valid_runtime_token(token: &str) -> bool {
+    let Ok(decoded) = URL_SAFE_NO_PAD.decode(token) else {
+        return false;
+    };
+    decoded.len() == TOKEN_BYTES && URL_SAFE_NO_PAD.encode(&decoded) == token
+}
+
 /// Load the persisted host token at `path`, or atomically create a new `0600` 32-byte random token
 /// under a cross-process lock: read if present, write only if absent (W9 / M5 R7).
 pub fn ensure_host_token_at(path: &Path) -> Result<String, String> {
@@ -108,10 +120,14 @@ pub fn ensure_host_token_at(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(raw) => {
             let trimmed = raw.trim();
-            if !trimmed.is_empty() {
-                ensure_private_permissions(path, 0o600)?;
-                return Ok(trimmed.to_string());
+            if !is_valid_runtime_token(trimmed) {
+                return Err(format!(
+                    "corrupt host token file {}: expected canonical 32-byte base64url token",
+                    path.display()
+                ));
             }
+            ensure_private_permissions(path, 0o600)?;
+            return Ok(trimmed.to_string());
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("cannot read token file {}: {e}", path.display())),
@@ -145,7 +161,7 @@ pub fn rotate_host_token_with_partial(accepted_partial: bool) -> Result<(), Stri
 }
 
 fn read_runtime_token(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| is_valid_runtime_token(s))
 }
 
 impl AuthState {
@@ -202,9 +218,15 @@ impl AuthState {
         let now = Instant::now();
         let ip = peer_addr.ip();
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let inner = &mut *inner;
+        prune_expired_failures(&mut inner.failures, &mut inner.aggregate_failure, now);
 
-        if let Some(st) = inner.failures.get(&ip)
-            && let Some(until) = st.locked_until
+        let locked_until = inner.failures.get(&ip).and_then(|st| st.locked_until).or_else(|| {
+            (!inner.failures.contains_key(&ip) && inner.failures.len() >= MAX_FAILURE_ENTRIES)
+                .then(|| inner.aggregate_failure.as_ref().and_then(|st| st.locked_until))
+                .flatten()
+        });
+        if let Some(until) = locked_until
             && now < until
         {
             let retry_after = until.saturating_duration_since(now).as_secs().max(1);
@@ -223,7 +245,7 @@ impl AuthState {
             return AuthOutcome::Denied(resp);
         }
 
-        let Some(expected) = self.current_expected_token(&mut inner) else {
+        let Some(expected) = self.current_expected_token(inner) else {
             tracing::warn!(
                 target: "mare::http_auth",
                 remote = %peer_addr,
@@ -326,7 +348,7 @@ impl AuthState {
                     ));
                 }
             }
-            record_failure(&mut inner.failures, ip, now);
+            record_failure(&mut inner.failures, &mut inner.aggregate_failure, ip, now);
             tracing::warn!(
                 target: "mare::http_auth",
                 remote = %peer_addr,
@@ -338,7 +360,7 @@ impl AuthState {
             return AuthOutcome::Denied(unauthorized_response());
         }
 
-        record_failure(&mut inner.failures, ip, now);
+        record_failure(&mut inner.failures, &mut inner.aggregate_failure, ip, now);
         tracing::warn!(
             target: "mare::http_auth",
             remote = %peer_addr,
@@ -351,15 +373,49 @@ impl AuthState {
     }
 }
 
-fn record_failure(failures: &mut HashMap<IpAddr, FailureState>, ip: IpAddr, now: Instant) {
-    let entry = failures.entry(ip).or_insert(FailureState { count: 0, locked_until: None });
-    if entry.locked_until.is_some_and(|until| now >= until) {
-        entry.count = 0;
-        entry.locked_until = None;
+fn failure_expired(st: &FailureState, now: Instant) -> bool {
+    match st.locked_until {
+        Some(until) => now >= until,
+        None => now.saturating_duration_since(st.last_seen) >= FAILURE_ENTRY_TTL,
     }
-    entry.count = entry.count.saturating_add(1);
-    if entry.count >= MAX_CONSECUTIVE_AUTH_FAILURES {
-        entry.locked_until = Some(now + AUTH_LOCKOUT_DURATION);
+}
+
+fn prune_expired_failures(
+    failures: &mut HashMap<IpAddr, FailureState>,
+    aggregate: &mut Option<FailureState>,
+    now: Instant,
+) {
+    failures.retain(|_, st| !failure_expired(st, now));
+    if aggregate.as_ref().is_some_and(|st| failure_expired(st, now)) {
+        *aggregate = None;
+    }
+}
+
+fn bump_failure(st: &mut FailureState, now: Instant) {
+    if st.locked_until.is_some_and(|until| now >= until) {
+        st.count = 0;
+        st.locked_until = None;
+    }
+    st.last_seen = now;
+    st.count = st.count.saturating_add(1);
+    if st.count >= MAX_CONSECUTIVE_AUTH_FAILURES {
+        st.locked_until = Some(now + AUTH_LOCKOUT_DURATION);
+    }
+}
+
+fn record_failure(
+    failures: &mut HashMap<IpAddr, FailureState>,
+    aggregate: &mut Option<FailureState>,
+    ip: IpAddr,
+    now: Instant,
+) {
+    prune_expired_failures(failures, aggregate, now);
+    if failures.contains_key(&ip) || failures.len() < MAX_FAILURE_ENTRIES {
+        let entry = failures.entry(ip).or_insert(FailureState { count: 0, last_seen: now, locked_until: None });
+        bump_failure(entry, now);
+    } else {
+        let entry = aggregate.get_or_insert(FailureState { count: 0, last_seen: now, locked_until: None });
+        bump_failure(entry, now);
     }
 }
 

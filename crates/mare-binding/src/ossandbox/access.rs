@@ -72,6 +72,10 @@ impl Policy {
             || self.granted_in_protected().iter().any(|g| path_within(&p, g))
     }
 
+    pub fn is_host_protected_path(&self, path: &Path) -> bool {
+        is_protected_host_token_path(path, false)
+    }
+
     pub fn can_read(&self, path: &Path) -> bool {
         if is_protected_host_token_path(path, false) {
             return false;

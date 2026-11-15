@@ -1020,7 +1020,9 @@ where
     if !is_loopback_ip(local_addr.ip()) {
         return nil_err(&lua, format!("mare.http.serve bound non-loopback address {}", local_addr.ip()));
     }
-    auth.set_cookie_name(format!("mare_session_{}", local_addr.port()));
+    static NEXT_LISTENER_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let listener_id = NEXT_LISTENER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    auth.set_cookie_name(format!("mare_session_{}_{}_{:08x}", local_addr.port(), listener_id, rand::random::<u32>()));
     let auth = Arc::new(auth);
 
     let mut ws_config = WebSocketConfig::default();

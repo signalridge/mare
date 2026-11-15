@@ -111,9 +111,28 @@ pub fn secret_status(entry: &HostPath) -> SecretStatus {
     }
 }
 
-/// Whether the active sandbox backend can enforce `fs_host_protect`.
+/// Whether any `Refuse` `Dir` entry in [`host_protected`] resolves under `/proc` or `/dev`
+/// where bubblewrap cannot mount a private tmpfs mask.
+pub fn host_protected_unmaskable() -> bool {
+    host_protected().into_iter().any(|entry| {
+        entry.shape == HostShape::Dir && entry.on_gap == GapAction::Refuse && {
+            let resolved = crate::realpath::resolve(&entry.path);
+            resolved.starts_with("/proc") || resolved.starts_with("/dev")
+        }
+    })
+}
+
+/// Whether the active sandbox backend can enforce `fs_host_protect` for the current host paths.
 pub fn host_protect_available() -> bool {
-    backend().caps().contains(&Cap::FsHostProtect)
+    let b = backend();
+    if !b.caps().contains(&Cap::FsHostProtect) {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if b == super::Backend::Bwrap && host_protected_unmaskable() {
+        return false;
+    }
+    true
 }
 
 /// Producer-side gate (W6): refuse creating or enabling the host runtime token when the active
