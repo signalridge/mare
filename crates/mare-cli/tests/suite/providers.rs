@@ -15,6 +15,7 @@ mod models;
 mod openai;
 mod opencode_go;
 mod params;
+mod protocol_quirks;
 mod reasoning;
 mod request_shape;
 mod retry;
