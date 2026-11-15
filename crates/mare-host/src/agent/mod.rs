@@ -1,0 +1,424 @@
+//! `mare.agent`: run an independent agent loop in a fresh Lua VM + task.
+//! Sub-agents, workflows and teams are built on top of this.
+
+mod approvals;
+mod inheritance;
+mod runtime;
+
+use std::path::PathBuf;
+
+use mlua::{Lua, Table, UserData, UserDataMethods, Value};
+use tokio::sync::{Mutex as AsyncMutex, mpsc, watch};
+use tokio_util::sync::CancellationToken;
+
+use crate::Host;
+use crate::agent_registry::{AgentEntry, AgentInfo, AgentRegistry, AgentStatus, AgentWaitResult, now_ms};
+use mare_kernel::TapEvent;
+use mare_shared::lua::{json_to_lua, lua_to_json, rt_err};
+
+use approvals::origin_of;
+use inheritance::{apply_inheritance, validate_and_resolve_history_model};
+use runtime::{ChildEndMeta, ChildRuntimeArgs, parent_session_identity, spawn_child_thread};
+
+pub use crate::approvals::child_events::{ChildApproval, ChildEvent, ChildEventsRx};
+
+/// The host that owns this VM, so `mare.agent.spawn` can read the parent's permission preset.
+pub struct ParentHost(pub std::sync::Weak<Host>);
+pub struct ChildEvents(pub mpsc::UnboundedSender<ChildEvent>);
+struct ChildBindings(std::sync::Mutex<std::collections::HashMap<u64, serde_json::Value>>);
+static NEXT_CHILD: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+pub struct AgentHandle {
+    id: String,
+    events: AsyncMutex<mpsc::Receiver<TapEvent>>,
+    result: watch::Receiver<Option<Result<serde_json::Value, String>>>,
+    cancel: CancellationToken,
+    steer: mpsc::UnboundedSender<String>,
+}
+
+impl UserData for AgentHandle {
+    fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("id", |_, this, ()| Ok(this.id.clone()));
+        // next_event() -> {name, payload} | nil when finished
+        m.add_async_method("next_event", |lua, this, ()| async move {
+            match this.events.lock().await.recv().await {
+                Some(ev) => {
+                    let t = lua.create_table()?;
+                    t.set("name", ev.name)?;
+                    t.set("payload", json_to_lua(&lua, &ev.payload)?)?;
+                    Ok(Value::Table(t))
+                }
+                None => Ok(Value::Nil),
+            }
+        });
+        // wait() -> result {text, messages, usage} (raises on failure)
+        m.add_async_method("wait", |lua, this, ()| async move {
+            // Completion belongs to the handle, never to an individual waiter. Each call
+            // owns its subscription, so cancellation cannot consume a receiver or retain
+            // an exclusive lock needed by a later Lua coroutine.
+            let mut receiver = this.result.clone();
+            let result = receiver
+                .wait_for(Option::is_some)
+                .await
+                .map(|value| value.clone().unwrap())
+                .unwrap_or_else(|_| Err("agent task dropped".into()));
+            match result {
+                Ok(v) => json_to_lua(&lua, &v),
+                Err(e) => Err(rt_err(e)),
+            }
+        });
+        m.add_method("cancel", |_, this, ()| {
+            this.cancel.cancel();
+            Ok(())
+        });
+        m.add_method("steer", |_, this, text: String| Ok(this.steer.send(text).is_ok()));
+    }
+}
+
+fn resolve_cwd(lua: &Lua, spec: &serde_json::Value) -> PathBuf {
+    spec.get("cwd").and_then(|v| v.as_str()).map(PathBuf::from).unwrap_or_else(|| {
+        lua.globals()
+            .get::<Table>("mare")
+            .and_then(|m| m.get::<String>("cwd"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default())
+    })
+}
+
+/// spawn{prompt, model, effort, system, cwd, config = {plugins = {...}}, tools = {"read",...},
+///       messages = {...} (fork history), plugins_only = bool}
+fn spawn(lua: &Lua, opts: Table) -> mlua::Result<AgentHandle> {
+    let spec = lua_to_json(lua, Value::Table(opts))?;
+    let (handle, _) = spawn_with_spec(lua, spec)?;
+    Ok(handle)
+}
+
+fn spawn_with_spec(lua: &Lua, mut spec: serde_json::Value) -> mlua::Result<(AgentHandle, AgentInfo)> {
+    let prompt = spec
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| rt_err("spawn requires a string prompt"))?;
+    let registry = lua.app_data_ref::<AgentRegistry>().map(|r| r.clone()).unwrap_or_default();
+    let requested_name = spec.get("name").and_then(|v| v.as_str()).map(str::to_string);
+    let name_reservation = registry.reserve_name(requested_name.as_deref()).map_err(rt_err)?;
+    let (scope, reservation) = lua
+        .app_data_ref::<crate::agent_tree::Scope>()
+        .ok_or_else(|| rt_err("agent tree unavailable"))?
+        .reserve()
+        .map_err(rt_err)?;
+    let cwd = resolve_cwd(lua, &spec);
+    let (parent_policy, config, carried) = apply_inheritance(lua, &mut spec)?;
+    let history_model = validate_and_resolve_history_model(lua, &spec)?;
+
+    let (ev_tx, ev_rx) = mpsc::channel(mare_kernel::TAP_CAPACITY);
+    let (res_tx, res_rx) = watch::channel(None);
+    let child_id = NEXT_CHILD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let lifecycle = lua.app_data_ref::<ChildEvents>().map(|c| c.0.clone());
+    let parent_session = parent_session_identity(lua)?;
+    let transcript = match &parent_session {
+        Some(parent) if parent.children_dir.is_some() => Some(crate::child_transcript::Transcript::create(
+            parent.children_dir.as_deref().unwrap(),
+            &parent.id,
+            &cwd,
+            &spec,
+        )?),
+        _ => None,
+    };
+    let transcript_id = transcript.as_ref().map(|t| t.id.clone());
+    if let (Some(parent), Some(id), Some(bindings)) =
+        (&parent_session, &transcript_id, lua.app_data_ref::<ChildBindings>())
+    {
+        bindings.0.lock().unwrap().insert(
+            child_id,
+            serde_json::json!({
+                "child_session_id": id, "parent_session": parent.id, "parent_generation": parent.generation
+            }),
+        );
+    }
+
+    let agent_id = format!("agent-{child_id}");
+    let label = spec.get("label").or_else(|| spec.get("name")).and_then(|v| v.as_str()).map(str::to_string);
+    let run_id = spec.get("run_id").and_then(|v| v.as_str()).map(str::to_string);
+    let seq = spec.get("seq").and_then(|v| v.as_u64());
+    let mut origin = origin_of(child_id, &spec);
+    let task = origin.get("task").and_then(|v| v.as_str()).map(str::to_string);
+    let parent_identity = parent_session.as_ref().map(|p| (p.id.clone(), p.generation.clone()));
+    if let Some(tx) = &lifecycle {
+        let _ = tx.send(ChildEvent::Start {
+            id: child_id,
+            agent_id: agent_id.clone(),
+            name: requested_name.clone(),
+            label: label.clone(),
+            run_id: run_id.clone(),
+            seq,
+            task: task.clone(),
+            parent_session: parent_identity.clone(),
+            child_session_id: transcript_id.clone(),
+        });
+    }
+    if let Some(parent) = &parent_session {
+        origin["parent_session"] = parent.id.clone().into();
+        origin["parent_generation"] = parent.generation.clone().into();
+    }
+    if let Some(id) = &transcript_id {
+        origin["child_session_id"] = id.clone().into();
+    }
+    let shares_rules = crate::approvals::shared_rule::shares_parent_rules(&spec);
+    let parent_net_approver = mare_binding::netauth::approver(lua);
+    if spec.get("agent_label").is_none()
+        && let Some(l) = origin.get("label").cloned()
+    {
+        spec["agent_label"] = l;
+    }
+
+    let (steer_tx, steer_rx) = mpsc::unbounded_channel::<String>();
+    let cancel = scope.cancel.clone();
+    let entry_info = AgentInfo {
+        id: agent_id.clone(),
+        numeric_id: child_id,
+        name: requested_name.clone(),
+        label: label.clone(),
+        run_id: run_id.clone(),
+        seq,
+        task,
+        parent_session: parent_session.as_ref().map(|p| p.id.clone()),
+        parent_generation: parent_session.as_ref().map(|p| p.generation.clone()),
+        child_session_id: transcript_id.clone(),
+        status: AgentStatus::Running,
+        started_at_ms: now_ms(),
+        ended_at_ms: None,
+        error: None,
+    };
+    registry.insert(
+        name_reservation,
+        AgentEntry {
+            info: entry_info.clone(),
+            result_rx: res_rx.clone(),
+            cancel: cancel.clone(),
+            steer: steer_tx.clone(),
+        },
+    );
+    // A child agent gets its own VM, owned by its own thread + single-threaded runtime (the
+    // actor model again); it talks to the parent only through Send channels.
+    spawn_child_thread(ChildRuntimeArgs {
+        prompt,
+        cwd,
+        spec,
+        config,
+        history_model,
+        parent_policy,
+        carried,
+        scope,
+        reservation,
+        parent_net_approver,
+        transcript,
+        origin,
+        shares_rules,
+        cancel: cancel.clone(),
+        ev_tx,
+        steer_rx,
+        res_tx,
+        lifecycle,
+        registry,
+        meta: ChildEndMeta {
+            child_id,
+            agent_id: agent_id.clone(),
+            name: requested_name,
+            label,
+            run_id,
+            seq,
+            parent_session: parent_identity,
+            child_session_id: transcript_id,
+        },
+    })?;
+    Ok((
+        AgentHandle { id: agent_id, events: AsyncMutex::new(ev_rx), result: res_rx, cancel, steer: steer_tx },
+        entry_info,
+    ))
+}
+
+impl Host {
+    pub fn agent_registry(&self) -> AgentRegistry {
+        self.lua().app_data_ref::<AgentRegistry>().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    pub fn agent_spawn(&self, spec: serde_json::Value) -> anyhow::Result<AgentInfo> {
+        let (_, info) = spawn_with_spec(self.lua(), spec).map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(info)
+    }
+
+    pub fn agent_list(&self) -> Vec<AgentInfo> {
+        self.agent_registry().list()
+    }
+
+    pub fn agent_get(&self, id_or_name: &str) -> Option<AgentInfo> {
+        self.agent_registry().get(id_or_name)
+    }
+
+    pub async fn agent_wait(
+        &self,
+        id_or_name: &str,
+        timeout_ms: Option<u64>,
+        cancel: Option<CancellationToken>,
+    ) -> Result<AgentWaitResult, String> {
+        self.agent_registry().wait(id_or_name, timeout_ms, cancel).await
+    }
+
+    pub fn agent_steer(&self, id_or_name: &str, text: String) -> Result<bool, String> {
+        self.agent_registry().steer(id_or_name, text)
+    }
+
+    pub fn agent_cancel(&self, id_or_name: &str) -> Result<bool, String> {
+        self.agent_registry().cancel(id_or_name)
+    }
+}
+
+pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    lua.set_app_data(AgentRegistry::default());
+    lua.set_app_data(ChildEvents(tx));
+    lua.set_app_data(ChildBindings(std::sync::Mutex::new(std::collections::HashMap::new())));
+    lua.set_app_data(ChildEventsRx(std::sync::Mutex::new(Some(rx))));
+    let t = lua.create_table()?;
+    t.set("spawn", lua.create_function(spawn)?)?;
+    t.set(
+        "list",
+        lua.create_function(|lua, ()| {
+            let list = lua.app_data_ref::<AgentRegistry>().map(|r| r.list()).unwrap_or_default();
+            json_to_lua(lua, &serde_json::to_value(list).map_err(rt_err)?)
+        })?,
+    )?;
+    t.set(
+        "get",
+        lua.create_function(|lua, id: String| {
+            let item = lua.app_data_ref::<AgentRegistry>().and_then(|r| r.get(&id));
+            match item {
+                Some(info) => json_to_lua(lua, &serde_json::to_value(info).map_err(rt_err)?),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    t.set(
+        "wait",
+        lua.create_async_function(|lua, (id, opts): (String, Option<Table>)| async move {
+            let reg = lua
+                .app_data_ref::<AgentRegistry>()
+                .map(|r| r.clone())
+                .ok_or_else(|| rt_err("agent registry unavailable"))?;
+            let timeout_ms = opts.as_ref().and_then(|o| o.get::<Option<u64>>("timeout_ms").ok().flatten());
+            let cancel =
+                opts.as_ref().and_then(|o| o.get::<Option<Value>>("cancel").ok().flatten()).and_then(|v| match v {
+                    Value::UserData(ud) => ud.borrow::<mare_binding::task::Token>().ok().map(|t| t.0.clone()),
+                    _ => None,
+                });
+            let res = reg.wait(&id, timeout_ms, cancel).await.map_err(rt_err)?;
+            json_to_lua(&lua, &serde_json::to_value(res).map_err(rt_err)?)
+        })?,
+    )?;
+    t.set(
+        "steer",
+        lua.create_function(|lua, (id, text): (String, String)| {
+            let reg = lua
+                .app_data_ref::<AgentRegistry>()
+                .map(|r| r.clone())
+                .ok_or_else(|| rt_err("agent registry unavailable"))?;
+            reg.steer(&id, text).map_err(rt_err)
+        })?,
+    )?;
+    t.set(
+        "cancel",
+        lua.create_function(|lua, id: String| {
+            let reg = lua
+                .app_data_ref::<AgentRegistry>()
+                .map(|r| r.clone())
+                .ok_or_else(|| rt_err("agent registry unavailable"))?;
+            reg.cancel(&id).map_err(rt_err)
+        })?,
+    )?;
+    // Only bindings minted by this host are eligible to join a live row to a transcript.
+    t.set(
+        "identity",
+        lua.create_function(|lua, id: u64| {
+            let binding = lua.app_data_ref::<ChildBindings>().and_then(|b| b.0.lock().ok()?.get(&id).cloned());
+            match binding {
+                Some(binding) => json_to_lua(lua, &binding),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    // what of a config value would not reach a sub-agent's VM (functions it can't carry)
+    t.set("uncarried", lua.create_function(|lua, v: Value| mare_shared::carry::uncarried(lua, v))?)?;
+    crate::approvals::proposed_rule::install(lua, &t)?;
+    mare.set("agent", t)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mlua::ObjectLike;
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    fn assert_pending(future: std::pin::Pin<&mut impl Future>) {
+        assert!(matches!(future.poll(&mut Context::from_waker(Waker::noop())), Poll::Pending));
+    }
+
+    async fn cancelled_wait_preserves_result(outcome: Option<Result<serde_json::Value, String>>) {
+        let lua = Lua::new();
+        let (tx, rx) = watch::channel(None);
+        let (_events_tx, events) = mpsc::channel(1);
+        let (steer, _steer_rx) = mpsc::unbounded_channel();
+        let cancel = CancellationToken::new();
+        let handle = lua
+            .create_userdata(AgentHandle {
+                id: "agent-1".into(),
+                events: AsyncMutex::new(events),
+                result: rx,
+                cancel: cancel.clone(),
+                steer,
+            })
+            .unwrap();
+        let mut first = Box::pin(handle.call_async_method::<Value>("wait", ()));
+        let mut second = Box::pin(handle.call_async_method::<Value>("wait", ()));
+        assert_pending(first.as_mut());
+        assert_pending(second.as_mut());
+        drop(first);
+        // Cancellation only drops this wait; the child and the second waiter remain live.
+        assert!(!cancel.is_cancelled());
+        assert_pending(second.as_mut());
+        let expected = outcome.clone().unwrap_or_else(|| Err("agent task dropped".into()));
+        match outcome {
+            Some(result) => {
+                tx.send(Some(result)).unwrap();
+            }
+            None => drop(tx),
+        }
+        let result = second.await;
+        let repeated = handle.call_async_method::<Value>("wait", ()).await;
+        for actual in [result, repeated] {
+            match &expected {
+                Ok(value) => assert_eq!(lua_to_json(&lua, actual.unwrap()).unwrap(), *value),
+                Err(error) => assert!(actual.unwrap_err().to_string().contains(error)),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_agent_wait_preserves_completion() {
+        cancelled_wait_preserves_result(Some(Ok(serde_json::json!({"text": "finished"})))).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_agent_wait_preserves_error() {
+        cancelled_wait_preserves_result(Some(Err("child failed".into()))).await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_agent_wait_preserves_sender_drop() {
+        cancelled_wait_preserves_result(None).await;
+    }
+}
