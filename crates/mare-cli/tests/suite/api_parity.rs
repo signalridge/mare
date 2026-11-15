@@ -846,36 +846,112 @@ fn a_titled_schema_is_declared_as_its_class() {
     assert!(render("title = 'mare.Thing', ").contains("---@return mare.Thing"));
 }
 
-/// A schema titled with a LuaLS class and that class agree on the field names, so the class's
-/// richer field types (theme snapshot: styles as mare.Style, component as mare.Node) describe
-/// exactly what the method returns.
-#[test]
-fn titled_schemas_and_their_classes_have_the_same_fields() {
-    let field = regex::Regex::new(r"^---@field (\w+)\??\s").unwrap();
+/// A class's fields: name -> (optional `?`, LuaLS type).
+type ClassFields = BTreeMap<String, BTreeMap<String, (bool, String)>>;
+
+/// The `---@field` lines of every class in `types/`.
+fn class_fields() -> ClassFields {
+    let field = regex::Regex::new(r"^---@field (\w+)(\??) (\S+)").unwrap();
     let class = regex::Regex::new(r"^---@class ([\w.]+)").unwrap();
-    let mut fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut fields = ClassFields::new();
     for (_, text) in read_all("types") {
         let mut current = None;
         for line in text.lines() {
             if let Some(c) = class.captures(line) {
                 current = Some(c[1].to_owned());
             } else if let (Some(c), Some(name)) = (field.captures(line), &current) {
-                fields.entry(name.clone()).or_default().insert(c[1].to_owned());
+                fields.entry(name.clone()).or_default().insert(c[1].to_owned(), (&c[2] == "?", c[3].to_owned()));
             } else if !line.starts_with("---") {
                 current = None;
             }
         }
     }
+    fields
+}
+
+/// Where a titled schema and its class must differ: a class type richer than JSON Schema can say.
+/// The class must declare exactly this type, and every entry must still be in use.
+const RICHER_THAN_SCHEMA: &[(&str, &str, &str)] =
+    &[("mare.ThemeSnapshot", "styles", "table<string,mare.Style>"), ("mare.ThemeSnapshot", "component", "mare.Node")];
+
+/// A schema titled with a LuaLS class and that class describe the same fields (names, which are
+/// optional, and types), so returning the class name loses nothing.
+fn titled_class_problems(
+    contracts: &BTreeMap<String, mare_kernel::ServiceContract>,
+    classes: &ClassFields,
+) -> (usize, Vec<String>) {
+    let mut problems = vec![];
     let mut titled = 0;
-    for (service, contract) in contracts() {
+    for (service, contract) in contracts {
         for (method, spec) in &contract.methods {
             let Some(title) = spec.result.get("title").and_then(Value::as_str) else { continue };
             titled += 1;
-            let properties: BTreeSet<String> = spec.result["properties"].as_object().unwrap().keys().cloned().collect();
-            assert_eq!(fields.get(title), Some(&properties), "{service}.{method}: class {title} vs its schema");
+            let properties = spec.result["properties"].as_object().unwrap();
+            let required: BTreeSet<&str> =
+                spec.result["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let fields = classes.get(title).cloned().unwrap_or_default();
+            let declared: BTreeSet<&String> = fields.keys().collect();
+            let expected: BTreeSet<&String> = properties.keys().collect();
+            if declared != expected {
+                problems.push(format!("{service}.{method}: class {title} fields {declared:?} vs schema {expected:?}"));
+            }
+            let compact = |t: &str| t.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+            for (name, schema) in properties {
+                let Some((optional, kind)) = fields.get(name) else { continue };
+                if *optional == required.contains(name.as_str()) {
+                    problems.push(format!(
+                        "{title}.{name} is {} in the class, {} in the {service}.{method} schema",
+                        if *optional { "optional" } else { "required" },
+                        if required.contains(name.as_str()) { "required" } else { "optional" },
+                    ));
+                }
+                let richer = RICHER_THAN_SCHEMA.iter().find(|(c, f, _)| *c == title && f == name).map(|(_, _, t)| *t);
+                let want =
+                    richer.map(str::to_owned).unwrap_or_else(|| mare_kernel::contracts::luals_schema_type(schema));
+                if compact(kind) != compact(&want) {
+                    problems.push(format!(
+                        "{title}.{name} is `{kind}` in the class, `{want}` from the {service}.{method} schema"
+                    ));
+                }
+            }
         }
     }
+    for (class, name, _) in RICHER_THAN_SCHEMA {
+        if !classes.get(*class).is_some_and(|f| f.contains_key(*name)) {
+            problems.push(format!("exception {class}.{name} is no longer a field: drop it"));
+        }
+    }
+    (titled, problems)
+}
+
+#[test]
+fn titled_schemas_and_their_classes_have_the_same_fields() {
+    let (titled, problems) = titled_class_problems(&contracts(), &class_fields());
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(titled >= 4, "theme get/select/preview/cancel_preview return a titled snapshot");
+}
+
+/// Counter-test: a class field that becomes optional, or changes type, while the schema keeps it
+/// required and typed, fails the check (the reviewer's revision integer -> revision? string).
+#[test]
+fn a_class_field_that_drifts_from_its_schema_fails_the_check() {
+    let contracts = contracts();
+    let pristine = class_fields();
+    assert!(titled_class_problems(&contracts, &pristine).1.is_empty());
+    for (optional, kind) in [(true, "integer"), (false, "string"), (true, "string")] {
+        let mut drifted = pristine.clone();
+        drifted.get_mut("mare.ThemeSnapshot").unwrap().insert("revision".into(), (optional, kind.into()));
+        let problems = titled_class_problems(&contracts, &drifted).1;
+        assert!(
+            problems.iter().any(|p| p.contains("revision")),
+            "revision{} {kind} passed",
+            if optional { "?" } else { "" }
+        );
+    }
+    // a richer type outside the registered exceptions is drift too
+    let mut drifted = pristine.clone();
+    drifted.get_mut("mare.ThemeSnapshot").unwrap().insert("icons".into(), (false, "table<string,mare.Style>".into()));
+    assert!(titled_class_problems(&contracts, &drifted).1.iter().any(|p| p.contains("icons")));
 }
 
 /// The Lua-only types the hand-written declarations had stay in the generated ones: login's

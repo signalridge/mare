@@ -586,6 +586,12 @@ return function(impl, caller, args)
 end
 "#;
 
+/// The LuaLS type the generator writes for a JSON Schema (what a titled class's field is checked
+/// against).
+pub fn luals_schema_type(schema: &Json) -> String {
+    luals_type(schema)
+}
+
 /// The LuaLS type of a JSON Schema (the subset contracts use).
 fn luals_type(schema: &Json) -> String {
     // a Lua-only field (a callback) carries its LuaLS type; a union return is parenthesized
