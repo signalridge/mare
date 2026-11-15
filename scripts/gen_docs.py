@@ -168,7 +168,13 @@ def run_help(mare: str, args: list[str]) -> str:
             "COLUMNS": "100",
         },
     )
-    return "\n".join(line.rstrip() for line in out.stdout.strip().splitlines())
+    # clap prints the program's file name; the pages name the command, whatever binary made them
+    name = Path(mare).name
+    lines = (line.rstrip() for line in out.stdout.strip().splitlines())
+    return "\n".join(
+        "Usage: mare" + line[len("Usage: " + name) :] if line.startswith("Usage: " + name) else line
+        for line in lines
+    )
 
 
 def subcommands(help_text: str) -> list[str]:

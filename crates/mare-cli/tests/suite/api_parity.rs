@@ -269,27 +269,51 @@ fn rpc_has_no_domain_methods_outside_contracts() {
     }
 }
 
-/// Contract services no built-in plugin provides in a default host, and why.
-const NO_DEFAULT_PROVIDER: &[(&str, &str)] = &[
-    // the test host runs without the built-in permissions plugin (the session has no sandbox);
-    // its provider is covered by the permissions suite
-    ("permissions", "off in the test host"),
-];
+/// What the provider check finds in `host`: contracts without a provider, and contract problems
+/// (a provider that does not implement its contract is refused and reported).
+fn provider_problems(host: &mare_host::Host) -> Vec<String> {
+    let mut problems: Vec<String> = contracts()
+        .keys()
+        .filter(|name| host.kernel.service(name).is_none())
+        .map(|name| format!("no built-in provider for `{name}`"))
+        .collect();
+    problems.extend(host.kernel.problems().into_iter().filter(|p| p.contains("service contract")));
+    problems
+}
 
+/// Every contract has a built-in provider that implements it, in a host with every built-in
+/// on (the test default turns the permissions plugin off; here it is on).
 #[tokio::test]
 async fn builtin_providers_implement_every_contract() {
     local(async {
         let env = TestEnv::new().await;
-        let host = env.host().faux(json!([])).build().await;
-        let exempt: BTreeMap<_, _> = NO_DEFAULT_PROVIDER.iter().copied().collect();
-        let missing: Vec<_> = contracts()
-            .keys()
-            .filter(|name| host.kernel.service(name).is_none() && !exempt.contains_key(name.as_str()))
-            .cloned()
-            .collect();
-        assert!(missing.is_empty(), "contracts without a built-in provider: {missing:?}");
-        let problems: Vec<_> = host.kernel.problems().into_iter().filter(|p| p.contains("service contract")).collect();
+        let host = env
+            .host()
+            .faux(json!([]))
+            .config(json!({ "model": "faux/echo", "plugins": { "permissions": { "enabled": true } } }))
+            .build()
+            .await;
+        let problems = provider_problems(&host);
         assert!(problems.is_empty(), "{problems:?}");
+        assert!(host.kernel.service("permissions").is_some(), "the permissions provider was checked");
+        host.shutdown().await;
+    })
+    .await
+}
+
+/// Counter-test: a provider missing a required contract method makes the same check fail.
+#[tokio::test]
+async fn a_provider_missing_a_required_method_fails_the_provider_check() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        assert!(provider_problems(&host).iter().all(|p| !p.contains("usage")));
+        // a usage provider without `get` (required) is refused and reported
+        let refused: bool = eval(&host, "return not pcall(C.provide, C, 'usage', { totals = function() end })").await;
+        assert!(refused);
+        let problems = provider_problems(&host);
+        assert!(problems.iter().any(|p| p.contains("usage") && p.contains("requires method")), "{problems:?}");
         host.shutdown().await;
     })
     .await

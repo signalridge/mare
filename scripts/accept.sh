@@ -186,6 +186,15 @@ else
 	nextest_line="cargo test: $(sum_results)"
 fi
 step "doctests" cargo test --workspace --doc
+# generated reference pages are current (SPEC 5.8.1 part four), made with this tree's own binary
+# (built by the nextest step); gen_docs names the command `mare` whatever the binary is called
+mare_bin="${CARGO_TARGET_DIR:-target}/debug/mare"
+if [ -x "$mare_bin" ] || [ -x "$mare_bin.exe" ]; then
+	[ -x "$mare_bin" ] || mare_bin="$mare_bin.exe"
+	step "generated docs current" python3 scripts/gen_docs.py --mare "$mare_bin" --check
+else
+	skip "generated docs current" "no debug mare binary at $mare_bin"
+fi
 doc_line=$(sum_results)
 if have cargo-deny; then
 	step "cargo deny check" cargo deny check

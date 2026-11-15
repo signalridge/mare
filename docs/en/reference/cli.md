@@ -9,7 +9,7 @@ Every `mare` command and flag, as printed by `--help`.
 ```text
 Agent harness (Rust core, Lua plugins)
 
-Usage: mare-main [OPTIONS] [PROMPT]... [COMMAND]
+Usage: mare [OPTIONS] [PROMPT]... [COMMAND]
 
 Commands:
   pkg         Package manager
@@ -110,7 +110,7 @@ Options:
 ```text
 Package manager
 
-Usage: mare-main pkg [OPTIONS] <COMMAND>
+Usage: mare pkg [OPTIONS] <COMMAND>
 
 Commands:
   sync     Install packages declared in init.lua (respects mare-lock.json)
@@ -144,7 +144,7 @@ Options:
 ```text
 Install packages declared in init.lua (respects mare-lock.json)
 
-Usage: mare-main pkg sync [OPTIONS]
+Usage: mare pkg sync [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -170,7 +170,7 @@ Options:
 ```text
 Update packages to their latest revision and rewrite mare-lock.json
 
-Usage: mare-main pkg upgrade [OPTIONS] [NAME]
+Usage: mare pkg upgrade [OPTIONS] [NAME]
 
 Arguments:
   [NAME]
@@ -198,7 +198,7 @@ Options:
 ```text
 Check every package out at the commit recorded in mare-lock.json (the lock is unchanged)
 
-Usage: mare-main pkg restore [OPTIONS]
+Usage: mare pkg restore [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -224,7 +224,7 @@ Options:
 ```text
 List declared packages
 
-Usage: mare-main pkg list [OPTIONS]
+Usage: mare pkg list [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -250,7 +250,7 @@ Options:
 ```text
 Remove checkouts no longer declared
 
-Usage: mare-main pkg clean [OPTIONS]
+Usage: mare pkg clean [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -276,7 +276,7 @@ Options:
 ```text
 Run as an Agent Client Protocol server over stdio
 
-Usage: mare-main acp [OPTIONS]
+Usage: mare acp [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -302,7 +302,7 @@ Options:
 ```text
 Trust (or revoke trust for) the current project
 
-Usage: mare-main trust [OPTIONS]
+Usage: mare trust [OPTIONS]
 
 Options:
       --revoke
@@ -329,7 +329,7 @@ Options:
 ```text
 Sessions: `mare session new` creates an empty session and prints its id (for scripts: `mare -p --resume <id> …`)
 
-Usage: mare-main session [OPTIONS] <COMMAND>
+Usage: mare session [OPTIONS] <COMMAND>
 
 Commands:
   new   Create an empty session in this directory and print its id
@@ -359,7 +359,7 @@ Options:
 ```text
 Create an empty session in this directory and print its id
 
-Usage: mare-main session new [OPTIONS]
+Usage: mare session new [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -385,7 +385,7 @@ Options:
 ```text
 Print the runtime directory (read-only copies of builtin plugins and types)
 
-Usage: mare-main runtime [OPTIONS]
+Usage: mare runtime [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -411,7 +411,7 @@ Options:
 ```text
 Create a default ~/.config/mare/init.lua and .luarc.json
 
-Usage: mare-main init [OPTIONS]
+Usage: mare init [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -437,7 +437,7 @@ Options:
 ```text
 Check config, credentials, connectivity and plugins
 
-Usage: mare-main doctor [OPTIONS]
+Usage: mare doctor [OPTIONS]
 
 Options:
       --fix                          Safe fixes only: create missing directories, tighten permissions (0700 / 0600)
@@ -465,7 +465,7 @@ Options:
 ```text
 Log in to a provider (default openai: ChatGPT); `mare login status` lists every provider
 
-Usage: mare-main login [OPTIONS] [PROVIDER]
+Usage: mare login [OPTIONS] [PROVIDER]
 
 Arguments:
   [PROVIDER]  provider name, or `status`
@@ -496,7 +496,7 @@ Options:
 ```text
 Remove a provider's stored credentials (all of them; tokens are revoked first)
 
-Usage: mare-main logout [OPTIONS] [PROVIDER]
+Usage: mare logout [OPTIONS] [PROVIDER]
 
 Arguments:
   [PROVIDER]
@@ -525,7 +525,7 @@ Options:
 ```text
 Model catalogue: `mare models refresh` re-reads every logged-in provider's model list
 
-Usage: mare-main models [OPTIONS] <COMMAND>
+Usage: mare models [OPTIONS] <COMMAND>
 
 Commands:
   refresh  Fetch the model lists (and models.dev metadata) now
@@ -555,7 +555,7 @@ Options:
 ```text
 Fetch the model lists (and models.dev metadata) now
 
-Usage: mare-main models refresh [OPTIONS]
+Usage: mare models refresh [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -581,7 +581,7 @@ Options:
 ```text
 Print a shell completion script: `mare completion zsh > ~/.zfunc/_mare`
 
-Usage: mare-main completion [OPTIONS] <SHELL>
+Usage: mare completion [OPTIONS] <SHELL>
 
 Arguments:
   <SHELL>  [possible values: bash, elvish, fish, powershell, zsh]
@@ -610,7 +610,7 @@ Options:
 ```text
 MCP servers: list, list-tools, enable, disable, login (SPEC §5.2.1)
 
-Usage: mare-main mcp [OPTIONS] <COMMAND>
+Usage: mare mcp [OPTIONS] <COMMAND>
 
 Commands:
   list        Connect to every enabled server and print its state, tools and errors (exit 1 on problems)
@@ -644,7 +644,7 @@ Options:
 ```text
 Connect to every enabled server and print its state, tools and errors (exit 1 on problems)
 
-Usage: mare-main mcp list [OPTIONS]
+Usage: mare mcp list [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -670,7 +670,7 @@ Options:
 ```text
 Print a server's tools with their input schemas
 
-Usage: mare-main mcp list-tools [OPTIONS] <SERVER>
+Usage: mare mcp list-tools [OPTIONS] <SERVER>
 
 Arguments:
   <SERVER>
@@ -699,7 +699,7 @@ Options:
 ```text
 Enable a server in this project (kept in the state directory, not the config file)
 
-Usage: mare-main mcp enable [OPTIONS] <SERVER>
+Usage: mare mcp enable [OPTIONS] <SERVER>
 
 Arguments:
   <SERVER>
@@ -728,7 +728,7 @@ Options:
 ```text
 Disable a server in this project
 
-Usage: mare-main mcp disable [OPTIONS] <SERVER>
+Usage: mare mcp disable [OPTIONS] <SERVER>
 
 Arguments:
   <SERVER>
@@ -757,7 +757,7 @@ Options:
 ```text
 Log in to an OAuth server in the browser
 
-Usage: mare-main mcp login [OPTIONS] <SERVER>
+Usage: mare mcp login [OPTIONS] <SERVER>
 
 Arguments:
   <SERVER>
@@ -786,7 +786,7 @@ Options:
 ```text
 Talk to mare sessions over their peer sockets (SPEC §5.11)
 
-Usage: mare-main peer [OPTIONS] <COMMAND>
+Usage: mare peer [OPTIONS] <COMMAND>
 
 Commands:
   send  Send a message to a session: by default the one this process runs under ($MARE_PEER_SOCKET, set for tools and hooks); held until its user confirms
@@ -816,7 +816,7 @@ Options:
 ```text
 Send a message to a session: by default the one this process runs under ($MARE_PEER_SOCKET, set for tools and hooks); held until its user confirms
 
-Usage: mare-main peer send [OPTIONS] [TEXT]...
+Usage: mare peer send [OPTIONS] [TEXT]...
 
 Arguments:
   [TEXT]...  the message (read from stdin when omitted)
@@ -846,7 +846,7 @@ Options:
 ```text
 RPC protocol helpers
 
-Usage: mare-main rpc [OPTIONS] <COMMAND>
+Usage: mare rpc [OPTIONS] <COMMAND>
 
 Commands:
   schema  Print the JSON Schema of the RPC protocol
@@ -876,7 +876,7 @@ Options:
 ```text
 Print the JSON Schema of the RPC protocol
 
-Usage: mare-main rpc schema [OPTIONS]
+Usage: mare rpc schema [OPTIONS]
 
 Options:
   -m, --model <MODEL>                Model, e.g. openai/gpt-6.1-terra
@@ -902,7 +902,7 @@ Options:
 ```text
 Windows enhanced sandbox: install, remove or inspect (SPEC §2.2, §5.9)
 
-Usage: mare-main sandbox [OPTIONS] <COMMAND>
+Usage: mare sandbox [OPTIONS] <COMMAND>
 
 Commands:
   setup   Install the enhanced tier (elevates once): sandbox accounts, deny-read ACLs, WFP filters
@@ -933,7 +933,7 @@ Options:
 ```text
 Install the enhanced tier (elevates once): sandbox accounts, deny-read ACLs, WFP filters
 
-Usage: mare-main sandbox setup [OPTIONS]
+Usage: mare sandbox setup [OPTIONS]
 
 Options:
       --remove                       Undo everything setup installed
@@ -962,7 +962,7 @@ Options:
 ```text
 Show the installed setup and run the self-test
 
-Usage: mare-main sandbox status [OPTIONS]
+Usage: mare sandbox status [OPTIONS]
 
 Options:
       --require-full                 Exit non-zero unless all sandbox isolation capabilities are fully enforced
