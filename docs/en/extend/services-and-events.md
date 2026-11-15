@@ -129,7 +129,7 @@ The producer chooses the dispatch style. It decides what your return value means
 | Checked notify | `ctx:emit_checked` | All, in order. | An error stops the dispatch and reaches the producer. |
 | Bail | `ctx:bail` | In order, until one returns non-`nil`. | The first non-`nil` value is the result. |
 | Waterfall | `ctx:waterfall` | In order, each gets the current value. | A replacement value, or `nil` to keep it. |
-| Policy | `ctx:policy` | In order. | A vote. See below. |
+| Policy | `ctx:policy`, `ctx:policy_with` | In order. | A vote. See below. `ctx:policy_with(event, opts, ...)` takes producer options: with `require_explicit_approval`, no listeners or only `nil` votes give an `unavailable` deny. |
 | Rewrite | `ctx:rewrite` | In order. | `nil` to keep the arguments, or a new arguments table. |
 
 Plugins emit their own events with the same calls. Use `name/verb` names and keep them unique to your plugin. `ctx:declare_local`, `ctx:on_local` and the `*_local` dispatchers keep a channel inside the process, out of the RPC and JSON event streams.

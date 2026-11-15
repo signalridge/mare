@@ -1388,6 +1388,51 @@
             "properties": {
               "at": {
                 "type": "number"
+              },
+              "credits": {
+                "type": "string"
+              },
+              "limit_name": {
+                "type": "string"
+              },
+              "primary": {
+                "additionalProperties": true,
+                "properties": {
+                  "reset_at": {
+                    "type": "number"
+                  },
+                  "used_percent": {
+                    "type": "number"
+                  },
+                  "window_minutes": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "used_percent"
+                ],
+                "type": "object"
+              },
+              "reached": {
+                "type": "string"
+              },
+              "secondary": {
+                "additionalProperties": true,
+                "properties": {
+                  "reset_at": {
+                    "type": "number"
+                  },
+                  "used_percent": {
+                    "type": "number"
+                  },
+                  "window_minutes": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "used_percent"
+                ],
+                "type": "object"
               }
             },
             "required": [

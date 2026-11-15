@@ -4,6 +4,528 @@
 
 > このページは `scripts/gen_docs.py` がコードから生成します。手で編集しないでください。説明文はコード由来のため英語のままです。
 
+## ctx
+
+定義元 `types/mare/services/ctx.lua`.
+
+| | |
+|---|---|
+| `ctx:on(event, fn, opts)` |  |
+| `ctx:on_local(event, fn, opts)` | Subscribe only to process-local dispatch; ordinary and RPC hooks cannot receive it. |
+| `ctx:declare_local(event)` | Declare a local producer channel before its first emission. Reclaimed on plugin disposal. |
+| `ctx:once(event, fn, opts)` | `ctx:on` with `once = true` (Cordis `once`). |
+| `ctx:after(ms, fn)` | Run `fn` once after `ms`; cancelled when the plugin is disposed (Cordis `timer`). Errors are shown in the UI. |
+| `ctx:every(ms, fn)` | Run `fn` every `ms` until it returns false or the plugin is disposed. Errors are shown in the UI (the timer keeps going). |
+| `ctx:emit(event, ...)` |  |
+| `ctx:emit_checked(event, ...)` | Emit in listener order and raise when a listener fails or times out. Uses the policy listener timeout (`timeout_ms = false` allows an interactive wait); `emit` remains best-effort. |
+| `ctx:emit_local(event, ...)` | Local dispatch never forwards process objects or private data to frontend event taps. Listener registration and ordering are shared with the corresponding ordinary dispatch. |
+| `ctx:emit_checked_local(event, ...)` |  |
+| `ctx:bail_local(event, ...)` |  |
+| `ctx:waterfall_local(event, value, ...)` |  |
+| `ctx:waterfall_checked_local(event, value, ...)` |  |
+| `ctx:bail(event, ...)` |  |
+| `ctx:policy(event, ...)` | Security dispatch (SPEC §3.2 `policy`): listeners run in order (priority, then registration) and the **first deny stops it** (final); otherwise ask &gt; allow. Errors, timeouts, cancellation and invalid votes count as deny. Used for `tool/before`, `tool/approval`, `net/approval`. A vote is nil (no objection), "allow" \| "deny" \| "ask", or a mare.PolicyVote table with only known fields (unknown decisions or fields = invalid = deny). Votes never rewrite: `arguments` in a vote is invalid (deny) — rewriting happens before, in `tool/rewrite`. |
+| `ctx:policy_with(event, opts, ...)` | Like `Ctx:policy`, with producer-declared options (`require_explicit_approval`: empty dispatches and abstaining `nil` votes produce an `unavailable` `"deny"`). |
+| `ctx:rewrite(event, call)` | Strict rewrite chain (`tool/rewrite`): each listener gets a copy of the call with the arguments so far and returns nil (keep) or new arguments. An error, timeout or non-table result fails the rewrite (the call is refused). |
+| `ctx:has_listeners(event)` |  |
+| `ctx:has_local_listeners(event)` |  |
+| `ctx:reload_barrier()` | Wait until no plugin reload is in progress. |
+| `ctx:profile_mark(label)` | Add a point to the /profile timeline. |
+| `ctx:slow_callbacks()` | Slow Lua callbacks (&gt; slow_callback_record_ms, default 1000ms), newest last (128 kept). |
+| `ctx:callback_timings(limit)` | Aggregated Lua callback timings exceeding slow_callback_ms (default 2ms), by (plugin, event), sorted by total_ms descending. |
+| `ctx:profile()` | Startup timeline and plugin load times. |
+| `ctx:waterfall(event, value, ...)` |  |
+| `ctx:waterfall_checked(event, value, ...)` | Like `waterfall`, but stops and raises when any listener fails instead of keeping the pre-hook value. |
+| `ctx:provide(name, impl, opts)` | Provide a service. Methods are called as impl.method(impl, caller_ctx, ...). The service contract (built in, declared by the plugin, or `opts.contract` for a new runtime service) is the interface: JSON callers reach its `both`/`remote` methods through adapters the kernel derives from it. A runtime contract must match an already declared one. |
+| `ctx:call_service(service, method, arguments, opts)` | Invoke a remote (`both`/`remote`) contract method of the selected provider with JSON arguments. Same schema, caller ownership and cancellation as RPC services.call. The inherited execution context is preserved; no grant is created. Provider/caller disposal cancels the call and closes its Lua coroutine. |
+| `ctx:inject(name)` |  |
+| `ctx:service(name)` | Return the current provider without binding a caller (methods take the caller first: `view:method(caller, ...)`). For `agent`, this is a provider-specific host view: its identity is stable for that provider, its methods enforce the transaction barrier even when cached, and it is not the raw provider table. For a service with a full contract, only the provider's own code (outside work done for a peer) gets its implementation; anyone else gets a view pinned to that provider whose methods run under the contract guard, refused once the provider is withdrawn. |
+| `ctx:permitted(service, method)` | Whether the work running now (its caller: the host, or a peer connection's request) may call `service.method` under the service contract. Lets code check before it changes state. |
+| `ctx:validate(service, method, value)` | Check `value` against the result contract of `service.method` without calling it, so a provider can validate its result before committing a change. Raises `invalid_result: ...`. |
+| `ctx:provides(name)` | Whether the selected provider of `name` is the one this ctx registered. |
+| `ctx:with_service(name, fn)` | Follow a service without depending on it (Cordis `ctx.inject`): `fn(svc, scope)` runs now if the service is available, and again whenever a new provider of it starts (a reload, a shadowing override, a fallback). `svc` is the service bound to `scope`, a child ctx of this one: whatever `fn` registers through `svc` or `scope` is withdrawn when that provider goes away, before the next run, and when this ctx is disposed. This plugin is not reloaded with the provider. `fn` runs synchronously (no yielding; use `scope:spawn` for async work); an error of the first run is raised here, later ones are reported as the plugin's problem. |
+| `ctx:on_dispose(fn)` |  |
+| `ctx:spawn(fn, ...)` |  |
+| `ctx:log(level, msg)` |  |
+| `ctx:reload(name)` |  |
+| `ctx:plugins()` |  |
+| `ctx:problems()` |  |
+
+## ctx.agent
+
+定義元 `types/mare/services/agent.lua`.
+
+| | |
+|---|---|
+| `ctx.agent:prompt(text, opts)` |  |
+| `ctx.agent:try_prompt(text, expected, opts)` | Atomically reserve a distinct whole run only for this exact session incarnation. Synchronous admission; never queues or injects text when busy/stale/rejected. started owns a fresh turn_id; agent/start and agent/end carry that ID. Use session:info() for identity. Ephemeral sessions are supported; read-only, unstable, switching, poisoned or persistence-faulted sessions reject admission. Automatic admission is rejected while a cancelled run is settling; a later explicit resume may try again. |
+| `ctx.agent:steer(text, opts)` |  |
+| `ctx.agent:follow_up(text, opts)` |  |
+| `ctx.agent:abort(opts)` | Cancel the active run and durably remove queued input. Connected editors receive the full drafts above any newer draft; callers receive the original entries, including attachments. |
+| `ctx.agent:queued()` | A detached deep snapshot; mutations use edit_queued or move_queued. |
+| `ctx.agent:edit_queued(id, text, images, image_markers)` |  |
+| `ctx.agent:move_queued(target)` |  |
+| `ctx.agent:prepare_commit(inbox, messages, turn_id)` | Prepare one atomic session-owned inbox/message publication; external readers use queued(). |
+| `ctx.agent:halt(reason)` | End the running run before its next request with `reason` as its error (not an interrupt); e.g. the compact plugin's thrash guard. Idle: no effect. |
+| `ctx.agent:busy()` |  |
+| `ctx.agent:messages()` |  |
+| `ctx.agent:set_messages(msgs, opts)` |  |
+| `ctx.agent:session_revision()` | Return an opaque provider-owned token for the current session state, synchronously and without mutation. The token must detect provider replacement and mutations of exposed nested state. |
+| `ctx.agent:check_session_revision(revision)` | Return false for a stale or foreign token, synchronously and without mutation or events. |
+| `ctx.agent:adopt_session(snapshot)` | Atomically install the prepared session state. Must not yield or emit events; validate all inputs and the revision token before mutating state; reject stale or foreign tokens and never leave partial changes if reporting an error. |
+| `ctx.agent:set_tool_states(states)` | Restore recorded tool call states on resume: `{ [call_id] = {state, side_effect, idempotent} }`. |
+| `ctx.agent:set_pending_request(rec, opts)` | Resume found a request marker without a reply (SPEC §3.6 part four): records `aborted`, counts the attempt (persisted first) and retries with the same request id — TUI automatically after a backoff, other frontends on `continue`; past `request_retries` it stays interrupted. `opts.clean`: the session was closed cleanly after the marker (no crash) — the attempt isn't counted. |
+| `ctx.agent:pending_request()` | The interrupted request a resume will retry, if any. |
+| `ctx.agent:append(msg)` |  |
+| `ctx.agent:queue_custom(msg, mode)` |  |
+| `ctx.agent:continue(opts)` |  |
+| `ctx.agent:state()` |  |
+| `ctx.agent:persist_error()` | The persistence fault (SPEC §3.6 part four): the failed session write's error, nil once the missing records were written again. |
+| `ctx.agent:notify(text, opts)` | notify(text, {wake}): a notification for the model (e.g. a finished background job). While busy it joins the next step; when idle and wake = true it starts a new turn. |
+| `ctx.agent:activity()` | Synchronously capture detached state without yielding, queueing or persisting partials. request retains the most recent prepared system/model/params/tools until history is replaced. source_message_count locates subsequent committed messages beyond its projected prefix. Structured messages keep tool arguments/results and visible reasoning. Streaming includes only visible text/thinking and partial tool arguments. No hidden reasoning or signatures. running_tools output_tail is capped at 200 lines / 16 KiB. extra contains plugin-owned registered snapshots; callbacks are synchronous JSON-only, detached, and may return nil. |
+| `ctx.agent:register_activity(namespace, snapshot_fn)` | Register a namespaced synchronous JSON snapshot provider, owned by the caller ctx. Duplicate names fail. Returning nil omits that provider. Unload automatically unregisters. Providers must not yield; failures (including cycles/non-JSON data) go to extra_errors. |
+
+## ctx.approvals
+
+定義元 `types/mare/services/approvals.lua`.
+
+| | |
+|---|---|
+| `ctx.approvals:policy()` |  |
+| `ctx.approvals:revision()` |  |
+| `ctx.approvals:version()` | Reload-safe incarnation plus policy/reviewer revision. |
+| `ctx.approvals:delegation_services()` | Services that delegation requires even when the child changes provider configuration. |
+| `ctx.approvals:review_required()` |  |
+| `ctx.approvals:admit(cancel)` | Validate the selected reviewer within the configured review timeout. Admission and review share one timeout/cancellation budget when request() is used. |
+| `ctx.approvals:inheritance()` | All ancestor constraints plus this session's live policy, copied for delegation. |
+| `ctx.approvals:set(value)` | Persist a session override before changing the effective policy. |
+| `ctx.approvals:gate(category)` |  |
+| `ctx.approvals:request(category, action, answer, cancel)` | Apply the independent gate, selected reviewer, cancellation and audit lifecycle. |
+| `ctx.approvals:register_reviewer(name, review, opts)` | Register a reviewer owned by the calling ctx; automatically withdrawn on dispose. |
+
+## ctx.changes
+
+定義元 `types/mare/services/extras.lua`.
+
+| | |
+|---|---|
+| `ctx.changes:turns()` |  |
+| `ctx.changes:diffs()` | Each turn's own before/after content, oldest first. Missing backups omit content and counts. The final change for a file uses its current on-disk content. |
+| `ctx.changes:rewind(turn, opts)` |  |
+
+## ctx.commands
+
+定義元 `types/mare/services/session.lua`.
+
+| | |
+|---|---|
+| `ctx.commands:register(name, def)` | `availability` (Codex `available_during_task`, Kimi idle-only): one condition or a list, all of which must hold (default "always"): "idle" refuses the command while a turn runs; "session" needs the session store (refused under `--no-session`, in a child agent and while session writes are failing — the built-in /resume /retry /undo /fork /clone /label /continue /tree); "main" refuses it in a child agent. A refused command shows a notice ("/resume isn't available without a saved session (--no-session)") and is dimmed in completion. Arguments arrive trimmed `local_only`: only from the terminal UI's own input (e.g. /lua); RPC `command.run` and peer connections refuse it |
+| `ctx.commands:local_only(line)` |  |
+| `ctx.commands:alias(name, target)` | Register an alias: `/name` runs `/target`; aliases are hidden from /help listings and completion. |
+| `ctx.commands:run(line)` |  |
+| `ctx.commands:list()` |  |
+| `ctx.commands:get(name)` | Current registered definition, or nil. This is the same definition identity returned by list; use run for command invocation so availability and input handling apply. |
+
+## ctx.compact
+
+定義元 `types/mare/services/session.lua`.
+
+| | |
+|---|---|
+| `ctx.compact:run(instructions, opts)` | With `summarize_only`, summarize the given messages without changing the live context; the result includes the number of oldest protocol units dropped to fit the summary budget. |
+| `ctx.compact:register_stage(name, fn, opts)` | Add a stage or replace a built-in one (removed when the calling plugin is disposed). The order comes from the `stages` option. `fn(state) -> changed, reason`; `opts.summary`: counts as a summary stage (manual / overflow runs stop after it); set `state.stop = reason` to end the run. |
+| `ctx.compact:measure()` | Current usage: the larger of the local estimate and the provider-reported usage while that still belongs to the current context version. |
+| `ctx.compact:threshold(model)` | Optional extension. Tokens at which auto compaction triggers for `model` (default: the current model); nil when `auto` is off or the model's budgets are invalid. |
+| `ctx.compact:abort()` |  |
+| `ctx.compact:busy()` | Optional extension: whether compaction or a branch summary is still running. |
+| `ctx.compact:offload_images(opts)` | Optional extension. The offload stage on its own, for a provider's `image_limit` error (SPEC §5.5.1): images older than the most recent `opts.keep` (default `offload_keep_images`; 0 = every image) become attachment files, persisted like the stage. Returns how many were offloaded (0 = none left). |
+
+## ctx.context
+
+定義元 `types/mare/services/session.lua`.
+
+| | |
+|---|---|
+| `ctx.context:section(def)` |  |
+| `ctx.context:remove(name)` | Hide a section by name in every scope (global and agent-specific) until the caller is disposed; sections registered under that name later stay hidden too. |
+| `ctx.context:variable(name, fn)` | A `{{name}}` for interpolated sections (name: ^[a-z][a-z0-9_]*$), withdrawn when the caller is disposed; registered twice is an error. Built in: model, provider, cwd, os, shell. |
+| `ctx.context:system_prompt(model, agent)` | The assembled prompt (cached per model and agent); raises when it can't be built. `agent` defaults to this VM's own (a sub-agent's label, nil in the main session). |
+| `ctx.context:replaced()` | "system prompt replaced by &lt;source&gt; — …" while SYSTEM.md or the `system` option replaces the whole default prompt (no sandbox or untrusted-content section is sent), else nil. |
+| `ctx.context:files()` |  |
+| `ctx.context:skills()` |  |
+| `ctx.context:templates()` | Prompt templates (`<config dir>/prompts/*.md`, plus `.mare/prompts/*.md` in a trusted project; option `prompt_dirs`), each registered as `/name` unless a command with that name exists (pi prompt-templates.md). |
+| `ctx.context:expand_template(body, args)` | Fill a template: `$1`…, `$@` / `$ARGUMENTS`, `${1:-default}`, `${@:-default}`, `${@:N}`, `${@:N:L}`; `args` is split shell-style. |
+| `ctx.context:invalidate()` |  |
+
+## ctx.copy
+
+定義元 `types/mare/services/extras.lua`.
+
+| | |
+|---|---|
+| `ctx.copy:last(n)` | Copy the Nth-last response (default 1): a code-block picker when it has code blocks. |
+| `ctx.copy:text(text, target)` | Copy text, reporting the clipboard path used; emits `copy/done`. |
+| `ctx.copy:write(text, lang)` | Write text to mare-copy-&lt;time&gt;.&lt;ext&gt; in the working directory; returns the path. |
+| `ctx.copy:response(n)` | Markdown source of the Nth-last response (1 = last), or nil. |
+| `ctx.copy:blocks(md)` | Fenced code blocks of a Markdown text, in order. |
+| `ctx.copy:align_tables(md)` | Re-pad every GFM table so its columns line up (keeps alignment markers). |
+
+## ctx.images
+
+定義元 `types/mare/services/extras.lua`.
+
+| | |
+|---|---|
+| `ctx.images:show(content)` |  |
+
+## ctx.jobs
+
+定義元 `types/mare/services/agent.lua`.
+
+| | |
+|---|---|
+| `ctx.jobs:start(spec)` |  |
+| `ctx.jobs:track(spec)` | Track anything with the mare.Job interface (sub-agents, terminals) as a job. |
+| `ctx.jobs:get(id, owner)` |  |
+| `ctx.jobs:list(owner)` |  |
+| `ctx.jobs:background(id)` |  |
+| `ctx.jobs:kill(id, reason, opts)` |  |
+| `ctx.jobs:read(id)` | New output with a trailing "[status: ...]" line (consumes it). |
+
+## ctx.llm
+
+定義元 `types/mare/services/llm.gen.lua`, `types/mare/services/llm.lua`.
+
+| | |
+|---|---|
+| `ctx.llm:get_model()` | The session's current model. |
+| `ctx.llm:list_models()` | Every visible model with its abilities, sorted by ref. |
+| `ctx.llm:list_providers()` | Providers and their masked login state; never a secret value. |
+| `ctx.llm:login(provider, opts)` | Run a provider's login. Without key the flow is interactive and needs a connected UI; Lua callers may pass their own say/ask/choose functions. |
+| `ctx.llm:logout(provider)` | Remove every stored credential of a provider (revoked first where possible); kept lists the environment and config sources that cannot be removed here. |
+| `ctx.llm:set_effort(effort, opts)` | Set the reasoning effort of the current model. persistence session\|global (default global) decides whether it is remembered; scope names an override scope; also_global updates the unscoped value as well. |
+| `ctx.llm:set_model(ref, opts)` | Select a model after admitting its context budget; scope session keeps the default, global (the default) also saves it. A compaction error keeps the old selection. |
+| `ctx.llm:reset_session_model()` | Required lifecycle fallback for a session model that cannot be restored. |
+| `ctx.llm:reset_session_effort()` | Required lifecycle fallback for a session effort that cannot be restored. |
+| `ctx.llm:cancel_side_requests(session_id)` | Optional lifecycle extension: cancel auxiliary requests belonging to a session. |
+| `ctx.llm:side_requests_pending(session_id)` | Optional lifecycle extension: whether auxiliary requests still belong to a session. |
+| `ctx.llm:register_provider(p)` |  |
+| `ctx.llm:providers()` |  |
+| `ctx.llm:provider_config(name)` | A provider's merged config (`mare.config.providers[name]`); may carry secrets. |
+| `ctx.llm:login_io(lio)` | The login io for an interactive login: `lio` completed with the connected UI's say/ask/choose. |
+| `ctx.llm:no_browser()` | Whether this frontend cannot open a browser (headless, SSH): logins pick a device flow. |
+| `ctx.llm:efforts()` | The built-in effort levels, lowest first ("off" … "max"). |
+| `ctx.llm:api_key_source(name, envs)` | Where a provider's API key would come from ("init.lua command", "env NAME", "auth.json", …), or nil; never the secret, never runs a command. |
+| `ctx.llm:refresh_models(name, opts)` | Fetch a provider's model catalogue now (also done in the background when it is stale). |
+| `ctx.llm:provider(name)` |  |
+| `ctx.llm:models()` |  |
+| `ctx.llm:recent()` | Recently chosen model refs, most recent first. |
+| `ctx.llm:resolve(ref)` |  |
+| `ctx.llm:current()` |  |
+| `ctx.llm:capabilities(ref)` | Detached JSON-safe capability descriptor for `ref` (default: current model). |
+| `ctx.llm:ready(model)` | Synchronous readiness of this model (default current): provider availability, route and credentials, and any refusal from request/prepare. Does not send a request or refresh auth. |
+| `ctx.llm:prepare(model, opts)` | Prepare this exact model/provider through the same credential refresh and retry owner used by request/prepare, then check readiness. Never switches the selected model or uses fallback. Retryable refresh failures retain the existing bounded-backoff/cached-token behavior. Cancellation/deadline closes the provider callback scope, including an uncooperative callback. RPC prompt admission uses this same service contract; no transport-specific auth path exists. |
+| `ctx.llm:effort()` |  |
+| `ctx.llm:global_effort(model)` |  |
+| `ctx.llm:raw_effort()` |  |
+| `ctx.llm:scoped_effort(scope, model)` |  |
+| `ctx.llm:clear_scope(scope, model, opts)` | Clears a scoped effort (`save ~= false` removes persisted state.json entry too; `save = false` hides it for this session only). |
+| `ctx.llm:set_active_scope(scope, opts)` |  |
+| `ctx.llm:active_scope()` |  |
+| `ctx.llm:clamp_effort(model, effort)` |  |
+| `ctx.llm:effort_options(model)` | Every effort value defined for the model (built-in levels plus options rules add). |
+| `ctx.llm:define_params(rule, layer)` | Model parameters (SPEC §3.3.2 模型参数; engine in plugins/lua/llm/params.lua). A plugin's parameters and wire mappings (provider layer, or "user" for its own config); dropped when the plugin is disposed. |
+| `ctx.llm:param_list(model)` | The model's parameter definitions in order ({id, name, type, list = offered values, options, default, cycleable, statusline, visible, tooltip}). |
+| `ctx.llm:resolve_params(model, opts)` | Every parameter's value by layer and the unsupported-option policy. |
+| `ctx.llm:apply_params(req, wire, opts)` | Writes the request's parameters into wire.body / wire.headers (providers, while building a request). |
+| `ctx.llm:set_param(name, value, opts)` | Sets a parameter of the current model for this session (remembered in state.json `model_params` unless opts.save == false); an option it doesn't offer becomes the nearest. |
+| `ctx.llm:cycle_param(name, dir)` | The next offered option of a `cycleable` parameter (dir +1 / -1, wrapping). |
+| `ctx.llm:explain_params(ref)` | The effective parameters of a model: value, source layer, the exact wire fields, options. |
+| `ctx.llm:explain_lines(ref)` |  |
+| `ctx.llm:route_of(model)` | The route a model's requests take and the layer that chose it ("mare.model", `model_routes "<glob>"`, "built-in catalogue", "models.dev (&lt;protocol&gt;)", "provider default", or "provider" for a provider with one route). |
+| `ctx.llm:login_api_key(name, title, lio)` |  |
+| `ctx.llm:register_wire(name, stream, describe)` | Registers a wire format another provider can route models over ("openai-responses", "anthropic-messages"); dropped when the plugin is disposed. `stream(endpoint, req, sink)`: endpoint = {provider, label, url, headers, key?, auth? = "x-api-key"\|"bearer", session_header?, drop_fields?, custom_tools?, transport?, replay_unsigned_thinking?}. `describe` tells others how to use it without knowing its plugin: `route` makes that params route known (init.lua `mare.params` rules may map it), `path` is appended to a gateway route's address, `auth` lists the key styles it sends (the default first). Declare the name in the plugin's definition too (`wires = { name }`). |
+| `ctx.llm:wire(name)` | The registered wire `name` and the plugin that registered it, or nil. |
+| `ctx.llm:describe_wire(name)` | The registered wire's `describe` (a copy), or nil when no plugin registers it now. |
+| `ctx.llm:wire_owner(name)` | The plugin of wire `name`: the one that registered it, else the first whose definition declares it (`wires = { name }`, also while that plugin is off or failed), or nil. |
+| `ctx.llm:remember_param(ref, name, value)` | Remembers a parameter value for a model in state.json `model_params`. Never from a child process. |
+| `ctx.llm:note_param(model, note)` | Records an adjustment (shown in /profile, event `llm/params-adjusted`). |
+| `ctx.llm:params_log()` | Recent adjustments (clamped / passed as is / on a model switch), oldest first. |
+| `ctx.llm:spawn_params(model_ref)` | What a sub-agent on `model_ref` starts with in its agent layer (mare-host asks at `mare.agent.spawn`; the spawn's `effort` and `params` go on top): this session's resolved values when it is the current model, nil for another model (that one uses its remembered values or defaults). |
+| `ctx.llm:stream(req, sink)` | Retries per SPEC §8.1 (shared classifier; Retry-After over `retry_after_max_ms` fails at once; overloaded at most `overloaded_retries`; ±10% jitter; transport retries on a fresh connection); every provider gets an idle watchdog (`stream_idle_timeout_ms` × effort: high ×2, xhigh ×3, max ×4) and the same budget for response headers; SSE lines / events over `sse_max_line_bytes` / `sse_max_event_bytes` (16 MiB each) are a malformed_response. The provider sees a converted copy of the history (SPEC §5.3.1); a request that crashed mare `crash_limit` times is refused (error_kind crash_limit). `no_fallback`: never answer with `fallback_models` (the agent sets it during a persistence fault, SPEC §3.6 part four); `purpose`: reported with `llm/usage` ("agent" for the conversation's own requests, "compact", "title", …; default "other"). |
+| `ctx.llm:classify(err, cancelled)` | The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable limits → retryable → context overflow. |
+| `ctx.llm:http_error(label, resp, opts)` | An error table for a non-2xx provider response: message/code/type, Retry-After (seconds, HTTP date, retry-after-ms), x-should-retry, context overflow, 413 body too large, 401/403 auth. |
+| `ctx.llm:close_response(resp)` | Close a provider response now (its connection is released at once, not at GC); a response without `close` (a transport plugin's) is left alone. |
+| `ctx.llm:with_response(resp, fn)` | Run `fn(resp)` and close the response on every exit (end, error, cancel); errors re-raised. |
+| `ctx.llm:stream_error(label, e, opts)` | A provider's mid-stream error event as an error table classified like an HTTP error: `code`, `type`, `status` go through the same mapping (overflow, quota, rate limit, overloaded, auth). |
+| `ctx.llm:transform_messages(messages, model, tools, policy)` | The history as the target model will see it (never written back): other models' thinking → text (no signatures), tool ids normalized, calls to tools no longer offered → text, images → paths when the model takes none. |
+| `ctx.llm:fingerprint(req)` | The crash-guard key of a request (session, model, tail of the history). |
+| `ctx.llm:invalidate_api_key(provider)` | Drop the cached key of a key helper (`api_key = {cmd=...}`): the next call runs it again. |
+| `ctx.llm:complete(req)` | Non-streaming convenience: returns the assistant message. |
+| `ctx.llm:supports_remote_compact(model)` | Whether compact_remote can work for `model` (default: the current model): its provider has a compaction endpoint and the model doesn't set `remote_compact = false`. |
+| `ctx.llm:compact_remote(req)` | Provider-side compaction; nil, err, kind when it failed: kind "unsupported" / "server" / "transport" / "invalid" allow a local fallback, "cancelled" / "policy" stop the compaction. |
+| `ctx.llm:text_of(msg)` |  |
+| `ctx.llm:auth_get(key)` |  |
+| `ctx.llm:auth_set(key, value, opts)` |  |
+| `ctx.llm:logged_in()` | Providers with something stored in auth.json. |
+| `ctx.llm:credential_sources(provider)` | Every credential present for a provider, the one in use first (never the secret). |
+| `ctx.llm:status_lines()` | One line per provider (method, masked account, OAuth expiry) plus warnings for overridden sources. |
+| `ctx.llm:auth_status(provider)` | JSON-safe masked credential status for all providers (or one provider). |
+| `ctx.llm:has_auth(key)` | Whether auth.json holds a credential under `key`. Never returns the value, so status and readiness checks need no access to secrets. |
+| `ctx.llm:has_credentials()` | Some provider has a usable credential (or the current model needs none). |
+| `ctx.llm:alias_target(name)` | What an alias (`mare.model{ alias = ... }`, built-in `sonnet` / `opus` / `haiku`) points at. |
+| `ctx.llm:refresh_catalog(opts)` | Refresh model lists (merged with models.dev metadata). |
+| `ctx.llm:api_key(provider, env_names)` |  |
+| `ctx.llm:has_api_key(provider, env_names)` |  |
+| `ctx.llm:base_url(provider, default)` |  |
+
+## ctx.mcp
+
+定義元 `types/mare/mcp.lua`.
+
+| | |
+|---|---|
+| `ctx.mcp:catalog(tier)` | Prepare/discover one exposure tier using existing lazy connection and tool registration. codemode tools are registered with nested exposure, excluded from default declarations. Use returned names in tools:definitions(model,names), then ToolContext.bind_tools(). Hidden/disabled/rejected tools are excluded; failures may return an incomplete catalog. |
+| `ctx.mcp:status()` |  |
+| `ctx.mcp:list(opts)` |  |
+| `ctx.mcp:connect(name)` |  |
+| `ctx.mcp:reconnect(name)` |  |
+| `ctx.mcp:resources(opts)` |  |
+| `ctx.mcp:read(server, uri)` |  |
+| `ctx.mcp:prompts(opts)` |  |
+| `ctx.mcp:get(server, name, arguments)` |  |
+
+## ctx.message
+
+定義元 `types/mare/services/message.lua`.
+
+| | |
+|---|---|
+| `ctx.message:register_type(custom_type, spec)` |  |
+| `ctx.message:unregister_type(custom_type)` |  |
+| `ctx.message:get_type(custom_type)` |  |
+| `ctx.message:types()` |  |
+| `ctx.message:append(msg, delivery)` |  |
+
+## ctx.permissions
+
+定義元 `types/mare/services/agent.lua`.
+
+| | |
+|---|---|
+| `ctx.permissions:request(profile, opts)` | Request structured permissions through the ordinary tool policy/approval/execution chain. |
+| `ctx.permissions:grants()` | Detached snapshot of this turn's and session's grants. |
+| `ctx.permissions:describe_request(call, expected)` | Describe the frozen call's structured permission request without granting it. |
+| `ctx.permissions:resolve_request(call, constraints, scope, expected)` | Intersect approval constraints with the frozen request and current policy. A changed binding raises an error. Returns nil without a pending request. The resulting receipt records policy revision/generation for commit_request to recheck. |
+| `ctx.permissions:commit_request(call)` | Recheck and commit the previously resolved request immediately before execution. |
+| `ctx.permissions:preset()` |  |
+| `ctx.permissions:set(name, opts)` | Switch preset (`confirm` asks before the first switch to full access). |
+| `ctx.permissions:presets()` |  |
+| `ctx.permissions:rules()` | Effective rules: init.lua `rules`, persisted ("always allow") and session rules. |
+| `ctx.permissions:check(call, info)` | The vote this plugin casts for a call (for UIs and tests). |
+| `ctx.permissions:rule_verdict(call, info)` | What the configured and remembered rules alone decide about a call (this agent's session-only rules aside): the host escalates a sub-agent sharing this configuration by it. |
+| `ctx.permissions:describe(name)` | A preset's description (built-in or added through the `presets` option). |
+| `ctx.permissions:add_rules(rules)` | Add a rule source owned by the calling plugin (removed when it is disposed). |
+| `ctx.permissions:policy_revision()` |  |
+| `ctx.permissions:is_partial()` |  |
+
+## ctx.pkg
+
+定義元 `types/mare/services/extras.lua`.
+
+| | |
+|---|---|
+| `ctx.pkg:news()` | Show NEWS.md sections for mare / enabled extras whose version changed since last seen. |
+
+## ctx.query
+
+定義元 `types/mare/services/query.lua`.
+
+| | |
+|---|---|
+| `ctx.query:register(name, def)` | Register capability operations owned by this caller; removed automatically on disposal. In-process callbacks execute in a narrowed strict read-only/deny-all-network lifetime. Missing/opaque source capabilities are not locally enforceable and cannot execute. Underlying primitives enforce the frozen policy. Do not use host/background callbacks as a source of read authority. |
+| `ctx.query:providers()` |  |
+| `ctx.query:supports(operation)` |  |
+| `ctx.query:call(operation, args, opts)` | Requires an execution context (tool or policy-bound RPC). Fails closed when provider disappears; does not retry another provider. Cursors are bound to registration generation. |
+
+## ctx.review
+
+定義元 `types/mare/services/extras.lua`.
+
+| | |
+|---|---|
+| `ctx.review:run(target)` |  |
+| `ctx.review:viewer(only)` |  |
+
+## ctx.session
+
+定義元 `types/mare/services/session.lua`.
+
+| | |
+|---|---|
+| `ctx.session:record(kind, data, opts)` | A plugin's own record ({type="custom", kind, data}); outside the message tree. When `opts.sync` is true, creates the session file if needed, flushes and fsyncs before returning, and refuses disabled, read-only or unstable sessions. |
+| `ctx.session:records(kind, opts)` |  |
+| `ctx.session:set_sandbox_mode(spec)` | Switch this session's sandbox policy: logged in the session, effective from the next call, restored on resume (emits `sandbox/changed {policy}`). |
+| `ctx.session:set_default_sandbox_mode(spec)` | Optional permissions integration: retain the configured default policy used by a new session or by a resumed session with no sandbox/mode record. This does not change the current policy. |
+| `ctx.session:info()` | `ephemeral`: `--no-session` — nothing is persisted, no resume, no crash recovery (SPEC §5.1) `readonly`: a read-only view; `unstable`: its end still moved on the re-read (SPEC §3.6) `planned`: where the file is or will be (fixed per session, before the first message); `generation`: a new opaque value whenever a session is loaded or replaced; `children_dir`: directory containing this session service's agents/ tree; `resume_error`: why -c / --resume found nothing at startup (headless exits 1 on it) `crashed`: the run that last wrote this resumed session never closed it cleanly (no `{type="state", state="closed"}` after its last "running" marker, SPEC §3.6 part four) |
+| `ctx.session:available()` | Whether the session store can be used now (the commands' "session" availability): false under `--no-session`, in a child agent and during a persistence fault, with the reason ("without a saved session (--no-session)", "in a child agent", ...). |
+| `ctx.session:child(spec)` | A sub-session (e.g. a sub-agent conversation): `<session dir>/agents/<run_id>/<seq>-<label>.jsonl` in the normal session format, locked for writing like any session. The header records `parent_session`, `run_id`, `label`, `meta`; then `{type="state", state="running"}`, and "closed" when the handle closes (the agents list reads running / done / crashed from them). Closed when the caller is disposed. `meta` the agents list reads: `phase`, `task`, `type`. Raises an error without creating a transcript under `--no-session` or in a child agent. |
+| `ctx.session:children(run_id)` | Sub-session files, newest run first. |
+| `ctx.session:short_id(id)` | The shortest prefix (8+ characters) of a session id no other session in the index shares, like git's short hashes: what `-r <id>` and `/resume <id>` resolve back. |
+| `ctx.session:open_transcript(path, title, opts)` | Open any session file — including one still being written — in the transcript view; refreshed live while open. |
+| `ctx.session:entries(opts)` |  |
+| `ctx.session:path_to(leaf)` |  |
+| `ctx.session:leaf()` | The id of the entry the session continues from (nil before the first message). |
+| `ctx.session:load(path)` |  |
+| `ctx.session:new()` |  |
+| `ctx.session:set_leaf(id)` | Move the leaf to an entry of this session (nil: before the first message). Moves only once the move is written; an unknown id is an error. |
+| `ctx.session:set_name(name)` | Written before it takes effect (kept for the first write when there's no file yet). |
+| `ctx.session:rename(name, opts)` | Rename the current session (or another session via `opts.session`) and return its identity/version/leaf. |
+| `ctx.session:label(label, opts)` | Set or clear a label on `opts.target` (default: current leaf) and return updated version/leaf metadata. |
+| `ctx.session:archive(opts)` | Archive the current session (switching to a new one) or another session via `opts.session`. |
+| `ctx.session:unarchive(session)` | Unarchive a session by id (prefix) or path. |
+| `ctx.session:delete(session)` | Delete a session by id (prefix) or path (default: current session, switching to a new one first). |
+| `ctx.session:rewind(before, opts)` | Rewind the conversation to `before` (entry id or nil/false for start) and return updated version/leaf metadata. |
+| `ctx.session:fork(before_id, keep_all, opts)` | New session with the path before `before_id` (or the whole current path with `keep_all`), with the copied entries' labels, prunes, model record and the sandbox mode. `opts.id` / `opts.name`: the new session's id and name (--fork-session --session-id / --name). |
+| `ctx.session:rewind_conversation(before, opts)` | Move back to `before` (an entry id; false/nil = the start), put `text` in the input unless a draft is there, and with `summarize` carry a summary of what was left onto the new position (/rewind "files and conversation" / "summarize from here"). Refused while a turn runs. |
+| `ctx.session:list(all)` |  |
+| `ctx.session:switching()` | True while a session switch is preparing or finishing, or after an indeterminate failure. Agent providers must reject prompt/continue and defer notification wakes during this interval. An indeterminate failure requires a new host/VM; plugin reload does not clear it. |
+| `ctx.session:commit(batch, opts)` | Atomically append accepted user messages and the complete remaining identified inbox. |
+| `ctx.session:append_compaction(summary, first_kept_msg, tokens_before, details, extra)` | Record a compaction entry and return the updated context. |
+| `ctx.session:append_prune(map, meta)` | Record a message-content prune entry and return the updated context. |
+| `ctx.session:live_snapshot()` | Detached live snapshot of the active session for step-bounded history queries. |
+| `ctx.session:claim_operation(identity, cancel)` | Claim or replay one generic operation; concurrent duplicates wait on the same writer. |
+| `ctx.session:release_operation(claim, reason)` | Release an uncommitted claim and wake duplicates. Never changes durable state. |
+| `ctx.session:hold()` | Optional. Bind a call to the current session: switches are refused (retry) until every hold is released, so the call never acts on or reports another session. |
+| `ctx.session:transition(spec, opts)` | Portable clean-context ("new") or workspace transition orchestration. Inside tools with `defer = true`, pass `cancel = tctx.run_cancel` (turn-scoped), NOT `tctx.cancel` (which expires on tool return); omitted `cancel` during an active turn also binds to turn abort. When `spec.initial` is present, its owner-bound `"pending"` record is persisted durably in the target commit before emitting `session/transition-committed`, then settled (reporting prompt/continue errors via `session/transition-failed` and retrying unsettled work safely on crash recovery) before `session/transition-finished` is emitted. |
+
+## ctx.status
+
+定義元 `types/mare/services/session.lua`.
+
+| | |
+|---|---|
+| `ctx.status:get()` | The current state. |
+
+## ctx.terminal
+
+定義元 `types/mare/services/terminal.lua`.
+
+| | |
+|---|---|
+| `ctx.terminal:open(opts)` |  |
+| `ctx.terminal:send(opts)` |  |
+| `ctx.terminal:read(opts)` |  |
+| `ctx.terminal:signal(opts)` |  |
+| `ctx.terminal:resize(opts)` |  |
+| `ctx.terminal:close(opts)` |  |
+| `ctx.terminal:list()` |  |
+
+## ctx.theme
+
+定義元 `types/mare/services/theme.gen.lua`, `types/mare/services/theme.lua`.
+
+| | |
+|---|---|
+| `ctx.theme:cancel_preview()` | End the current preview. |
+| `ctx.theme:get()` | The active theme snapshot. |
+| `ctx.theme:list()` | Installed and registered themes, sorted by name. |
+| `ctx.theme:override(id, styles)` | An owned style layer; later layers win, config.theme and explicit ui.style win over layers. Replacing a layer id keeps one layer; an older registration cannot remove its replacement. |
+| `ctx.theme:preview(name)` | Preview a theme. Affects rendering only, never the preference; ends with its caller. |
+| `ctx.theme:register(definition)` | Register a theme owned by the caller. Duplicate or invalid definitions fail without changing state; releasing the registration removes only it, and releasing the selected theme restores auto. |
+| `ctx.theme:select(name, opts)` | Validate, optionally save atomically, then publish the selection. save defaults to false (process only); init.lua still wins on the next start. |
+| `ctx.theme:inspect()` | Builtin, dynamic, inactive and override-only tokens. |
+
+## ctx.tools
+
+定義元 `types/mare/services/agent.lua`.
+
+| | |
+|---|---|
+| `ctx.tools:register(name, def)` |  |
+| `ctx.tools:shadow(name, def)` | Re-register a copy returned by get; it is revoked with its exact parent version. |
+| `ctx.tools:command(def)` |  |
+| `ctx.tools:get(name)` |  |
+| `ctx.tools:list()` |  |
+| `ctx.tools:snippets(model)` | Prompt snippets for tools enabled for the given model, in registration order. |
+| `ctx.tools:definitions(model, names)` |  |
+| `ctx.tools:bind_declarations(declarations)` | Bind the declarations returned for this request. The tokens are opaque. |
+| `ctx.tools:execute(call, opts)` | The one guarded entry for running a tool (SPEC §3.6 part one): `tool/rewrite` → schema check → frozen snapshot + hash → `tool/before` vote → approval bound to the snapshot → re-check (hash, cwd, policy generation, tool definition; any change restarts from the rewrite, at most 3 times) → `on_state("started")` → controlled execution. Any caller — including a replacement agent loop using this service — goes through it. `on_state` is required for persistent sessions; `--no-session` and child mode may omit it. The caller must persist the result and completed marker; replacing this Lua service or bypassing it does not enforce this pipeline. `opts.sandbox` can only narrow the voted policy. Returns the result and frozen call. |
+| `ctx.tools:edit_mode(model)` |  |
+| `ctx.tools:observe(path, data)` | Read-before-edit records (SPEC §5.4): record that the agent has seen `path` now (`data` = its content when already read; a missing file is recorded as absent). Emits `fs/observed`. |
+| `ctx.tools:observation(path)` |  |
+| `ctx.tools:fs_guard(path, verb, tool)` | The guard edit tools run before writing: verb "edit" (must exist and have been read, unchanged since) or "write" (create; overwriting needs a read). Also dispatches the policy events `fs/edit-intent` / `fs/write-intent` {path, tool, exists, observation}. |
+| `ctx.tools:fs_commit(path, content, cur, tool, opts)` | Atomic, version-checked write after fs_guard (re-compares right before writing; creates new files without clobbering; records the new version). |
+| `ctx.tools:with_file_lock(paths, fn)` | Run `fn` with the in-process mutation lock of every file in `paths` (pi file-mutation-queue: keyed by realpath, taken in sorted order). Edit tools wrap guard + commit in it. |
+| `ctx.tools:readonly(name)` |  |
+| `ctx.tools:side_effect(name)` |  |
+| `ctx.tools:disable(name)` |  |
+| `ctx.tools:enable(name)` |  |
+| `ctx.tools:shell_command(cmd)` |  |
+| `ctx.tools:shell()` | The shell model commands default to (Windows: Git Bash; PowerShell, with `msys_blocked = true`, inside the default-tier sandbox where Git Bash cannot start — SPEC §2.2). |
+| `ctx.tools:process_env()` |  |
+| `ctx.tools:env_policy()` |  |
+| `ctx.tools:register_executor(id, definition)` |  |
+| `ctx.tools:executor(exposure)` |  |
+| `ctx.tools:touch()` | Bump the tool registry generation (e.g. after deferred tool loading changes). |
+
+## ctx.ui
+
+定義元 `types/mare/presentations.lua`, `types/mare/services/session.lua`, `types/mare/ui.lua`.
+
+| | |
+|---|---|
+| `ctx.ui:markdown_presenter(language, def)` | Topmost registration for a language wins. Removing it restores the previous provider. Disposing the registering caller removes it and cancels its work. Callback results are bounded immutable snapshots. nil/invalid/error/timeout leaves original code. Opening fences keep source unless preview=true; closed blocks are scheduled once per source/profile. This service grants no permission to execute helpers: use the public guarded tools pipeline. |
+| `ctx.ui:markdown_document(id, source, opts)` | id is caller-scoped (nonempty printable text, &lt;=256 bytes), source &lt;=8MiB. Replacing source cancels obsolete work; unchanged occurrences can retain their in-flight request/result. base_node preserves custom message wrappers: only Markdown children matching source gain presentations. The expanded transcript retains the original Markdown source. |
+| `ctx.ui:markdown_snapshot(id)` |  |
+| `ctx.ui:markdown_cancel(id)` | Cancel outstanding work and display source. Resize/theme changes do not restart a cancelled document; an explicit markdown_document call starts a new request. Does not claim that an external process tree or remote effect has stopped. |
+| `ctx.ui:markdown_forget(id)` | Remove a document and reject all late results. Caller disposal removes all its documents; session replacement forgets the previous generation. Cancellation is cooperative. |
+| `ctx.ui:markdown_presenters()` |  |
+| `ctx.ui:widget(id, def)` | `render(width, max_height)`: max_height = rows the widget area may currently use. |
+| `ctx.ui:status(id, def)` |  |
+| `ctx.ui:invalidate(id)` |  |
+| `ctx.ui:key(key, fn, desc)` |  |
+| `ctx.ui:action(name, fn, opts)` | A named key action (`mare.keymap.action`), removed when the plugin is disposed. |
+| `ctx.ui:card(spec)` | Emit a durable, reflowable titled markdown card in the transcript. When `spec.persist` is true, confirms owner-bound durable `session:record` persistence (`sync = true`) before pushing UI blocks or emitting `"ui/card"`; returns `nil, err` on failure. |
+| `ctx.ui:renderer(kind, r)` | A renderer (`mare.ui.renderer`), removed when the plugin is disposed. |
+| `ctx.ui:style(name, spec)` | Set a named style (`mare.ui.style`); the previous value returns when the plugin is disposed. |
+| `ctx.ui:editor(t)` |  |
+| `ctx.ui:set_editor(text, opts)` |  |
+| `ctx.ui:editor_hint(text)` |  |
+| `ctx.ui:editor_config(t)` |  |
+| `ctx.ui:questions(t)` |  |
+| `ctx.ui:entry_renderer(kind, r)` |  |
+| `ctx.ui:markdown_transform(fn, opts)` |  |
+| `ctx.ui:transform_markdown(text, context)` |  |
+| `ctx.ui:artifact_image(artifact, opts)` | Bind a saved output image to the current session generation. Locator/digest/dimensions remain in history; reads use the same output service, with authorization and digest check. |
+
+## ctx.usage
+
+定義元 `types/mare/services/usage.gen.lua`.
+
+| | |
+|---|---|
+| `ctx.usage:context_tokens()` | Tokens occupying the context window after the last request. |
+| `ctx.usage:cost_text(format)` | Cost as text: "$0.1234", "subscription, not billed", or both. |
+| `ctx.usage:get()` | Totals, context tokens and rate limits of the session in one object. |
+| `ctx.usage:quota_lines()` | Subscription quota as display lines, one per window (/status, the statusline). |
+| `ctx.usage:rate_limits()` | Latest subscription quota per provider (the llm/rate-limits event). |
+| `ctx.usage:set_context(tokens, opts)` | Update the context token estimate and emit usage/changed; notify = false is silent. |
+| `ctx.usage:totals()` | The session's totals: reset by a new session, recounted on resume. |
+
+## ctx.web
+
+定義元 `types/mare/services/web.lua`.
+
+| | |
+|---|---|
+| `ctx.web:register_search(backend)` | Returns idempotent disposer; also revoked with the registering plugin. Emits web/providers-changed {kind,id,action="added"\|"removed"}. Inflight calls retain their selected backend snapshot; removal fails with WEB_PROVIDER_REMOVED, never fallback. |
+| `ctx.web:register_fetch(backend)` |  |
+| `ctx.web:providers(kind, model)` |  |
+| `ctx.web:selection(kind, model)` | Selection happens again at execution: configured_missing/configured_unavailable, ambiguous, unavailable, disabled; never a registration-order preference. |
+| `ctx.web:search(request, ctx)` |  |
+| `ctx.web:fetch(request, ctx)` |  |
+
 ## mare
 
 定義元 `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`.
@@ -178,7 +700,7 @@
 | `mare.http.url_encode(s)` |  |
 | `mare.http.build_url(base, query)` |  |
 | `mare.http.websocket(opts)` |  |
-| `mare.http.serve(opts)` | Start a loopback-only HTTP/1.1 + SSE + WebSocket server. Defaults to `127.0.0.1` and ephemeral port `0`. Rejects non-loopback `host` binds and validates incoming `Host` headers against loopback names/IPs (DNS rebinding protection). `max_concurrency` and `max_connections` must be at least 1 and are clamped to Tokio's `Semaphore::MAX_PERMITS`. `close_grace_ms` sets the WebSocket close grace period in milliseconds (default `5000`, non-negative) before aborting a non-draining handler. |
+| `mare.http.serve(opts)` | Start a loopback-only HTTP/1.1 + SSE + WebSocket server. Defaults to `127.0.0.1` and ephemeral port `0`. Rejects non-loopback `host` binds and validates incoming `Host` headers against loopback names/IPs (DNS rebinding protection). `max_concurrency` and `max_connections` must be at least 1 and are clamped to Tokio's `Semaphore::MAX_PERMITS`. `close_grace_ms` sets the WebSocket close grace period in milliseconds (default `5000`, non-negative) before aborting a non-draining handler. `body_stall_ms` bounds how long a request body may stay unread while the client keeps sending, and how long a WebSocket may stay backpressured by a full, unconsumed inbound queue (default `60000`, non-negative); the connection is then cancelled and closed. Cancellation happens early when a disconnect is observable; otherwise the stall timeout is the backstop. |
 
 ## mare.image
 

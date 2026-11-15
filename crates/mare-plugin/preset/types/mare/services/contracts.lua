@@ -166,7 +166,20 @@ local provider_status = object({
 }, { "provider", "logged_in", "overridden" })
 -- Provider snapshot from the llm/rate-limits event (primary?, secondary?, credits?, reached?, …)
 -- plus the time it arrived; the provider decides the other fields.
-local rate_limit = object({ at = number }, { "at" }, true)
+-- one quota window of a subscription (provider-openai wire.lua parse_rate_limits)
+local quota_window = object(
+	{ used_percent = number, window_minutes = number, reset_at = number },
+	{ "used_percent" },
+	true
+)
+local rate_limit = object({
+	at = number,
+	primary = quota_window,
+	secondary = quota_window,
+	credits = string,
+	reached = string,
+	limit_name = string,
+}, { "at" }, true)
 return {
 	["theme"] = {
 		doc = "Replaceable theme service. All returned data is copied and JSON-safe.",
@@ -365,7 +378,12 @@ return {
 			login = {
 				doc = "Run a provider's login. Without key the flow is interactive and needs a connected UI; "
 					.. "Lua callers may pass their own say/ask/choose functions.",
-				callbacks = { "say", "ask", "choose" },
+				-- Lua-only option fields, each with its LuaLS function type
+				callbacks = {
+					say = "fun(text: string)",
+					ask = "fun(title: string, opts?: table): string|nil",
+					choose = "fun(title: string, items: table[]): integer|nil",
+				},
 				expose = "both",
 				params = object({
 					provider = string,

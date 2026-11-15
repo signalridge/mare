@@ -129,7 +129,7 @@ end)
 | 受检通知 | `ctx:emit_checked` | 全部，按顺序。 | 错误会停止分发并传回生产者。 |
 | bail | `ctx:bail` | 按顺序，直到某个返回非 `nil`。 | 第一个非 `nil` 的值就是结果。 |
 | waterfall | `ctx:waterfall` | 按顺序，每个收到当前值。 | 替换值，或 `nil` 表示保持原值。 |
-| 策略 | `ctx:policy` | 按顺序。 | 一票。见下文。 |
+| 策略 | `ctx:policy`、`ctx:policy_with` | 按顺序。 | 一票。见下文。`ctx:policy_with(event, opts, ...)` 接受生产者选项：设了 `require_explicit_approval` 时，没有监听者或全部投 `nil`，结果是 `unavailable` 的拒绝。 |
 | 重写 | `ctx:rewrite` | 按顺序。 | `nil` 表示保持参数，或新的参数表。 |
 
 插件用同样的调用发出自己的事件。使用 `name/verb` 形式的名称，并保证它们在你的插件内唯一。`ctx:declare_local`、`ctx:on_local` 和 `*_local` 分发器让一个通道保持在进程内部，不进入 RPC 和 JSON 事件流。

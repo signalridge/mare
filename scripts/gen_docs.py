@@ -357,21 +357,69 @@ def gen_options(lua: str, lang: str) -> str:
 # --- Lua API -------------------------------------------------------------------------------
 
 FUNC = re.compile(r"^function (mare(?:\.\w+)*[.:]\w+)\((.*?)\) end")
+METHOD = re.compile(r"^function (\w+):(\w+)\((.*?)\) end")
+CLASS = re.compile(r"^---@class ([\w.]+)")
+LOCAL = re.compile(r"^local (\w+) = \{\}")
+SERVICE_FIELD = re.compile(r"^---@field ([\w-]+) ([\w.]+)", re.M)
+
+
+def service_fields(types: Path) -> dict[str, str]:
+    """Class -> how a plugin reaches it: `mare.UsageService` -> `ctx.usage`, `mare.Ctx` -> `ctx`
+    (from ctx.lua)."""
+    ctx = (types / "mare/services/ctx.lua").read_text(encoding="utf-8")
+    fields = {cls: f"ctx.{field}" for field, cls in SERVICE_FIELD.findall(ctx)}
+    # ctx itself: its methods (`ctx:policy_with`) are in-process plugin API too
+    fields["mare.Ctx"] = "ctx"
+    return fields
 
 
 def gen_lua_api(lang: str) -> str:
     types = PRESET / "types"
+    services = service_fields(types)
     groups: dict[str, list[tuple[str, str, str]]] = {}
     for path in sorted(types.rglob("*.lua")):
         rel = path.relative_to(types).as_posix()
         doc: list[str] = []
+        # `---@class C` then `local X = {}`: methods `function X:m(` belong to class C
+        # (or a class of this file with the local's name, e.g. `mare.Ctx` ... `local Ctx = {}`
+        # with other classes declared in between)
+        pending: str | None = None
+        locals_: dict[str, str] = {}
+        classes: list[str] = []
         for line in path.read_text(encoding="utf-8").splitlines():
+            c = CLASS.match(line)
+            local = LOCAL.match(line)
+            if c:
+                pending = c.group(1)
+                classes.append(pending)
+            elif local:
+                name = local.group(1)
+                named = next((k for k in classes if k.rsplit(".", 1)[-1] == name), None)
+                if named or pending:
+                    locals_[name] = named or pending
+                pending = None
+            elif not line.startswith("---"):
+                pending = None
             if line.startswith("---"):
                 body = line[3:].strip()
                 if not body.startswith("@"):
                     doc.append(body)
                 continue
             m = FUNC.match(line)
+            service = METHOD.match(line)
+            field = service and services.get(locals_.get(service.group(1), ""))
+            if not m and field:
+                # a service method (contract-generated or hand-written), under its ctx field
+                name, params = service.group(2), service.group(3)
+                if not name.startswith("_"):
+                    entries = groups.setdefault(field, [])
+                    sig = f"{field}:{name}({params})"
+                    summary = " ".join(doc).strip()
+                    dup = next((i for i, e in enumerate(entries) if e[0] == sig), None)
+                    if dup is None:
+                        entries.append((sig, summary, rel))
+                    elif summary and not entries[dup][1]:
+                        entries[dup] = (sig, summary, rel)
             if m:
                 full, params = m.group(1), m.group(2)
                 if "._" not in full and not full.split(".")[-1].startswith("_"):
@@ -576,6 +624,16 @@ def gen_rpc(catalog: dict, lang: str) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+def stale_pages(pages: dict[str, str]) -> list[str]:
+    """The pages (relative path -> generated content) whose file differs: what --check reports."""
+    return [
+        rel
+        for rel, content in pages.items()
+        if not (ROOT / rel).exists()
+        or (ROOT / rel).read_text(encoding="utf-8") != content
+    ]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -595,7 +653,8 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    stale = []
+    stale: list[str] = []
+
     commands = registered_commands(args.mare)
     catalog = rpc_schema(args.mare)
     for lang in LANGS:
@@ -606,12 +665,11 @@ def main() -> int:
             f"docs/{lang}/extend/lua-api.md": gen_lua_api(lang),
             f"docs/{lang}/reference/rpc.md": gen_rpc(catalog, lang),
         }
-        for rel, content in pages.items():
-            path = ROOT / rel
-            if args.check:
-                if not path.exists() or path.read_text(encoding="utf-8") != content:
-                    stale.append(rel)
-            else:
+        if args.check:
+            stale += stale_pages(pages)
+        else:
+            for rel, content in pages.items():
+                path = ROOT / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8")
     synced = sync_versions(catalog["protocolVersion"], args.check)

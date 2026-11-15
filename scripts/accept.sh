@@ -174,6 +174,7 @@ else
 	skip "lua public API lint" "lua-language-server or ast-grep not installed"
 fi
 step "acceptance selftests" python3 scripts/test_accept.py
+step "gen_docs selftests" python3 scripts/test_gen_docs.py
 case "$(uname -s)" in
 	MINGW*|MSYS*|CYGWIN*|Windows_NT) skip "PTY cleanup selftests" "Unix PTY only" ;;
 	*) step "PTY cleanup selftests" python3 crates/mare-cli/tests/test_pty_cleanup.py ;;

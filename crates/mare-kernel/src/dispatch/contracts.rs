@@ -65,9 +65,10 @@ pub struct MethodSpec {
     /// A lua/spi method that performs a public operation of the same service (`select_model`
     /// performs `set_model`): calling it needs that operation's authorization.
     pub authorizes: Option<String>,
-    /// Option fields a Lua caller may pass as functions (`login`'s `say`/`ask`/`choose`). They
-    /// have no wire form: JSON callers never send them, the proxy does not encode them.
-    pub callbacks: Vec<String>,
+    /// Option fields a Lua caller may pass as functions (`login`'s `say`/`ask`/`choose`), each
+    /// with its LuaLS function type. They have no wire form: JSON callers never send them, the
+    /// proxy does not encode them.
+    pub callbacks: BTreeMap<String, String>,
 }
 
 /// May work done for a restricted caller (a peer's request) call `method`? Default deny: a
@@ -372,10 +373,16 @@ fn parse_method(lua: &Lua, service: &str, method: &str, table: Table) -> mlua::R
         return Err(error(service, format!("remote method `{method}` is its own operation; drop authorizes")));
     }
     let callbacks = match table.get::<Value>("callbacks")? {
-        Value::Nil => vec![],
-        Value::Table(list) => list.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?,
-        _ => return Err(error(service, format!("`{method}` callbacks must be a list"))),
+        Value::Nil => BTreeMap::new(),
+        Value::Table(map) => map
+            .pairs::<String, String>()
+            .collect::<mlua::Result<BTreeMap<_, _>>>()
+            .map_err(|_| error(service, format!("`{method}` callbacks map each name to its LuaLS function type")))?,
+        _ => return Err(error(service, format!("`{method}` callbacks map each name to its LuaLS function type"))),
     };
+    if let Some((name, _)) = callbacks.iter().find(|(_, t)| !t.starts_with("fun(")) {
+        return Err(error(service, format!("`{method}` callback `{name}` needs a LuaLS function type (`fun(...)`)")));
+    }
     if !callbacks.is_empty() && !rest {
         return Err(error(service, format!("`{method}` callbacks are fields of the trailing opts (`...`)")));
     }
@@ -510,7 +517,7 @@ pub fn positional_object(lua: &Lua, spec: &MethodSpec, args: mlua::MultiValue) -
                 let copy = lua.create_table()?;
                 for pair in options.pairs::<Value, Value>() {
                     let (key, field) = pair?;
-                    let callback = matches!(&key, Value::String(k) if spec.callbacks.iter().any(|c| k.as_bytes().as_ref() == c.as_bytes()))
+                    let callback = matches!(&key, Value::String(k) if spec.callbacks.keys().any(|c| k.as_bytes().as_ref() == c.as_bytes()))
                         && matches!(field, Value::Function(_));
                     if !callback {
                         copy.raw_set(key, field)?;
@@ -581,6 +588,10 @@ end
 
 /// The LuaLS type of a JSON Schema (the subset contracts use).
 fn luals_type(schema: &Json) -> String {
+    // a Lua-only field (a callback) carries its LuaLS type; a union return is parenthesized
+    if let Some(Json::String(kind)) = schema.get("luals") {
+        return wrap(kind);
+    }
     if let Some(values) = schema.get("enum").and_then(Json::as_array) {
         return values.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("|");
     }
@@ -611,17 +622,28 @@ fn wrap(t: &str) -> String {
 fn object_type(schema: &Json) -> String {
     let required: BTreeSet<&str> =
         schema.get("required").and_then(Json::as_array).into_iter().flatten().filter_map(Json::as_str).collect();
+    // `additionalProperties`: a schema types the other fields; `true` allows any; absent or
+    // false closes the object
+    let extra = match schema.get("additionalProperties") {
+        Some(Json::Object(values)) => Some(luals_type(&Json::Object(values.clone()))),
+        Some(Json::Bool(true)) => Some("any".to_owned()),
+        _ => None,
+    };
     match schema.get("properties").and_then(Json::as_object) {
         Some(properties) if !properties.is_empty() => {
-            let fields: Vec<String> = properties
+            let mut fields: Vec<String> = properties
                 .iter()
                 .map(|(k, v)| format!("{k}{}: {}", if required.contains(k.as_str()) { "" } else { "?" }, luals_type(v)))
                 .collect();
+            // fields beyond the named ones keep their type too
+            if let Some(values) = extra {
+                fields.push(format!("[string]: {values}"));
+            }
             format!("{{{}}}", fields.join(", "))
         }
-        _ => match schema.get("additionalProperties") {
-            Some(Json::Object(values)) => format!("table<string, {}>", luals_type(&Json::Object(values.clone()))),
-            _ => "table".to_owned(),
+        _ => match extra {
+            Some(values) => format!("table<string, {values}>"),
+            None => "table".to_owned(),
         },
     }
 }
@@ -660,17 +682,24 @@ pub fn luals_types(service: &str, class: &str, contract: &ServiceContract) -> St
             names.push(name.clone());
         }
         if spec.rest {
-            let rest: serde_json::Map<String, Json> = properties
+            // the trailing opts: the params not named in order, with their required list and
+            // their additionalProperties; opts itself is optional only when nothing in it is
+            let mut rest: serde_json::Map<String, Json> = properties
                 .into_iter()
                 .flatten()
                 .filter(|(k, _)| !spec.order.contains(k))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect();
-            let mut opts = object_type(&json!({"type":"object","properties":rest}));
-            if !spec.callbacks.is_empty() {
-                opts = format!("{opts} Lua may add functions: {}", spec.callbacks.join(", "));
+            for (name, kind) in &spec.callbacks {
+                rest.insert(name.clone(), json!({ "luals": kind }));
             }
-            let _ = writeln!(out, "---@param opts? {opts}");
+            let rest_required: Vec<&str> = required.iter().copied().filter(|k| rest.contains_key(*k)).collect();
+            let mut schema = json!({ "type": "object", "properties": rest, "required": rest_required });
+            if let Some(extra) = spec.params.get("additionalProperties") {
+                schema["additionalProperties"] = extra.clone();
+            }
+            let optional = if rest_required.is_empty() { "?" } else { "" };
+            let _ = writeln!(out, "---@param opts{optional} {}", object_type(&schema));
             names.push("opts".to_owned());
         }
         if spec.registration {

@@ -129,7 +129,7 @@ end)
 | Checked notify | `ctx:emit_checked` | すべて、順番に。 | エラーでディスパッチが止まり、発行側に届きます。 |
 | Bail | `ctx:bail` | `nil` 以外を返すものが現れるまで、順番に。 | 最初の `nil` 以外の値が結果になります。 |
 | Waterfall | `ctx:waterfall` | 順番に。それぞれが現在の値を受け取ります。 | 置き換える値。値を保持するには `nil`。 |
-| Policy | `ctx:policy` | 順番に。 | 投票。後述。 |
+| Policy | `ctx:policy`、`ctx:policy_with` | 順番に。 | 投票。後述。`ctx:policy_with(event, opts, ...)` はプロデューサーのオプションを受け取ります。`require_explicit_approval` を指定すると、リスナーがいない場合やすべて `nil` の場合は `unavailable` の拒否になります。 |
 | Rewrite | `ctx:rewrite` | 順番に。 | 引数を保持するには `nil`、または新しい引数のテーブル。 |
 
 プラグインも、同じ呼び出しで独自のイベントを発行できます。`name/verb` の形式の名前を使い、プラグイン内で一意にしてください。`ctx:declare_local`、`ctx:on_local` と `*_local` ディスパッチャーは、チャンネルをプロセス内に閉じ込め、RPC と JSON のイベントストリームには出しません。

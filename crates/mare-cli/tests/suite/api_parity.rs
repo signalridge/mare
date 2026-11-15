@@ -789,3 +789,71 @@ fn a_type_only_change_changes_the_generated_declaration() {
     assert_ne!(base, render("integer", "string"), "a parameter type change must show");
     assert_ne!(base, render("string", "boolean"), "a result type change must show");
 }
+
+/// One-method contract `s.f` from a Lua literal of the method's fields.
+fn render_method(fields: &str) -> String {
+    let lua = mlua::Lua::new();
+    let value: mlua::Value = lua
+        .load(format!("return {{ s = {{ methods = {{ f = {{ doc = 'f', expose = 'both', {fields} }} }} }} }}"))
+        .eval()
+        .unwrap();
+    let contracts = mare_kernel::contracts::parse_contracts(&lua, value).unwrap();
+    mare_kernel::contracts::luals_types("s", "S", &contracts["s"])
+}
+
+/// Counter-test: a field of the trailing opts becoming required changes the declaration (opts
+/// is then required too), so a stale optional signature fails the freshness check.
+#[test]
+fn a_required_trailing_option_changes_the_generated_declaration() {
+    let render = |required: &str| {
+        render_method(&format!(
+            "result = {{ type = 'string' }}, order = {{ 'x', '...' }}, params = {{ type = 'object', properties = {{ x = {{ type = 'string' }}, \
+             save = {{ type = 'boolean' }} }}, {required}additionalProperties = false }}"
+        ))
+    };
+    // without a `required` list, and with save required
+    let optional = render("");
+    assert!(optional.contains("---@param opts? {save?: boolean}"), "{optional}");
+    let required = render("required = { 'save' }, ");
+    assert!(required.contains("---@param opts {save: boolean}"), "{required}");
+}
+
+/// Counter-test: an object with named fields also types its other fields
+/// (`additionalProperties`); changing only that type changes the declaration.
+#[test]
+fn an_additional_properties_type_change_changes_the_generated_declaration() {
+    let render = |extra: &str| {
+        render_method(&format!(
+            "result = {{ type = 'object', properties = {{ a = {{ type = 'string' }} }}, \
+             additionalProperties = {{ type = '{extra}' }} }}"
+        ))
+    };
+    let base = render("string");
+    assert!(base.contains("---@return {a?: string, [string]: string}"), "{base}");
+    assert_ne!(base, render("integer"), "an additionalProperties type change must show");
+}
+
+/// The Lua-only types the hand-written declarations had stay in the generated ones: login's
+/// callback signatures, the quota fields of rate limits.
+#[test]
+fn generated_declarations_keep_lua_only_types() {
+    let dir = preset().join("types/mare/services");
+    let llm = std::fs::read_to_string(dir.join("llm.gen.lua")).unwrap();
+    for callback in [
+        "say?: fun(text: string)",
+        "ask?: (fun(title: string, opts?: table): string|nil)",
+        "choose?: (fun(title: string, items: table[]): integer|nil)",
+    ] {
+        assert!(llm.contains(callback), "llm.gen.lua lost `{callback}`");
+    }
+    let usage = std::fs::read_to_string(dir.join("usage.gen.lua")).unwrap();
+    let window = "{reset_at?: number, used_percent: number, window_minutes?: number, [string]: any}";
+    for field in [
+        format!("primary?: {window}"),
+        format!("secondary?: {window}"),
+        "credits?: string".to_owned(),
+        "reached?: string".to_owned(),
+    ] {
+        assert!(usage.contains(&field), "usage.gen.lua lost `{field}`");
+    }
+}

@@ -19,7 +19,7 @@ function M:list_providers() end
 
 --- Run a provider's login. Without key the flow is interactive and needs a connected UI; Lua callers may pass their own say/ask/choose functions.
 ---@param provider string
----@param opts? {key?: string, method?: "chatgpt"|"device"|"api_key"|"auto"} Lua may add functions: say, ask, choose
+---@param opts? {key?: string, method?: "chatgpt"|"device"|"api_key"|"auto", ask?: (fun(title: string, opts?: table): string|nil), choose?: (fun(title: string, items: table[]): integer|nil), say?: fun(text: string)}
 ---@return table
 function M:login(provider, opts) end
 
