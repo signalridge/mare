@@ -1,9 +1,11 @@
 //! M11-REPLAY (SPEC §3.7.1 row 15): three-layer replay corpus for real provider sessions.
 //!
 //! 1. Keyless replay (always runs): replays recorded `opencode-go` sessions (`deepseek-v4.1-flash`
-//!    on the Responses wire and `glm-5.3-flash` on the Anthropic wire) through `mare -p --json`
-//!    against `MockServer`, splitting SSE bytes mid-UTF-8 character to exercise cross-byte-boundary
-//!    Chinese text, thinking blocks, long tool outputs, and session save + `--resume` recovery.
+//!    and `gpt-5.6-luna` on the Responses wire; `glm-5.3-flash` and `claude-haiku-5-5` on the
+//!    Anthropic wire) through `mare -p --json` against `MockServer`, splitting SSE bytes mid-UTF-8
+//!    character to exercise cross-byte-boundary Chinese text, thinking blocks, long tool outputs,
+//!    and session save + `--resume` recovery (including verifying prior history & thinking enter
+//!    the resumed provider request).
 //! 2. Re-record (`MARE_RECORD=1`): proxies `mare -p` to `https://opencode.ai/inference/go` using a
 //!    key read at runtime from `MARE_LIVE_OPENCODE_KEY` or `gopass show -o opencode-go/api_key`
 //!    (never printed, never logged, never written to disk) and updates `tests/fixtures/replay/*.json`.
@@ -217,6 +219,26 @@ fn find_session_file(home: &Path, session_id: &str) -> Option<PathBuf> {
     None
 }
 
+fn collect_json_strings(v: &Value, out: &mut String) {
+    match v {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push('\n');
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_json_strings(item, out);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values() {
+                collect_json_strings(val, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn redact_key(s: &str, key: &str) -> String {
     if key.is_empty() { s.to_string() } else { s.replace(key, "[REDACTED]") }
 }
@@ -262,12 +284,19 @@ async fn run_headless_turn_async(
     .unwrap()
 }
 
-async fn run_replay_case(fixture_name: &str, model: &str, route: &str, route_prefix: &str) {
+async fn run_replay_case(
+    fixture_name: &str,
+    model: &str,
+    route: &str,
+    route_prefix: &str,
+    expect_thinking_on_resume: bool,
+) {
     let path = fixture_path(fixture_name);
     let env = TestEnv::new().await;
     prepare_workspace(&env.cwd);
 
-    let prompt_turn1 = "请使用 read 工具读取 corpus.txt，简短用中文总结其中包含的中文测试句和最后一行行号。";
+    let prompt_turn1 =
+        "请使用 read 工具读取相对路径 corpus.txt（不要传绝对路径），简短用中文总结其中包含的中文测试句和最后一行行号。";
     let prompt_turn2 = "请用中文简短确认会话已恢复。";
 
     if is_record_mode() {
@@ -394,6 +423,8 @@ async fn run_replay_case(fixture_name: &str, model: &str, route: &str, route_pre
     });
     assert!(has_tool_call, "expected read tool_call in saved session: {sess_text}");
 
+    let turn1_req_count = server.count(route_prefix);
+
     let (events2, stdout2) = run_headless_turn_async(
         env.home.path().to_path_buf(),
         env.cwd.clone(),
@@ -412,6 +443,45 @@ async fn run_replay_case(fixture_name: &str, model: &str, route: &str, route_pre
     let text2 = settled2["data"]["text"].as_str().expect("resumed settled text");
     assert!(!text2.is_empty(), "expected non-empty resumed text: {settled2}");
 
+    // Verify that --resume actually sent prior conversation history and thinking into the model request.
+    let all_reqs = server.requests();
+    let resume_reqs: Vec<_> =
+        all_reqs.iter().filter(|r| r.path.starts_with(route_prefix)).skip(turn1_req_count).collect();
+    assert!(!resume_reqs.is_empty(), "expected at least one provider request on --resume");
+    let resume_body_raw = &resume_reqs[0].body;
+    let resume_body: Value = serde_json::from_str(resume_body_raw)
+        .unwrap_or_else(|e| panic!("invalid JSON in resumed request ({e}): {resume_body_raw}"));
+    let mut resume_texts = String::new();
+    match route {
+        "anthropic" => collect_json_strings(&resume_body["messages"], &mut resume_texts),
+        "responses" => collect_json_strings(&resume_body["input"], &mut resume_texts),
+        other => panic!("unexpected route {other}"),
+    }
+    assert!(
+        resume_texts.contains("corpus.txt") && resume_texts.contains("中文跨字节边界测试"),
+        "expected prior user prompt and tool output in resumed request: {resume_body_raw}"
+    );
+    assert!(resume_texts.contains(text1), "expected prior assistant reply in resumed request: {resume_body_raw}");
+    assert!(resume_texts.contains(prompt_turn2), "expected turn 2 prompt in resumed request: {resume_body_raw}");
+    let has_thinking_in_resume_req = match route {
+        "anthropic" => resume_body["messages"].as_array().is_some_and(|msgs| {
+            msgs.iter().any(|m| {
+                m["role"] == "assistant"
+                    && m["content"].as_array().is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "thinking"))
+            })
+        }),
+        "responses" => {
+            resume_body["input"].as_array().is_some_and(|items| items.iter().any(|item| item["type"] == "reasoning"))
+        }
+        other => panic!("unexpected route {other}"),
+    };
+    if expect_thinking_on_resume {
+        assert!(
+            has_thinking_in_resume_req,
+            "expected prior thinking/reasoning block in resumed request ({route}): {resume_body_raw}"
+        );
+    }
+
     let full_sess_text = std::fs::read_to_string(&sess_path).unwrap();
     let full_entries: Vec<Value> = full_sess_text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let has_thinking = full_entries.iter().any(|e| {
@@ -423,13 +493,30 @@ async fn run_replay_case(fixture_name: &str, model: &str, route: &str, route_pre
 
 #[tokio::test]
 async fn replay_corpus_opencode_go_deepseek_v4_1_flash() {
-    local(run_replay_case("opencode-go-deepseek-v4.1-flash.json", "deepseek-v4.1-flash", "responses", "/openai/v1"))
-        .await;
+    local(run_replay_case(
+        "opencode-go-deepseek-v4.1-flash.json",
+        "deepseek-v4.1-flash",
+        "responses",
+        "/openai/v1",
+        true,
+    ))
+    .await;
 }
 
 #[tokio::test]
 async fn replay_corpus_opencode_go_glm_5_3_flash() {
-    local(run_replay_case("opencode-go-glm-5.3-flash.json", "glm-5.3-flash", "anthropic", "/anthropic")).await;
+    local(run_replay_case("opencode-go-glm-5.3-flash.json", "glm-5.3-flash", "anthropic", "/anthropic", false)).await;
+}
+
+#[tokio::test]
+async fn replay_corpus_opencode_go_claude_haiku_5_5() {
+    local(run_replay_case("opencode-go-claude-haiku-5-5.json", "claude-haiku-5-5", "anthropic", "/anthropic", true))
+        .await;
+}
+
+#[tokio::test]
+async fn replay_corpus_opencode_go_gpt_5_6_luna() {
+    local(run_replay_case("opencode-go-gpt-5.6-luna.json", "gpt-5.6-luna", "responses", "/openai/v1", true)).await;
 }
 
 /// Regression for SESSION-WRITE-BUG (`fix/session-write-json-bytes@4bf34d22`): a prompt whose
