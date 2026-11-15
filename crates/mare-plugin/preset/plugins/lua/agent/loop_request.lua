@@ -1,0 +1,317 @@
+-- agent.loop_request: request assembly, stream coalescing, request execution, and recovery/outcome handling.
+return function(D)
+	local ctx, cfg, A = D.ctx, D.cfg, D.A
+	local model_snapshot = require("agent.model_snapshot")
+	local outcome = require("agent.outcome")
+	local orphans, append, persist = D.persist.orphans, D.persist.append, D.persist.persist
+
+	local function add_usage(total, u)
+		if not u then
+			return
+		end
+		for k, v in pairs(u) do
+			if type(v) == "number" then
+				total[k] = (total[k] or 0) + v
+			end
+		end
+	end
+
+	-- the tool list is stable (SPEC §5.5): it's re-read between requests only when tools
+	-- were added or removed (e.g. MCP tools loaded by tool_search) or the model changed —
+	-- one provider cache invalidation, recorded in /profile; never inside a request
+	local function resolve_tool_defs(tool_cache, model, frozen_model, opt_tools)
+		local gen = ctx.tools.generation and ctx.tools:generation() or 0
+		if not tool_cache.defs or not model_snapshot.equal(tool_cache.model, frozen_model) or tool_cache.gen ~= gen then
+			tool_cache.defs, tool_cache.model = ctx.tools:definitions(model, opt_tools), frozen_model
+			tool_cache.gen = gen
+			local names = {}
+			for _, d in ipairs(tool_cache.defs or {}) do
+				if not d.defer_loading then
+					names[#names + 1] = d.name or ""
+				end
+			end
+			local sig = table.concat(names, ",")
+			if A.tools_sig and A.tools_sig ~= sig then
+				ctx:profile_mark("prompt cache invalidated: tool list changed")
+			end
+			A.tools_sig = sig
+		end
+		return tool_cache.defs
+	end
+
+	local function build_request(S, opts, tool_cache)
+		-- Hooks and schema callbacks receive an isolated model value; no request may
+		-- silently change the model after its declarations have been constructed.
+		local model = model_snapshot.copy(ctx.llm:current())
+		local frozen_model = model_snapshot.copy(model)
+		-- a sub-agent's prompt is assembled for it (its agent-layer sections, SPEC §5.5)
+		local agent = mare.mode == "child" and mare.args and mare.args.agent_label or nil
+		local system = opts.system or (ctx.context and ctx.context:system_prompt(model, agent)) or ""
+		local history = orphans().repair(table.copy(A.messages))
+		history = ctx:waterfall("context/transform", history, model) or history
+		-- a context listener stopped the run (agent:halt, e.g. compaction can't free room):
+		-- nothing is sent
+		if A.halt then
+			S.run_error = A.halt
+			ctx:emit("agent/error", { error = S.run_error })
+			return nil, nil
+		end
+		local req = {
+			model = model,
+			system = system,
+			messages = history,
+			tools = resolve_tool_defs(tool_cache, model, frozen_model, opts.tools),
+			cancel = S.token,
+			session_id = A.session_id,
+			output_schema = S.compiled_output_schema and S.compiled_output_schema:value() or nil,
+		}
+		req = ctx:waterfall("request/build", req) or req
+		if req.model ~= model or not model_snapshot.equal(req.model, frozen_model) then
+			error("request/build changed the request model after tool declaration")
+		end
+		local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
+		local decl_holder = { tools = declared_tools }
+		req.tools = request_tools
+		-- A fallback is a new provider request and may enable different tools or produce a
+		-- different dynamic schema. Bind its actual declarations to its response, not to
+		-- the primary model's request.
+		req._rebuild_tool_declarations = function(fallback_req)
+			local fallback_model = model_snapshot.copy(fallback_req.model)
+			local frozen_fallback_model = model_snapshot.copy(fallback_model)
+			fallback_req.model = fallback_model
+			fallback_req.tools = ctx.tools:definitions(fallback_model, opts.tools)
+			fallback_req = ctx:waterfall("request/build", fallback_req) or fallback_req
+			if
+				fallback_req.model ~= fallback_model
+				or not model_snapshot.equal(fallback_req.model, frozen_fallback_model)
+			then
+				error("request/build changed the fallback model after tool declaration")
+			end
+			local bound, wire = ctx.tools:bind_declarations(fallback_req.tools)
+			fallback_req.tools, decl_holder.tools = wire, bound
+			D.activity.request(fallback_req)
+			return fallback_req
+		end
+		return req, decl_holder
+	end
+
+	-- Deltas are coalesced and emitted in chunks (≤ ~20/s), never per token: listeners
+	-- (UI, RPC, ACP) see the same text with far fewer calls into Lua (SPEC §3.1 / §6.2).
+	local function create_stream_sink(model)
+		local native = mare.stream.coalescer()
+		local message_started = false
+		local stream_message = {
+			role = "assistant",
+			provider = model and model.provider or nil,
+			model = model and model.id or nil,
+		}
+		local function emit_stream(ev)
+			if not message_started then
+				message_started = true
+				ctx:emit("agent/message-start", { message = stream_message })
+			end
+			ctx:emit("agent/stream", ev)
+			ctx:emit("agent/message-update", { message = stream_message, event = ev })
+		end
+		local function flush()
+			local ev = native:take_pending()
+			if ev then
+				native:mark_emitted(mare.task.clock())
+				emit_stream(ev)
+			end
+		end
+		local function sink(ev)
+			D.activity.delta(ev)
+			local t = ev.type
+			if t == "text_delta" or t == "thinking_delta" or t == "tool_call_delta" then
+				local delta = ev.delta or ""
+				if not native:append(t, ev.id, delta) then
+					flush()
+					-- A synchronous listener may mutate this event or install a pending
+					-- event while the previous delta is dispatched. Re-read valid fields.
+					delta = ev.delta or ""
+					assert(ev.id == nil or type(ev.id) == "string", "stream event id must be a string or nil")
+					assert(type(delta) == "string", "stream event delta must be a string")
+					native:append_after_flush(t, ev.id, delta)
+				end
+				if native:due(mare.task.clock()) then
+					flush()
+				end
+			else
+				flush()
+				emit_stream(ev)
+			end
+		end
+		local function is_message_started()
+			return message_started
+		end
+		return sink, flush, is_message_started
+	end
+
+	local function execute_request(S, req, request_lease, sink, flush)
+		-- request marker (SPEC §3.6 part four): a stable id, generated on the first submission
+		-- and reused by network retries (llm) and crash retries (resume); written durably
+		-- before the request is sent. Only the marker — never streamed partial replies.
+		local rr = A.resume_request
+		A.resume_request = nil
+		local rid = rr and rr.id or mare.crypto.random_hex(12)
+		local attempt0 = rr and rr.attempt or 0
+		persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = attempt0 } })
+		req.request_id, req.attempt = rid, attempt0
+		req.purpose = req.purpose or "agent" -- llm/usage: the conversation's own requests
+		-- during a persistence fault neither the retry layer nor a fallback model may run
+		-- on their own (SPEC §3.6 part four: they would repeat what already happened while
+		-- the record is stale); llm reads `no_fallback` once the request has ended
+		req.no_fallback = A.persist_error ~= nil or nil
+		req.on_attempt = function(n)
+			-- no automatic retry during a persistence fault (SPEC §3.6 part four)
+			if A.persist_error then
+				req.no_fallback = true
+				return false
+			end
+			local ok = persist({ kind = "request", durable = true, payload = { request_id = rid, attempt = n } })
+				== true
+			if not ok then
+				req.no_fallback = true
+			end
+			return ok
+		end
+		D.activity.request(req)
+		local msg = ctx.llm:stream(req, sink)
+		D.activity.settled()
+		request_lease:release()
+		flush()
+		msg.timestamp = mare.task.now()
+		add_usage(S.usage, msg.usage)
+		if msg.stop_reason == "error" then
+			ctx:emit("agent/request-error", { error = msg.error, kind = msg.error_kind })
+		end
+		return msg, rid
+	end
+
+	local function try_recover_response(S, msg, message_started)
+		-- context overflow (pi/dsh/Codex/Kimi): drop the failed reply, run the staged
+		-- compaction (SPEC §5.5.1) and retry — at most `max_overflow_compactions` rounds in
+		-- a row, then stop with an error
+		-- (compact injects agent, so it's looked up at call time, not declared as a dependency)
+		local K = msg.stop_reason == "error" and msg.error_kind == "context_overflow" and ctx:inject("compact")
+		if K then
+			local max_rounds = cfg.max_overflow_compactions or 3
+			if S.overflow_rounds < max_rounds then
+				S.overflow_rounds = S.overflow_rounds + 1
+				local ok = K:run(nil, { cancel = S.token, reason = "overflow" })
+				if ok then
+					if message_started then
+						ctx:emit("agent/message-end", { message = msg })
+					end
+					S.turns = S.turns - 1
+					return "retry"
+				end
+			else
+				msg.error = ("the context still exceeds the model's window after %d compactions in a row (%s)"):format(
+					max_rounds,
+					tostring(msg.error)
+				)
+			end
+		elseif msg.stop_reason ~= "error" then
+			S.overflow_rounds = 0
+			S.image_rounds = 0
+		end
+		-- too many / too large images (SPEC §5.5.1): drop the failed reply, offload images to
+		-- files (the older ones first, then every one) and send again; nothing left to offload
+		-- → the error stands
+		local KI = msg.stop_reason == "error"
+			and msg.error_kind == "image_limit"
+			and S.image_rounds < 2
+			and ctx:inject("compact")
+		if KI and KI.offload_images ~= nil and type(KI.offload_images) ~= "function" then
+			ctx:emit(
+				"agent/notice",
+				{ level = "warning", text = "compact.offload_images must be a function when provided" }
+			)
+		elseif KI and KI.offload_images then
+			local n = 0
+			while S.image_rounds < 2 and n == 0 do
+				S.image_rounds = S.image_rounds + 1
+				n = KI:offload_images({ keep = S.image_rounds > 1 and 0 or nil }) or 0
+			end
+			if n > 0 then
+				ctx:emit("agent/notice", {
+					level = "info",
+					text = ("the provider refused the images (%s); %d moved to files, sending again"):format(
+						tostring(msg.error),
+						n
+					),
+				})
+				S.turns = S.turns - 1
+				if message_started then
+					ctx:emit("agent/message-end", { message = msg })
+				end
+				return "retry"
+			end
+		end
+		return "proceed"
+	end
+
+	local function handle_response_outcome(S, msg, rid, message_started)
+		-- an interrupted/failed response keeps what was streamed (marked interrupted, dsh);
+		-- one with nothing in it is not added to the history at all
+		local empty = #(msg.content or {}) == 0
+		if not (empty and (msg.stop_reason == "error" or msg.stop_reason == "aborted")) then
+			append(msg, { message_started = message_started })
+		else
+			if message_started then
+				ctx:emit("agent/message-end", { message = msg })
+			end
+			-- the request ended without a reply message: not a crash on the next resume
+			persist({ kind = "request-end", payload = { request_id = rid } })
+		end
+		local truncated = msg.stop_reason == "length"
+		if truncated then
+			-- Codex: say so instead of silently stopping
+			local note = "Response truncated (max output tokens reached)."
+			ctx:emit("agent/notice", { level = "warning", text = note })
+			if mare.ui.connected() then
+				mare.ui.notify(note, "warning")
+			end
+		end
+		if msg.stop_reason == "error" then
+			S.run_error = msg.error or "model error"
+			S.error_kind = msg.error_kind
+			S.termination_reason = outcome.model_error(S.error_kind)
+			ctx:emit("agent/error", { error = S.run_error })
+			return "break", truncated
+		end
+		if msg.stop_reason == "aborted" or S.token:is_cancelled() then
+			S.interrupt()
+			return "break", truncated
+		end
+		if msg.stop_reason == "paused" then
+			-- Anthropic pause_turn (Kimi anthropic.ts:62-91, jcode provider-anthropic:384): send
+			-- the turn back as it is to let the server continue — no user message is added
+			return "continue", truncated
+		end
+		if msg.stop_reason == "filtered" then
+			-- refused / content-filtered: say so, never retried (pi anthropic-messages.ts:1946)
+			local note = tostring(msg.error or "the model declined to answer")
+			ctx:emit("agent/notice", { level = "warning", text = note })
+			if mare.ui.connected() then
+				mare.ui.notify(note, "warning")
+			end
+		end
+		local text = ctx.llm:text_of(msg)
+		S.final_text = text
+		if text ~= "" then
+			S.last_text = text
+		end
+		return "ok", truncated
+	end
+
+	return {
+		build_request = build_request,
+		create_stream_sink = create_stream_sink,
+		execute_request = execute_request,
+		try_recover_response = try_recover_response,
+		handle_response_outcome = handle_response_outcome,
+	}
+end
