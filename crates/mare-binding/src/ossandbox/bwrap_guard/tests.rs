@@ -1,0 +1,491 @@
+use super::*;
+use crate::ossandbox::{Backend, Policy, Prepared, level::Level};
+use mlua::Value;
+use std::time::{Duration, Instant};
+
+fn policy(root: &Path) -> Policy {
+    Policy::build(Level::WorkspaceWrite, root, None, &Value::Boolean(true)).unwrap()
+}
+
+fn wait_until(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !condition() {
+        assert!(Instant::now() < deadline, "condition did not become true");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn unrelated_process_churn_does_not_report_a_lifecycle_gap_with_pidfd_monitoring() {
+    if crate::ossandbox::backend::backend() != Backend::Bwrap || !super::super::bwrap_lifecycle::supported() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let policy = policy(dir.path());
+    FORCE_SCAN_ENOENT.with(|count| count.set(MAX_PROC_OBSERVATIONS));
+    assert!(
+        !policy.missing(Backend::Bwrap).contains(&super::super::Cap::FsProtect),
+        "unrelated process exits must not report a protection gap"
+    );
+    let prepared = Prepared::from_policy(policy, dir.path()).expect("preparation must not require a full proc scan");
+    drop(prepared);
+    assert!(!dir.path().join(".mare").exists());
+    FORCE_SCAN_ENOENT.with(|count| count.set(0));
+}
+
+#[test]
+fn process_exit_not_prepared_drop_releases_the_target() {
+    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let p = policy(dir.path());
+    let prepared = Prepared::from_policy(p, dir.path()).unwrap();
+    let wrapped = prepared.wrap_monitored("sh", &["-c".into(), "echo ready; read x".into()]);
+    let monitor = prepared.start_monitor().unwrap().unwrap();
+    let mut command = std::process::Command::new(wrapped.prog);
+    command.args(wrapped.args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+    if let Some(fds) = wrapped.lifecycle_fds {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
+        }
+    }
+    let mut child = command.spawn().unwrap();
+    monitor.attach(Some(child.id())).unwrap();
+    use std::io::{BufRead, BufReader};
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "ready");
+    drop(prepared);
+    assert!(dir.path().join(".mare").is_dir(), "a live process retains the target");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    wait_until(|| !dir.path().join(".mare").exists());
+}
+
+#[test]
+fn finishing_last_holder_during_status_check_is_not_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = policy(dir.path());
+    let target = dir.path().join(".mare");
+    let held = prepare(&p).unwrap();
+    let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    let check_target = target.clone();
+    let worker = std::thread::spawn(move || {
+        AFTER_MARKER_CHECK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                arrived_tx.send(()).unwrap();
+                resume_rx.recv().unwrap();
+            }))
+        });
+        live_or_unmarked(&p, &check_target)
+    });
+    arrived_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    drop(held);
+    assert!(!target.exists());
+    resume_tx.send(()).unwrap();
+    assert!(worker.join().unwrap(), "a normally removed target is safe to recreate");
+}
+
+#[test]
+fn hardlinked_registry_files_are_refused_without_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("ordinary");
+    std::fs::write(&original, "keep").unwrap();
+    let mut mode = std::fs::metadata(&original).unwrap().permissions();
+    use std::os::unix::fs::PermissionsExt;
+    mode.set_mode(0o600);
+    std::fs::set_permissions(&original, mode).unwrap();
+    std::fs::hard_link(&original, dir.path().join("identity")).unwrap();
+    assert!(write_identity(dir.path(), "replacement").is_err());
+    assert_eq!(std::fs::read_to_string(original).unwrap(), "keep");
+}
+
+#[test]
+fn stat_scanner_treats_comm_as_bytes_but_rejects_bad_numeric_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("123");
+    std::fs::create_dir(&pid).unwrap();
+    let record = |group: &[u8], threads: &[u8]| {
+        let mut fields = vec![b"0".as_slice(); 18];
+        fields[0] = b"Z";
+        fields[2] = group;
+        fields[17] = threads;
+        let mut data = b"123 (a) \xff name) ".to_vec();
+        for field in fields {
+            data.extend_from_slice(field);
+            data.push(b' ');
+        }
+        data
+    };
+    std::fs::write(pid.join("stat"), record(b"123", b"1")).unwrap();
+    assert!(!scan_process_group(dir.path(), 123).unwrap());
+    std::fs::write(pid.join("stat"), record(b"123", b"2")).unwrap();
+    assert!(scan_process_group(dir.path(), 123).unwrap());
+    std::fs::write(pid.join("stat"), record(b"\xff", b"1")).unwrap();
+    assert!(scan_process_group(dir.path(), 123).is_err());
+    std::fs::write(pid.join("stat"), record(b"123", b"\xff")).unwrap();
+    assert!(scan_process_group(dir.path(), 123).is_err());
+}
+
+#[test]
+fn real_non_utf8_process_name_is_scanned_without_utf8_decoding() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command, Stdio};
+    struct Cleanup(Child);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    if Command::new("python3").arg("--version").output().is_err() || !can_inspect_lifecycle() {
+        eprintln!("skipped: python3 or complete procfs visibility is unavailable");
+        return;
+    }
+    let code = r#"import ctypes,time; assert ctypes.CDLL(None).prctl(15,b'\xff\xfe',0,0,0)==0; print('ready',flush=True); time.sleep(30)"#;
+    let mut command = Command::new("python3");
+    command.args(["-c", code]).stdout(Stdio::piped()).process_group(0);
+    let mut child = Cleanup(command.spawn().unwrap());
+    let mut line = String::new();
+    BufReader::new(child.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "ready");
+    let pid = child.0.id();
+    let stat = std::fs::read(format!("/proc/{pid}/stat")).unwrap();
+    assert!(std::str::from_utf8(&stat).is_err(), "fixture must use a non-UTF-8 process name");
+    // Scan this real kernel stat record through an isolated proc root. Reading the entire
+    // host /proc here made the assertion depend on unrelated processes not exiting mid-scan.
+    let proc_root = tempfile::tempdir().unwrap();
+    let proc_entry = proc_root.path().join(pid.to_string());
+    std::fs::create_dir(&proc_entry).unwrap();
+    std::fs::write(proc_entry.join("stat"), stat).unwrap();
+    assert!(scan_process_group(proc_root.path(), pid).unwrap(), "the isolated child is live");
+}
+
+#[test]
+fn zombie_leader_with_live_thread_keeps_group_live() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    if Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    let code = "import ctypes,threading,time; threading.Thread(target=lambda:time.sleep(2)).start(); print('ready',flush=True); ctypes.CDLL(None).pthread_exit(None)";
+    let mut command = Command::new("python3");
+    command.args(["-c", code]).stdout(Stdio::piped()).process_group(0);
+    let mut child = command.spawn().unwrap();
+    let pid = child.id();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    assert_eq!(line.trim(), "ready");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let fields: Vec<_> = stat.rsplit_once(") ").unwrap().1.split_whitespace().collect();
+        if fields[0] == "Z" {
+            assert!(fields[17].parse::<u32>().unwrap() > 1);
+            break;
+        }
+        assert!(Instant::now() < deadline, "leader did not enter zombie state");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(group_has_live_processes(pid).unwrap(), "a live sibling thread must keep the group live");
+    child.kill().unwrap();
+    child.wait().unwrap();
+}
+
+#[test]
+fn scan_retry_exhaustion_remains_unknown_and_keeps_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = policy(dir.path());
+    let held = prepare(&p).unwrap();
+    let mut samples = Vec::new();
+    for _ in 0..20 {
+        let started = Instant::now();
+        let result = group_has_live_processes(u32::MAX);
+        samples.push((started.elapsed().as_micros(), result.is_ok()));
+    }
+    eprintln!("normal observations (microseconds, success): {samples:?}");
+    assert!(samples.iter().all(|(_, ok)| *ok), "normal observations must complete");
+    FORCE_SCAN_ENOENT.with(|count| count.set(3));
+    assert!(group_has_live_processes(u32::MAX).is_ok(), "transient ENOENT is retried");
+    FORCE_SCAN_ENOENT.with(|count| count.set(MAX_PROC_OBSERVATIONS));
+    let started = Instant::now();
+    let result = group_has_live_processes(u32::MAX);
+    eprintln!("exhausted {} observations in {:?}", MAX_PROC_OBSERVATIONS, started.elapsed());
+    assert!(result.is_err(), "exhaustion must never be treated as an empty group");
+    assert!(dir.path().join(".mare").exists(), "unknown state must retain protection");
+    drop(held);
+    assert!(!dir.path().join(".mare").exists());
+}
+
+#[test]
+fn unreadable_or_malformed_process_stat_is_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid = dir.path().join("123");
+    std::fs::create_dir(&pid).unwrap();
+    std::fs::write(pid.join("stat"), "malformed").unwrap();
+    assert!(scan_process_group(dir.path(), 123).is_err());
+    std::fs::remove_file(pid.join("stat")).unwrap();
+    std::fs::create_dir(pid.join("stat")).unwrap();
+    assert!(scan_process_group(dir.path(), 123).is_err());
+    std::fs::remove_dir_all(&pid).unwrap();
+    let live = dir.path().join(std::process::id().to_string());
+    std::fs::create_dir(&live).unwrap();
+    assert!(scan_process_group(dir.path(), 123).is_err(), "ENOENT for a live PID is not proof of exit");
+}
+
+#[test]
+fn registry_visible_to_writable_root_is_a_capability_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = policy(dir.path());
+    p.extra.push(registry().unwrap().parent().unwrap().to_path_buf());
+    assert!(!registry_safe(&p));
+    assert!(p.bwrap_metadata_gap());
+    assert!(prepare(&p).is_err());
+}
+
+#[test]
+fn cleanup_preserves_replaced_target_and_new_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = policy(dir.path());
+    let path = dir.path().join(".mare");
+    let guard = prepare(&p).unwrap();
+    std::fs::write(path.join("user-data"), "keep").unwrap();
+    drop(guard);
+    assert_eq!(std::fs::read_to_string(path.join("user-data")).unwrap(), "keep");
+    std::fs::remove_dir_all(&path).unwrap();
+    let guard = prepare(&p).unwrap();
+    std::fs::rename(&path, dir.path().join("old-target")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    drop(guard);
+    assert!(path.is_dir(), "a replacement must not be deleted");
+    assert!(!synthetic(&p, &path), "a replacement must not be treated as synthetic");
+}
+
+#[test]
+fn failed_preparation_rolls_back_earlier_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut p = policy(dir.path());
+    p.extra.push(dir.path().join("missing-parent"));
+    assert!(prepare(&p).is_err());
+    assert!(!dir.path().join(".mare").exists());
+}
+
+#[test]
+fn failed_child_start_releases_target() {
+    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
+    let wrapped = prepared.wrap_monitored("/nonexistent/mare-test-command", &[]);
+    let monitor = prepared.start_monitor().unwrap().unwrap();
+    let mut command = std::process::Command::new(wrapped.prog);
+    command.args(wrapped.args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    if let Some(fds) = wrapped.lifecycle_fds {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(move || super::super::bwrap_lifecycle::inherit(fds));
+        }
+    }
+    let mut child = command.spawn().unwrap();
+    monitor.attach(Some(child.id())).unwrap();
+    assert!(!child.wait().unwrap().success());
+    wait_until(|| !dir.path().join(".mare").exists());
+}
+
+#[tokio::test]
+async fn exited_wrapper_retains_target_while_group_member_is_live() {
+    use crate::platform::{self, ProcessBackend};
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    if crate::ossandbox::backend::backend() != Backend::Bwrap {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let prepared = Prepared::from_policy(policy(dir.path()), dir.path()).unwrap();
+    // This fixture runs a plain shell, not bubblewrap; exercise the legacy group watcher.
+    prepared.use_legacy_lifecycle_for_test();
+    let monitor = prepared.start_monitor().unwrap().unwrap();
+    let mut command = tokio::process::Command::new("sh");
+    command.args(["-c", "sleep 0.7 & echo ready"]).stdout(std::process::Stdio::piped()).kill_on_drop(true);
+    <platform::Process as ProcessBackend>::isolate(&mut command);
+    let mut child = platform::spawn(&mut command).unwrap();
+    let pid = child.id().unwrap();
+    monitor.attach(Some(pid)).unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
+    assert_eq!(line.trim(), "ready");
+    child.wait().await.unwrap();
+    assert!(group_has_live_processes(pid).unwrap(), "test requires a surviving group member");
+    assert!(dir.path().join(".mare").exists(), "a live group member keeps the target");
+    tokio::time::timeout(Duration::from_secs(3), monitor.finished()).await.unwrap();
+    assert!(!dir.path().join(".mare").exists());
+}
+
+#[test]
+fn waitid_reused_pid_case_keeps_a_new_live_child() {
+    // If an old PID is reused by another child of this host, the observation is a live
+    // child: keep waiting conservatively instead of declaring it exited.
+    let mut newer = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = newer.id();
+    assert!(!child_wait_status(pid).unwrap());
+    newer.kill().unwrap();
+    newer.wait().unwrap();
+    assert!(child_wait_status(pid).unwrap(), "a reaped or non-child PID is complete");
+}
+
+#[test]
+fn waitid_fallback_handles_already_reaped_child() {
+    let mut child = std::process::Command::new("sleep").arg("0.1").spawn().unwrap();
+    let watch = ProcessWatch::open(child.id(), true).unwrap();
+    assert!(matches!(watch, ProcessWatch::Child { .. }));
+    child.wait().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        watch.wait();
+        let _ = tx.send(());
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+        "ECHILD must finish monitoring after another waiter reaps"
+    );
+}
+
+#[test]
+fn stale_leases_preserve_targets_as_existing_paths() {
+    use std::process::{Command, Stdio};
+    if let Some(root) = std::env::var_os("MARE_TEST_S7_CRASH_ROOT") {
+        let guard = prepare(&policy(&PathBuf::from(root))).unwrap();
+        if let Ok(pid) = std::env::var("MARE_TEST_S7_CRASH_PID") {
+            guard[0].mark_child(pid.parse().unwrap()).unwrap();
+        }
+        std::process::exit(0);
+    }
+    for record_child in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut worker = Command::new("sleep").arg("60").spawn().unwrap();
+        let mut owner = Command::new(std::env::current_exe().unwrap());
+        owner
+            .args(["--exact", "ossandbox::bwrap_guard::tests::stale_leases_preserve_targets_as_existing_paths"])
+            .env("MARE_TEST_S7_CRASH_ROOT", dir.path())
+            .stdout(Stdio::null());
+        if record_child {
+            owner.env("MARE_TEST_S7_CRASH_PID", worker.id().to_string());
+        }
+        assert!(owner.status().unwrap().success());
+        let p = policy(dir.path());
+        let target = dir.path().join(".mare");
+        if record_child {
+            let live = prepare(&p).unwrap();
+            assert_eq!(live.len(), 1, "live child keeps its target coordinated");
+            drop(live);
+            assert!(target.exists());
+        }
+        worker.kill().unwrap();
+        worker.wait().unwrap();
+        for _ in 0..2 {
+            let recovered = prepare(&p).unwrap();
+            assert!(recovered.is_empty(), "abandoned target becomes an ordinary existing path");
+            assert!(target.exists());
+            drop(recovered);
+            assert!(target.exists(), "ordinary targets are never removed");
+        }
+        if super::super::backend() == Backend::Bwrap {
+            let prepared = Prepared::from_policy(p, dir.path()).unwrap();
+            let wrapped = prepared.wrap("sh", &["-c".into(), "echo denied > .mare/escape".into()]);
+            assert!(!Command::new(wrapped.prog).args(wrapped.args).status().unwrap().success());
+            assert!(!target.join("escape").exists());
+            drop(prepared);
+            assert!(target.exists());
+        }
+    }
+}
+
+#[test]
+fn orphan_record_survives_other_live_holders() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = policy(dir.path());
+    let guard = prepare(&p).unwrap();
+    let target = dir.path().join(".mare");
+    let entry = entry(&target).unwrap();
+    let abandoned = entry.join("lease-abandoned");
+    std::fs::write(&abandoned, b"pid 2147483647\n").unwrap();
+    std::fs::set_permissions(&abandoned, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // Temporarily remove our live entry from the scan while keeping its lock alive, to
+    // force the abandoned record to be observed before another live lease.
+    std::fs::rename(&guard[0].lease_path, entry.join("held")).unwrap();
+    {
+        let _lock = RegistryLock::acquire().unwrap();
+        assert!(state(&entry, &target).unwrap() == LeaseState::Orphan);
+    }
+    std::fs::rename(entry.join("held"), &guard[0].lease_path).unwrap();
+    {
+        let _lock = RegistryLock::acquire().unwrap();
+        assert!(state(&entry, &target).unwrap() == LeaseState::Active);
+    }
+    drop(guard);
+    assert!(target.exists(), "last live holder must preserve the abandoned target");
+    assert!(prepare(&p).unwrap().is_empty());
+    assert!(target.exists());
+}
+
+#[test]
+fn independent_processes_share_and_release_owned_target() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    if let Some(root) = std::env::var_os("MARE_TEST_S7_LEASE_ROOT") {
+        let root = PathBuf::from(root);
+        let p = policy(&root);
+        let guard = prepare(&p).unwrap();
+        assert!(synthetic(&p, &root.join(".mare")));
+        println!("S7_LEASE_READY");
+        std::io::stdout().flush().unwrap();
+        for _ in 0..500 {
+            if root.join("release").exists() {
+                drop(guard);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("parent did not release child");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let p = policy(dir.path());
+    let first = prepare(&p).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "ossandbox::bwrap_guard::tests::independent_processes_share_and_release_owned_target",
+            "--nocapture",
+        ])
+        .env("MARE_TEST_S7_LEASE_ROOT", dir.path())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut sent = false;
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if !sent && line.contains("S7_LEASE_READY") {
+                let _ = tx.send(());
+                sent = true;
+            }
+        }
+    });
+    if rx.recv_timeout(Duration::from_secs(5)).is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("child failed to acquire lease");
+    }
+    drop(first);
+    assert!(dir.path().join(".mare").exists());
+    std::fs::write(dir.path().join("release"), "go").unwrap();
+    assert!(child.wait().unwrap().success());
+    wait_until(|| !dir.path().join(".mare").exists());
+}
