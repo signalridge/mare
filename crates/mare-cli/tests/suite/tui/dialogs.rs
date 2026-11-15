@@ -723,6 +723,40 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
         t.key(KeyCode::Enter, Modifiers::NONE);
         t.until("WaitQ closed", |s| !s.contains("WaitQ?")).await;
         assert_eq!(eval::<(i64, i64)>(&t.vt.host, "return WAIT_STARTS, WAIT_ENDS").await, (1, 1));
+
+        // Wait lifecycle on coroutine drop (mare.task.timeout): __close guard fires wait-end
+        // so subsequent dialogs / child approvals are never stuck.
+        exec(
+            &t.vt.host,
+            r#"TIMEOUT_STARTS = 0
+               TIMEOUT_ENDS = 0
+               mare.on("ui/wait-start", function(ev) if ev.kind == "questions" or ev.kind == "editor" then TIMEOUT_STARTS = TIMEOUT_STARTS + 1 end end)
+               mare.on("ui/wait-end", function(ev) if ev.kind == "questions" or ev.kind == "editor" then TIMEOUT_ENDS = TIMEOUT_ENDS + 1 end end)
+               C:spawn(function()
+                 TO_Q_OK = mare.task.timeout(50, function()
+                   mare.ui.questions({
+                     title = "TimeoutQ",
+                     questions = { { id = "qt", question = "TimeoutQ?", options = { { label = "A" } } } },
+                   })
+                 end)
+                 TO_E_OK = mare.task.timeout(50, function()
+                   mare.ui.editor({ title = "TimeoutEdit", prefill = "abc" })
+                 end)
+                 TO_NEXT_OK = mare.ui.confirm("AfterTimeout?", true)
+               end)"#,
+        )
+        .await;
+        t.until("AfterTimeout confirm opens after both timeouts", |s| s.contains("AfterTimeout?")).await;
+        t.key(KeyCode::Char('y'), Modifiers::NONE);
+        t.until("AfterTimeout closed", |s| !s.contains("AfterTimeout?")).await;
+        assert_eq!(
+            eval::<(bool, bool, bool, i64, i64)>(
+                &t.vt.host,
+                "return TO_Q_OK, TO_E_OK, TO_NEXT_OK, TIMEOUT_STARTS, TIMEOUT_ENDS",
+            )
+            .await,
+            (false, false, true, 2, 2),
+        );
     })
     .await
 }

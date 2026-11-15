@@ -755,15 +755,20 @@ do
 				info = { kind = k, title = title ~= nil and tostring(title) or nil, id = next_id }
 				hook("start", info)
 			end
-			local res = table.pack(pcall(f, ...))
-			depth[co] = d > 1 and d - 1 or nil
-			if info then
-				hook("end", info)
-			end
-			if not res[1] then
-				error(res[2], 0)
-			end
-			return table.unpack(res, 2, res.n)
+			local closed = false
+			local _guard <close> = setmetatable({}, {
+				__close = function()
+					if closed then
+						return
+					end
+					closed = true
+					depth[co] = d > 1 and d - 1 or nil
+					if info then
+						hook("end", info)
+					end
+				end,
+			})
+			return f(...)
 		end
 		wrapped[w] = f
 		return w
