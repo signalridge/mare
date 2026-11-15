@@ -178,6 +178,7 @@ Defined in `types/mare/net.lua`.
 | `mare.http.url_encode(s)` |  |
 | `mare.http.build_url(base, query)` |  |
 | `mare.http.websocket(opts)` |  |
+| `mare.http.serve(opts)` | Start a loopback-only HTTP/1.1 + SSE + WebSocket server. Defaults to `127.0.0.1` and ephemeral port `0`. Rejects non-loopback `host` binds and validates incoming `Host` headers against loopback names/IPs (DNS… |
 
 ## mare.image
 
