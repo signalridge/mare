@@ -80,35 +80,60 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
         r.line(ok, name, &detail);
     }
 
+    check_terminal(&mut r);
+    check_config(&mut r, cwd, trusted).await;
+    check_auth_file(&mut r);
+
+    // connectivity: only the configured providers, by the llm plugin (`doctor` event below)
+    check_sandbox(&mut r, cwd);
+    check_tmux(&mut r);
+    // stdout/stderr capture (SPEC §6.4.1 外部输出): what mare can intercept is shown above the
+    // live area; a program that opens the terminal device itself is outside that guarantee
+    r.line(
+        true,
+        "external output",
+        "output written to mare's stdout/stderr (plugins, libraries, child processes) is captured above the input box; programs that write to the terminal device directly can still disturb the screen",
+    );
+    check_sessions(&mut r);
+
+    // runtime dir
+    match mare_plugin::runtime::ensure() {
+        Ok(d) => r.line(true, "runtime", &d.display().to_string()),
+        Err(e) => r.line(false, "runtime", &e.to_string()),
+    }
+
+    check_plugins(&mut r, cwd, trusted).await?;
+    finish_report(r)
+}
+
+fn check_terminal(r: &mut Report) {
     // the terminal on every platform (SPEC §5.1 capability table; the startup probe refines it)
-    {
-        let var = |k: &str| std::env::var(k).ok();
-        match mare_tui::termcaps::detect(&var) {
-            Some(c) => {
-                let yn = |b: bool| if b { "yes" } else { "no" };
-                let mut d = format!(
-                    "{}: truecolor {}, wide emoji {}, kitty keyboard {}, bracketed paste {}",
-                    c.name,
-                    yn(c.truecolor),
-                    yn(c.emoji_wide),
-                    yn(c.kitty_keyboard),
-                    yn(c.bracketed_paste)
-                );
-                if let Some(q) = c.quirk {
-                    d.push_str(" — ");
-                    d.push_str(q);
-                }
-                r.line(c.quirk.is_none(), "terminal capabilities", &d);
+    let var = |k: &str| std::env::var(k).ok();
+    match mare_tui::termcaps::detect(&var) {
+        Some(c) => {
+            let yn = |b: bool| if b { "yes" } else { "no" };
+            let mut d = format!(
+                "{}: truecolor {}, wide emoji {}, kitty keyboard {}, bracketed paste {}",
+                c.name,
+                yn(c.truecolor),
+                yn(c.emoji_wide),
+                yn(c.kitty_keyboard),
+                yn(c.bracketed_paste)
+            );
+            if let Some(q) = c.quirk {
+                d.push_str(" — ");
+                d.push_str(q);
             }
-            None => r.line(
-                true,
-                "terminal capabilities",
-                &format!(
-                    "unknown terminal (TERM={}): capabilities come from the startup probe only",
-                    var("TERM").unwrap_or_default()
-                ),
-            ),
+            r.line(c.quirk.is_none(), "terminal capabilities", &d);
         }
+        None => r.line(
+            true,
+            "terminal capabilities",
+            &format!(
+                "unknown terminal (TERM={}): capabilities come from the startup probe only",
+                var("TERM").unwrap_or_default()
+            ),
+        ),
     }
 
     // Windows: legacy conhost and Windows Terminal key forwarding (SPEC §2.2)
@@ -118,8 +143,9 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
             r.line(ok, name, &detail);
         }
     }
+}
 
-    // config
+async fn check_config(r: &mut Report, cwd: &Path, trusted: bool) {
     let init = mare_config::user_init();
     match mare_plugin::config_load::load(cwd, trusted).await {
         Ok(cfg) => {
@@ -141,7 +167,9 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
         }
         Err(e) => r.line(false, "config", &format!("{e:#}")),
     }
+}
 
+fn check_auth_file(r: &mut Report) {
     // auth.json: a file that doesn't parse is reported, never treated as "no credentials" (the
     // per-provider sources come from the llm plugin's `credential sources` check below)
     let auth = mare_shared::paths::auth_file();
@@ -163,9 +191,9 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
         let mode = std::fs::metadata(&auth).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
         r.line(mode & 0o077 == 0, "auth.json mode", &format!("{mode:o}"));
     }
+}
 
-    // connectivity: only the configured providers, by the llm plugin (`doctor` event below)
-
+fn check_sandbox(r: &mut Report, cwd: &Path) {
     // sandbox: the backend and the capability dimensions probed on this host (SPEC §5.9)
     let (ok, detail) = mare_binding::ossandbox::capability_summary();
     r.line(ok, "sandbox", &detail);
@@ -192,87 +220,80 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
         r.check(false, true, "sandbox temp", note);
     }
     r.line(true, "network rules", mare_binding::netauth::GUARANTEE);
-    // OSC 52 copy inside tmux needs `set-clipboard on` (SPEC §8.1, Codex clipboard_copy.rs)
-    if std::env::var_os("TMUX").is_some() {
-        let v = std::process::Command::new("tmux")
-            .args(["show", "-gv", "set-clipboard"])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-        match v.as_deref() {
-            Some("on") | Some("external") => r.line(true, "tmux clipboard", "set-clipboard is on (OSC 52 copy works)"),
-            Some(other) => r.line(
-                false,
-                "tmux clipboard",
-                &format!("set-clipboard is {other:?}: copying from the live area won't reach the system clipboard — add `set -g set-clipboard on` to tmux.conf"),
-            ),
-            None => r.line(false, "tmux clipboard", "couldn't run `tmux show -gv set-clipboard`"),
-        }
-        // Shift+Enter inside tmux arrives as plain Enter unless tmux forwards extended keys
-        // (SPEC §8.1 part two; mare's own modifyOtherKeys parsing comes later)
-        let ek = std::process::Command::new("tmux")
-            .args(["show", "-gv", "extended-keys"])
-            .output()
-            .ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
-        match ek.as_deref() {
-            Some("on") | Some("always") => r.line(true, "tmux keys", "extended-keys is on"),
-            _ => r.line(
-                false,
-                "tmux keys",
-                "extended-keys is off: Shift+Enter arrives as Enter — use `\\` + Enter or Alt+Enter for a newline, or add `set -g extended-keys on` to tmux.conf",
-            ),
-        }
-    }
-    // stdout/stderr capture (SPEC §6.4.1 外部输出): what mare can intercept is shown above the
-    // live area; a program that opens the terminal device itself is outside that guarantee
-    r.line(
-        true,
-        "external output",
-        "output written to mare's stdout/stderr (plugins, libraries, child processes) is captured above the input box; programs that write to the terminal device directly can still disturb the screen",
-    );
+}
 
+fn check_tmux(r: &mut Report) {
+    // OSC 52 copy inside tmux needs `set-clipboard on` (SPEC §8.1, Codex clipboard_copy.rs)
+    if std::env::var_os("TMUX").is_none() {
+        return;
+    }
+    let v = std::process::Command::new("tmux")
+        .args(["show", "-gv", "set-clipboard"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    match v.as_deref() {
+        Some("on") | Some("external") => r.line(true, "tmux clipboard", "set-clipboard is on (OSC 52 copy works)"),
+        Some(other) => r.line(
+            false,
+            "tmux clipboard",
+            &format!("set-clipboard is {other:?}: copying from the live area won't reach the system clipboard — add `set -g set-clipboard on` to tmux.conf"),
+        ),
+        None => r.line(false, "tmux clipboard", "couldn't run `tmux show -gv set-clipboard`"),
+    }
+    // Shift+Enter inside tmux arrives as plain Enter unless tmux forwards extended keys
+    // (SPEC §8.1 part two; mare's own modifyOtherKeys parsing comes later)
+    let ek = std::process::Command::new("tmux")
+        .args(["show", "-gv", "extended-keys"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    match ek.as_deref() {
+        Some("on") | Some("always") => r.line(true, "tmux keys", "extended-keys is on"),
+        _ => r.line(
+            false,
+            "tmux keys",
+            "extended-keys is off: Shift+Enter arrives as Enter — use `\\` + Enter or Alt+Enter for a newline, or add `set -g extended-keys on` to tmux.conf",
+        ),
+    }
+}
+
+fn check_sessions(r: &mut Report) {
     // session files (SPEC §3.6 part four): resuming trusts the checkpoint (length + mtime) and
     // parses only what follows it, so a damaged older prefix shows up here — the one place that
     // strictly parses every session in full
-    {
-        let root = mare_shared::paths::sessions_dir();
-        let (mut checked, mut bad, mut torn) = (0usize, vec![], vec![]);
-        for path in mare_store::index::session_files(&root) {
-            match mare_store::check_file(&path) {
-                Ok(n) => {
-                    checked += 1;
-                    // a half-written last entry (crash mid-write): normal, cut before the next
-                    // append — listed so a crash leaves a trace (SPEC §3.6 part four)
-                    if n > 0 {
-                        torn.push(format!("{} ({n} bytes)", path.display()));
-                    }
+    let root = mare_shared::paths::sessions_dir();
+    let (mut checked, mut bad, mut torn) = (0usize, vec![], vec![]);
+    for path in mare_store::index::session_files(&root) {
+        match mare_store::check_file(&path) {
+            Ok(n) => {
+                checked += 1;
+                // a half-written last entry (crash mid-write): normal, cut before the next
+                // append — listed so a crash leaves a trace (SPEC §3.6 part four)
+                if n > 0 {
+                    torn.push(format!("{} ({n} bytes)", path.display()));
                 }
-                Err(e) => bad.push(format!("{}: {e}", path.display())),
             }
+            Err(e) => bad.push(format!("{}: {e}", path.display())),
         }
-        if bad.is_empty() {
-            r.line(true, "session files", &format!("{checked} parsed"));
-        } else {
-            r.line(false, "session files", &format!("damaged (view read-only or fork): {}", bad.join("; ")));
-        }
-        if !torn.is_empty() {
-            r.check(
-                false,
-                true,
-                "session torn writes",
-                &format!("half-written last entry, ignored and cut at the next resume: {}", torn.join("; ")),
-            );
-        }
-        session_index(&mut r, &root);
     }
-
-    // runtime dir
-    match mare_plugin::runtime::ensure() {
-        Ok(d) => r.line(true, "runtime", &d.display().to_string()),
-        Err(e) => r.line(false, "runtime", &e.to_string()),
+    if bad.is_empty() {
+        r.line(true, "session files", &format!("{checked} parsed"));
+    } else {
+        r.line(false, "session files", &format!("damaged (view read-only or fork): {}", bad.join("; ")));
     }
+    if !torn.is_empty() {
+        r.check(
+            false,
+            true,
+            "session torn writes",
+            &format!("half-written last entry, ignored and cut at the next resume: {}", torn.join("; ")),
+        );
+    }
+    session_index(r, &root);
+}
 
+async fn check_plugins(r: &mut Report, cwd: &Path, trusted: bool) -> Result<()> {
     // plugins (+ checks contributed by plugins via the `doctor` event)
     let opts = HostOptions {
         cwd: cwd.to_path_buf(),
@@ -283,95 +304,105 @@ pub async fn run(cwd: &Path, trusted: bool, fix: bool, json: bool) -> Result<i32
         args: serde_json::json!({ "no_session": true }),
         no_user_plugins: false,
     };
-    match Host::new(opts).await {
-        Ok(host) => {
-            let problems = host.kernel.problems();
-            let names = host.kernel.plugin_status();
-            let active = names.iter().filter(|p| p.2).count();
-            r.line(problems.is_empty(), "plugins", &format!("{active}/{} active", names.len()));
-            for p in &problems {
-                r.line(false, "  plugin", p);
-            }
-            // `override = true` replaced a same-name definition (SPEC §3.5.1)
-            for (name, was) in host.kernel.plugin_overrides() {
-                let what = if was == mare_kernel::Origin::Builtin {
-                    "built-in".to_string()
-                } else {
-                    format!("{} plugin", was.as_str())
-                };
-                r.line(true, "  override", &format!("{name} overrides {what} {name}"));
-            }
-            let lua = host.lua();
-            let policy = mare_binding::ossandbox::current(lua);
-            let sandbox = policy.as_ref().map_or("none", |p| p.level.as_str());
-            if host.service_table("permissions").is_some() {
-                let provider = host
-                    .kernel
-                    .service_provider("permissions")
-                    .map(|(name, origin)| format!("{name} ({})", origin.as_str()))
-                    .unwrap_or_else(|| "unknown provider".into());
-                let detail = format!(
-                    "permissions service: {provider}; session sandbox: {sandbox}; provider behavior is not verified; policy hooks may add restrictions"
-                );
-                r.check(policy.is_some(), policy.is_none(), "permission policy", &detail);
-            } else {
-                r.check(
-                    false,
-                    true,
-                    "permission policy",
-                    &format!("no permissions service; session sandbox: {sandbox}; built-in approvals unavailable; other policy hooks may apply"),
-                );
-            }
-            let checks: Table = lua.create_table()?;
-            // key bindings a terminal / multiplexer is known to take first (SPEC §5.1)
-            {
-                let binds: Vec<(String, String)> = host
-                    .ui
-                    .keymap
-                    .read()
-                    .map(|m| mare_shared::bindings::Layer::ALL.iter().flat_map(|&l| m.bindings(l)).collect())
-                    .unwrap_or_default();
-                let mut table = mare_tui::keyconflict::builtin();
-                if let Some(list) = host.kernel.config().get("key_conflicts").and_then(|v| v.as_array().cloned()) {
-                    for e in list {
-                        let s = |k: &str| e.get(k).and_then(|v| v.as_str()).map(str::to_string);
-                        if let Some(key) = s("key") {
-                            table.push(mare_tui::keyconflict::Entry {
-                                key,
-                                terminal: s("terminal").unwrap_or_else(|| "any".into()),
-                                by: s("by").unwrap_or_else(|| "the terminal or OS".into()),
-                                fix: s("fix").unwrap_or_else(|| "rebind it in mare".into()),
-                            });
-                        }
-                    }
-                }
-                let terms = mare_tui::keyconflict::terminal_id(&|k| std::env::var(k).ok());
-                let found = mare_tui::keyconflict::find(&binds, &table, &terms);
-                let detail = if found.is_empty() {
-                    "none for this terminal".to_string()
-                } else {
-                    found
-                        .iter()
-                        .map(|c| format!("{} ({}) — {}; {}", c.key, c.action, c.by, c.fix))
-                        .collect::<Vec<_>>()
-                        .join("; ")
-                };
-                r.line(found.is_empty(), "key conflicts", &detail);
-            }
-            host.kernel.emit("doctor", MultiValue::from_vec(vec![Value::Table(checks.clone())])).await;
-            for c in checks.sequence_values::<Table>().flatten() {
-                let name: String =
-                    c.get::<Option<String>>("name").ok().flatten().unwrap_or_else(|| "plugin check".into());
-                let ok = c.get::<Option<bool>>("ok").ok().flatten().unwrap_or(false);
-                let warn = c.get::<Option<bool>>("warn").ok().flatten().unwrap_or(false);
-                let detail = c.get::<Option<String>>("detail").ok().flatten().unwrap_or_default();
-                r.check(ok, warn, &name, &detail);
-            }
-            host.shutdown().await;
+    let host = match Host::new(opts).await {
+        Ok(h) => h,
+        Err(e) => {
+            r.line(false, "plugins", &format!("{e:#}"));
+            return Ok(());
         }
-        Err(e) => r.line(false, "plugins", &format!("{e:#}")),
+    };
+    let problems = host.kernel.problems();
+    let names = host.kernel.plugin_status();
+    let active = names.iter().filter(|p| p.2).count();
+    r.line(problems.is_empty(), "plugins", &format!("{active}/{} active", names.len()));
+    for p in &problems {
+        r.line(false, "  plugin", p);
     }
+    // `override = true` replaced a same-name definition (SPEC §3.5.1)
+    for (name, was) in host.kernel.plugin_overrides() {
+        let what = if was == mare_kernel::Origin::Builtin {
+            "built-in".to_string()
+        } else {
+            format!("{} plugin", was.as_str())
+        };
+        r.line(true, "  override", &format!("{name} overrides {what} {name}"));
+    }
+    check_permission_policy(r, &host);
+    check_key_conflicts(r, &host);
+    emit_plugin_doctor_checks(r, &host).await?;
+    host.shutdown().await;
+    Ok(())
+}
 
+fn check_permission_policy(r: &mut Report, host: &Host) {
+    let policy = mare_binding::ossandbox::current(host.lua());
+    let sandbox = policy.as_ref().map_or("none", |p| p.level.as_str());
+    if host.service_table("permissions").is_some() {
+        let provider = host
+            .kernel
+            .service_provider("permissions")
+            .map(|(name, origin)| format!("{name} ({})", origin.as_str()))
+            .unwrap_or_else(|| "unknown provider".into());
+        let detail = format!(
+            "permissions service: {provider}; session sandbox: {sandbox}; provider behavior is not verified; policy hooks may add restrictions"
+        );
+        r.check(policy.is_some(), policy.is_none(), "permission policy", &detail);
+    } else {
+        r.check(
+            false,
+            true,
+            "permission policy",
+            &format!("no permissions service; session sandbox: {sandbox}; built-in approvals unavailable; other policy hooks may apply"),
+        );
+    }
+}
+
+fn check_key_conflicts(r: &mut Report, host: &Host) {
+    // key bindings a terminal / multiplexer is known to take first (SPEC §5.1)
+    let binds: Vec<(String, String)> = host
+        .ui
+        .keymap
+        .read()
+        .map(|m| mare_shared::bindings::Layer::ALL.iter().flat_map(|&l| m.bindings(l)).collect())
+        .unwrap_or_default();
+    let mut table = mare_tui::keyconflict::builtin();
+    if let Some(list) = host.kernel.config().get("key_conflicts").and_then(|v| v.as_array().cloned()) {
+        for e in list {
+            let s = |k: &str| e.get(k).and_then(|v| v.as_str()).map(str::to_string);
+            if let Some(key) = s("key") {
+                table.push(mare_tui::keyconflict::Entry {
+                    key,
+                    terminal: s("terminal").unwrap_or_else(|| "any".into()),
+                    by: s("by").unwrap_or_else(|| "the terminal or OS".into()),
+                    fix: s("fix").unwrap_or_else(|| "rebind it in mare".into()),
+                });
+            }
+        }
+    }
+    let terms = mare_tui::keyconflict::terminal_id(&|k| std::env::var(k).ok());
+    let found = mare_tui::keyconflict::find(&binds, &table, &terms);
+    let detail = if found.is_empty() {
+        "none for this terminal".to_string()
+    } else {
+        found.iter().map(|c| format!("{} ({}) — {}; {}", c.key, c.action, c.by, c.fix)).collect::<Vec<_>>().join("; ")
+    };
+    r.line(found.is_empty(), "key conflicts", &detail);
+}
+
+async fn emit_plugin_doctor_checks(r: &mut Report, host: &Host) -> Result<()> {
+    let checks: Table = host.lua().create_table()?;
+    host.kernel.emit("doctor", MultiValue::from_vec(vec![Value::Table(checks.clone())])).await;
+    for c in checks.sequence_values::<Table>().flatten() {
+        let name: String = c.get::<Option<String>>("name").ok().flatten().unwrap_or_else(|| "plugin check".into());
+        let ok = c.get::<Option<bool>>("ok").ok().flatten().unwrap_or(false);
+        let warn = c.get::<Option<bool>>("warn").ok().flatten().unwrap_or(false);
+        let detail = c.get::<Option<String>>("detail").ok().flatten().unwrap_or_default();
+        r.check(ok, warn, &name, &detail);
+    }
+    Ok(())
+}
+
+fn finish_report(mut r: Report) -> Result<i32> {
     if let Some(checks) = r.json.take() {
         let doc = serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),

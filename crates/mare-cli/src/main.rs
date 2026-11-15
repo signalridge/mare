@@ -3,6 +3,7 @@
 pub(crate) static HOST_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 use std::io::IsTerminal;
+use std::path::Path;
 
 use anyhow::Result;
 
@@ -14,9 +15,10 @@ mod app;
 #[doc(hidden)]
 pub use app::testkit;
 #[cfg(unix)]
-#[cfg(unix)]
 mod askpass;
+mod attachments;
 mod cli;
+mod commands;
 mod diagnostics;
 mod doctor;
 mod editor_cmd;
@@ -37,96 +39,10 @@ use mare_config::Config;
 use mare_host::{Host, HostOptions};
 use mare_shared::ui::Mode;
 
-use cli::{Cli, Cmd, McpCmd, ModelsCmd, PeerCmd, PkgCmd, RpcCmd, SandboxCmd, SessionCmd, parse_cli};
+use attachments::expand_attachments;
+use cli::{Cli, Cmd, parse_cli};
 use diagnostics::{CrashGuard, init_logging, install_crash_hook};
 pub(crate) use diagnostics::{TUI_ACTIVE, write_crash_report};
-
-const MAX_ATTACHMENT_BYTES: u64 = 100 * 1024;
-const MAX_TOTAL_ATTACHMENT_BYTES: u64 = 256 * 1024;
-
-enum BoundedRead {
-    Ok(String),
-    TooLarge(u64),
-}
-
-/// Read at most `limit + 1` bytes from `file` so a file that grows after `metadata()` cannot cause
-/// unbounded allocation, then validate UTF-8.
-fn read_file_bounded(file: std::fs::File, limit: u64, size_hint: u64) -> Option<BoundedRead> {
-    use std::io::Read;
-    let mut buf = Vec::with_capacity(size_hint.min(limit).saturating_add(1) as usize);
-    file.take(limit.saturating_add(1)).read_to_end(&mut buf).ok()?;
-    let len = buf.len() as u64;
-    if len > limit {
-        return Some(BoundedRead::TooLarge(len));
-    }
-    let content = String::from_utf8(buf).ok()?;
-    Some(BoundedRead::Ok(content))
-}
-
-fn expand_one_attachment(p: &str, cwd: &std::path::Path, remaining: &mut u64) -> Option<String> {
-    let path = cwd.join(p);
-    let is_image = matches!(
-        path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
-    );
-    if is_image {
-        return None;
-    }
-    let file = std::fs::File::open(&path).ok()?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    if meta.len() > MAX_ATTACHMENT_BYTES {
-        return Some(format!(
-            "[@{p} not attached: {} bytes, over the {MAX_ATTACHMENT_BYTES}-byte limit per file — use the read tool if it is needed]",
-            meta.len()
-        ));
-    }
-    if meta.len() > *remaining {
-        return Some(format!(
-            "[@{p} not attached: the attachments of this message would exceed {MAX_TOTAL_ATTACHMENT_BYTES} bytes — use the read tool if it is needed]"
-        ));
-    }
-    let limit = MAX_ATTACHMENT_BYTES.min(*remaining);
-    let content = match read_file_bounded(file, limit, meta.len())? {
-        BoundedRead::Ok(content) => content,
-        BoundedRead::TooLarge(len) => {
-            if len > MAX_ATTACHMENT_BYTES {
-                return Some(format!(
-                    "[@{p} not attached: {len} bytes, over the {MAX_ATTACHMENT_BYTES}-byte limit per file — use the read tool if it is needed]"
-                ));
-            }
-            return Some(format!(
-                "[@{p} not attached: the attachments of this message would exceed {MAX_TOTAL_ATTACHMENT_BYTES} bytes — use the read tool if it is needed]"
-            ));
-        }
-    };
-    *remaining -= content.len() as u64;
-    Some(format!("<file path=\"{p}\">\n{content}\n</file>"))
-}
-
-/// `@path` prompt arguments: text files within size limits are attached inline; oversized files
-/// emit a skip note; anything else stays as written.
-fn expand_attachments(args: &[String], cwd: &std::path::Path) -> String {
-    let mut text = vec![];
-    let mut files = vec![];
-    let mut remaining = MAX_TOTAL_ATTACHMENT_BYTES;
-    for a in args {
-        if let Some(p) = a.strip_prefix('@')
-            && let Some(block) = expand_one_attachment(p, cwd, &mut remaining)
-        {
-            files.push(block);
-            continue;
-        }
-        text.push(a.clone());
-    }
-    let mut out = text.join(" ");
-    if !files.is_empty() {
-        out = format!("{out}\n\n{}", files.join("\n\n"));
-    }
-    out
-}
 
 /// The `mare` binary's entry point (`src/bin/mare.rs` calls this).
 pub fn main() -> Result<()> {
@@ -188,127 +104,49 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
         Some(c) => dunce::canonicalize(c)?,
         None => std::env::current_dir()?,
     };
-    let apply_overrides = |cfg: &mut Config| {
-        for (k, v) in &cli.set {
-            cfg.set_dotted(k, v.clone());
-        }
-    };
-
-    if let Some(cmd) = &cli.command {
-        match cmd {
-            Cmd::Pkg { action } => {
-                let mut cfg = mare_plugin::config_load::load(&cwd, false).await?;
-                apply_overrides(&mut cfg);
-                // off the runtime thread; Ctrl-C stops git (SPEC §3.3: cancellable)
-                let (v, name) = (cfg.value, if let PkgCmd::Upgrade { name } = action { name.clone() } else { None });
-                let op: fn(&serde_json::Value, Option<&str>, mare_pkg::Log) -> anyhow::Result<()> = match action {
-                    PkgCmd::Sync => |c, _, l| mare_pkg::sync(c, l),
-                    PkgCmd::Upgrade { .. } => |c, n, l| mare_pkg::upgrade(c, n, l),
-                    PkgCmd::Restore => |c, _, l| mare_pkg::restore(c, l),
-                    PkgCmd::List => |c, _, l| mare_pkg::list(c, l),
-                    PkgCmd::Clean => |c, _, l| mare_pkg::remove_unused(c, l),
-                };
-                mare_plugin::pkg_binding::run_cli(move |log| op(&v, name.as_deref(), log)).await?;
-                return Ok(0);
-            }
-            Cmd::Trust { revoke } => {
-                mare_config::trust::set(&cwd, !revoke)?;
-                println!("{} {}", if *revoke { "untrusted" } else { "trusted" }, cwd.display());
-                return Ok(0);
-            }
-            Cmd::Session { action: SessionCmd::New } => return session_new(&cwd, cli.name.clone()).await,
-            Cmd::Runtime => {
-                println!("{}", mare_plugin::runtime::ensure()?.display());
-                return Ok(0);
-            }
-            Cmd::Init => {
-                for l in mare_plugin::runtime::init()? {
-                    println!("{l}");
-                }
-                return Ok(0);
-            }
-            Cmd::Doctor { fix, json } => {
-                let trusted = mare_config::trust::decision(&cwd).unwrap_or(false);
-                return crate::doctor::run(&cwd, trusted, *fix, *json).await;
-            }
-            Cmd::Login { provider, with_api_key, device_auth } => {
-                let req = if provider.as_deref() == Some("status") {
-                    crate::login_cmd::Request::Status
-                } else {
-                    crate::login_cmd::Request::Login {
-                        provider: provider.clone(),
-                        with_api_key: *with_api_key,
-                        device_auth: *device_auth,
-                    }
-                };
-                return crate::login_cmd::run(&cwd, req).await;
-            }
-            Cmd::Logout { provider } => {
-                return crate::login_cmd::run(&cwd, crate::login_cmd::Request::Logout(provider.clone())).await;
-            }
-            Cmd::Models { action: ModelsCmd::Refresh } => {
-                return crate::login_cmd::run(&cwd, crate::login_cmd::Request::ModelsRefresh).await;
-            }
-            Cmd::Completion { shell } => {
-                use clap::CommandFactory;
-                clap_complete::generate(*shell, &mut Cli::command(), "mare", &mut std::io::stdout());
-                return Ok(0);
-            }
-            Cmd::Sandbox { action } => {
-                let cfg = mare_plugin::config_load::load(&cwd, false).await?;
-                return Ok(match action {
-                    SandboxCmd::Setup { remove, deny_read, no_default_deny_read } => {
-                        crate::sandbox_cmd::setup(&cfg.value, *remove, deny_read, *no_default_deny_read)
-                    }
-                    SandboxCmd::Status { require_full } => crate::sandbox_cmd::status(*require_full),
-                });
-            }
-            Cmd::Mcp { action } => {
-                let (name, server) = match action {
-                    McpCmd::List => ("list", None),
-                    McpCmd::ListTools { server } => ("list-tools", Some(server.clone())),
-                    McpCmd::Enable { server } => ("enable", Some(server.clone())),
-                    McpCmd::Disable { server } => ("disable", Some(server.clone())),
-                    McpCmd::Login { server } => ("login", Some(server.clone())),
-                };
-                let trusted = !cli.no_approve && (cli.approve || mare_config::trust::decision(&cwd).unwrap_or(false));
-                return mcp_cli(&cwd, trusted, cli.approve_mcps, name, server).await;
-            }
-            Cmd::Peer { action: PeerCmd::Send { to, text } } => {
-                return crate::peer::send_cli(to.as_deref(), text).await;
-            }
-            Cmd::Rpc { action: RpcCmd::Schema } => {
-                print!("{}", mare_protocol::schema_text());
-                return Ok(0);
-            }
-            Cmd::Askpass { prompt } => {
-                #[cfg(unix)]
-                return Ok(crate::askpass::client(prompt.clone()));
-                #[cfg(not(unix))]
-                {
-                    // no sudo on Windows: nothing to answer
-                    let _ = prompt;
-                    eprintln!("mare askpass: only available on Unix");
-                    return Ok(1);
-                }
-            }
-            Cmd::Acp => {}
-        }
+    if let Some(cmd) = &cli.command
+        && let Some(code) = commands::dispatch(cmd, &cli, &cwd).await?
+    {
+        return Ok(code);
     }
 
-    let mode = if matches!(cli.command, Some(Cmd::Acp)) {
-        Mode::Acp
-    } else {
-        match (cli.mode.as_deref(), cli.json, cli.print) {
-            (Some("rpc"), _, _) => Mode::Rpc,
-            _ if cli.rpc => Mode::Rpc,
-            (Some("json"), _, _) | (_, true, _) => Mode::Json,
-            (_, _, true) => Mode::Print,
-            _ if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() => Mode::Print,
-            _ => Mode::Tui,
+    let mode = resolve_mode(&cli);
+    let (cfg, trust, trusted, no_plugins) = build_cli_config_and_trust(&cli, &cwd, mode);
+    // refresh the read-only runtime copy when the version changed — off the startup path
+    // (blocking pool), since nothing in the first frame or first request needs it
+    tokio::task::spawn_blocking(|| {
+        if let Err(e) = mare_plugin::runtime::ensure() {
+            tracing::warn!("runtime dir: {e}");
         }
-    };
+    });
 
+    let output_schema = match load_output_schema(&cli, &cwd, mode) {
+        Ok(s) => s,
+        Err(code) => return Ok(code),
+    };
+    let prompt = match resolve_prompt(&cli, &cwd, mode) {
+        Ok(p) => p,
+        Err(code) => return Ok(code),
+    };
+    let opts = build_host_options(&cli, &cwd, mode, &cfg, &trust, trusted, no_plugins, &prompt, cli_flags);
+    run_mode(mode, &cli, opts, prompt, output_schema).await
+}
+
+fn resolve_mode(cli: &Cli) -> Mode {
+    if matches!(cli.command, Some(Cmd::Acp)) {
+        return Mode::Acp;
+    }
+    match (cli.mode.as_deref(), cli.json, cli.print) {
+        (Some("rpc"), _, _) => Mode::Rpc,
+        _ if cli.rpc => Mode::Rpc,
+        (Some("json"), _, _) | (_, true, _) => Mode::Json,
+        (_, _, true) => Mode::Print,
+        _ if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() => Mode::Print,
+        _ => Mode::Tui,
+    }
+}
+
+fn build_cli_config_and_trust(cli: &Cli, cwd: &Path, mode: Mode) -> (Config, mare_config::trust::Trust, bool, bool) {
     // Project trust (asks once, interactive modes only), then init.lua (+ trusted .mare/init.lua).
     let no_plugins = cli.no_plugins || cli.clean;
     let cli_trust = if cli.approve {
@@ -320,12 +158,12 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
     };
     // CLI overrides; the host runs init.lua itself and merges these on top
     let mut cfg = Config::default();
-    apply_overrides(&mut cfg);
+    commands::apply_set_overrides(&mut cfg, &cli.set);
     mare_shared::profile::mark("before trust");
     // the global default as known before init.lua (--set, MARE_TRUST_DEFAULT, state.json); the
     // plugin layer and an init.lua default settle the rest once the host runs (settle_trust)
     let trust_default = mare_config::trust::DefaultTrust::before_config(&cfg.value);
-    let trust = mare_config::trust::resolve_with_default(&cwd, mode == Mode::Tui, cli_trust, trust_default);
+    let trust = mare_config::trust::resolve_with_default(cwd, mode == Mode::Tui, cli_trust, trust_default);
     mare_shared::profile::mark("trust resolved");
     let trusted = !no_plugins && trust.trusted;
     if let Some(m) = &cli.model {
@@ -343,79 +181,78 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
     if let Some(a) = &cli.append_system_prompt {
         cfg.set_dotted("plugins.context.append", serde_json::Value::String(a.clone()));
     }
-    // refresh the read-only runtime copy when the version changed — off the startup path
-    // (blocking pool), since nothing in the first frame or first request needs it
-    tokio::task::spawn_blocking(|| {
-        if let Err(e) = mare_plugin::runtime::ensure() {
-            tracing::warn!("runtime dir: {e}");
-        }
-    });
+    (cfg, trust, trusted, no_plugins)
+}
 
+fn load_output_schema(cli: &Cli, cwd: &Path, mode: Mode) -> std::result::Result<Option<serde_json::Value>, i32> {
     let headless_json = mode == Mode::Json;
     // --timeout and --output-schema bound headless runs only (clap already refuses them with --rpc)
     if cli.timeout.is_some() && !matches!(mode, Mode::Print | Mode::Json) {
         eprintln!("mare: --timeout only applies to headless runs (-p / --json)");
-        return Ok(2);
+        return Err(2);
     }
     if cli.output_schema.is_some() && !matches!(mode, Mode::Print | Mode::Json) {
         eprintln!("mare: --output-schema only applies to headless runs (-p / --json)");
-        return Ok(2);
+        return Err(2);
     }
-    let output_schema = if let Some(path) = &cli.output_schema {
-        let resolved = cwd.join(path);
-        let raw = match std::fs::read_to_string(&resolved) {
-            Ok(s) => s,
-            Err(e) => {
-                return Ok(crate::headless::usage_error(
-                    headless_json,
-                    &format!("reading --output-schema {}: {e}", path.display()),
-                ));
-            }
-        };
-        let parsed: serde_json::Value = match serde_json::from_str(&raw) {
-            Ok(v) => v,
-            Err(e) => {
-                return Ok(crate::headless::usage_error(
-                    headless_json,
-                    &format!("invalid JSON in --output-schema {}: {e}", path.display()),
-                ));
-            }
-        };
-        if let Err(e) = mare_shared::schema::OutputSchema::compile(parsed.clone()) {
-            return Ok(crate::headless::usage_error(
-                headless_json,
-                &format!("invalid schema in --output-schema {}: {e}", path.display()),
-            ));
-        }
-        Some(parsed)
-    } else {
-        None
+    let Some(path) = &cli.output_schema else {
+        return Ok(None);
     };
-    let mut prompt;
-    if matches!(mode, Mode::Print | Mode::Json) {
-        // `-` (or no prompt with piped stdin) reads the prompt from stdin; a prompt argument
-        // gets piped stdin appended as <stdin>…</stdin> (Codex exec/src/lib.rs:1900-1952)
-        let dash = cli.prompt.len() == 1 && cli.prompt[0] == "-";
-        let args: &[String] = if dash { &[] } else { &cli.prompt };
-        prompt = expand_attachments(args, &cwd);
-        let piped = !std::io::stdin().is_terminal();
-        if dash || (prompt.is_empty() && piped && !cli.continue_) {
-            match read_stdin_prompt(None) {
-                Ok(Some(s)) if !s.trim().is_empty() => prompt = s,
-                Ok(_) => return Ok(crate::headless::usage_error(headless_json, "no prompt provided via stdin")),
-                Err(e) => return Ok(crate::headless::usage_error(headless_json, &e)),
-            }
-        } else if piped && !prompt.is_empty() {
-            match read_stdin_prompt(Some(STDIN_FIRST_BYTE_WAIT)) {
-                Ok(Some(s)) if !s.trim().is_empty() => prompt = prompt_with_stdin(&prompt, &s),
-                Ok(_) => {}
-                Err(e) => return Ok(crate::headless::usage_error(headless_json, &e)),
-            }
-        }
-    } else {
-        prompt = expand_attachments(&cli.prompt, &cwd);
-    }
+    let resolved = cwd.join(path);
+    let raw = std::fs::read_to_string(&resolved).map_err(|e| {
+        crate::headless::usage_error(headless_json, &format!("reading --output-schema {}: {e}", path.display()))
+    })?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).map_err(|e| {
+        crate::headless::usage_error(headless_json, &format!("invalid JSON in --output-schema {}: {e}", path.display()))
+    })?;
+    mare_shared::schema::OutputSchema::compile(parsed.clone()).map_err(|e| {
+        crate::headless::usage_error(
+            headless_json,
+            &format!("invalid schema in --output-schema {}: {e}", path.display()),
+        )
+    })?;
+    Ok(Some(parsed))
+}
 
+fn resolve_prompt(cli: &Cli, cwd: &Path, mode: Mode) -> std::result::Result<String, i32> {
+    if !matches!(mode, Mode::Print | Mode::Json) {
+        return Ok(expand_attachments(&cli.prompt, cwd));
+    }
+    let headless_json = mode == Mode::Json;
+    // `-` (or no prompt with piped stdin) reads the prompt from stdin; a prompt argument
+    // gets piped stdin appended as <stdin>…</stdin> (Codex exec/src/lib.rs:1900-1952)
+    let dash = cli.prompt.len() == 1 && cli.prompt[0] == "-";
+    let args: &[String] = if dash { &[] } else { &cli.prompt };
+    let mut prompt = expand_attachments(args, cwd);
+    let piped = !std::io::stdin().is_terminal();
+    if dash || (prompt.is_empty() && piped && !cli.continue_) {
+        match read_stdin_prompt(None) {
+            Ok(Some(s)) if !s.trim().is_empty() => prompt = s,
+            Ok(_) => return Err(crate::headless::usage_error(headless_json, "no prompt provided via stdin")),
+            Err(e) => return Err(crate::headless::usage_error(headless_json, &e)),
+        }
+    } else if piped && !prompt.is_empty() {
+        match read_stdin_prompt(Some(STDIN_FIRST_BYTE_WAIT)) {
+            Ok(Some(s)) if !s.trim().is_empty() => prompt = prompt_with_stdin(&prompt, &s),
+            Ok(_) => {}
+            Err(e) => return Err(crate::headless::usage_error(headless_json, &e)),
+        }
+    }
+    Ok(prompt)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_host_options(
+    cli: &Cli,
+    cwd: &Path,
+    mode: Mode,
+    cfg: &Config,
+    trust: &mare_config::trust::Trust,
+    trusted: bool,
+    no_plugins: bool,
+    prompt: &str,
+    cli_flags: serde_json::Map<String, serde_json::Value>,
+) -> HostOptions {
     let args = serde_json::json!({
         "continue": cli.continue_,
         "resume": cli.resume,
@@ -436,16 +273,24 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
         "trust_source": trust_source(trust.source),
         "flags": cli_flags,
     });
-    let opts = HostOptions {
-        cwd: cwd.clone(),
+    HostOptions {
+        cwd: cwd.to_path_buf(),
         mode,
         config: cfg.value.clone(),
         load_init: !no_plugins,
         project_trusted: trusted,
         args,
         no_user_plugins: no_plugins,
-    };
+    }
+}
 
+async fn run_mode(
+    mode: Mode,
+    cli: &Cli,
+    opts: HostOptions,
+    prompt: String,
+    output_schema: Option<serde_json::Value>,
+) -> Result<i32> {
     match mode {
         Mode::Tui if cli.profile_startup => {
             let file = std::env::temp_dir().join(format!("mare-profile-startup-{}.txt", std::process::id()));
@@ -474,57 +319,59 @@ async fn run(cli: Cli, cli_flags: serde_json::Map<String, serde_json::Value>) ->
                     "no prompt given (with -c, an empty prompt continues an interrupted turn)",
                 ));
             }
-            let timeout = cli.timeout;
             // a host that can't start (init.lua, configuration) is a usage error: exit code 2
             let host = match Host::new(opts).await {
                 Ok(h) => h,
                 Err(e) => return Ok(crate::headless::usage_error(json, &format!("{e:#}"))),
             };
-            if let Err(msg) = report_config_warnings(&host, cli.strict_config) {
-                host.shutdown().await;
-                return Ok(crate::headless::usage_error(json, &msg));
+            if let Err(code) = prepare_non_tui_host(&host, cli.strict_config, cli.peer, Some(json)).await {
+                return Ok(code);
             }
-            // a broken init.lua: no UI to fix it from, so report it and stop (SPEC §3.6)
-            if let Some(msg) = host.config_error() {
-                host.shutdown().await;
-                return Ok(crate::headless::usage_error(json, &msg));
-            }
-            report_plugin_warnings(&host);
-            if let Err(e) = settle_headless_trust(&host).await {
-                host.shutdown().await;
-                return Ok(crate::headless::usage_error(json, &format!("{e:#}")));
-            }
-            if cli.peer {
-                start_peer(&host);
-            }
-            crate::headless::run(host, prompt, json, cli.stream_deltas, timeout, output_schema).await
+            crate::headless::run(host, prompt, json, cli.stream_deltas, cli.timeout, output_schema).await
         }
         Mode::Rpc => {
             let host = Host::new(opts).await?;
-            if let Err(msg) = report_config_warnings(&host, cli.strict_config) {
-                host.shutdown().await;
-                eprintln!("mare: {msg}");
-                return Ok(2);
-            }
-            if let Some(msg) = host.config_error() {
-                host.shutdown().await;
-                eprintln!("mare: {msg}");
-                return Ok(2);
-            }
-            report_plugin_warnings(&host);
-            if let Err(e) = settle_headless_trust(&host).await {
-                host.shutdown().await;
-                eprintln!("mare: {e:#}");
-                return Ok(2);
-            }
-            if cli.peer {
-                start_peer(&host);
+            if let Err(code) = prepare_non_tui_host(&host, cli.strict_config, cli.peer, None).await {
+                return Ok(code);
             }
             crate::rpc::run(host).await
         }
         Mode::Acp => crate::acp::run(opts, cli.strict_config).await,
         Mode::Child => unreachable!(),
     }
+}
+
+async fn prepare_non_tui_host(
+    host: &std::sync::Arc<Host>,
+    strict_config: bool,
+    peer: bool,
+    headless_json: Option<bool>,
+) -> std::result::Result<(), i32> {
+    let fail = |msg: String| match headless_json {
+        Some(json) => crate::headless::usage_error(json, &msg),
+        None => {
+            eprintln!("mare: {msg}");
+            2
+        }
+    };
+    if let Err(msg) = report_config_warnings(host, strict_config) {
+        host.shutdown().await;
+        return Err(fail(msg));
+    }
+    // a broken init.lua: no UI to fix it from, so report it and stop (SPEC §3.6)
+    if let Some(msg) = host.config_error() {
+        host.shutdown().await;
+        return Err(fail(msg));
+    }
+    report_plugin_warnings(host);
+    if let Err(e) = settle_headless_trust(host).await {
+        host.shutdown().await;
+        return Err(fail(format!("{e:#}")));
+    }
+    if peer {
+        start_peer(host);
+    }
+    Ok(())
 }
 
 /// `mare.args.trust_source`: what decided project trust before the host started.
@@ -656,77 +503,6 @@ pub(crate) fn report_plugin_warnings(host: &Host) {
     }
 }
 
-/// `mare mcp …`: a headless host whose `mcp` plugin answers the `mcp/cli` event.
-async fn mcp_cli(
-    cwd: &std::path::Path,
-    trusted: bool,
-    approve: bool,
-    action: &str,
-    server: Option<String>,
-) -> Result<i32> {
-    let opts = HostOptions {
-        cwd: cwd.to_path_buf(),
-        mode: Mode::Print,
-        config: serde_json::json!({}),
-        load_init: true,
-        project_trusted: trusted,
-        args: serde_json::json!({ "no_session": true, "approve_mcps": approve }),
-        no_user_plugins: false,
-    };
-    let host = Host::new(opts).await?;
-    let lua = host.lua();
-    let req = lua.create_table()?;
-    req.set("action", action)?;
-    req.set("server", server)?;
-    req.set("lines", lua.create_table()?)?;
-    req.set("code", 0)?;
-    host.kernel.emit("mcp/cli", mlua::MultiValue::from_vec(vec![mlua::Value::Table(req.clone())])).await;
-    let lines: mlua::Table = req.get("lines")?;
-    if lines.raw_len() == 0 {
-        println!("the mcp plugin is disabled");
-    }
-    for l in lines.sequence_values::<String>().flatten() {
-        println!("{l}");
-    }
-    let code: i32 = req.get("code")?;
-    host.shutdown().await;
-    Ok(code)
-}
-
-/// `mare session new`: the session plugin creates the session file (header only) and indexes it;
-/// its id goes to stdout (Cursor `create-chat`).
-async fn session_new(cwd: &std::path::Path, name: Option<String>) -> Result<i32> {
-    let opts = HostOptions {
-        cwd: cwd.to_path_buf(),
-        mode: Mode::Print,
-        config: serde_json::json!({}),
-        load_init: false,
-        project_trusted: false,
-        args: serde_json::json!({ "session_new": true, "name": name }),
-        no_user_plugins: true,
-    };
-    let host = Host::new(opts).await?;
-    let mut id = None;
-    if let Some(s) = host.service_table("session")
-        && let Ok(info) = s.get::<mlua::Function>("info")
-        && let Ok(mlua::Value::Table(t)) = info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await
-        && t.get::<Option<String>>("path").ok().flatten().is_some()
-    {
-        id = t.get::<Option<String>>("id").ok().flatten();
-    }
-    host.shutdown().await;
-    match id {
-        Some(id) => {
-            println!("{id}");
-            Ok(0)
-        }
-        None => {
-            eprintln!("mare: no session created (sessions are off?)");
-            Ok(1)
-        }
-    }
-}
-
 /// Serve the peer socket and register (SPEC §5.11); a failure doesn't stop the session, but is
 /// never silent — other sessions can't reach this one (on Windows, e.g., when another local user
 /// holds its pipe's name): a notice in the TUI, stderr otherwise (stdout carries the protocol).
@@ -742,61 +518,5 @@ pub(crate) fn start_peer(host: &std::sync::Arc<Host>) {
         eprintln!("mare: warning: {msg}");
     } else if let Err(e) = notify() {
         tracing::warn!("peer socket notice: {e}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{BoundedRead, MAX_ATTACHMENT_BYTES, MAX_TOTAL_ATTACHMENT_BYTES, expand_attachments, read_file_bounded};
-
-    #[test]
-    fn read_file_bounded_rejects_oversized_without_unbounded_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let exact = dir.path().join("exact.txt");
-        let over = dir.path().join("over.txt");
-        let bad_utf8 = dir.path().join("bad_utf8.bin");
-        std::fs::write(&exact, "a".repeat(64)).unwrap();
-        std::fs::write(&over, "b".repeat(4096)).unwrap();
-        std::fs::write(&bad_utf8, [0xff, 0xfe, 0xfd]).unwrap();
-
-        match read_file_bounded(std::fs::File::open(&exact).unwrap(), 64, 64) {
-            Some(BoundedRead::Ok(s)) => assert_eq!(s.len(), 64),
-            other => panic!("expected BoundedRead::Ok, got {}", other.is_some()),
-        }
-
-        // Even with a small size_hint (simulating file growth after metadata), reading stops at limit + 1.
-        match read_file_bounded(std::fs::File::open(&over).unwrap(), 64, 16) {
-            Some(BoundedRead::TooLarge(n)) => assert_eq!(n, 65),
-            other => panic!("expected BoundedRead::TooLarge(65), got {}", other.is_some()),
-        }
-
-        assert!(read_file_bounded(std::fs::File::open(&bad_utf8).unwrap(), 64, 3).is_none());
-    }
-
-    #[test]
-    fn expand_attachments_caps_per_file_and_total_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let small = dir.path().join("small.txt");
-        let big = dir.path().join("big.txt");
-        std::fs::write(&small, "hello").unwrap();
-        std::fs::write(&big, "x".repeat(MAX_ATTACHMENT_BYTES as usize + 1)).unwrap();
-
-        let args = vec!["read".into(), "@small.txt".into(), "@big.txt".into(), "@missing.txt".into()];
-        let out = expand_attachments(&args, dir.path());
-        assert!(out.starts_with("read @missing.txt\n\n"), "{out}");
-        assert!(out.contains("<file path=\"small.txt\">\nhello\n</file>"), "{out}");
-        assert!(out.contains("[@big.txt not attached:"), "{out}");
-        assert!(out.contains("over the 102400-byte limit per file"), "{out}");
-        assert!(!out.contains(&"x".repeat(1000)), "oversized file must not be attached");
-
-        let chunk = "y".repeat(MAX_ATTACHMENT_BYTES as usize);
-        std::fs::write(dir.path().join("a.txt"), &chunk).unwrap();
-        std::fs::write(dir.path().join("b.txt"), &chunk).unwrap();
-        std::fs::write(dir.path().join("c.txt"), &chunk).unwrap();
-        let out = expand_attachments(&["@a.txt".into(), "@b.txt".into(), "@c.txt".into()], dir.path());
-        assert!(out.contains("<file path=\"a.txt\">"));
-        assert!(out.contains("<file path=\"b.txt\">"));
-        assert!(!out.contains("<file path=\"c.txt\">"));
-        assert!(out.contains(&format!("exceed {MAX_TOTAL_ATTACHMENT_BYTES} bytes")), "{out}");
     }
 }
