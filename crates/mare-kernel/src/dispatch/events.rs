@@ -479,8 +479,12 @@ impl Kernel {
         }
     }
 
+    fn in_hook_lifecycle() -> bool {
+        IN_HOOK_LIFECYCLE.try_with(|active| *active).unwrap_or(false)
+    }
+
     pub(crate) async fn begin_hook(&self, event: &str, plugin: &str, mode: &'static str) -> Option<HookSpan> {
-        if matches!(event, "hook/start" | "hook/end") {
+        if matches!(event, "hook/start" | "hook/end") || Self::in_hook_lifecycle() {
             return None;
         }
         let seq = HOOK_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -521,27 +525,38 @@ impl Kernel {
     }
 
     async fn emit_hook_lifecycle(&self, hook_event: &str, payload: serde_json::Value) {
-        record_event(hook_event);
-        let Ok(arg) = json_to_lua(self.lua(), &payload) else {
+        if Self::in_hook_lifecycle() {
             return;
-        };
-        let args = MultiValue::from_vec(vec![arg]);
-        self.tap_event(hook_event, &args).await;
-        for (id, f, plugin) in self.listeners_channel(hook_event, false) {
-            if !self.alive(hook_event, id) {
-                continue;
-            }
-            self.consume(hook_event, id);
-            let (r, busy) = timed(f.call_async::<()>(args.clone())).await;
-            if let Err(e) = r {
-                self.report(hook_event, &plugin, &e);
-            }
-            self.record_slow_callback(hook_event, &plugin, busy);
         }
+        IN_HOOK_LIFECYCLE
+            .scope(true, async move {
+                record_event(hook_event);
+                let Ok(arg) = json_to_lua(self.lua(), &payload) else {
+                    return;
+                };
+                let args = MultiValue::from_vec(vec![arg]);
+                self.tap_event(hook_event, &args).await;
+                for (id, f, plugin) in self.listeners_channel(hook_event, false) {
+                    if !self.alive(hook_event, id) {
+                        continue;
+                    }
+                    self.consume(hook_event, id);
+                    let (r, busy) = timed(f.call_async::<()>(args.clone())).await;
+                    if let Err(e) = r {
+                        self.report(hook_event, &plugin, &e);
+                    }
+                    self.record_slow_callback(hook_event, &plugin, busy);
+                }
+            })
+            .await;
     }
 }
 
 static HOOK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+tokio::task_local! {
+    static IN_HOOK_LIFECYCLE: bool;
+}
 
 pub(crate) struct HookSpan {
     id: String,
@@ -566,4 +581,267 @@ pub(crate) fn record_event(name: &str) {
 /// The last ~50 kernel event names (oldest first).
 pub fn recent_events() -> Vec<String> {
     RECENT.lock().map(|r| r.iter().cloned().collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod hook_reentrancy_tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mlua::{Lua, MultiValue, Table};
+
+    use crate::{Kernel, root_ctx};
+
+    async fn setup() -> (Kernel, u64) {
+        let k = Kernel::new(Lua::new(), serde_json::json!({})).expect("kernel");
+        let ctx = root_ctx(&k).expect("root ctx");
+        let ctx_id = ctx.borrow::<crate::Ctx>().expect("ctx borrow").id;
+        (k, ctx_id)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hook_start_listener_does_not_emit_reentrant_lifecycle_events() {
+        let (k, ctx_id) = setup().await;
+
+        let outer_runs = Arc::new(AtomicUsize::new(0));
+        let inner_runs = Arc::new(AtomicUsize::new(0));
+        let after_runs = Arc::new(AtomicUsize::new(0));
+        let start_events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let end_events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        let k_start = k.clone();
+        let start_log = Arc::clone(&start_events);
+        k.on(
+            ctx_id,
+            "hook/start",
+            k.lua()
+                .create_async_function(move |_, payload: Table| {
+                    let k = k_start.clone();
+                    let start_log = Arc::clone(&start_log);
+                    async move {
+                        let ev: String = payload.get("event")?;
+                        start_log.lock().unwrap().push(ev.clone());
+                        if ev == "outer" {
+                            k.emit("inner", MultiValue::new()).await;
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+
+        let end_log = Arc::clone(&end_events);
+        k.on(
+            ctx_id,
+            "hook/end",
+            k.lua()
+                .create_function(move |_, payload: Table| {
+                    let ev: String = payload.get("event")?;
+                    end_log.lock().unwrap().push(ev);
+                    Ok(())
+                })
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+
+        for (name, counter) in [("outer", &outer_runs), ("inner", &inner_runs), ("after", &after_runs)] {
+            let counter = Arc::clone(counter);
+            k.on(
+                ctx_id,
+                name,
+                k.lua()
+                    .create_function(move |_, ()| {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    })
+                    .unwrap(),
+                0,
+            )
+            .unwrap();
+        }
+
+        k.emit("outer", MultiValue::new()).await;
+        assert_eq!(outer_runs.load(Ordering::Relaxed), 1);
+        assert_eq!(inner_runs.load(Ordering::Relaxed), 1);
+        assert_eq!(*start_events.lock().unwrap(), vec!["outer"]);
+        assert_eq!(*end_events.lock().unwrap(), vec!["outer"]);
+
+        k.emit("after", MultiValue::new()).await;
+        assert_eq!(after_runs.load(Ordering::Relaxed), 1);
+        assert_eq!(*start_events.lock().unwrap(), vec!["outer", "after"]);
+        assert_eq!(*end_events.lock().unwrap(), vec!["outer", "after"]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn hook_end_listener_does_not_emit_reentrant_lifecycle_events() {
+        let (k, ctx_id) = setup().await;
+
+        let outer_runs = Arc::new(AtomicUsize::new(0));
+        let inner_runs = Arc::new(AtomicUsize::new(0));
+        let after_runs = Arc::new(AtomicUsize::new(0));
+        let start_events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let end_events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+
+        let start_log = Arc::clone(&start_events);
+        k.on(
+            ctx_id,
+            "hook/start",
+            k.lua()
+                .create_function(move |_, payload: Table| {
+                    let ev: String = payload.get("event")?;
+                    start_log.lock().unwrap().push(ev);
+                    Ok(())
+                })
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+
+        let k_end = k.clone();
+        let end_log = Arc::clone(&end_events);
+        k.on(
+            ctx_id,
+            "hook/end",
+            k.lua()
+                .create_async_function(move |_, payload: Table| {
+                    let k = k_end.clone();
+                    let end_log = Arc::clone(&end_log);
+                    async move {
+                        let ev: String = payload.get("event")?;
+                        end_log.lock().unwrap().push(ev.clone());
+                        if ev == "outer" {
+                            k.emit("inner", MultiValue::new()).await;
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+
+        for (name, counter) in [("outer", &outer_runs), ("inner", &inner_runs), ("after", &after_runs)] {
+            let counter = Arc::clone(counter);
+            k.on(
+                ctx_id,
+                name,
+                k.lua()
+                    .create_function(move |_, ()| {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    })
+                    .unwrap(),
+                0,
+            )
+            .unwrap();
+        }
+
+        k.emit("outer", MultiValue::new()).await;
+        assert_eq!(outer_runs.load(Ordering::Relaxed), 1);
+        assert_eq!(inner_runs.load(Ordering::Relaxed), 1);
+        assert_eq!(*start_events.lock().unwrap(), vec!["outer"]);
+        assert_eq!(*end_events.lock().unwrap(), vec!["outer"]);
+
+        k.emit("after", MultiValue::new()).await;
+        assert_eq!(after_runs.load(Ordering::Relaxed), 1);
+        assert_eq!(*start_events.lock().unwrap(), vec!["outer", "after"]);
+        assert_eq!(*end_events.lock().unwrap(), vec!["outer", "after"]);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn concurrent_hooks_in_separate_tasks_both_emit_lifecycle_events() {
+        let (k, ctx_id) = setup().await;
+
+        let first_runs = Arc::new(AtomicUsize::new(0));
+        let second_runs = Arc::new(AtomicUsize::new(0));
+        let start_events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let end_events = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let first_entered_start = Arc::new(tokio::sync::Notify::new());
+        let release_first = Arc::new(tokio::sync::Notify::new());
+
+        let start_log = Arc::clone(&start_events);
+        let entered = Arc::clone(&first_entered_start);
+        let release = Arc::clone(&release_first);
+        k.on(
+            ctx_id,
+            "hook/start",
+            k.lua()
+                .create_async_function(move |_, payload: Table| {
+                    let start_log = Arc::clone(&start_log);
+                    let entered = Arc::clone(&entered);
+                    let release = Arc::clone(&release);
+                    async move {
+                        let ev: String = payload.get("event")?;
+                        start_log.lock().unwrap().push(ev.clone());
+                        if ev == "first" {
+                            entered.notify_one();
+                            release.notified().await;
+                        }
+                        Ok(())
+                    }
+                })
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+
+        let end_log = Arc::clone(&end_events);
+        k.on(
+            ctx_id,
+            "hook/end",
+            k.lua()
+                .create_function(move |_, payload: Table| {
+                    let ev: String = payload.get("event")?;
+                    end_log.lock().unwrap().push(ev);
+                    Ok(())
+                })
+                .unwrap(),
+            0,
+        )
+        .unwrap();
+
+        for (name, counter) in [("first", &first_runs), ("second", &second_runs)] {
+            let counter = Arc::clone(counter);
+            k.on(
+                ctx_id,
+                name,
+                k.lua()
+                    .create_function(move |_, ()| {
+                        counter.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    })
+                    .unwrap(),
+                0,
+            )
+            .unwrap();
+        }
+
+        let local = tokio::task::LocalSet::new();
+        local
+            .run_until(async move {
+                let k_first = k.clone();
+                let first_task = tokio::task::spawn_local(async move {
+                    k_first.emit("first", MultiValue::new()).await;
+                });
+
+                let k_second = k.clone();
+                let second_task = tokio::task::spawn_local(async move {
+                    first_entered_start.notified().await;
+                    k_second.emit("second", MultiValue::new()).await;
+                    release_first.notify_one();
+                });
+
+                first_task.await.unwrap();
+                second_task.await.unwrap();
+            })
+            .await;
+
+        assert_eq!(first_runs.load(Ordering::Relaxed), 1);
+        assert_eq!(second_runs.load(Ordering::Relaxed), 1);
+        assert_eq!(*start_events.lock().unwrap(), vec!["first", "second"]);
+        assert_eq!(*end_events.lock().unwrap(), vec!["second", "first"]);
+    }
 }
