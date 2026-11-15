@@ -369,9 +369,9 @@ Defined in `types/mare/sandbox.lua`.
 
 | | |
 |---|---|
-| `mare.sandbox.complete()` |  |
-| `mare.sandbox.new(opts)` |  |
-| `mare.sandbox.output_ledger(max_bytes)` |  |
+| `mare.sandbox.complete()` | Return the opaque host-callback sentinel that ends the current sandbox run successfully. |
+| `mare.sandbox.new(opts)` | Create a bounded Lua capability VM backed by a dedicated worker process. |
+| `mare.sandbox.output_ledger(max_bytes)` | Create a bounded JSON output ledger with an exact `max_bytes` budget (4..16777216). |
 
 ## mare.schema
 
@@ -379,8 +379,8 @@ Defined in `types/mare/schema.lua`.
 
 | | |
 |---|---|
-| `mare.schema.compile(schema)` |  |
-| `mare.schema.compile_output(schema)` |  |
+| `mare.schema.compile(schema)` | Compile an object-root JSON Schema into a reusable tool argument validator. |
+| `mare.schema.compile_output(schema)` | Compile a tool output JSON Schema (or clone an existing `OutputSchema`). |
 | `mare.schema.compile_value(schema)` | Canonical outputs may be any JSON type; does not relax argument-schema validation. |
 
 ## mare.snapshot

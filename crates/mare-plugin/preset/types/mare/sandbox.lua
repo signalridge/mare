@@ -42,8 +42,10 @@ function Sandbox:close() end
 --- It is not a JSON value; script code cannot construct it. Cancel/limits still take precedence.
 ---@class mare.sandbox
 mare.sandbox = {}
+--- Return the opaque host-callback sentinel that ends the current sandbox run successfully.
 ---@return mare.SandboxCompletion
 function mare.sandbox.complete() end
+--- Create a bounded Lua capability VM backed by a dedicated worker process.
 ---@param opts? mare.SandboxOptions
 ---@return mare.LuaSandbox
 function mare.sandbox.new(opts) end
@@ -54,13 +56,16 @@ function mare.sandbox.new(opts) end
 --- diagnostic; entries already streamed to observers cannot be recalled.
 ---@class mare.OutputLedger
 local OutputLedger = {}
+--- Admit a lossless JSON entry if it fits within the remaining byte budget.
 ---@param value any lossless JSON entry
 ---@return boolean accepted false is sticky until this ledger is discarded
 function OutputLedger:admit(value) end
+--- Finalize the ledger with an optional return value or error diagnostic.
 ---@param value? any optional JSON return value (json.null is present)
 ---@param error? string failure diagnostic; takes precedence over value
 ---@return {items:table[],result?:any,error?:string,limited:boolean,bytes:integer}
 function OutputLedger:finish(value, error) end
+--- Create a bounded JSON output ledger with an exact `max_bytes` budget (4..16777216).
 ---@param max_bytes integer 4..16777216
 ---@return mare.OutputLedger
 function mare.sandbox.output_ledger(max_bytes) end

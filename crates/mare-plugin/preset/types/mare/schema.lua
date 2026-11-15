@@ -19,9 +19,11 @@ function OutputSchema:validate(value) end
 ---@param text string
 ---@return any
 function OutputSchema:validate_text(text) end
+--- Compile an object-root JSON Schema into a reusable tool argument validator.
 ---@param schema table object-root argument schema
 ---@return mare.ToolSchema
 function mare.schema.compile(schema) end
+--- Compile a tool output JSON Schema (or clone an existing `OutputSchema`).
 ---@param schema table|mare.OutputSchema
 ---@return mare.OutputSchema
 function mare.schema.compile_output(schema) end

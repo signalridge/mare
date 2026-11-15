@@ -376,7 +376,9 @@ function LlmService:fingerprint(req) end
 --- Drop the cached key of a key helper (`api_key = {cmd=...}`): the next call runs it again.
 ---@param provider string
 function LlmService:invalidate_api_key(provider) end
+--- Non-streaming convenience: returns the assistant message.
 ---@async
+---@param req mare.LlmRequest
 ---@return mare.Message
 function LlmService:complete(req) end
 --- Whether compact_remote can work for `model` (default: the current model): its provider has a
