@@ -277,13 +277,16 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
         first.await.unwrap().unwrap();
         let host = h.clone();
         let second = tokio::task::spawn_local(async move { host.prompt("second call", json!({})).await });
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let second_finished = second.is_finished();
-        let input_closed = input.is_closed();
-        // Release the fixture even on the buggy baseline, so failure leaves no UI task behind.
-        let _ = input.send(None);
+        let mut input = input;
+        let input_closed =
+            tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), input.closed()).await.is_ok();
+        let second_finished = tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), second).await;
+        if !input_closed {
+            // Release the fixture even on the buggy baseline, so failure leaves no UI task behind.
+            let _ = input.send(None);
+        }
         let second_result =
-            tokio::time::timeout(std::time::Duration::from_secs(WAIT_SECS), second).await.unwrap().unwrap().unwrap();
+            second_finished.expect("abandoned elicitation kept the next call's idle timer paused").unwrap().unwrap();
         let tool_results = second_result["messages"]
             .as_array()
             .unwrap()
@@ -297,7 +300,6 @@ async fn aborting_agent_releases_registered_tool_input_before_next_turn() {
         );
         let late_response = fake.lines().iter().any(|line| line == "elicitation cancel");
         h.shutdown().await;
-        assert!(second_finished, "abandoned elicitation kept the next call's idle timer paused");
         assert!(input_closed, "cancelled tool retained its pending UI input");
         assert!(late_response, "server never received elicitation cancellation");
     })
@@ -380,7 +382,7 @@ fn rpc_abort_retracts_mcp_input_and_restores_next_call_idle_budget() {
             aborted |= message["id"] == abort_id;
             first_finished |= message["id"] == first_id;
         }
-        if aborted && first_finished {
+        if aborted && first_finished && cancelled_input {
             break;
         }
     }
