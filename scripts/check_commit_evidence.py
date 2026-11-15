@@ -95,10 +95,14 @@ FULL_SUITE_RE = re.compile(
     r"(?i)(?:"
     r"\bcargo(?:-slot)?\s+test\b[^;&|\n]*\s--workspace\b"
     r"|\b(?:cargo(?:-slot)?\s+)?nextest\s+run\b[^;&|\n]*\s--workspace\b"
-    r"|\bjust\s+(?:accept|test|check)\b"
+    r"|\bjust\s+[A-Za-z_][A-Za-z0-9_-]*\b"
     r"|\b(?:ba)?sh\s+scripts/accept\.sh\b"
     r")"
 )
+JUST_RECIPE_HEADER_RE = re.compile(
+    r"^([A-Za-z_][A-Za-z0-9_-]*)(?:\s+(.*?))?:(?!=)\s*(.*)$"
+)
+JUST_SHELL_PREFIX_RE = re.compile(r"^(?:then|else|elif|do|exec)\s+")
 FULL_SUITE_DISALLOWED_FLAGS = {
     "--no-run",
     "-E",
@@ -271,22 +275,193 @@ def is_passing_command_line(line: str) -> bool:
     return bool(TEST_CMD_RE.search(line)) and has_passing_result(line)
 
 
-def is_full_suite_command_line(line: str) -> bool:
-    if not is_passing_command_line(line):
+@dataclass(frozen=True)
+class JustRecipe:
+    name: str
+    params: tuple[str, ...]
+    deps: tuple[str, ...]
+    body: tuple[str, ...]
+
+    @property
+    def has_variadic(self) -> bool:
+        return any(p.startswith(("*", "+")) for p in self.params)
+
+
+def parse_justfile(justfile_path: Path) -> dict[str, JustRecipe]:
+    """Parse recipes, parameters, dependencies, and body lines from a justfile."""
+    if not justfile_path.is_file():
+        return {}
+
+    recipes: dict[str, JustRecipe] = {}
+    cur_name: str | None = None
+    cur_params: tuple[str, ...] = ()
+    cur_deps: tuple[str, ...] = ()
+    cur_body: list[str] = []
+
+    def flush() -> None:
+        if cur_name is not None:
+            recipes[cur_name] = JustRecipe(
+                name=cur_name,
+                params=cur_params,
+                deps=cur_deps,
+                body=tuple(cur_body),
+            )
+
+    for raw_line in justfile_path.read_text(encoding="utf-8").splitlines():
+        if cur_name is not None and raw_line[:1] in (" ", "\t"):
+            stripped = raw_line.strip()
+            if stripped and not stripped.startswith("#"):
+                cur_body.append(stripped)
+            continue
+        if not raw_line.strip():
+            continue
+        if raw_line.lstrip().startswith("#"):
+            flush()
+            cur_name = None
+            continue
+        if raw_line[:1] not in (" ", "\t"):
+            flush()
+            cur_name = None
+            header_prefix = raw_line.split(":", 1)[0]
+            if ":=" not in header_prefix:
+                m = JUST_RECIPE_HEADER_RE.match(raw_line)
+                if m:
+                    cur_name = m.group(1)
+                    params_str = (m.group(2) or "").strip()
+                    deps_str = m.group(3).split("#", 1)[0].strip()
+                    cur_params = tuple(params_str.split()) if params_str else ()
+                    cur_deps = tuple(deps_str.split()) if deps_str else ()
+                    cur_body = []
+
+    flush()
+    return recipes
+
+
+def _split_tokens(cmd: str) -> list[str]:
+    try:
+        return shlex.split(cmd)
+    except ValueError:
+        return cmd.split()
+
+
+def _extract_just_invocation(cmd_tail: str) -> tuple[str, list[str]] | None:
+    tokens = _split_tokens(cmd_tail)
+    if len(tokens) < 2 or tokens[0].lower() != "just":
+        return None
+    raw_recipe = tokens[1]
+    if raw_recipe.startswith("-"):
+        return None
+    ended_with_colon = raw_recipe.endswith(":")
+    recipe_name = raw_recipe.rstrip(":,")
+    if not recipe_name:
+        return None
+
+    args: list[str] = []
+    if ended_with_colon:
+        return recipe_name, args
+
+    idx = 2
+    while idx < len(tokens):
+        raw_tok = tokens[idx]
+        idx += 1
+        if raw_tok.startswith(("(", "[", ";", "&&", "||", "|")):
+            break
+        tok_colon = raw_tok.endswith(":")
+        tok = raw_tok.rstrip(":,")
+        if not tok:
+            break
+        if tok.lower() in {"pass", "passed", "ok", "exit", "rc"} or tok == "-":
+            break
+        if (
+            tok.isdigit()
+            and idx < len(tokens)
+            and tokens[idx].rstrip(":,").lower() in {"passed", "failed", "skipped"}
+        ):
+            break
+        args.append(tok)
+        if tok_colon:
+            break
+    return recipe_name, args
+
+
+def _just_recipe_runs_full_suite(
+    recipe_name: str,
+    args: list[str],
+    recipes: dict[str, JustRecipe],
+    repo_root: Path,
+    visited: frozenset[str],
+) -> bool:
+    if recipe_name in visited:
         return False
-    match = FULL_SUITE_RE.search(line)
+    recipe = recipes.get(recipe_name)
+    if recipe is None:
+        return False
+    if args and not recipe.has_variadic:
+        return False
+
+    next_visited = visited | {recipe_name}
+    args_str = shlex.join(args) if args else ""
+
+    for body_line in recipe.body:
+        if body_line.startswith("#"):
+            continue
+        expanded = body_line
+        for param in recipe.params:
+            pname = param.lstrip("*+").split("=", 1)[0]
+            expanded = re.sub(
+                r"\{\{\s*" + re.escape(pname) + r"\s*\}\}",
+                args_str,
+                expanded,
+            )
+        for segment in re.split(r";|&&|\|\|", expanded):
+            sub_cmd = JUST_SHELL_PREFIX_RE.sub("", segment.strip()).strip()
+            if not sub_cmd or not FULL_SUITE_RE.search(sub_cmd):
+                continue
+            if _is_full_suite_command_impl(
+                sub_cmd,
+                repo_root=repo_root,
+                recipes=recipes,
+                visited=next_visited,
+            ):
+                return True
+
+    for dep in recipe.deps:
+        if _just_recipe_runs_full_suite(dep, [], recipes, repo_root, next_visited):
+            return True
+
+    return False
+
+
+def _is_full_suite_command_impl(
+    cmd: str,
+    repo_root: Path = ROOT,
+    recipes: dict[str, JustRecipe] | None = None,
+    visited: frozenset[str] = frozenset(),
+) -> bool:
+    match = FULL_SUITE_RE.search(cmd)
     if not match:
         return False
 
     matched_cmd = match.group(0).lstrip().lower()
-    if matched_cmd.startswith(("just ", "sh ", "bash ")):
+    if matched_cmd.startswith(("sh ", "bash ")):
         return True
 
-    cmd_tail = line[match.start() :]
-    try:
-        tokens = shlex.split(cmd_tail)
-    except ValueError:
-        tokens = cmd_tail.split()
+    cmd_tail = cmd[match.start() :]
+    if matched_cmd.startswith("just "):
+        invocation = _extract_just_invocation(cmd_tail)
+        if invocation is None:
+            return False
+        recipe_name, recipe_args = invocation
+        loaded_recipes = recipes if recipes is not None else parse_justfile(repo_root / "justfile")
+        return _just_recipe_runs_full_suite(
+            recipe_name,
+            recipe_args,
+            loaded_recipes,
+            repo_root,
+            visited,
+        )
+
+    tokens = _split_tokens(cmd_tail)
 
     # Skip the leading command/subcommand words (e.g. cargo, test / nextest, run).
     idx = 0
@@ -300,6 +475,7 @@ def is_full_suite_command_line(line: str) -> bool:
             break
 
     expect_flag_value = False
+    expect_run_ignored_value = False
     after_double_dash = False
     while idx < len(tokens):
         raw_tok = tokens[idx]
@@ -310,6 +486,13 @@ def is_full_suite_command_line(line: str) -> bool:
         tok = raw_tok.rstrip(":,")
         if not tok:
             break
+        if expect_run_ignored_value:
+            expect_run_ignored_value = False
+            if tok.lower() not in {"default", "all"}:
+                return False
+            if ended_with_colon:
+                break
+            continue
         if expect_flag_value:
             expect_flag_value = False
             if ended_with_colon:
@@ -330,18 +513,31 @@ def is_full_suite_command_line(line: str) -> bool:
         flag_name = tok.split("=", 1)[0]
         if flag_name in FULL_SUITE_DISALLOWED_FLAGS:
             return False
-        if not tok.startswith("-"):
+        if flag_name == "--run-ignored":
+            if "=" in tok:
+                val = tok.split("=", 1)[1].lower()
+                if val not in {"default", "all"}:
+                    return False
+            else:
+                expect_run_ignored_value = True
+        elif not tok.startswith("-"):
             # Positional test-name filter (either before or after `--`).
             return False
-        if not after_double_dash and flag_name in CARGO_VALUE_FLAGS and "=" not in tok:
+        elif not after_double_dash and flag_name in CARGO_VALUE_FLAGS and "=" not in tok:
             expect_flag_value = True
         if ended_with_colon:
             break
 
-    return True
+    return not expect_run_ignored_value
 
 
-def validate_commit_evidence(commit: CommitData) -> list[str]:
+def is_full_suite_command_line(line: str, repo_root: Path = ROOT) -> bool:
+    if not is_passing_command_line(line):
+        return False
+    return _is_full_suite_command_impl(line, repo_root=repo_root)
+
+
+def validate_commit_evidence(commit: CommitData, repo_root: Path = ROOT) -> list[str]:
     """Return a list of violation messages; empty list means valid."""
     errors: list[str] = []
     msg = commit.message
@@ -415,7 +611,7 @@ def validate_commit_evidence(commit: CommitData) -> list[str]:
         )
 
     if "global_flag" in change_types:
-        if not any(is_full_suite_command_line(line) for line in tests_lines):
+        if not any(is_full_suite_command_line(line, repo_root=repo_root) for line in tests_lines):
             errors.append(
                 "global feature/config change missing passing full test suite command evidence (SPEC 3.7.1 row 16)"
             )
@@ -492,7 +688,7 @@ def check_revs(revs: list[str], repo_root: Path = ROOT) -> int:
     any_failed = False
     for rev in revs:
         commit = load_git_commit(rev, repo_root)
-        errors = validate_commit_evidence(commit)
+        errors = validate_commit_evidence(commit, repo_root=repo_root)
         change_types = sorted(classify_change_types(commit.files))
         if errors:
             any_failed = True
@@ -738,6 +934,106 @@ class CommitEvidenceSelfTests(unittest.TestCase):
                     deleted=4,
                 )
                 self.assertEqual(validate_commit_evidence(good), [])
+
+    def test_global_flag_rejects_run_ignored_only_and_filtered_just(self) -> None:
+        files = ("Cargo.toml",)
+        rejected_cmds = (
+            "- cargo nextest run --workspace --run-ignored only: PASS",
+            "- cargo nextest run --workspace --run-ignored=only (5 passed)",
+            "- cargo nextest run --workspace --run-ignored: PASS",
+            "- cargo test --workspace -- --ignored (5 passed)",
+            "- just test selected_test: PASS",
+            "- just test -p mare-cli (10 passed)",
+            "- just test -E 'test(foo)' (5 passed)",
+            "- just test --run-ignored only (5 passed)",
+            "- just test --no-run: PASS",
+            "- just lint (exit 0)",
+            "- just live (1 passed)",
+            "- just check selected_test (100 passed)",
+            "- just accept --extra (exit 0)",
+            "- just unknown_recipe (100 passed)",
+        )
+        for cmd in rejected_cmds:
+            with self.subTest(cmd=cmd):
+                bad = CommitData(
+                    message=self._base_msg(
+                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                    ),
+                    files=files,
+                    added=12,
+                    deleted=4,
+                )
+                errs = validate_commit_evidence(bad)
+                self.assertTrue(
+                    any("full test suite" in e for e in errs),
+                    f"expected full test suite rejection for {cmd!r}, got {errs}",
+                )
+
+        accepted_cmds = (
+            "- cargo nextest run --workspace --run-ignored all (500 passed)",
+            "- cargo nextest run --workspace --run-ignored=default (500 passed)",
+            "- just test (100 passed)",
+            "- just test: PASS",
+            "- just test --no-fail-fast (100 passed)",
+            "- just check (100 passed)",
+            "- just accept (exit 0)",
+        )
+        for cmd in accepted_cmds:
+            with self.subTest(cmd=cmd):
+                good = CommitData(
+                    message=self._base_msg(
+                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                    ),
+                    files=files,
+                    added=12,
+                    deleted=4,
+                )
+                self.assertEqual(validate_commit_evidence(good), [])
+
+    def test_just_recipe_expansion_uses_repo_justfile(self) -> None:
+        files = ("Cargo.toml",)
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            (repo / "justfile").write_text(
+                "custom-lint:\n"
+                "    cargo clippy --workspace\n\n"
+                "custom-full *args:\n"
+                "    cargo test --workspace {{args}}\n",
+                encoding="utf-8",
+            )
+            bad_lint = CommitData(
+                message=self._base_msg(
+                    "- just custom-lint (exit 0)\n- cargo-slot test -p mare-cli replay (10 passed)"
+                ),
+                files=files,
+                added=12,
+                deleted=4,
+            )
+            self.assertTrue(
+                any("full test suite" in e for e in validate_commit_evidence(bad_lint, repo_root=repo))
+            )
+
+            bad_missing = CommitData(
+                message=self._base_msg(
+                    "- just test (100 passed)\n- cargo-slot test -p mare-cli replay (10 passed)"
+                ),
+                files=files,
+                added=12,
+                deleted=4,
+            )
+            self.assertTrue(
+                any("full test suite" in e for e in validate_commit_evidence(bad_missing, repo_root=repo))
+            )
+
+            good_custom = CommitData(
+                message=self._base_msg(
+                    "- just custom-full (100 passed)\n- cargo-slot test -p mare-cli replay (10 passed)"
+                ),
+                files=files,
+                added=12,
+                deleted=4,
+            )
+            self.assertEqual(validate_commit_evidence(good_custom, repo_root=repo), [])
 
     def test_docs_only_commit(self) -> None:
         good = CommitData(
