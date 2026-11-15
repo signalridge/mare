@@ -1,0 +1,435 @@
+use super::budget::STEP_KEYWORD_CALLS;
+use super::*;
+use serde_json::json;
+
+#[test]
+fn nested_constraints_and_json_identity() {
+    let schema = Schema::compile(json!({
+        "type":"object", "required":["value","list"], "additionalProperties":false,
+        "properties":{
+            "value":{"oneOf":[{"type":"null"},{"type":"integer", "enum":[1,2]}]},
+            "list":{"type":"array", "items":{"type":"object", "required":["x"],
+                "properties":{"x":{"const":{ "a": [] }}}}}
+        }
+    }))
+    .unwrap();
+    assert!(schema.validate(&json!({"value":null,"list":[{"x":{"a":[]}}]})).is_ok());
+    assert!(schema.validate(&json!({"value":1.0,"list":[]})).is_ok());
+    for bad in [
+        json!({"value":1.5,"list":[]}),
+        json!({"value":null,"list":[{"x":{"a":{}}}]}),
+        json!({"value":null,"list":[],"extra":0}),
+        json!({"list":[]}),
+    ] {
+        assert!(schema.validate(&bad).is_err(), "{bad}");
+    }
+    let overlapping = Schema::compile(json!({"type":"object","oneOf":[{},{}]})).unwrap();
+    assert!(overlapping.validate(&json!({})).is_err());
+}
+
+#[test]
+fn rejects_unknown_and_malformed_keywords_with_paths() {
+    for (schema, path) in [
+        (json!({"type":"object","properties":{"x":{"minimum":0}}}), "$/properties/x/minimum"),
+        (json!({"type":"object","items":[]}), "$/items"),
+        (json!({"type":"object","required":["x","x"]}), "$/required"),
+        (json!({"type":"object","type_bad":"string"}), "$/type_bad"),
+        (json!({"type":"object","oneOf":[]}), "$/oneOf"),
+        (json!({"type":"array"}), "$"),
+    ] {
+        let err = Schema::compile(schema).unwrap_err();
+        assert!(err.contains(path), "{err}");
+    }
+}
+
+#[test]
+fn json_numbers_compare_as_decimals_without_losing_large_integer_precision() {
+    assert!(json_equal(&json!(1), &json!(1.0)));
+    assert!(!json_equal(&json!(9_007_199_254_740_993u64), &json!(9_007_199_254_740_992u64)));
+    assert!(Schema::compile(json!({"type":"object","enum":[{"v":1},{"v":1.0}]})).is_err());
+}
+
+#[test]
+fn rejects_values_beyond_resource_limits() {
+    let mut nested = json!(0);
+    for _ in 0..65 {
+        nested = json!([nested]);
+    }
+    assert!(Schema::compile(json!({"type":"object","default":nested})).is_err());
+    let schema = Schema::compile(json!({"type":"object"})).unwrap();
+    assert!(schema.validate(&json!({"values":vec![0; MAX_NODES]})).is_err());
+    let out_schema = OutputSchema::compile(json!({"type":"object"})).unwrap();
+    assert!(out_schema.validate(&json!({"values":vec![0; MAX_NODES]})).is_err());
+}
+
+#[test]
+fn output_schema_supports_refs_combinators_and_text_validation() {
+    let schema = OutputSchema::compile(json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+            "item": {
+                "type": "object",
+                "required": ["name", "score"],
+                "additionalProperties": false,
+                "properties": {
+                    "name": { "type": "string", "minLength": 2 },
+                    "score": { "type": "integer", "minimum": 0, "maximum": 100 }
+                }
+            }
+        },
+        "type": "object",
+        "required": ["status", "items"],
+        "additionalProperties": false,
+        "properties": {
+            "status": { "anyOf": [{ "const": "ok" }, { "const": "warn" }] },
+            "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/item" } }
+        }
+    }))
+    .unwrap();
+    let parsed = schema.validate_json_text(r#"{"status":"ok","items":[{"name":"ab","score":42}]}"#).unwrap();
+    assert_eq!(parsed["items"][0]["score"], 42);
+    assert!(schema.validate_json_text("not json").is_err());
+    assert!(schema.validate_json_text(r#"{"status":"bad","items":[{"name":"ab","score":42}]}"#).is_err());
+    assert!(schema.validate_json_text(r#"{"status":"ok","items":[{"name":"a","score":42}]}"#).is_err());
+    assert!(OutputSchema::compile(json!({"$ref": "#/$defs/missing"})).is_err());
+    assert!(OutputSchema::compile(json!("not-an-object")).is_err());
+}
+
+#[test]
+fn output_schema_supports_recursive_refs_and_rejects_external_refs() {
+    let recursive = OutputSchema::compile(json!({
+        "$defs": {
+            "node": {
+                "type": "object",
+                "required": ["value"],
+                "additionalProperties": false,
+                "properties": {
+                    "value": { "type": "integer" },
+                    "next": { "$ref": "#/$defs/node" }
+                }
+            }
+        },
+        "$ref": "#/$defs/node"
+    }))
+    .unwrap();
+    assert!(recursive.validate(&json!({"value": 1, "next": {"value": 2}})).is_ok());
+    assert!(recursive.validate(&json!({"value": 1, "next": {"value": "bad"}})).is_err());
+
+    // Self-referential / cyclic $ref must not hang or stack-overflow at compile or validate time.
+    let cyclic = OutputSchema::compile(json!({ "$ref": "#" })).unwrap_err();
+    assert!(cyclic.contains("resource limit exceeded"), "{cyclic}");
+
+    // External $refs must be rejected offline.
+    assert!(OutputSchema::compile(json!({"$ref": "https://example.com/schema.json"})).is_err());
+    assert!(OutputSchema::compile(json!({"$ref": "file:///etc/passwd"})).is_err());
+}
+
+#[test]
+fn output_schema_bounds_ref_and_combinator_expansion() {
+    // Mutual same-instance $ref cycle must be rejected with a budget error.
+    let mutual_cycle = OutputSchema::compile(json!({
+        "$defs": {
+            "a": { "$ref": "#/$defs/b" },
+            "b": { "$ref": "#/$defs/a" }
+        },
+        "$ref": "#/$defs/a"
+    }))
+    .unwrap_err();
+    assert!(mutual_cycle.contains("resource limit exceeded"), "{mutual_cycle}");
+
+    // Exponential $ref + anyOf/oneOf/allOf DAG (2^16 > MAX_NODES) must hit the budget limit cleanly.
+    let mut defs = serde_json::Map::new();
+    for i in 0..16 {
+        let next =
+            if i + 1 == 16 { json!({ "type": "integer" }) } else { json!({ "$ref": format!("#/$defs/s{}", i + 1) }) };
+        defs.insert(format!("s{i}"), json!({ "anyOf": [next.clone(), next] }));
+    }
+    let exp_dag = OutputSchema::compile(json!({
+        "$defs": defs,
+        "$ref": "#/$defs/s0"
+    }))
+    .unwrap_err();
+    assert!(exp_dag.contains("resource limit exceeded"), "{exp_dag}");
+
+    // Recursive $ref with combinator branching > 1 on the same instance must hit the budget limit cleanly.
+    let branching_rec = OutputSchema::compile(json!({
+        "$defs": {
+            "node": {
+                "anyOf": [
+                    { "properties": { "next": { "$ref": "#/$defs/node" } } },
+                    { "properties": { "next": { "$ref": "#/$defs/node" } } }
+                ]
+            }
+        },
+        "$ref": "#/$defs/node"
+    }))
+    .unwrap_err();
+    assert!(branching_rec.contains("resource limit exceeded"), "{branching_rec}");
+
+    // Valid recursive $ref with non-branching combinator and binary tree must still succeed.
+    let list = OutputSchema::compile(json!({
+        "$defs": {
+            "node": {
+                "anyOf": [
+                    { "type": "null" },
+                    {
+                        "type": "object",
+                        "required": ["val"],
+                        "properties": {
+                            "val": { "type": "integer" },
+                            "next": { "$ref": "#/$defs/node" }
+                        }
+                    }
+                ]
+            }
+        },
+        "$ref": "#/$defs/node"
+    }))
+    .unwrap();
+    assert!(list.validate(&json!({"val": 1, "next": {"val": 2, "next": null}})).is_ok());
+
+    let tree = OutputSchema::compile(json!({
+        "$defs": {
+            "tree": {
+                "type": "object",
+                "properties": {
+                    "left": { "$ref": "#/$defs/tree" },
+                    "right": { "$ref": "#/$defs/tree" }
+                }
+            }
+        },
+        "$ref": "#/$defs/tree"
+    }))
+    .unwrap();
+    assert!(tree.validate(&json!({"left": {}, "right": {"left": {}}})).is_ok());
+}
+
+#[test]
+fn output_schema_supports_ecmascript_patterns_and_bounds_backtracking() {
+    // Lookahead is ECMAScript-only (unsupported by standard Rust `regex`).
+    let ecmascript = OutputSchema::compile(json!({
+        "type": "string",
+        "pattern": "^(?=.*[0-9])(?=.*[a-z])[a-z0-9]+$"
+    }))
+    .unwrap();
+    assert!(ecmascript.validate(&json!("abc123")).is_ok());
+    assert!(ecmascript.validate(&json!("abcdef")).is_err());
+    assert!(ecmascript.validate(&json!("123456")).is_err());
+
+    // Catastrophic backtracking must be bounded by backtrack_limit instead of hanging.
+    let redos = OutputSchema::compile(json!({
+        "type": "string",
+        "pattern": "^(a+)+$"
+    }))
+    .unwrap();
+    let evil = format!("{}!", "a".repeat(30));
+    assert!(redos.validate(&json!(evil)).is_err());
+}
+
+#[test]
+fn validation_bounds_quadratic_schema_times_instance_steps() {
+    // 100-branch oneOf schema (~200 schema nodes, well under MAX_NODES=10_000)
+    // validated against a 1,000-item array (~1,001 instance nodes, depth 2).
+    // Both pass individual node/depth caps, yet 100 * 1,000 > MAX_VALIDATION_STEPS.
+    let branches: Vec<Value> = (0..100).map(|i| json!({ "const": i })).collect();
+    let output_schema = OutputSchema::compile(json!({
+        "$defs": {
+            "item": {
+                "oneOf": branches
+            }
+        },
+        "type": "array",
+        "items": { "$ref": "#/$defs/item" }
+    }))
+    .unwrap();
+
+    let small_valid = Value::Array((0..10).map(|i| json!(i)).collect());
+    assert!(output_schema.validate(&small_valid).is_ok());
+
+    let large_instance = Value::Array((0..1_000).map(|i| json!(i % 100)).collect());
+    let err = output_schema.validate(&large_instance).unwrap_err();
+    assert!(err.contains("resource limit exceeded"), "{err}");
+
+    // `not` must not invert a budget-exhausted failure into a pass.
+    let negated = OutputSchema::compile(json!({
+        "not": {
+            "type": "array",
+            "items": { "oneOf": (0..100).map(|i| json!({ "type": "integer", "const": i })).collect::<Vec<_>>() }
+        }
+    }))
+    .unwrap();
+    let neg_err = negated.validate(&large_instance).unwrap_err();
+    assert!(neg_err.contains("resource limit exceeded"), "{neg_err}");
+
+    // Tool `Schema` must also enforce the step budget.
+    let tool_schema = Schema::compile(json!({
+        "type": "object",
+        "properties": {
+            "list": {
+                "type": "array",
+                "items": {
+                    "oneOf": (0..100).map(|i| json!({ "const": i })).collect::<Vec<_>>()
+                }
+            }
+        }
+    }))
+    .unwrap();
+    assert!(tool_schema.validate(&json!({ "list": [0, 1, 2] })).is_ok());
+    let tool_err = tool_schema.validate(&json!({ "list": large_instance })).unwrap_err();
+    assert!(tool_err.contains("resource limit exceeded"), "{tool_err}");
+}
+
+#[test]
+fn validation_truncates_adversarial_any_of_without_collecting_all_branch_errors() {
+    // 20 outer anyOf branches, each wrapping items -> 100-branch anyOf (~2,000 expanded nodes).
+    // Validating a 1,000-item array has 2,000,000 potential branch/item evaluations.
+    let inner_branches: Vec<Value> = (0..100).map(|i| json!({ "const": i })).collect();
+    let outer_branches: Vec<Value> =
+        (0..20).map(|_| json!({ "type": "array", "items": { "$ref": "#/$defs/item" } })).collect();
+    let schema = OutputSchema::compile(json!({
+        "$defs": {
+            "item": { "anyOf": inner_branches }
+        },
+        "anyOf": outer_branches
+    }))
+    .unwrap();
+
+    // Case 1: Budget exhausted mid-validation (items 0..500 match last inner branch, 501 fails):
+    // must abort without invoking `collect_errors` across all 20 outer branches x 1,000 items.
+    let mut late_fail: Vec<Value> = (0..1_000).map(|_| json!(99)).collect();
+    late_fail[501] = json!("bad");
+    STEP_KEYWORD_CALLS.with(|c| c.set(0));
+    let err = schema.validate(&Value::Array(late_fail)).unwrap_err();
+    let calls = STEP_KEYWORD_CALLS.with(|c| c.get());
+    assert!(err.contains("resource limit exceeded"), "{err}");
+    assert!(calls < MAX_VALIDATION_STEPS, "expected early truncation, got {calls} keyword calls");
+
+    // Case 2: Fails at item 0 (is_valid returns false under budget), yet schema * instance >
+    // MAX_VALIDATION_STEPS so error collection must not traverse all 1,000 items x 20 branches.
+    let mut early_fail: Vec<Value> = (0..1_000).map(|_| json!(99)).collect();
+    early_fail[0] = json!("bad");
+    STEP_KEYWORD_CALLS.with(|c| c.set(0));
+    let err = schema.validate(&Value::Array(early_fail)).unwrap_err();
+    let calls = STEP_KEYWORD_CALLS.with(|c| c.get());
+    assert!(err.contains("does not match schema"), "{err}");
+    assert!(calls < 5_000, "expected collect_errors to be skipped, got {calls} keyword calls");
+}
+
+#[test]
+fn numeric_bounds_compare_large_integers_and_fractional_boundaries_exactly() {
+    let min_schema = OutputSchema::compile(json!({
+        "type": "number",
+        "minimum": 9_007_199_254_740_993_u64
+    }))
+    .unwrap();
+    assert!(min_schema.validate(&json!(9_007_199_254_740_993_u64)).is_ok());
+    assert!(min_schema.validate(&json!(9_007_199_254_740_992_u64)).is_err());
+    assert!(min_schema.validate_json_text("9007199254740992.5").is_err());
+
+    let max_schema = OutputSchema::compile(json!({
+        "type": "number",
+        "maximum": 9_007_199_254_740_992_u64
+    }))
+    .unwrap();
+    assert!(max_schema.validate(&json!(9_007_199_254_740_992_u64)).is_ok());
+    assert!(max_schema.validate(&json!(9_007_199_254_740_993_u64)).is_err());
+
+    let ex_bounds = OutputSchema::compile(json!({
+        "type": "integer",
+        "exclusiveMinimum": 9_007_199_254_740_992_u64,
+        "exclusiveMaximum": 9_007_199_254_740_994_u64
+    }))
+    .unwrap();
+    assert!(ex_bounds.validate(&json!(9_007_199_254_740_993_u64)).is_ok());
+    assert!(ex_bounds.validate(&json!(9_007_199_254_740_992_u64)).is_err());
+    assert!(ex_bounds.validate(&json!(9_007_199_254_740_994_u64)).is_err());
+
+    // Draft-04 boolean exclusiveMinimum/exclusiveMaximum.
+    let draft4 = OutputSchema::compile(json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "integer",
+        "minimum": 9_007_199_254_740_992_u64,
+        "exclusiveMinimum": true
+    }))
+    .unwrap();
+    assert!(draft4.validate(&json!(9_007_199_254_740_992_u64)).is_err());
+    assert!(draft4.validate(&json!(9_007_199_254_740_993_u64)).is_ok());
+
+    // u64::MAX and i64::MIN boundaries (including f64-rounded boundaries).
+    let u64_max_schema = OutputSchema::compile(json!({
+        "type": "integer",
+        "minimum": u64::MAX,
+        "maximum": u64::MAX
+    }))
+    .unwrap();
+    assert!(u64_max_schema.validate(&json!(u64::MAX)).is_ok());
+    assert!(u64_max_schema.validate(&json!(u64::MAX - 1)).is_err());
+    assert!(u64_max_schema.validate(&json!(u64::MAX as f64)).is_err());
+
+    let i64_min_schema = OutputSchema::compile(json!({
+        "type": "integer",
+        "minimum": i64::MIN,
+        "maximum": i64::MIN + 1
+    }))
+    .unwrap();
+    assert!(i64_min_schema.validate(&json!(i64::MIN)).is_ok());
+    assert!(i64_min_schema.validate(&json!(i64::MIN + 1)).is_ok());
+    assert!(i64_min_schema.validate(&json!(i64::MIN + 2)).is_err());
+
+    // Fractional boundaries (both positive and negative).
+    let frac_schema = OutputSchema::compile(json!({
+        "type": "number",
+        "minimum": -1.5,
+        "maximum": 4_503_599_627_370_495.5_f64
+    }))
+    .unwrap();
+    assert!(frac_schema.validate(&json!(-1)).is_ok());
+    assert!(frac_schema.validate(&json!(-2)).is_err());
+    assert!(frac_schema.validate(&json!(4_503_599_627_370_495_u64)).is_ok());
+    assert!(frac_schema.validate(&json!(4_503_599_627_370_496_u64)).is_err());
+
+    // multipleOf with large integers and decimals.
+    let mult_two = OutputSchema::compile(json!({
+        "type": "integer",
+        "multipleOf": 2
+    }))
+    .unwrap();
+    assert!(mult_two.validate(&json!(9_007_199_254_740_992_u64)).is_ok());
+    assert!(mult_two.validate(&json!(9_007_199_254_740_993_u64)).is_err());
+
+    let mult_dec = OutputSchema::compile(json!({
+        "type": "number",
+        "multipleOf": 0.1
+    }))
+    .unwrap();
+    assert!(mult_dec.validate(&json!(0.3)).is_ok());
+    assert!(mult_dec.validate(&json!(0.35)).is_err());
+    assert!(mult_dec.validate(&json!(0.30000000001)).is_err());
+
+    let mult_one = OutputSchema::compile(json!({
+        "type": "number",
+        "multipleOf": 1
+    }))
+    .unwrap();
+    assert!(mult_one.validate(&json!(1e-10)).is_err());
+    assert!(mult_one.validate(&json!(1.0000000001)).is_err());
+
+    let mult_cent = OutputSchema::compile(json!({
+        "type": "number",
+        "multipleOf": 0.01
+    }))
+    .unwrap();
+    assert!(mult_cent.validate(&json!(0.03)).is_ok());
+    assert!(mult_cent.validate(&json!(0.03000000001)).is_err());
+}
+
+#[cfg(test)]
+mod value_tests {
+    #[test]
+    fn scalar_output_schema_does_not_weaken_argument_schemas() {
+        let schema = super::Schema::compile_value(serde_json::json!({"type":"boolean"})).unwrap();
+        assert!(schema.validate(&serde_json::json!(false)).is_ok());
+        assert!(schema.validate(&serde_json::json!("false")).is_err());
+        assert!(super::Schema::compile(serde_json::json!({"type":"boolean"})).is_err());
+    }
+}

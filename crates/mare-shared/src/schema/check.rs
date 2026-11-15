@@ -1,0 +1,278 @@
+use super::{MAX_DEPTH, MAX_ENUM_VALUES, json_equal};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+
+pub(super) fn check_value(v: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
+    consume(path, depth, budget)?;
+    match v {
+        Value::Object(m) => {
+            for (key, value) in m {
+                check_value(value, &format!("{path}/{key}"), depth + 1, budget)?;
+            }
+        }
+        Value::Array(a) => {
+            for (index, value) in a.iter().enumerate() {
+                check_value(value, &format!("{path}/{index}"), depth + 1, budget)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn check_schema_list(val: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
+    let a = val.as_array().filter(|a| !a.is_empty()).ok_or_else(|| format!("{path}: expected a nonempty array"))?;
+    for (i, s) in a.iter().enumerate() {
+        check_schema(s, &format!("{path}/{i}"), depth + 1, budget)?;
+    }
+    Ok(())
+}
+
+fn check_schema_map(val: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
+    let map = val.as_object().ok_or_else(|| format!("{path}: expected an object"))?;
+    for (name, schema) in map {
+        check_schema(schema, &format!("{path}/{}", name.replace('~', "~0").replace('/', "~1")), depth + 1, budget)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_schema(v: &Value, path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
+    consume(path, depth, budget)?;
+    let obj = v.as_object().ok_or_else(|| format!("{path}: schema must be an object"))?;
+    for (key, val) in obj {
+        let p = format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"));
+        match key.as_str() {
+            "type" => {
+                let types: Vec<&Value> = match val {
+                    Value::String(_) => vec![val],
+                    Value::Array(a) if !a.is_empty() => a.iter().collect(),
+                    _ => return Err(format!("{p}: expected a type name or nonempty array of type names")),
+                };
+                let mut seen = HashSet::new();
+                for t in types {
+                    let name = t.as_str().ok_or_else(|| format!("{p}: type must be a string"))?;
+                    if !matches!(name, "object" | "array" | "string" | "number" | "integer" | "boolean" | "null")
+                        || !seen.insert(name)
+                    {
+                        return Err(format!("{p}: invalid or duplicate type {name:?}"));
+                    }
+                }
+            }
+            "properties" => check_schema_map(val, &p, depth, budget)?,
+            "required" => {
+                let a = val.as_array().ok_or_else(|| format!("{p}: expected an array"))?;
+                let mut seen = HashSet::new();
+                for v in a {
+                    let s = v.as_str().ok_or_else(|| format!("{p}: expected strings"))?;
+                    if !seen.insert(s) {
+                        return Err(format!("{p}: duplicate required property {s:?}"));
+                    }
+                }
+            }
+            "additionalProperties" if val.is_boolean() => {}
+            "additionalProperties" | "items" => check_schema(val, &p, depth + 1, budget)?,
+            "oneOf" => check_schema_list(val, &p, depth, budget)?,
+            "enum" => {
+                let a = val
+                    .as_array()
+                    .filter(|a| !a.is_empty())
+                    .ok_or_else(|| format!("{p}: expected a nonempty array"))?;
+                if a.len() > MAX_ENUM_VALUES {
+                    return Err(format!("{p}: enum exceeds {MAX_ENUM_VALUES} values"));
+                }
+                for (i, v) in a.iter().enumerate() {
+                    if a[..i].iter().any(|other| json_equal(other, v)) {
+                        return Err(format!("{p}: duplicate enum value"));
+                    }
+                }
+            }
+            "title" | "description" if val.is_string() => {}
+            "title" | "description" => return Err(format!("{p}: expected a string")),
+            "examples" if !val.is_array() => return Err(format!("{p}: expected an array")),
+            "x-mare-order" => {
+                let a = val.as_array().ok_or_else(|| format!("{p}: expected an array of strings"))?;
+                if !a.iter().all(Value::is_string) {
+                    return Err(format!("{p}: expected an array of strings"));
+                }
+            }
+            "default" | "examples" | "const" => {}
+            _ => return Err(format!("{p}: unsupported schema keyword")),
+        }
+    }
+    Ok(())
+}
+
+fn consume(path: &str, depth: usize, budget: &mut usize) -> Result<(), String> {
+    if depth > MAX_DEPTH || *budget == 0 {
+        return Err(format!("{path}: schema validation resource limit exceeded"));
+    }
+    *budget -= 1;
+    Ok(())
+}
+
+fn resolve_local_pointer<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
+    let pointer = reference.strip_prefix('#')?;
+    if pointer.is_empty() {
+        return Some(root);
+    }
+    let rest = pointer.strip_prefix('/')?;
+    let mut cur = root;
+    for raw in rest.split('/') {
+        let key = raw.replace("~1", "/").replace("~0", "~");
+        cur = match cur {
+            Value::Object(map) => map.get(&key)?,
+            Value::Array(arr) => key.parse::<usize>().ok().and_then(|i| arr.get(i))?,
+            _ => return None,
+        };
+    }
+    Some(cur)
+}
+
+fn merge_hits(acc: &mut HashMap<String, usize>, other: HashMap<String, usize>, sum: bool) {
+    for (k, v) in other {
+        let entry = acc.entry(k).or_insert(0);
+        *entry = if sum { (*entry).saturating_add(v) } else { (*entry).max(v) };
+    }
+}
+
+/// Bounds `$ref` and combinator expansion in `OutputSchema` at compile time:
+/// - rejects same-instance `$ref` cycles (which cannot terminate on any finite instance),
+/// - rejects exponential `$ref`/combinator DAGs exceeding `MAX_NODES`, and
+/// - rejects recursive `$ref` cycles with combinator branching factor > 1 on the same instance.
+pub(super) fn check_output_schema(root: &Value, path: &str, budget: &mut usize) -> Result<(), String> {
+    let mut active_refs = vec![("#".to_string(), false)];
+    check_output_node(root, root, path, 0, budget, &mut active_refs)?;
+    Ok(())
+}
+
+fn check_output_node(
+    root: &Value,
+    s: &Value,
+    path: &str,
+    depth: usize,
+    budget: &mut usize,
+    active_refs: &mut Vec<(String, bool)>,
+) -> Result<HashMap<String, usize>, String> {
+    consume(path, depth, budget)?;
+    let Some(obj) = s.as_object() else {
+        return Ok(HashMap::new());
+    };
+    let mut hits = HashMap::new();
+
+    if let Some(reference) = obj.get("$ref").and_then(Value::as_str)
+        && let Some(target) = resolve_local_pointer(root, reference)
+    {
+        if let Some((_, descended)) = active_refs.iter().rev().find(|(r, _)| r == reference) {
+            if !*descended {
+                return Err(format!("{path}: schema validation resource limit exceeded"));
+            }
+            *hits.entry(reference.to_string()).or_insert(0) += 1;
+        } else {
+            active_refs.push((reference.to_string(), false));
+            let mut sub_hits = check_output_node(root, target, path, depth + 1, budget, active_refs)?;
+            active_refs.pop();
+            if sub_hits.remove(reference).unwrap_or(0) > 1 {
+                return Err(format!("{path}: schema validation resource limit exceeded"));
+            }
+            merge_hits(&mut hits, sub_hits, true);
+        }
+    }
+
+    for key in ["not", "if", "then", "else", "contentSchema"] {
+        if let Some(sub) = obj.get(key) {
+            let sub_hits = check_output_node(root, sub, &format!("{path}/{key}"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut hits, sub_hits, true);
+        }
+    }
+    for key in ["allOf", "anyOf", "oneOf"] {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+            for (i, sub) in arr.iter().enumerate() {
+                let sub_hits =
+                    check_output_node(root, sub, &format!("{path}/{key}/{i}"), depth + 1, budget, active_refs)?;
+                merge_hits(&mut hits, sub_hits, true);
+            }
+        }
+    }
+    for key in ["dependentSchemas", "dependencies"] {
+        if let Some(map) = obj.get(key).and_then(Value::as_object) {
+            for (name, sub) in map {
+                if sub.is_object() || sub.is_boolean() {
+                    let sub_hits =
+                        check_output_node(root, sub, &format!("{path}/{key}/{name}"), depth + 1, budget, active_refs)?;
+                    merge_hits(&mut hits, sub_hits, true);
+                }
+            }
+        }
+    }
+
+    // Instance-descending keywords advance to a child value, allowing safe structural recursion.
+    let saved_descended: Vec<bool> = active_refs.iter().map(|(_, d)| *d).collect();
+    for (_, d) in active_refs.iter_mut() {
+        *d = true;
+    }
+
+    if let Some(map) = obj.get("properties").and_then(Value::as_object) {
+        let mut prop_hits = HashMap::new();
+        for (name, sub) in map {
+            let sub_hits =
+                check_output_node(root, sub, &format!("{path}/properties/{name}"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut prop_hits, sub_hits, false);
+        }
+        merge_hits(&mut hits, prop_hits, true);
+    }
+    if let Some(arr) = obj.get("prefixItems").and_then(Value::as_array) {
+        let mut tuple_hits = HashMap::new();
+        for (i, sub) in arr.iter().enumerate() {
+            let sub_hits =
+                check_output_node(root, sub, &format!("{path}/prefixItems/{i}"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut tuple_hits, sub_hits, false);
+        }
+        merge_hits(&mut hits, tuple_hits, true);
+    }
+    if let Some(items) = obj.get("items") {
+        if let Some(arr) = items.as_array() {
+            let mut tuple_hits = HashMap::new();
+            for (i, sub) in arr.iter().enumerate() {
+                let sub_hits =
+                    check_output_node(root, sub, &format!("{path}/items/{i}"), depth + 1, budget, active_refs)?;
+                merge_hits(&mut tuple_hits, sub_hits, false);
+            }
+            merge_hits(&mut hits, tuple_hits, true);
+        } else {
+            let sub_hits = check_output_node(root, items, &format!("{path}/items"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut hits, sub_hits, true);
+        }
+    }
+    if let Some(map) = obj.get("patternProperties").and_then(Value::as_object) {
+        for (pat, sub) in map {
+            let sub_hits = check_output_node(
+                root,
+                sub,
+                &format!("{path}/patternProperties/{pat}"),
+                depth + 1,
+                budget,
+                active_refs,
+            )?;
+            merge_hits(&mut hits, sub_hits, true);
+        }
+    }
+    for key in [
+        "additionalProperties",
+        "unevaluatedProperties",
+        "additionalItems",
+        "unevaluatedItems",
+        "contains",
+        "propertyNames",
+    ] {
+        if let Some(sub) = obj.get(key) {
+            let sub_hits = check_output_node(root, sub, &format!("{path}/{key}"), depth + 1, budget, active_refs)?;
+            merge_hits(&mut hits, sub_hits, true);
+        }
+    }
+
+    for ((_, d), saved) in active_refs.iter_mut().zip(saved_descended) {
+        *d = saved;
+    }
+
+    Ok(hits)
+}
