@@ -97,3 +97,233 @@ async fn model_catalogue_reads_the_disk_cache_and_refreshes_in_the_background() 
     })
     .await
 }
+
+#[tokio::test]
+async fn chatgpt_subscription_discovers_and_merges_codex_models_with_cache() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let base = server.base.clone();
+        server.route(
+            "/codex/codex/models",
+            vec![Resp::status(
+                200,
+                r#"{
+                  "models": [
+                    {
+                      "slug": "gpt-6.1-terra",
+                      "display_name": "Override Attempt",
+                      "context_window": 1,
+                      "visibility": "list"
+                    },
+                    {
+                      "slug": "gpt-6-astra",
+                      "display_name": "GPT-6-Astra",
+                      "context_window": 272000,
+                      "visibility": "list",
+                      "supported_reasoning_levels": [
+                        {"effort": "none"},
+                        {"effort": "low"},
+                        {"effort": "xhigh"}
+                      ],
+                      "input_modalities": ["text", "image"],
+                      "support_verbosity": true,
+                      "default_verbosity": "low",
+                      "truncation_policy": {"mode": "tokens", "limit": 10000},
+                      "apply_patch_tool_type": "freeform"
+                    },
+                    {
+                      "slug": "gpt-6-hidden",
+                      "display_name": "Hidden Model",
+                      "context_window": 128000,
+                      "visibility": "hide"
+                    },
+                    {
+                      "slug": "gpt-6-none",
+                      "display_name": "Disabled Model",
+                      "context_window": 128000,
+                      "visibility": "none"
+                    }
+                  ]
+                }"#,
+            )],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0 },
+                    "provider-openai": { "codex_base_url": format!("{base}/codex") }
+                }
+            }),
+        )
+        .await;
+        exec(
+            &h,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = { type = "oauth", access = "sub-tok", refresh = "sub-ref", expires = 9999999999999, account_id = "acct-sub" }
+}), { mode = 384 })
+local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
+assert(type(out.openai) == "number" and out.openai >= 2, "expected added models, got: " .. tostring(out.openai))
+"#,
+        )
+        .await;
+
+        let (static_ctx, static_name, static_listed): (i64, String, Option<bool>) = eval(
+            &h,
+            r#"local s = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+               return s.context_window, s.name, s.listed"#,
+        )
+        .await;
+        assert_eq!((static_ctx, static_name.as_str(), static_listed), (921000, "GPT-6.1 Terra", None));
+
+        let (astra_ctx, astra_name, astra_listed, astra_efforts, astra_verb, astra_edit, astra_trunc, astra_inp): (
+            i64,
+            String,
+            bool,
+            String,
+            String,
+            String,
+            i64,
+            String,
+        ) = eval(
+            &h,
+            r#"local a = assert(LLM:resolve(nil, "openai/gpt-6-astra"))
+               return a.context_window, a.name, a.listed == true, table.concat(a.efforts or {}, ","), a.verbosity, a.edit_tool, a.truncation.limit, table.concat(a.input or {}, ",")"#,
+        )
+        .await;
+        assert_eq!(astra_ctx, 272000);
+        assert_eq!(astra_name, "GPT-6-Astra");
+        assert!(astra_listed);
+        assert_eq!(astra_efforts, "off,low,xhigh");
+        assert_eq!(astra_verb, "low");
+        assert_eq!(astra_edit, "apply_patch");
+        assert_eq!(astra_trunc, 10000);
+        assert_eq!(astra_inp, "text,image");
+
+        let (hidden_ok, hidden_flag, hidden_in_picker, none_in_picker, none_unlisted): (bool, bool, bool, bool, bool) = eval(
+            &h,
+            r#"local h = LLM:resolve(nil, "openai/gpt-6-hidden")
+               local hidden_picker, none_picker = false, false
+               for _, m in ipairs(LLM:models(nil)) do
+                   if m.id == "gpt-6-hidden" then hidden_picker = true end
+                   if m.id == "gpt-6-none" then none_picker = true end
+               end
+               local n = LLM:resolve(nil, "openai/gpt-6-none")
+               return h ~= nil, h and h.hidden == true, hidden_picker, none_picker, n ~= nil and n.listed == nil"#,
+        )
+        .await;
+        assert!(hidden_ok && hidden_flag, "visibility=hide resolves as hidden");
+        assert!(!hidden_in_picker, "visibility=hide omitted from LLM:models()");
+        assert!(!none_in_picker, "visibility=none omitted from LLM:models()");
+        assert!(none_unlisted, "visibility=none is not added as a listed model");
+
+        let req = server.requests().into_iter().find(|r| r.path.starts_with("/codex/codex/models")).unwrap();
+        assert!(req.path.contains("client_version="), "missing client_version query: {}", req.path);
+        assert_eq!(req.header("authorization"), Some("Bearer sub-tok"));
+        assert_eq!(req.header("chatgpt-account-id"), Some("acct-sub"));
+        assert_eq!(req.header("openai-beta"), Some("responses=experimental"));
+
+        let cache = std::fs::read_to_string(env.home.path().join("state/models-cache/openai.json")).unwrap();
+        assert!(cache.contains("gpt-6-astra"), "cache must record discovered model: {cache}");
+        assert!(!cache.contains("gpt-6-none"), "cache must not record visibility=none model: {cache}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn chatgpt_model_discovery_refreshes_oauth_degrades_gracefully_and_guards_credentials() {
+    local(async {
+        {
+            let mut env = TestEnv::new().await;
+            let dir = env.home.path().join("state/models-cache");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("openai.json"), r#"{"fetched_at": 1, "models": [{"id": "cached-codex"}]}"#).unwrap();
+
+            let server = MockServer::start().await;
+            let base = server.base.clone();
+            server.route(
+                "/auth/oauth/token",
+                vec![Resp::status(
+                    200,
+                    r#"{"access_token":"fresh-secret-tok","refresh_token":"fresh-secret-ref","expires_in":3600}"#,
+                )],
+            );
+            server.route("/codex/codex/models", vec![Resp::status(500, r#"{"error":"backend down"}"#)]);
+
+            let h = provider_host(
+                &mut env,
+                &server,
+                json!({
+                    "plugins": {
+                        "provider-openai": {
+                            "codex_base_url": format!("{base}/codex"),
+                            "auth_base_url": format!("{base}/auth")
+                        }
+                    }
+                }),
+            )
+            .await;
+
+            let (err_msg, has_cached, has_static): (String, bool, bool) = eval(
+                &h,
+                r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = { type = "oauth", access = "stale-secret-tok", refresh = "old-secret-ref", expires = 0, account_id = "acct-secret-1" }
+}), { mode = 384 })
+local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
+return tostring(out.openai), LLM:resolve(nil, "openai/cached-codex") ~= nil, LLM:resolve(nil, "openai/gpt-6.1-terra") ~= nil
+"#,
+            )
+            .await;
+
+            assert!(err_msg.contains("HTTP 500"), "unexpected error: {err_msg}");
+            for secret in ["fresh-secret-tok", "fresh-secret-ref", "stale-secret-tok", "old-secret-ref", "acct-secret-1"] {
+                assert!(!err_msg.contains(secret), "error leaked credential {secret}: {err_msg}");
+            }
+            assert!(has_cached, "cached model must survive failed refresh");
+            assert!(has_static, "static model must survive failed refresh");
+
+            let req = server.requests().into_iter().find(|r| r.path.starts_with("/codex/codex/models")).unwrap();
+            assert_eq!(req.header("authorization"), Some("Bearer fresh-secret-tok"), "must refresh expired OAuth token");
+            let cache = std::fs::read_to_string(dir.join("openai.json")).unwrap();
+            assert!(cache.contains("cached-codex"), "cache must not be wiped on error: {cache}");
+            h.shutdown().await;
+        }
+
+        // Non-loopback plain HTTP codex_base_url must be refused before any network request.
+        let mut env2 = TestEnv::new().await;
+        let server2 = MockServer::start().await;
+        let h2 = provider_host(
+            &mut env2,
+            &server2,
+            json!({
+                "plugins": {
+                    "provider-openai": {
+                        "codex_base_url": "http://example.com/backend-api"
+                    }
+                }
+            }),
+        )
+        .await;
+        let unsafe_err: String = eval(
+            &h2,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = { type = "oauth", access = "tok-never-sent", refresh = "ref-never-sent", expires = 9999999999999, account_id = "acct-never" }
+}), { mode = 384 })
+local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
+return tostring(out.openai)
+"#,
+        )
+        .await;
+        assert!(unsafe_err.contains("https"), "expected https boundary error: {unsafe_err}");
+        assert!(!unsafe_err.contains("tok-never-sent"));
+        assert_eq!(server2.requests().len(), 0);
+        h2.shutdown().await;
+    })
+    .await
+}

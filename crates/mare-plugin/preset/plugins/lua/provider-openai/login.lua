@@ -101,6 +101,7 @@ return function(D)
 			url = api .. "/deviceauth/usercode",
 			json = { client_id = CLIENT_ID },
 			timeout_ms = 30000,
+			redirect = "same-origin",
 		})
 		if r.status == 404 then
 			error("device code login is not enabled for this server — use the browser login", 0)
@@ -130,6 +131,7 @@ return function(D)
 				url = api .. "/deviceauth/token",
 				json = { device_auth_id = uc.device_auth_id, user_code = user_code },
 				timeout_ms = 30000,
+				redirect = "same-origin",
 			})
 			if t.ok then
 				got = t:json() or {}
@@ -218,6 +220,7 @@ return function(D)
 			url = (cfg.auth_base_url or AUTH_BASE) .. "/oauth/revoke",
 			json = { token = tok, token_type_hint = hint, client_id = hint == "refresh_token" and CLIENT_ID or nil },
 			timeout_ms = 10000,
+			redirect = "same-origin",
 		})
 		if not r.ok then
 			error(("revoking the %s failed (HTTP %d)"):format(hint, r.status), 0)

@@ -190,7 +190,7 @@ return {
 			local p = m and providers[m.provider]
 			local url = p and p.warm_url and p.warm_url()
 			if url then
-				pcall(mare.http.request, { method = "HEAD", url = url, timeout_ms = 5000 })
+				pcall(mare.http.request, { method = "HEAD", url = url, timeout_ms = 5000, redirect = "same-origin" })
 			end
 		end)
 

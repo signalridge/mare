@@ -335,6 +335,7 @@ return {
 					header_timeout_ms = req.header_timeout_ms,
 					sse_max_line_bytes = req.sse_max_line_bytes,
 					sse_max_event_bytes = req.sse_max_event_bytes,
+					redirect = "same-origin",
 				})
 			end
 			if not ok then
@@ -452,6 +453,7 @@ return {
 					url = llm:base_url("google", cfg.base_url) .. "/models?pageSize=1000",
 					headers = { ["x-goog-api-key"] = key, accept = "application/json" },
 					timeout_ms = 15000,
+					redirect = "same-origin",
 				})
 				if not resp.ok then
 					error(("Google GET /models: HTTP %s"):format(tostring(resp.status)))

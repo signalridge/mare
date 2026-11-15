@@ -138,6 +138,7 @@ return function(D)
 				header_timeout_ms = req.header_timeout_ms,
 				sse_max_line_bytes = req.sse_max_line_bytes,
 				sse_max_event_bytes = req.sse_max_event_bytes,
+				redirect = "same-origin",
 			})
 		end
 		if not ok then

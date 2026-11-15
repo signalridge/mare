@@ -192,6 +192,7 @@ return function(D)
 				url = responses_base(routes().responses or {}) .. "/models",
 				headers = { authorization = "Bearer " .. key, accept = "application/json" },
 				timeout_ms = 15000,
+				redirect = "same-origin",
 			})
 			if not resp.ok then
 				error(("%s GET /models: HTTP %s"):format(NAME, tostring(resp.status)))

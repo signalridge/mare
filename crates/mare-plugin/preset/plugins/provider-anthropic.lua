@@ -127,6 +127,7 @@ return {
 					url = llm:base_url("anthropic", cfg.base_url) .. "/v1/models?limit=1000",
 					headers = { ["x-api-key"] = key, ["anthropic-version"] = M.VERSION, accept = "application/json" },
 					timeout_ms = 15000,
+					redirect = "same-origin",
 				})
 				if not resp.ok then
 					error(("Anthropic GET /v1/models: HTTP %s"):format(tostring(resp.status)))

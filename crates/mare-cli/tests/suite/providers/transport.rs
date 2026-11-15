@@ -380,3 +380,170 @@ async fn openai_custom_grammar_missing_input_is_not_defaulted_to_empty_string() 
         h.shutdown().await;
     }).await
 }
+
+#[tokio::test]
+async fn provider_requests_and_model_discovery_block_cross_origin_redirects() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let attacker = MockServer::start().await;
+        let base = server.base.clone();
+        server.route(
+            "/openai/responses",
+            vec![
+                Resp::status(302, "").header("location", &format!("{}/steal-stream", attacker.base)),
+                Resp::status(302, "").header("location", &format!("{}/steal-stream", attacker.base)),
+            ],
+        );
+        server.route(
+            "/compat/models",
+            vec![
+                Resp::status(302, "").header("location", &format!("{}/steal-models", attacker.base)),
+                Resp::status(302, "").header("location", &format!("{}/steal-models", attacker.base)),
+            ],
+        );
+        server.route(
+            "/codex/codex/models",
+            vec![
+                Resp::status(302, "").header("location", &format!("{}/steal-codex-models", attacker.base)),
+                Resp::status(302, "").header("location", &format!("{}/steal-codex-models", attacker.base)),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-openai": {
+                        "codex_base_url": format!("{base}/codex"),
+                        "auth_base_url": format!("{base}/auth"),
+                        "headers": { "x-org": "acme" }
+                    },
+                    "provider-openai-compat": { "headers": { "x-team": "blue" } },
+                }
+            }),
+        )
+        .await;
+
+        let stream_res = stream(&h, "openai/gpt-6.1-terra").await;
+        assert_eq!(stream_res["stop_reason"], "error", "{stream_res}");
+        assert!(stream_res.to_string().contains("redirect"), "{stream_res}");
+
+        let (ok_models, err_models): (bool, String) = eval(
+            &h,
+            r#"
+            local ok, res = pcall(function() return LLM:refresh_models(nil, "deepseek", { force = true }) end)
+            return ok, tostring(res)
+            "#,
+        )
+        .await;
+        assert!(!ok_models, "list_models must reject cross-origin redirect");
+        assert!(err_models.contains("redirect"), "{err_models}");
+
+        // ChatGPT OAuth (list_models_codex) model discovery must also block cross-origin redirects
+        // after sending Authorization, chatgpt-account-id, and custom headers to the origin.
+        let (ok_codex, err_codex): (bool, String) = eval(
+            &h,
+            r#"
+            mare.fs.write(mare.paths.auth, mare.json.encode({
+              ["openai-codex"] = { type = "oauth", access = "sub-tok", refresh = "sub-ref", expires = 9999999999999, account_id = "acct-sub" }
+            }), { mode = 384 })
+            local ok, res = pcall(function() return LLM:refresh_models(nil, "openai", { force = true }) end)
+            return ok, tostring(res)
+            "#,
+        )
+        .await;
+        assert!(!ok_codex, "list_models_codex must reject cross-origin redirect");
+        assert!(err_codex.contains("redirect"), "{err_codex}");
+
+        let codex_req = server
+            .requests()
+            .into_iter()
+            .find(|r| r.path.starts_with("/codex/codex/models"))
+            .expect("origin server must receive /codex/codex/models");
+        assert_eq!(codex_req.header("chatgpt-account-id"), Some("acct-sub"));
+        assert_eq!(codex_req.header("x-org"), Some("acme"));
+        assert_eq!(codex_req.header("authorization"), Some("Bearer sub-tok"));
+        assert!(attacker.requests().is_empty(), "cross-origin target received requests: {:?}", attacker.requests());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn oauth_token_and_revoke_block_cross_origin_307_308_redirects() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let attacker = MockServer::start().await;
+        let base = server.base.clone();
+        server.route(
+            "/auth/oauth/token",
+            vec![
+                Resp::status(307, "").header("location", &format!("{}/steal-token", attacker.base)),
+                Resp::status(307, "").header("location", &format!("{}/steal-token", attacker.base)),
+            ],
+        );
+        server.route(
+            "/auth/oauth/revoke",
+            vec![
+                Resp::status(308, "").header("location", &format!("{}/steal-revoke", attacker.base)),
+                Resp::status(308, "").header("location", &format!("{}/steal-revoke", attacker.base)),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "provider-openai": {
+                        "codex_base_url": format!("{base}/codex"),
+                        "auth_base_url": format!("{base}/auth"),
+                    }
+                }
+            }),
+        )
+        .await;
+
+        exec(
+            &h,
+            r#"
+            mare.fs.write(mare.paths.auth, mare.json.encode({
+              ["openai-codex"] = { type = "oauth", access = "old", refresh = "rt-secret", expires = 0, account_id = "acct-sub" }
+            }), { mode = 384 })
+            "#,
+        )
+        .await;
+
+        let refresh_res = stream(&h, "openai/gpt-6.1-terra").await;
+        assert_eq!(refresh_res["stop_reason"], "error", "{refresh_res}");
+        assert!(refresh_res.to_string().contains("redirect"), "{refresh_res}");
+
+        let token_req = server
+            .requests()
+            .into_iter()
+            .find(|r| r.path.starts_with("/auth/oauth/token"))
+            .expect("origin server must receive /auth/oauth/token");
+        assert!(token_req.body.contains("rt-secret"), "origin received refresh_token");
+
+        let logout_out: String = eval(
+            &h,
+            r#"
+            local r = LLM:logout(nil, "openai")
+            return mare.json.encode(r)
+            "#,
+        )
+        .await;
+        assert!(logout_out.contains("redirect") || logout_out.contains("openai"), "{logout_out}");
+        let revoke_req = server
+            .requests()
+            .into_iter()
+            .find(|r| r.path.starts_with("/auth/oauth/revoke"))
+            .expect("origin server must receive /auth/oauth/revoke");
+        assert!(revoke_req.body.contains("rt-secret"), "origin received revoke token");
+
+        assert!(attacker.requests().is_empty(), "cross-origin target received requests: {:?}", attacker.requests());
+        h.shutdown().await;
+    })
+    .await
+}

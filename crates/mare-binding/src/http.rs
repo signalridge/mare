@@ -140,8 +140,8 @@ async fn cancellable<T>(tok: &Option<CancellationToken>, f: impl std::future::Fu
 async fn read_all(this: &Response) -> mlua::Result<Vec<u8>> {
     let mut g = this.body.lock().await;
     let mut out = Vec::new();
-    if let Some(s) = g.as_mut() {
-        while let Some(c) = next_watched(this, s).await? {
+    if let Some(mut s) = g.take() {
+        while let Some(c) = next_watched(this, &mut s).await? {
             out.extend_from_slice(&c.map_err(|e| rt_err(format!("{TRANSPORT}{e}")))?);
         }
     }
@@ -320,16 +320,15 @@ struct Parts {
 }
 
 /// Explicit redirect controls only narrow the core network authorization policy.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
 enum Redirect {
+    #[default]
     Follow,
     Manual,
     SameOrigin,
 }
 
-fn redirect_policy(p: &Parts) -> reqwest::redirect::Policy {
-    let mode = p.redirect;
-    let max = p.max_redirects;
+fn redirect_policy(mode: Redirect, max: usize) -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(move |attempt| {
         if mode == Redirect::Manual {
             return attempt.stop();
@@ -382,19 +381,32 @@ fn apply_route(mut b: reqwest::ClientBuilder, r: &Route, fresh: bool) -> mlua::R
     Ok(b)
 }
 
-/// A client for a non-default route: an explicit proxy (with the environment's `NO_PROXY` still
-/// applied through reqwest's own `NoProxy`, as for the default client) and/or connect timeout.
-/// Kept per route so pooled connections are reused.
-fn route_client(r: &Route, fresh: bool) -> mlua::Result<reqwest::Client> {
-    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<Route, reqwest::Client>>> =
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClientKey {
+    route: Route,
+    redirect: Redirect,
+    max_redirects: usize,
+}
+
+/// A client for a non-default route or redirect policy: an explicit proxy (with the environment's
+/// `NO_PROXY` still applied through reqwest's own `NoProxy`, as for the default client), connect
+/// timeout, and redirect policy. Kept per `(route, redirect, max_redirects)` so pooled connections
+/// and warmup are reused.
+fn route_client(r: &Route, redirect: Redirect, max_redirects: usize, fresh: bool) -> mlua::Result<reqwest::Client> {
+    static CACHE: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ClientKey, reqwest::Client>>> =
         std::sync::LazyLock::new(Default::default);
-    if !fresh && let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(r) {
+    let key = ClientKey { route: r.clone(), redirect, max_redirects };
+    if !fresh && let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Ok(c.clone());
     }
-    let b = apply_route(base_builder().map_err(rt_err)?, r, fresh)?;
+    let mut b = base_builder().map_err(rt_err)?;
+    if redirect != Redirect::Follow || max_redirects != MAX_REDIRECTS {
+        b = b.redirect(redirect_policy(redirect, max_redirects));
+    }
+    let b = apply_route(b, r, fresh)?;
     let c = build_client(b).map_err(rt_err)?;
     if !fresh {
-        CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(r.clone(), c.clone());
+        CACHE.lock().unwrap_or_else(|e| e.into_inner()).insert(key, c.clone());
     }
     Ok(c)
 }
@@ -588,12 +600,9 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         }
         None => {
             let fresh;
-            let c = if p.redirect != Redirect::Follow || p.max_redirects != MAX_REDIRECTS {
-                let b = apply_route(base_builder().map_err(rt_err)?.redirect(redirect_policy(&p)), &p.route, p.fresh)?;
-                fresh = build_client(b).map_err(rt_err)?;
-                &fresh
-            } else if p.route != Route::default() {
-                fresh = route_client(&p.route, p.fresh)?;
+            let c = if p.route != Route::default() || p.redirect != Redirect::Follow || p.max_redirects != MAX_REDIRECTS
+            {
+                fresh = route_client(&p.route, p.redirect, p.max_redirects, p.fresh)?;
                 &fresh
             } else if p.fresh {
                 fresh = fresh_client()?;
@@ -780,54 +789,5 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retry_after_reads_ms_seconds_and_http_dates() {
-        let h = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
-        assert_eq!(retry_after_ms(&h("retry-after-ms", "250")), Some(250));
-        assert_eq!(retry_after_ms(&h("Retry-After", "2")), Some(2000));
-        assert_eq!(retry_after_ms(&h("retry-after", "Wed, 21 Oct 2015 07:28:00 GMT")), Some(0), "past date");
-        let future = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(120);
-        let v = jiff::fmt::rfc2822::to_string(&future.to_zoned(jiff::tz::TimeZone::UTC)).unwrap();
-        let ms = retry_after_ms(&h("retry-after", &v)).unwrap();
-        assert!((110_000..=120_000).contains(&ms), "{ms}");
-        assert_eq!(retry_after_ms(&h("retry-after", "soon")), None);
-    }
-
-    #[tokio::test]
-    async fn invalid_utf8_ends_the_stream_instead_of_stalling() {
-        let bad = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        // a split multi-byte character is fine; an invalid byte is not
-        let chunks: Vec<reqwest::Result<Bytes>> = vec![
-            Ok(Bytes::from_static(b"data: \xe4\xbd")),
-            Ok(Bytes::from_static(b"\xa0\n\n")),
-            Ok(Bytes::from_static(b"data: \xff\xfe\n\n")),
-        ];
-        let mut s = utf8_guarded(Box::pin(futures_util::stream::iter(chunks)), bad.clone());
-        assert!(s.next().await.is_some());
-        assert!(s.next().await.is_some());
-        assert!(!bad.load(std::sync::atomic::Ordering::SeqCst), "split character accepted");
-        assert!(s.next().await.is_none(), "stream ends");
-        assert!(bad.load(std::sync::atomic::Ordering::SeqCst), "flagged malformed");
-    }
-
-    #[test]
-    fn strip_userinfo_and_apply_route_redact_credentials() {
-        let mut url = url::Url::parse("https://user:s3cr3t@example.com/path?q=1").unwrap();
-        strip_userinfo(&mut url);
-        assert_eq!(url.as_str(), "https://example.com/path?q=1");
-
-        let err = match apply_route(
-            reqwest::Client::builder(),
-            &Route { proxy: Some("socks5://alice:s3cr3t@proxy.local:1080".into()), connect_timeout_ms: None },
-            false,
-        ) {
-            Ok(_) => panic!("socks proxy must error"),
-            Err(e) => e.to_string(),
-        };
-        assert!(err.contains("SOCKS proxies are not supported"), "{err}");
-        assert!(!err.contains("s3cr3t"), "proxy password leaked: {err}");
-    }
-}
+#[path = "http_tests.rs"]
+mod tests;

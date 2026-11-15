@@ -1,0 +1,91 @@
+-- provider-openai.codex_models: ChatGPT Codex `/codex/models` URL validation and entry mapping.
+local M = {}
+
+local EFFORT_WIRE_TO_MARE = { none = "off" }
+
+function M.valid_base(raw)
+	if type(raw) ~= "string" or raw == "" then
+		return nil, "invalid codex_base_url"
+	end
+	local base = raw:gsub("/+$", "")
+	local scheme, authority = base:match("^(https?)://([^/]+)")
+	if not scheme or not authority or authority:find("@", 1, true) then
+		return nil, "invalid codex_base_url"
+	end
+	if scheme == "https" then
+		return base
+	end
+	local host = authority:match("^(%[[^%]]+%])") or authority:match("^([^:]+)")
+	if host == "127.0.0.1" or host == "localhost" or host == "[::1]" then
+		return base
+	end
+	return nil, "codex_base_url must use https (or loopback http)"
+end
+
+function M.client_version()
+	local v = type(mare.version) == "string" and mare.version or ""
+	return v:match("^(%d+%.%d+%.%d+)") or (v ~= "" and v or "0.1.0")
+end
+
+function M.entry(m)
+	if type(m) ~= "table" then
+		return nil
+	end
+	local id = type(m.slug) == "string" and m.slug ~= "" and m.slug or (type(m.id) == "string" and m.id ~= "" and m.id)
+	if not id or m.visibility == "none" then
+		return nil
+	end
+	local efforts
+	if type(m.supported_reasoning_levels) == "table" then
+		efforts = {}
+		for _, lvl in ipairs(m.supported_reasoning_levels) do
+			local e = type(lvl) == "table" and lvl.effort or lvl
+			if type(e) == "string" and e ~= "" then
+				efforts[#efforts + 1] = EFFORT_WIRE_TO_MARE[e] or e
+			end
+		end
+		if #efforts == 0 then
+			efforts = nil
+		end
+	end
+	local reasoning = efforts ~= nil or m.default_reasoning_level ~= nil
+	if type(m.supported_reasoning_levels) == "table" and #m.supported_reasoning_levels == 0 then
+		reasoning = false
+	end
+	local input
+	if type(m.input_modalities) == "table" then
+		input = {}
+		for _, mod in ipairs(m.input_modalities) do
+			if mod == "text" or mod == "image" then
+				input[#input + 1] = mod
+			end
+		end
+		if #input == 0 then
+			input = nil
+		end
+	end
+	local trunc = type(m.truncation_policy) == "table"
+			and type(m.truncation_policy.mode) == "string"
+			and tonumber(m.truncation_policy.limit)
+			and { mode = m.truncation_policy.mode, limit = tonumber(m.truncation_policy.limit) }
+		or nil
+	return {
+		id = id,
+		name = (type(m.display_name) == "string" and m.display_name ~= "" and m.display_name)
+			or (type(m.name) == "string" and m.name ~= "" and m.name)
+			or nil,
+		hidden = m.visibility == "hide" or nil,
+		context_window = tonumber(m.context_window),
+		max_output = tonumber(m.max_output),
+		reasoning = reasoning,
+		reasoning_summary = reasoning and m.supports_reasoning_summary_parameter ~= false or nil,
+		verbosity = m.support_verbosity == true and type(m.default_verbosity) == "string" and m.default_verbosity
+			or nil,
+		truncation = trunc,
+		efforts = efforts,
+		edit_tool = m.apply_patch_tool_type ~= nil and "apply_patch" or nil,
+		input = input,
+	}
+end
+
+return M

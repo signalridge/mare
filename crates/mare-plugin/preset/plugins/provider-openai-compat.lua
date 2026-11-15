@@ -582,6 +582,7 @@ return {
 						header_timeout_ms = req.header_timeout_ms,
 						sse_max_line_bytes = req.sse_max_line_bytes,
 						sse_max_event_bytes = req.sse_max_event_bytes,
+						redirect = "same-origin",
 					})
 				end
 				if not ok then
@@ -689,6 +690,7 @@ return {
 						url = llm:base_url(name, ep.base_url) .. "/models",
 						headers = headers,
 						timeout_ms = 15000,
+						redirect = "same-origin",
 					})
 					if not resp.ok then
 						error(("GET /models: HTTP %s"):format(tostring(resp.status)))

@@ -33,7 +33,7 @@ return function(D)
 		}, "user")
 	end
 
-	--- GET {base}/models with an API key (a ChatGPT login keeps the built-in list)
+	--- GET {base}/models with an API key
 	local function list_models_at(name, base, key)
 		if not key then
 			return nil
@@ -43,6 +43,7 @@ return function(D)
 			url = base .. "/models",
 			headers = { authorization = "Bearer " .. key, accept = "application/json" },
 			timeout_ms = 15000,
+			redirect = "same-origin",
 		})
 		if not resp.ok then
 			error(("%s GET /models: HTTP %s"):format(name, tostring(resp.status)))
@@ -52,6 +53,56 @@ return function(D)
 		for _, m in ipairs(type(j.data) == "table" and j.data or {}) do
 			if type(m) == "table" and type(m.id) == "string" then
 				out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
+			end
+		end
+		return out
+	end
+
+	local codex_models = require("provider-openai.codex_models")
+	--- GET {codex_base_url}/codex/models?client_version=... with ChatGPT OAuth (Codex models_endpoint.rs)
+	local function list_models_codex()
+		local base, berr = codex_models.valid_base(cfg.codex_base_url)
+		if not base then
+			error(berr, 0)
+		end
+		local ok_auth, a = pcall(fresh_oauth)
+		if not ok_auth then
+			error(type(a) == "table" and a.message or tostring(a), 0)
+		end
+		if not a or type(a.access) ~= "string" or a.access == "" then
+			return nil
+		end
+		local headers = {
+			["authorization"] = "Bearer " .. a.access,
+			["chatgpt-account-id"] = a.account_id or "",
+			["openai-beta"] = "responses=experimental",
+			["originator"] = cfg.originator,
+			["accept"] = "application/json",
+		}
+		for k, v in pairs(cfg.headers or {}) do
+			headers[k] = v
+		end
+		local url = mare.http.build_url(base .. "/codex/models", { client_version = codex_models.client_version() })
+		local resp = mare.http.request({
+			method = "GET",
+			url = url,
+			headers = headers,
+			timeout_ms = 15000,
+			redirect = "same-origin",
+		})
+		if not resp.ok then
+			error(("openai GET /codex/models: HTTP %s"):format(tostring(resp.status)), 0)
+		end
+		local j = resp:json()
+		if type(j) ~= "table" or type(j.models) ~= "table" then
+			error("openai GET /codex/models: invalid response", 0)
+		end
+		local out, seen = {}, {}
+		for _, m in ipairs(j.models) do
+			local entry = codex_models.entry(m)
+			if entry and not seen[entry.id] then
+				seen[entry.id] = true
+				out[#out + 1] = entry
 			end
 		end
 		return out
@@ -272,6 +323,7 @@ return function(D)
 				header_timeout_ms = req.header_timeout_ms,
 				sse_max_line_bytes = req.sse_max_line_bytes,
 				sse_max_event_bytes = req.sse_max_event_bytes,
+				redirect = "same-origin",
 			})
 		end
 		if not ok then
@@ -441,6 +493,7 @@ return function(D)
 			headers = wire.headers,
 			json = wire.body,
 			cancel = req.cancel,
+			redirect = "same-origin",
 		})
 		if not ok then
 			if req.cancel and req.cancel:is_cancelled() then
@@ -485,7 +538,7 @@ return function(D)
 		revoke = revoke,
 		list_models = function()
 			if oauth() then
-				return nil -- the ChatGPT backend serves the built-in list
+				return list_models_codex()
 			end
 			return list_models_at(
 				"openai",

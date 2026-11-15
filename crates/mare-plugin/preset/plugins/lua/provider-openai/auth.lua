@@ -35,6 +35,7 @@ return function(D)
 			url = (cfg.auth_base_url or AUTH_BASE) .. "/oauth/token",
 			form = form,
 			timeout_ms = timeout_ms or 30000,
+			redirect = "same-origin",
 		})
 		local text = r:text()
 		local body = mare.json.decode(text)
