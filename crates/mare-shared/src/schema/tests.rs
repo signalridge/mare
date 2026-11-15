@@ -421,6 +421,38 @@ fn numeric_bounds_compare_large_integers_and_fractional_boundaries_exactly() {
     .unwrap();
     assert!(mult_cent.validate(&json!(0.03)).is_ok());
     assert!(mult_cent.validate(&json!(0.03000000001)).is_err());
+
+    // Decimal precision beyond f64 (LZ55): 1.00000000000000001 must not round to 1.0.
+    let parsed_beyond_f64: Value = serde_json::from_str("1.00000000000000001").unwrap();
+    assert!(mult_one.validate(&parsed_beyond_f64).is_err());
+    let parsed_exact_cent: Value = serde_json::from_str("0.10000000000000001").unwrap();
+    assert!(mult_cent.validate(&parsed_exact_cent).is_err());
+
+    // Large divisors beyond u128::MAX / 2 (LZ234): 2e38 + 3 must not be accepted as a multiple of 2e38 + 4.
+    let large_divisor_schema: Value =
+        serde_json::from_str(r#"{"type":"number","multipleOf":200000000000000000000000000000000000004}"#).unwrap();
+    let mult_large = OutputSchema::compile(large_divisor_schema).unwrap();
+    let large_invalid: Value = serde_json::from_str("200000000000000000000000000000000000003").unwrap();
+    assert!(mult_large.validate(&large_invalid).is_err());
+    let large_exact_one: Value = serde_json::from_str("200000000000000000000000000000000000004").unwrap();
+    assert!(mult_large.validate(&large_exact_one).is_ok());
+    let large_exact_two: Value = serde_json::from_str("400000000000000000000000000000000000008").unwrap();
+    assert!(mult_large.validate(&large_exact_two).is_ok());
+
+    // Extreme exponents beyond f64 range.
+    let extreme_large_schema: Value = serde_json::from_str(r#"{"type":"number","multipleOf":1e308}"#).unwrap();
+    let mult_extreme_large = OutputSchema::compile(extreme_large_schema).unwrap();
+    let extreme_large_ok: Value = serde_json::from_str("1e309").unwrap();
+    assert!(mult_extreme_large.validate(&extreme_large_ok).is_ok());
+    let extreme_large_err: Value = serde_json::from_str("1.5e308").unwrap();
+    assert!(mult_extreme_large.validate(&extreme_large_err).is_err());
+
+    let extreme_small_schema: Value = serde_json::from_str(r#"{"type":"number","multipleOf":1e-400}"#).unwrap();
+    let mult_extreme_small = OutputSchema::compile(extreme_small_schema).unwrap();
+    let extreme_small_ok: Value = serde_json::from_str("2e-400").unwrap();
+    assert!(mult_extreme_small.validate(&extreme_small_ok).is_ok());
+    let extreme_small_err: Value = serde_json::from_str("1.5e-400").unwrap();
+    assert!(mult_extreme_small.validate(&extreme_small_err).is_err());
 }
 
 #[cfg(test)]

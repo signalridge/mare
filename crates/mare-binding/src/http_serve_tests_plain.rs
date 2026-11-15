@@ -1,4 +1,4 @@
-//! Plain HTTP request/response, loopback/Host validation, auth, and request cancel tests.
+//! Plain HTTP request/response (incl. JSON bodies), loopback/Host validation, auth, and request cancel tests.
 
 use super::*;
 
@@ -692,6 +692,54 @@ async fn fin_only_half_close_keeps_request_alive_and_response_readable() {
             let resp = String::from_utf8_lossy(&resp);
             assert!(resp.starts_with("HTTP/1.1 200"), "unexpected response: {resp}");
             assert!(resp.ends_with("done:false"), "req.cancel must not fire on a FIN-only half-close: {resp}");
+
+            srv.call_async_method::<()>("close", ()).await.unwrap();
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn http_request_json_preserves_null_in_objects_and_arrays() {
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async {
+            let lua = setup_lua();
+            let srv: mlua::AnyUserData = lua
+                .load(
+                    r#"
+                    return mare.http.serve {
+                        handler = function(req)
+                            local data, err = req:json()
+                            assert(data ~= nil, tostring(err))
+                            local obj_has_x = rawget(data, "x") == mare.json.null
+                            local arr_len = #data.arr
+                            local arr_0_null = data.arr[1] == mare.json.null
+                            local arr_1_two = data.arr[2] == 2
+                            local arr_2_null = data.arr[3] == mare.json.null
+                            return {
+                                status = 200,
+                                body = (obj_has_x and arr_len == 3 and arr_0_null and arr_1_two and arr_2_null)
+                                    and "ok" or "mismatch",
+                            }
+                        end
+                    }
+                "#,
+                )
+                .eval_async()
+                .await
+                .unwrap();
+
+            let addr: String = srv.call_method("addr", ()).unwrap();
+            let client = reqwest::Client::new();
+            let resp = client
+                .post(format!("http://{addr}/"))
+                .header("content-type", "application/json")
+                .body(r#"{"x":null,"arr":[null,2,null]}"#)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 200);
+            assert_eq!(resp.text().await.unwrap(), "ok");
 
             srv.call_async_method::<()>("close", ()).await.unwrap();
         })

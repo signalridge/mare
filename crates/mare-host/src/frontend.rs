@@ -55,6 +55,12 @@ impl Host {
             anyhow::bail!("no plugin implements `{event}` (is the agent plugin disabled?)");
         }
         let v = self.json(&payload)?;
+        if let Some(schema) = payload.get("opts").and_then(|o| o.get("output_schema")).filter(|s| !s.is_null())
+            && let Value::Table(t) = &v
+            && let Ok(Value::Table(opts_t)) = t.get::<Value>("opts")
+        {
+            opts_t.raw_set("output_schema", mare_shared::lua::json_to_lua_lossless(self.lua(), schema)?)?;
+        }
         let r = self.kernel.bail(event, MultiValue::from_vec(vec![v])).await;
         Ok(mare_shared::lua::lua_to_json(self.lua(), r)?)
     }

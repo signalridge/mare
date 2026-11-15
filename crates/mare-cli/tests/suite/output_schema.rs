@@ -234,6 +234,17 @@ fn rpc_prompt_output_schema_validates_and_enforces_constraints() {
         c.call("prompt", json!({ "text": "hi", "outputSchema": { "type": "nope" }, "wait": true }), |_| json!(null));
     assert_eq!(bad["error"]["code"], -32602, "{bad}");
 
+    // Schema with numbers that cannot be losslessly represented in Lua is rejected with INVALID_PARAMS (-32602)
+    // instead of silently rounding to f64.
+    let imprecise_schema: Value = serde_json::from_str(
+        r#"{"type":"object","properties":{"n":{"type":"integer","multipleOf":200000000000000000000000000000000000004}}}"#,
+    )
+    .unwrap();
+    let imprecise =
+        c.call("prompt", json!({ "text": "hi", "outputSchema": imprecise_schema, "wait": true }), |_| json!(null));
+    assert_eq!(imprecise["error"]["code"], -32602, "{imprecise}");
+    assert!(imprecise["error"]["message"].as_str().unwrap().contains("losslessly"), "{imprecise}");
+
     // Valid structured turn returns `result.structured`.
     let schema = sample_schema();
     let ok =

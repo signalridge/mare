@@ -730,6 +730,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 Some(raw) => {
                     mare_shared::schema::OutputSchema::compile(raw.clone())
                         .map_err(|e| invalid(format!("invalid outputSchema: {e}")))?;
+                    mare_shared::lua::json_to_lua_lossless(host.lua(), raw)
+                        .map_err(|e| invalid(format!("invalid outputSchema: {e}")))?;
                     Some(raw.clone())
                 }
                 None => None,

@@ -48,7 +48,18 @@ impl<'de> serde::Deserialize<'de> for UniqueJson {
             }
             fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut values = serde_json::Map::new();
-                while let Some((key, UniqueJson(value))) = map.next_entry::<String, UniqueJson>()? {
+                while let Some(key) = map.next_key::<String>()? {
+                    // serde_json/arbitrary_precision encodes numbers through a single-entry map.
+                    if key == "$serde_json::private::Number" && values.is_empty() {
+                        let raw = map.next_value::<String>()?;
+                        if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                            return Err(serde::de::Error::custom("unexpected extra key in number"));
+                        }
+                        let num: serde_json::Number =
+                            raw.parse().map_err(|e| serde::de::Error::custom(format!("invalid JSON number: {e}")))?;
+                        return Ok(UniqueJson(serde_json::Value::Number(num)));
+                    }
+                    let UniqueJson(value) = map.next_value()?;
                     if values.contains_key(&key) {
                         return Err(serde::de::Error::custom(format!("duplicate JSON member: {key}")));
                     }
@@ -297,5 +308,38 @@ mod tests {
             serde_json::from_str::<UniqueJson>(source).unwrap().0,
             serde_json::from_str::<serde_json::Value>(source).unwrap()
         );
+        for num in ["0.5", "-123.456", "9007199254740993", "200000000000000000000000000000000000004"] {
+            assert_eq!(
+                serde_json::from_str::<UniqueJson>(num).unwrap().0,
+                serde_json::from_str::<serde_json::Value>(num).unwrap(),
+                "number mismatch for {num}"
+            );
+        }
+    }
+
+    #[test]
+    fn lua_decode_unique_handles_decimals_large_ints_nested_and_duplicates() {
+        let lua = mlua::Lua::new();
+        let mare = lua.create_table().unwrap();
+        super::install(&lua, &mare).unwrap();
+        lua.globals().set("mare", mare).unwrap();
+
+        let ok: bool = lua
+            .load(
+                r#"
+                local dec = mare.json.decode_unique("0.5")
+                assert(type(dec) == "number" and dec == 0.5, "expected 0.5 number, got " .. type(dec))
+                local big = mare.json.decode_unique("9007199254740993")
+                assert(type(big) == "number" and big == 9007199254740993, "expected exact i64")
+                local nested = mare.json.decode_unique('{"a":0.5,"b":[1.25,9007199254740993]}')
+                assert(type(nested) == "table" and nested.a == 0.5 and nested.b[1] == 1.25 and nested.b[2] == 9007199254740993)
+                local dup, err = mare.json.decode_unique('{"a":1,"a":2}')
+                assert(dup == nil and tostring(err):find("duplicate JSON member", 1, true))
+                return true
+            "#,
+            )
+            .eval()
+            .unwrap();
+        assert!(ok);
     }
 }

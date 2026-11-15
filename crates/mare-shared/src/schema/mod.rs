@@ -3,6 +3,7 @@
 mod budget;
 mod check;
 mod equal;
+mod multiple_of;
 #[cfg(test)]
 mod tests;
 

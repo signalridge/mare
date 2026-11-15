@@ -1,11 +1,7 @@
-use mlua::serde::{DeserializeOptions, SerializeOptions};
+use mlua::serde::DeserializeOptions;
 use mlua::{AnyUserData, Function, Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataMethods, Value};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
-
-fn ser_opts() -> SerializeOptions {
-    SerializeOptions::new().serialize_none_to_null(false).serialize_unit_to_null(false)
-}
 
 fn de_opts() -> DeserializeOptions {
     DeserializeOptions::new().deny_unsupported_types(false).deny_recursive_tables(false)
@@ -14,7 +10,7 @@ fn de_opts() -> DeserializeOptions {
 /// JSON → Lua. `null` becomes nil (inside objects the key is simply absent); arrays keep
 /// the array metatable so they re-encode as arrays even when empty.
 pub fn json_to_lua(lua: &Lua, v: &serde_json::Value) -> mlua::Result<Value> {
-    lua.to_value_with(v, ser_opts())
+    json_to_lua_value(lua, v, false)
 }
 
 /// Lua → JSON. Functions/userdata are skipped. Object keys come out sorted; explicitly
@@ -123,8 +119,55 @@ pub fn strict_lua_to_json_bounded(lua: &Lua, value: Value, max_nodes: usize) -> 
     walk(lua, value, "$", 0, &mut budget, &mut Vec::new())
 }
 
+fn json_to_lua_value(lua: &Lua, value: &serde_json::Value, preserve_null: bool) -> mlua::Result<Value> {
+    Ok(match value {
+        serde_json::Value::Null => {
+            if preserve_null {
+                Value::NULL
+            } else {
+                Value::Nil
+            }
+        }
+        serde_json::Value::Bool(b) => Value::Boolean(*b),
+        serde_json::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Value::Integer(i)
+            } else if let Some(f) = n.as_f64() {
+                // u64 above i64::MAX and decimals: nearest f64 (lossless callers re-check the roundtrip).
+                Value::Number(f)
+            } else {
+                return Err(rt_err("JSON number cannot be represented in Lua"));
+            }
+        }
+        serde_json::Value::String(s) => Value::String(lua.create_string(s)?),
+        serde_json::Value::Array(arr) => {
+            let t = lua.create_table_with_capacity(arr.len(), 0)?;
+            t.set_metatable(Some(lua.array_metatable()))?;
+            for (i, v) in arr.iter().enumerate() {
+                t.raw_set(i + 1, json_to_lua_value(lua, v, preserve_null)?)?;
+            }
+            Value::Table(t)
+        }
+        serde_json::Value::Object(map) => {
+            let t = lua.create_table_with_capacity(0, map.len())?;
+            for (k, v) in map {
+                if !preserve_null && v.is_null() {
+                    continue;
+                }
+                t.raw_set(k.as_str(), json_to_lua_value(lua, v, preserve_null)?)?;
+            }
+            Value::Table(t)
+        }
+    })
+}
+
+/// Convert a `serde_json::Value` to a Lua value, preserving `null` as `Value::NULL`.
+pub fn json_to_lua_with_null(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
+    json_to_lua_value(lua, value, true)
+}
+
 /// Convert an already parsed JSON value to Lua without further loss. This cannot recover
-/// number precision or duplicate keys lost during the initial serde_json parse.
+/// duplicate keys lost during the initial serde_json parse.
 pub fn json_to_lua_lossless(lua: &Lua, value: &serde_json::Value) -> mlua::Result<Value> {
     json_to_lua_lossless_bounded(lua, value, STRICT_JSON_MAX_NODES)
 }
@@ -147,7 +190,7 @@ pub fn json_to_lua_lossless_bounded(lua: &Lua, value: &serde_json::Value, max_no
     if !within_budget(value, 0, &mut { max_nodes }) {
         return Err(rt_err("$: JSON value exceeds resource limit"));
     }
-    let result = lua.to_value_with(value, SerializeOptions::new())?;
+    let result = json_to_lua_value(lua, value, true)?;
     let roundtrip = strict_lua_to_json_bounded(lua, result.clone(), max_nodes)?;
     if !crate::schema::json_equal(value, &roundtrip) {
         fn difference(a: &serde_json::Value, b: &serde_json::Value, path: &str) -> String {
@@ -851,7 +894,7 @@ mod tests {
     }
     #[test]
     fn strict_json_rejects_loss_and_preserves_user_order_keys() {
-        use mlua::{LuaSerdeExt, Value};
+        use mlua::Value;
         let lua = mlua::Lua::new();
         for source in [
             "return { value = function() end }",
@@ -871,20 +914,24 @@ mod tests {
         let value = super::json_to_lua_lossless(&lua, &source).unwrap();
         assert_eq!(super::strict_lua_to_json(&lua, value.clone()).unwrap(), source);
         assert_eq!(super::lua_to_json(&lua, value).unwrap(), source);
-        let schema: Value = lua
-            .to_value(&serde_json::json!({"type":"object", "x-mare-order":["z","a"],
-            "properties":{"a":{"const":{"x-mare-order":["kept"],"properties":{}}},"z":{"type":"string"}}}))
-            .unwrap();
+        let schema: Value = super::json_to_lua(
+            &lua,
+            &serde_json::json!({"type":"object", "x-mare-order":["z","a"],
+            "properties":{"a":{"const":{"x-mare-order":["kept"],"properties":{}}},"z":{"type":"string"}}}),
+        )
+        .unwrap();
         super::mark_tool_schema(&lua, &schema).unwrap();
         let encoded = super::lua_to_json(&lua, schema).unwrap();
         assert_eq!(encoded["properties"]["a"]["const"]["x-mare-order"], serde_json::json!(["kept"]));
         assert!(encoded.get("x-mare-order").is_none());
         assert_eq!(encoded["properties"].as_object().unwrap().keys().next().unwrap(), "z");
-        let nested = lua
-            .to_value(&serde_json::json!({"type":"object", "properties":{
+        let nested = super::json_to_lua(
+            &lua,
+            &serde_json::json!({"type":"object", "properties":{
                 "nested":{"type":"object", "x-mare-order":["z","a"], "properties":{"a":{},"z":{}}}
-            }}))
-            .unwrap();
+            }}),
+        )
+        .unwrap();
         super::mark_tool_schema(&lua, &nested).unwrap();
         let encoded = super::lua_to_json(&lua, nested).unwrap();
         assert_eq!(encoded["properties"]["nested"]["properties"].as_object().unwrap().keys().next().unwrap(), "z");

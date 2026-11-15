@@ -8,6 +8,7 @@ use tokio_tungstenite::tungstenite::Message as ClientWsMsg;
 fn setup_lua() -> Lua {
     let lua = Lua::new();
     let mare = lua.create_table().unwrap();
+    crate::codec::install(&lua, &mare).unwrap();
     crate::task::install(&lua, &mare).unwrap();
     crate::http::install(&lua, &mare).unwrap();
     lua.globals().set("mare", mare).unwrap();

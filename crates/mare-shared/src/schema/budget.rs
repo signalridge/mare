@@ -1,3 +1,4 @@
+use super::multiple_of::ExactMultipleOfKeyword;
 use super::{MAX_VALIDATION_STEPS, PATTERN_BACKTRACK_LIMIT, STEP_BUDGET_KEYWORD};
 use serde_json::Value;
 use std::cell::Cell;
@@ -156,6 +157,7 @@ pub(super) fn build_validator(schema: &Value, is_output_schema: bool) -> Result<
             let weight = val.as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(1).max(1);
             Ok(Box::new(StepBudgetKeyword { weight }))
         })
+        .with_keyword("multipleOf", |_, val, _| Ok(Box::new(ExactMultipleOfKeyword::build(val)?)))
         .build(&instrumented)
         .map_err(|e| format!("$: {e}"))
 }

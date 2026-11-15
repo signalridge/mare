@@ -9,7 +9,7 @@ use http_body_util::BodyExt;
 use hyper::body::{Frame, Incoming};
 use hyper::upgrade::OnUpgrade;
 use hyper_util::rt::TokioIo;
-use mlua::{Lua, LuaSerdeExt, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
+use mlua::{Lua, MultiValue, Table, UserData, UserDataFields, UserDataMethods, Value};
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
@@ -177,7 +177,7 @@ impl UserData for HttpRequest {
         m.add_async_method("json", |lua, this, ()| async move {
             match this.read_all_body().await {
                 Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
-                    Ok(v) => Ok(MultiValue::from_vec(vec![lua.to_value(&v)?])),
+                    Ok(v) => Ok(MultiValue::from_vec(vec![mare_shared::lua::json_to_lua_with_null(&lua, &v)?])),
                     Err(e) => nil_err(&lua, format!("invalid JSON body: {e}")),
                 },
                 Err(e) => nil_err(&lua, e),
