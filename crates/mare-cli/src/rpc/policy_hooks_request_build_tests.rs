@@ -25,7 +25,9 @@ async fn rig(events: Option<serde_json::Value>) -> Rig {
         config: json!({
             "model": "primary/m",
             "fallback_models": ["fallback/m"],
-            "plugins": { "permissions": { "enabled": false } }
+            "plugins": { "permissions": { "enabled": false } },
+            // a restricted peer: may prompt, nothing else
+            "peer": { "allow": ["prompt"] }
         }),
         load_init: false,
         project_trusted: false,
@@ -245,6 +247,98 @@ async fn rpc_request_build_conversion_failure_stops_primary_and_fallback_request
                 let _ = client.await;
                 finish(host, server).await;
             }
+        })
+        .await;
+}
+
+/// terra API1 review, reproduced on the real RPC path: a restricted peer submits a valid
+/// `outputSchema` whose deepest value sits at depth 64 (63 nested objects under `default`).
+/// It compiles on its own, but inside the `request/build` value it is at depth 65, so the
+/// primary's RPC hook cannot receive it. The request stops there: no hook call, and neither the
+/// primary nor the fallback provider is asked.
+#[tokio::test]
+async fn peer_deep_output_schema_stops_request_build_without_provider_requests() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            host.lua()
+                .load(
+                    r#"
+                    SENT = {}
+                    for _, name in ipairs({ "primary", "fallback" }) do
+                        rb_llm:register_provider(rb_ctx, {
+                            name = name,
+                            is_configured = function() return true end,
+                            models = { { id = "m", context_window = 100000, max_output = 4096 } },
+                            stream = function()
+                                SENT[#SENT + 1] = name
+                                error({ message = "quota exhausted", kind = "quota", retryable = false })
+                            end,
+                        })
+                    end
+                    rb_llm:set_model(nil, "primary/m", { save = false })
+                    "#,
+                )
+                .exec()
+                .unwrap();
+            let hook_calls = std::rc::Rc::new(std::cell::Cell::new(0));
+            let calls = hook_calls.clone();
+            let primary = tokio::task::spawn_local(async move {
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg["method"] == methods::HOOK_CALL {
+                        calls.set(calls.get() + 1);
+                        let value = msg["params"]["args"][0].clone();
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":value}})).await;
+                    }
+                }
+            });
+
+            let mut deepest = json!(1);
+            for _ in 0..63 {
+                deepest = json!({ "a": deepest });
+            }
+            let schema = json!({ "type": "object", "default": deepest });
+            let lua = host.lua();
+            let compiled = mare_shared::lua::json_to_lua(lua, &schema).unwrap();
+            mare_shared::lua::strict_lua_to_json(lua, compiled.clone()).expect("depth 64 on its own is valid JSON");
+            let in_request = lua.create_table().unwrap();
+            in_request.set("output_schema", compiled).unwrap();
+            assert!(mare_shared::lua::strict_lua_to_json(lua, mlua::Value::Table(in_request)).is_err());
+
+            let (client, peer_server) = tokio::io::duplex(1 << 20);
+            let (sr, sw) = tokio::io::split(peer_server);
+            let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
+            let (pr, mut pw) = tokio::io::split(client);
+            let mut pr = BufReader::new(pr);
+            rpc_send(&mut pw, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+            while rpc_read(&mut pr).await["id"] != 1 {}
+            rpc_send(
+                &mut pw,
+                json!({"jsonrpc":"2.0","id":2,"method":"prompt",
+                       "params":{"text":"go","wait":true,"outputSchema":schema}}),
+            )
+            .await;
+            let reply = loop {
+                let msg = rpc_read(&mut pr).await;
+                if msg["id"] == 2 {
+                    break msg;
+                }
+            };
+            let text = reply.to_string();
+            assert!(!text.contains("invalid outputSchema"), "the schema itself is valid: {reply}");
+            assert!(text.contains("request/build") && text.contains("conversion failed"), "{reply}");
+            let sent: Vec<String> = lua.load("return SENT").eval().unwrap();
+            assert!(sent.is_empty(), "provider requests were sent: {sent:?}");
+
+            assert_eq!(hook_calls.get(), 0, "the primary's hook received the request");
+            primary.abort();
+            let _ = primary.await;
+            drop((pr, pw));
+            peer_task.abort();
+            let _ = peer_task.await;
+            finish(host, server).await;
         })
         .await;
 }
