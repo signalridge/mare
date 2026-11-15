@@ -9,8 +9,16 @@ use tokio_util::sync::CancellationToken;
 pub struct ProjectedTable {
     fields: Vec<(&'static str, Value)>,
     model: Option<(Value, serde_json::Value)>,
+    /// the `model` field lost function-valued parameter rules in the projection
+    model_lossy: bool,
+    /// the whole argument is a model that lost function-valued rules: the original and what was sent
+    whole: Option<(Value, serde_json::Value)>,
     tools: Vec<(Value, serde_json::Value)>,
 }
+
+const LOSSY_MODEL: &str = "hook return value changed a model whose parameter rules hold functions: \
+                           the functions cannot be sent to the hook, so its change cannot be merged; \
+                           return the model unchanged";
 
 /// Event arguments projected to strict JSON alongside any extracted cancellation token and
 /// runtime-only table metadata needed to restore a hook's return value.
@@ -295,8 +303,12 @@ pub(crate) fn project_value_for_strict_json(
             } else {
                 None
             };
+            let model_lossy = projected_model.is_some();
+            let mut whole = None;
             let json = if let Some(self_model) = projected_self_model {
-                strict_lua_to_json_bounded(lua, Value::Table(self_model), max_nodes)?
+                let json = strict_lua_to_json_bounded(lua, Value::Table(self_model), max_nodes)?;
+                whole = Some((Value::Table(table.clone()), json.clone()));
+                json
             } else if fields.is_empty() && projected_model.is_none() {
                 strict_lua_to_json_bounded(lua, Value::Table(table), max_nodes)?
             } else {
@@ -334,10 +346,10 @@ pub(crate) fn project_value_for_strict_json(
                     }
                 }
             }
-            let projected = if fields.is_empty() && model.is_none() && tools.is_empty() {
+            let projected = if fields.is_empty() && model.is_none() && tools.is_empty() && whole.is_none() {
                 None
             } else {
-                Some(ProjectedTable { fields, model, tools })
+                Some(ProjectedTable { fields, model, model_lossy, whole, tools })
             };
             Ok((json, projected))
         }
@@ -399,6 +411,10 @@ pub fn restore_event_result(
     if returned.is_null() {
         return Ok(Value::Nil);
     }
+    // Every projected original is restorable or the answer is refused: never a lossy merge.
+    if let Some(ProjectedTable { whole: Some((original, sent)), .. }) = &projected.first_table {
+        return if json_equal(returned, sent) { Ok(original.clone()) } else { Err(mlua::Error::runtime(LOSSY_MODEL)) };
+    }
     let value = json_to_lua_lossless_bounded(lua, returned, HISTORY_LOSSLESS_MAX_NODES)?;
     if let Some(pt) = &projected.first_table
         && let Value::Table(ref ret_table) = value
@@ -414,10 +430,12 @@ pub fn restore_event_result(
             }
             ret_table.raw_set(*key, orig_val.clone())?;
         }
-        if let Some((orig_model_val, orig_model_json)) = &pt.model
-            && returned.get("model").is_some_and(|model| json_equal(model, orig_model_json))
-        {
-            ret_table.raw_set("model", orig_model_val.clone())?;
+        if let Some((orig_model_val, orig_model_json)) = &pt.model {
+            if returned.get("model").is_some_and(|model| json_equal(model, orig_model_json)) {
+                ret_table.raw_set("model", orig_model_val.clone())?;
+            } else if pt.model_lossy {
+                return Err(mlua::Error::runtime(LOSSY_MODEL));
+            }
         }
         if !pt.tools.is_empty()
             && let Some(serde_json::Value::Array(ret_tools_json)) = returned.get("tools")
@@ -534,14 +552,54 @@ mod tests {
         };
         assert_eq!(reencoded_req.get::<Table>("model").unwrap().to_pointer(), orig_model_ptr);
 
-        // Mutating model in the hook response must prevent identity restoration.
+        // A model whose function-valued rules were left out cannot take remote changes: merging
+        // them would drop the functions, so the hook's answer is refused, never applied lossily.
         let mut mutated = projected.json_args[0].clone();
         mutated["model"]["id"] = serde_json::json!("tampered");
-        let restored_mutated = restore_event_result(&lua, &projected, &mutated).unwrap();
-        let Value::Table(mutated_req) = restored_mutated else {
-            panic!("expected table");
-        };
-        assert_ne!(mutated_req.get::<Table>("model").unwrap().to_pointer(), orig_model_ptr);
+        let err = restore_event_result(&lua, &projected, &mutated).unwrap_err().to_string();
+        assert!(err.contains("model") && err.contains("function"), "{err}");
+    }
+
+    /// The first argument may itself be a model (a plugin's own waterfall over a model table):
+    /// returned as is, the original table (functions included) comes back; changed, the answer is
+    /// refused instead of losing the functions. A model with no functions takes changes.
+    #[test]
+    fn a_model_as_the_whole_argument_round_trips_or_fails() {
+        let lua = Lua::new();
+        let model: Table = lua
+            .load(
+                r#"return { id = "m", provider = "p", name = "M",
+                    params = { custom = { default = true, wire = { responses = function(r) r.x = true end } } } }"#,
+            )
+            .eval()
+            .unwrap();
+        let ptr = model.to_pointer();
+        let projected =
+            project_event_args(&lua, "probe/model", MultiValue::from_vec(vec![Value::Table(model)])).unwrap();
+        let sent = projected.json_args[0].clone();
+        assert!(sent["params"]["custom"]["wire"].get("responses").is_none(), "{sent}");
+
+        let Value::Table(back) = restore_event_result(&lua, &projected, &sent).unwrap() else { panic!("table") };
+        assert_eq!(back.to_pointer(), ptr, "returned unchanged: the original model");
+        assert!(
+            lua.load("local m = ... return type(m.params.custom.wire.responses) == 'function'")
+                .call::<bool>(back)
+                .unwrap()
+        );
+
+        let mut renamed = sent.clone();
+        renamed["name"] = serde_json::json!("other");
+        let err = restore_event_result(&lua, &projected, &renamed).unwrap_err().to_string();
+        assert!(err.contains("model") && err.contains("function"), "{err}");
+
+        // nothing was left out: a change is applied as an ordinary lossless conversion
+        let plain: Table = lua.load(r#"return { id = "m", provider = "p", name = "M" }"#).eval().unwrap();
+        let projected =
+            project_event_args(&lua, "probe/model", MultiValue::from_vec(vec![Value::Table(plain)])).unwrap();
+        let mut renamed = projected.json_args[0].clone();
+        renamed["name"] = serde_json::json!("other");
+        let Value::Table(back) = restore_event_result(&lua, &projected, &renamed).unwrap() else { panic!("table") };
+        assert_eq!(back.get::<String>("name").unwrap(), "other");
     }
 
     #[test]

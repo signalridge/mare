@@ -374,3 +374,51 @@ async fn peer_deep_output_schema_stops_request_build_without_provider_requests()
         })
         .await;
 }
+
+/// rev-base p2 must-fix 1: a plugin's own checked waterfall over a model table (function-valued
+/// parameter rules) through an RPC hook. Returned as is, the next listener and the caller get the
+/// original table, functions included; changed, the waterfall fails instead of passing on a model
+/// that silently lost its functions.
+#[tokio::test]
+async fn rpc_waterfall_over_a_model_table_round_trips_or_fails() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let Rig { host, server, mut cr, mut cw, _dir } = rig(None).await;
+            rpc_send(
+                &mut cw,
+                json!({"jsonrpc":"2.0","id":9,"method":"hooks.subscribe",
+                       "params":{"hooks":[{"event":"probe/model","mode":"waterfall"}]}}),
+            )
+            .await;
+            while rpc_read(&mut cr).await["id"] != 9 {}
+            let change = std::rc::Rc::new(std::cell::Cell::new(false));
+            let rename = change.clone();
+            let client = tokio::task::spawn_local(async move {
+                while let Some(msg) = read_until_eof(&mut cr).await {
+                    if msg["method"] == methods::HOOK_CALL {
+                        let mut value = msg["params"]["args"][0].clone();
+                        if rename.get() {
+                            value["name"] = json!("renamed");
+                        }
+                        rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":msg["id"],"result":{"value":value}})).await;
+                    }
+                }
+            });
+            let run = r#"
+                local M = { id = "m", provider = "p", name = "M",
+                    params = { custom = { default = true, wire = { responses = function(r) r.x = true end } } } }
+                local ok, out = pcall(rb_ctx.waterfall_checked, rb_ctx, "probe/model", M)
+                if not ok then return "error: " .. tostring(out) end
+                return (out == M and type(out.params.custom.wire.responses) == "function") and "same" or "changed"
+            "#;
+            let same: String = host.lua().load(run).eval_async().await.unwrap();
+            assert_eq!(same, "same", "returned as is: the original model");
+            change.set(true);
+            let changed: String = host.lua().load(run).eval_async().await.unwrap();
+            assert!(changed.starts_with("error:") && changed.contains("functions"), "{changed}");
+            client.abort();
+            finish(host, server).await;
+        })
+        .await;
+}
