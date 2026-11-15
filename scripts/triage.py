@@ -24,7 +24,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 MAX_DAYS = 14
-FIELDS = ("test", "platforms", "symptom", "since", "ledger", "expires")
+FIELDS = ("test", "platforms", "symptom", "reason", "since", "ledger", "expires")
 PLATFORMS = {"linux", "macos", "windows"}
 
 
@@ -126,6 +126,8 @@ def report(out: dict[str, list]) -> str:
                 else ""
             )
             lines.append(f"  - `{e['test']}`{extra}")
+            if "symptom" in e:
+                lines.append(f"    symptom: {e['symptom']}; reason: {e['reason']}")
     return "\n".join(lines) + "\n"
 
 
@@ -155,7 +157,7 @@ def self_test() -> int:
     ) -> str:
         return (
             f'[[known]]\ntest = "mare-cli::all$suite::a::{name}"\nplatforms = {platforms}\n'
-            f'symptom = "{symptom}"\nsince = "abc"\nledger = "MG1"\nexpires = {expires}\n'
+            f'symptom = "{symptom}"\nreason = "not located"\nsince = "abc"\nledger = "MG1"\nexpires = {expires}\n'
         )
 
     toml = "".join(
