@@ -184,8 +184,12 @@ impl Terminal {
     pub(crate) fn exit_watcher(&self) -> term::ExitRx {
         self.imp.exit_watcher()
     }
-    /// Close the master PTY descriptor so the child session receives SIGHUP while keeping the
-    /// exit waiter available for [`Terminal::try_wait`], [`Terminal::exit_status`] and [`Terminal::wait`].
+    /// Drop this [`Terminal`]'s master PTY descriptor while keeping the exit waiter available for
+    /// [`Terminal::try_wait`], [`Terminal::exit_status`] and [`Terminal::wait`].
+    ///
+    /// Note: [`Terminal::spawn`] also returns `TerminalReader` and `TerminalWriter`, each holding
+    /// a duplicated master descriptor; on Unix the kernel sends `SIGHUP` to the child session's
+    /// foreground process group only after those descriptors are dropped too.
     #[cfg(unix)]
     pub fn hang_up(&mut self) {
         self.imp.hang_up();

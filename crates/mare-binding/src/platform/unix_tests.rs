@@ -253,3 +253,32 @@ fn polite_signals_spare_a_bwrap_leader_but_reach_its_group() {
         }
     }
 }
+
+#[test]
+fn terminal_hang_up_delivers_sighup_once_all_master_fds_drop_and_keeps_waiter() {
+    let args = ["-c".to_string(), "trap 'exit 42' HUP; echo READY; while :; do sleep 0.05; done".to_string()];
+    let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+    let (mut t, mut r, w) =
+        Terminal::spawn(TerminalCommand { prog: "sh", args: &args, cwd: &cwd, env: path_env(), cols: 80, rows: 24 })
+            .expect("spawn");
+    let mut out = String::new();
+    let mut buf = [0u8; 4096];
+    while !out.contains("READY") {
+        let n = r.read(&mut buf).expect("read READY");
+        assert!(n > 0, "unexpected EOF before READY: {out:?}");
+        out.push_str(&String::from_utf8_lossy(&buf[..n]));
+    }
+
+    // `hang_up` drops Terminal's own master fd, while `r` and `w` still hold their dup'd master fds.
+    t.hang_up();
+    assert_eq!(t.resize(90, 25).unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+    assert!(t.try_wait().unwrap().is_none());
+
+    // Dropping `w` and `r` closes the remaining master fds, delivering SIGHUP while `t.wait()`
+    // remains available to collect the trapped exit code.
+    drop(w);
+    drop(r);
+    let (code, sig) = t.wait().expect("wait after hang_up");
+    assert_eq!(code, Some(42));
+    assert_eq!(sig, None);
+}
