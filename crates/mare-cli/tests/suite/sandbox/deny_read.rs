@@ -192,6 +192,54 @@ async fn deny_read_guards_state_workspace_locks_and_spills() {
     .await
 }
 
+/// Outside any tool context, a command's own (partially enforced) deny_read still covers the
+/// spill file mare writes for it: run, piped start and tty start refuse before touching it.
+#[tokio::test]
+#[cfg(unix)]
+async fn call_sandbox_deny_read_refuses_spill_without_exec_context() {
+    local(async {
+        let env = TestEnv::new().await;
+        let secret = env.cwd.join("secret");
+        std::fs::write(&secret, "keep me").unwrap();
+        let h = host(&env).await;
+        if mechanism(&h).await == "none" {
+            return h.shutdown().await;
+        }
+        global(&h, "SECRET", secret.to_string_lossy().to_string());
+        global(&h, "ALLOWED", env.cwd.join("allowed.log").to_string_lossy().to_string());
+        let (errors, allowed): (String, String) = eval(
+            &h,
+            r#"
+            local sandbox = { level = "read-only", network = true, deny_read = { SECRET }, accept_partial = { "fs_deny_read" } }
+            local function unchanged()
+                local f = assert(io.open(SECRET, "rb")); local data = f:read("a"); f:close()
+                return data == "keep me"
+            end
+            local probes = {
+                { "run", function(spill) return mare.proc.run({ cmd = "printf", args = { "ok" }, sandbox = sandbox, spill = spill }) end },
+                { "start", function(spill) return mare.proc.start({ cmd = "printf", args = { "ok" }, sandbox = sandbox, spill = spill }) end },
+                { "tty", function(spill) return mare.proc.start({ cmd = "printf", args = { "ok" }, tty = true, sandbox = sandbox, spill = spill }) end },
+            }
+            local errors = {}
+            for _, probe in ipairs(probes) do
+                local ok, e = pcall(probe[2], SECRET)
+                local refused = not ok and tostring(e):find("sandbox: spill path intersects deny_read", 1, true) ~= nil
+                errors[#errors + 1] = probe[1] .. "=" .. tostring(refused and unchanged())
+            end
+            local r = mare.proc.run({ cmd = "printf", args = { "ok" }, sandbox = sandbox, spill = ALLOWED })
+            local f = assert(io.open(ALLOWED, "rb")); local spilled = f:read("a"); f:close()
+            return table.concat(errors, ","), r.code .. ":" .. r.sandbox.enforcement .. ":" .. spilled
+        "#,
+        )
+        .await;
+        assert_eq!(errors, "run=true,start=true,tty=true");
+        assert_eq!(allowed, "0:partial:ok");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep me");
+        h.shutdown().await;
+    })
+    .await
+}
+
 #[tokio::test]
 #[cfg(target_os = "linux")]
 async fn explicit_deny_read_is_refused_or_partial_for_process_and_pty() {
