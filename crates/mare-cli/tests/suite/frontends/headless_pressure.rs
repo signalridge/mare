@@ -7,11 +7,63 @@ use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+struct FloodBarrier {
+    addr: std::net::SocketAddr,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    rx: std::sync::mpsc::Receiver<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FloodBarrier {
+    fn spawn(listener: std::net::TcpListener) -> Self {
+        Self::spawn_with_done(listener, None)
+    }
+
+    fn spawn_with_done(
+        listener: std::net::TcpListener,
+        done: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    ) -> Self {
+        let addr = listener.local_addr().unwrap();
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancelled_thread = std::sync::Arc::clone(&cancelled);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let res = listener.accept();
+            if !cancelled_thread.load(std::sync::atomic::Ordering::Acquire) {
+                let _ = tx.send(res);
+            }
+            if let Some(done) = done {
+                done.store(true, std::sync::atomic::Ordering::Release);
+            }
+        });
+        Self { addr, cancelled, rx, thread: Some(thread) }
+    }
+
+    fn recv_timeout(
+        &self,
+        timeout: Duration,
+    ) -> Result<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>, std::sync::mpsc::RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+}
+
+impl Drop for FloodBarrier {
+    fn drop(&mut self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            if !thread.is_finished() {
+                let _ = std::net::TcpStream::connect(self.addr);
+            }
+            let _ = thread.join();
+        }
+    }
+}
+
 pub(super) struct Pressure {
     pub(super) child: ChildGroup,
     output: BufReader<std::fs::File>,
     writer: std::fs::File,
-    flood_barrier: std::sync::mpsc::Receiver<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>>,
+    flood_listener: Option<std::net::TcpListener>,
     pub(super) _home: tempfile::TempDir,
 }
 
@@ -26,10 +78,6 @@ impl Pressure {
         std::fs::write(&script, json!([{ "text":"unused" }]).to_string()).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let flood_url = format!("http://127.0.0.1:{}/flood", listener.local_addr().unwrap().port());
-        let (flood_tx, flood_barrier) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = flood_tx.send(listener.accept());
-        });
         let config = home.path().join("config");
         std::fs::create_dir_all(config.join("plugins")).unwrap();
         std::fs::write(config.join("init.lua"), "mare.setup { plugins = { agent = { enabled = false }, status = { enabled = false }, jobs = { enabled = false } } }").unwrap();
@@ -78,7 +126,13 @@ impl Pressure {
         let mut line = String::new();
         output.read_line(&mut line).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["type"], "session");
-        Self { child, output, writer, flood_barrier, _home: home }
+        Self { child, output, writer, flood_listener: Some(listener), _home: home }
+    }
+
+    fn accept_flood_barrier(&mut self, timeout: Duration) -> std::net::TcpStream {
+        let listener = self.flood_listener.take().expect("flood_listener already taken");
+        let barrier = FloodBarrier::spawn(listener);
+        barrier.recv_timeout(timeout).expect("producer stopped polling behind stdout").unwrap().0
     }
     pub(super) fn blocked(&mut self) {
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -122,12 +176,7 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     use std::io::Write;
     let mut pressure = Pressure::new(false);
     pressure.blocked();
-    let mut stream = pressure
-        .flood_barrier
-        .recv_timeout(Duration::from_secs(15))
-        .expect("producer stopped polling behind stdout")
-        .unwrap()
-        .0;
+    let mut stream = pressure.accept_flood_barrier(Duration::from_secs(15));
     let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
     let _ = stream.flush();
     drop(stream);
@@ -178,4 +227,16 @@ fn resumed_stdout_preserves_required_records_and_exact_lagged_order() {
     assert_eq!(records.last().unwrap()["data"]["text"], "pressure-done");
     assert_eq!(records.iter().filter(|r| r["type"] == "agent/end").count(), 1);
     assert_eq!(records.iter().filter(|r| r["type"] == "settled").count(), 1);
+}
+
+#[test]
+fn flood_barrier_thread_is_reclaimed_on_drop() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let finished = Arc::new(AtomicBool::new(false));
+    let barrier = FloodBarrier::spawn_with_done(listener, Some(Arc::clone(&finished)));
+    drop(barrier);
+    assert!(finished.load(Ordering::Acquire), "listener thread was not joined/reclaimed on drop");
 }

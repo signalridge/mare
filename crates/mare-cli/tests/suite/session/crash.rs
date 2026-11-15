@@ -55,6 +55,65 @@ return {
 }
 "#;
 
+fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::time::Duration) -> String {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    let Some(mut stderr) = stderr else {
+        return String::new();
+    };
+    let fd = stderr.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags >= 0 {
+        unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    }
+    let deadline = std::time::Instant::now() + timeout;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        match stderr.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                    break;
+                };
+                let ms = rem.as_millis().min(i32::MAX as u128) as i32;
+                let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
+                if rc <= 0 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn await_park(
+    child: &mut std::process::Child,
+    accept_rx: &std::sync::mpsc::Receiver<std::io::Result<(std::net::TcpStream, std::net::SocketAddr)>>,
+    timeout: std::time::Duration,
+    window: &str,
+) -> Result<std::net::TcpStream, String> {
+    match accept_rx.recv_timeout(timeout) {
+        Ok(Ok((stream, _))) => Ok(stream),
+        Ok(Err(error)) => Err(format!("barrier listener failed at {window}: {error}")),
+        Err(_) => {
+            let exited = child.try_wait().unwrap();
+            if exited.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            let err = read_stderr_bounded(child.stderr.take(), std::time::Duration::from_millis(250));
+            if let Some(st) = exited {
+                return Err(format!("mare exited ({st}) before parking at {window}; stderr:\n{err}"));
+            }
+            Err(format!("never parked at {window}; stderr:\n{err}"))
+        }
+    }
+}
+
 /// Run `mare` until it parks at `window`, kill -9 it, resume with `-c`, and return the tool
 /// results persisted in the session file (call id -> texts) plus how often `effect` ran.
 fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<String>>, String) {
@@ -102,21 +161,8 @@ fn crash_and_resume(window: &str) -> (std::collections::HashMap<String, Vec<Stri
         let _ = accept_tx.send(listener.accept());
     });
     let mut child = run(&["-p", "go"], &first, Some(window)).spawn().unwrap();
-    let _parked = match accept_rx.recv_timeout(std::time::Duration::from_secs(10)) {
-        Ok(Ok((stream, _))) => stream,
-        Ok(Err(error)) => panic!("barrier listener failed at {window}: {error}"),
-        Err(_) => {
-            use std::io::Read;
-            let mut err = String::new();
-            if let Some(mut stderr) = child.stderr.take() {
-                let _ = stderr.read_to_string(&mut err);
-            }
-            if let Some(st) = child.try_wait().unwrap() {
-                panic!("mare exited ({st}) before parking at {window}; stderr:\n{err}");
-            }
-            panic!("never parked at {window}; stderr:\n{err}");
-        }
-    };
+    let _parked = await_park(&mut child, &accept_rx, std::time::Duration::from_secs(10), window)
+        .unwrap_or_else(|msg| panic!("{msg}"));
     child.kill().unwrap(); // SIGKILL: no cleanup, no flush
     child.wait().unwrap();
     let out = run(&["-c", "-p", "what happened?"], &second, None).output().unwrap();
@@ -372,4 +418,43 @@ async fn a_clean_close_mid_request_counts_no_crash() {
         h.shutdown().await;
     })
     .await
+}
+
+#[cfg(unix)]
+#[test]
+fn await_park_kills_stuck_child_and_returns_within_deadline() {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    let mut cmd = Command::new("sh");
+    cmd.args(["-c", "sleep 60 & echo stuck-diag >&2; sleep 60"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    let child = ChildGroup(cmd.spawn().unwrap());
+    let pid = child.0.id();
+    let (_accept_tx, accept_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut child = child;
+        let res = await_park(&mut child.0, &accept_rx, Duration::from_millis(50), "stuck");
+        let exited = child.0.try_wait().unwrap().is_some();
+        let _ = done_tx.send((res.map(|_| ()), exited));
+    });
+
+    let result = done_rx.recv_timeout(Duration::from_secs(2));
+    if result.is_err() {
+        // Kill the stuck process group so the worker thread can unblock and exit cleanly.
+        unsafe {
+            libc::kill(-(pid as i32), libc::SIGKILL);
+        }
+    }
+    let (res, exited) = result.expect("await_park hung waiting for stuck child stderr EOF");
+    worker.join().unwrap();
+    let err = res.expect_err("stuck child must time out");
+    assert!(err.contains("never parked at stuck"), "{err}");
+    assert!(err.contains("stuck-diag"), "{err}");
+    assert!(exited, "stuck child must be killed before returning");
 }
