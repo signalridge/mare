@@ -749,12 +749,6 @@ do
 			local d = (depth[co] or 0) + 1
 			depth[co] = d
 			local info
-			if d == 1 then
-				next_id = next_id + 1
-				-- `id` pairs the end with its start (status keeps a stack of open waits)
-				info = { kind = k, title = title ~= nil and tostring(title) or nil, id = next_id }
-				hook("start", info)
-			end
 			local closed = false
 			local _guard <close> = setmetatable({}, {
 				__close = function()
@@ -768,6 +762,12 @@ do
 					end
 				end,
 			})
+			if d == 1 then
+				next_id = next_id + 1
+				-- `id` pairs the end with its start (status keeps a stack of open waits)
+				info = { kind = k, title = title ~= nil and tostring(title) or nil, id = next_id }
+				hook("start", info)
+			end
 			return f(...)
 		end
 		wrapped[w] = f
