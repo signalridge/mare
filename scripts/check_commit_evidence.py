@@ -91,7 +91,12 @@ ROUNDTRIP_RE = re.compile(
     r"(?i)(?:roundtrip|round-trip|proptest|boundary|往返|生成式)"
 )
 FULL_SUITE_RE = re.compile(
-    r"(?i)(?:--workspace|just accept|nextest\s+run\s+--workspace|完整测试集)"
+    r"(?i)(?:"
+    r"\bcargo(?:-slot)?\s+test\b[^;&|\n]*\s--workspace\b"
+    r"|\b(?:cargo(?:-slot)?\s+)?nextest\s+run\b[^;&|\n]*\s--workspace\b"
+    r"|\bjust\s+(?:accept|test|check)\b"
+    r"|\b(?:ba)?sh\s+scripts/accept\.sh\b"
+    r")"
 )
 
 
@@ -523,6 +528,49 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             deleted=4,
         )
         self.assertEqual(validate_commit_evidence(good), [])
+
+    def test_global_flag_rejects_clippy_fmt_check_as_full_suite(self) -> None:
+        files = ("Cargo.toml",)
+        non_test_workspace_cmds = (
+            "- cargo clippy --workspace --all-targets -- -D warnings (0 warnings, exit 0)",
+            "- cargo-slot clippy --workspace (exit 0)",
+            "- cargo check --workspace (exit 0)",
+            "- cargo fmt --all --check (exit 0)",
+            "- cargo-slot test -p mare-shared && cargo clippy --workspace (1 passed, exit 0)",
+        )
+        for cmd in non_test_workspace_cmds:
+            with self.subTest(cmd=cmd):
+                bad = CommitData(
+                    message=self._base_msg(
+                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                    ),
+                    files=files,
+                    added=12,
+                    deleted=4,
+                )
+                errs = validate_commit_evidence(bad)
+                self.assertTrue(
+                    any("full test suite" in e for e in errs),
+                    f"expected full test suite rejection for {cmd!r}, got {errs}",
+                )
+
+        real_full_suite_cmds = (
+            "- cargo test --workspace (100 passed)",
+            "- cargo-slot test --workspace (100 passed)",
+            "- just test (100 passed)",
+            "- just accept (exit 0)",
+        )
+        for cmd in real_full_suite_cmds:
+            with self.subTest(cmd=cmd):
+                good = CommitData(
+                    message=self._base_msg(
+                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                    ),
+                    files=files,
+                    added=12,
+                    deleted=4,
+                )
+                self.assertEqual(validate_commit_evidence(good), [])
 
     def test_docs_only_commit(self) -> None:
         good = CommitData(

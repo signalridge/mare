@@ -4,6 +4,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -198,6 +199,136 @@ class AcceptanceTempTests(unittest.TestCase):
                         self.assertFalse(list(temp_root.glob("mare-accept.*")))
                     finally:
                         shutil.rmtree(residue, ignore_errors=True)
+
+    def test_multi_commit_branch_fails_when_earlier_commit_lacks_evidence(self):
+        # Scenario adapted from dsh scripts/change-scope.spec.ts:100-119,129-143
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+            subprocess.run(["git", "config", "commit.gpgsign", "false"], cwd=root, check=True)
+
+            scripts = root / "scripts"
+            scripts.mkdir()
+            shutil.copyfile(Path(__file__).with_name("accept.sh"), scripts / "accept.sh")
+            shutil.copyfile(
+                Path(__file__).with_name("check_commit_evidence.py"),
+                scripts / "check_commit_evidence.py",
+            )
+            (scripts / "check_test_flags.sh").write_text("exit 0\n")
+            (root / "README.md").write_text("init\n")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "docs: init\n\nTests: docs only\n"],
+                cwd=root,
+                check=True,
+            )
+
+            commands = root / "bin"
+            commands.mkdir()
+            for name in ("cargo", "cargo-nextest", "cargo-deny", "stylua"):
+                cmd = commands / name
+                cmd.write_text("#!/bin/sh\nexit 0\n")
+                cmd.chmod(0o755)
+            py_wrapper = commands / "python3"
+            py_wrapper.write_text(
+                "#!/bin/sh\n"
+                'printf "%s\\n" "$*" >> "$COMMAND_LOG"\n'
+                'if [ "$1" = "scripts/check_commit_evidence.py" ]; then\n'
+                f'  exec "{shell_path(sys.executable)}" "$@"\n'
+                "fi\n"
+                "exit 0\n"
+            )
+            py_wrapper.chmod(0o755)
+
+            env = dict(
+                os.environ,
+                HOME=shell_path(root / "home"),
+                PATH=os.pathsep.join((str(commands), os.environ["PATH"])),
+                MARE_ACCEPT_MIN_FREE_GB="0",
+                COMMAND_LOG=shell_path(root / "commands"),
+            )
+
+            # Branch off main with 2 commits: earlier commit lacks evidence, HEAD has valid evidence.
+            subprocess.run(["git", "checkout", "-q", "-b", "feat/topic"], cwd=root, check=True)
+            (root / "a.rs").write_text("fn a() {}\n")
+            subprocess.run(["git", "add", "a.rs"], cwd=root, check=True)
+            subprocess.run(
+                ["git", "commit", "-q", "-m", "feat: earlier commit without evidence\n"],
+                cwd=root,
+                check=True,
+            )
+            c1_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True
+            ).strip()
+            (root / "b.rs").write_text("fn b() {}\n")
+            subprocess.run(["git", "add", "b.rs"], cwd=root, check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "commit",
+                    "-q",
+                    "-m",
+                    (
+                        "feat: head commit with valid evidence\n\n"
+                        "Reference: b.rs:1\n\n"
+                        "Tests run:\n"
+                        "- cargo-slot test -p b (1 passed, 0 failed)\n\n"
+                        "Net diff: +1/-0\n"
+                    ),
+                ],
+                cwd=root,
+                check=True,
+            )
+
+            result = subprocess.run(
+                ["sh", "scripts/accept.sh"],
+                cwd=root,
+                check=False,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertNotEqual(
+                result.returncode,
+                0,
+                "accept.sh must fail when an earlier commit on the branch lacks evidence:\n"
+                + result.stdout
+                + result.stderr,
+            )
+            self.assertIn(f"commit evidence FAIL ({c1_sha}", result.stdout + result.stderr)
+            invocations = (root / "commands").read_text().splitlines()
+            self.assertTrue(
+                any(
+                    line.startswith("scripts/check_commit_evidence.py --range ")
+                    for line in invocations
+                ),
+                f"expected --range invocation, got {invocations}",
+            )
+
+            # Single-commit difference via MARE_EVIDENCE_BASE=c1_sha falls back to HEAD and passes.
+            (root / "commands").unlink()
+            fallback_env = dict(env, MARE_EVIDENCE_BASE=c1_sha)
+            fallback = subprocess.run(
+                ["sh", "scripts/accept.sh"],
+                cwd=root,
+                check=False,
+                env=fallback_env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(
+                fallback.returncode,
+                0,
+                "accept.sh should fall back to HEAD when only 1 commit is ahead of base:\n"
+                + fallback.stdout
+                + fallback.stderr,
+            )
+            fallback_invocations = (root / "commands").read_text().splitlines()
+            self.assertIn("scripts/check_commit_evidence.py", fallback_invocations)
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

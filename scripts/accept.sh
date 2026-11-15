@@ -244,10 +244,37 @@ else
 	step "lua public API selftest" python3 scripts/check_lua_public_api.py --self-test
 	step "lua public API lint" python3 scripts/check_lua_public_api.py
 fi
+resolve_evidence_range() {
+	have git || return 1
+	git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 1
+	head_sha=$(git rev-parse --verify HEAD 2>/dev/null) || return 1
+	base_ref=""
+	if [ -n "${MARE_EVIDENCE_BASE:-}" ]; then
+		base_ref=$MARE_EVIDENCE_BASE
+	else
+		for candidate in main origin/main; do
+			if git rev-parse --verify "$candidate^{commit}" >/dev/null 2>&1; then
+				base_ref=$candidate
+				break
+			fi
+		done
+	fi
+	[ -n "$base_ref" ] || return 1
+	merge_base=$(git merge-base "$base_ref" "$head_sha" 2>/dev/null) || return 1
+	[ "$merge_base" != "$head_sha" ] || return 1
+	count=$(git rev-list --count "$merge_base..$head_sha" 2>/dev/null) || return 1
+	[ "${count:-0}" -gt 1 ] || return 1
+	printf '%s..HEAD\n' "$merge_base"
+}
+
 step "acceptance selftests" python3 scripts/test_accept.py
 step "gen_docs selftests" python3 scripts/test_gen_docs.py
 step "commit evidence selftest" python3 scripts/check_commit_evidence.py --self-test
-step "commit evidence" python3 scripts/check_commit_evidence.py
+if evidence_range=$(resolve_evidence_range); then
+	step "commit evidence" python3 scripts/check_commit_evidence.py --range "$evidence_range"
+else
+	step "commit evidence" python3 scripts/check_commit_evidence.py
+fi
 if [ "$is_windows" -eq 1 ]; then
 	na "generated options" "Linux/macOS only"
 	na "PTY cleanup selftests" "Unix PTY only"
