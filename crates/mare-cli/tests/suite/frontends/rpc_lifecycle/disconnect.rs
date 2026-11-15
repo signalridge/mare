@@ -1,0 +1,402 @@
+use super::*;
+
+#[test]
+fn rpc_lost_output_aborts_an_active_primary_turn() {
+    use std::io::Write;
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"text":"x".repeat(4000), "delay_ms":25,
+             "tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run"}}]},
+            {"text":"done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let mut c = LineRpc::new(BufReader::new(output), &mut input);
+    c.call("initialize", json!({}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
+    c.request("prompt", json!({"text":"go"}));
+    loop {
+        let m = c.read();
+        if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
+            break;
+        }
+    }
+    drop(c); // close the actual read end while keeping stdin open
+    let end = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break Some(s);
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let _ = input.flush();
+    assert!(status.is_some(), "RPC process continued after output failed");
+    assert!(!home.path().join("should-not-run").exists());
+}
+
+#[test]
+fn rpc_stdin_eof_closes_primary_and_cancels_an_active_turn() {
+    use std::io::Read;
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{"text":"must not finish after input EOF", "delay_ms":60_000}]).to_string())
+        .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({}), |_| json!(null));
+    c.request("prompt", json!({"text":"go", "wait": true}));
+    loop {
+        let message = c.read();
+        if message["method"] == "event" && message["params"]["type"] == "agent/start" {
+            break;
+        }
+    }
+    let LineRpc { r, w, .. } = c;
+    drop(w);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = String::new();
+        let _ = BufReader::new(r).read_to_string(&mut output);
+        let _ = tx.send(output);
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("RPC process kept the active turn after stdin EOF");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let output = rx.recv_timeout(Duration::from_secs(1)).expect("RPC stdout did not close");
+    let messages: Vec<Value> = output.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert!(status.success(), "{status}");
+    assert!(
+        !messages.iter().any(|message| message["method"] == "stream.failed"),
+        "EOF is connection closure, not a stream failure: {messages:?}"
+    );
+    assert!(!messages.iter().any(|message| message.to_string().contains("must not finish after input EOF")));
+}
+
+fn run_pre_start_rpc_eof_barrier(
+    script: Option<Value>,
+    init_lua: Option<&str>,
+    plugin_body: impl FnOnce(&str) -> String,
+    method: &str,
+    params: Value,
+) -> (tempfile::TempDir, Vec<Value>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let barrier_url = format!("http://127.0.0.1:{}/barrier", listener.local_addr().unwrap().port());
+    let config_dir = home.path().join("config");
+    let plugin_dir = config_dir.join("plugins/barrier");
+    std::fs::create_dir_all(&plugin_dir).unwrap();
+    if let Some(init) = init_lua {
+        std::fs::write(config_dir.join("init.lua"), init).unwrap();
+    }
+    std::fs::write(plugin_dir.join("init.lua"), plugin_body(&barrier_url)).unwrap();
+
+    let mut cmd = Command::new(mare_bin());
+    cmd.args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(script) = script {
+        let script_path = home.path().join("script.json");
+        std::fs::write(&script_path, script.to_string()).unwrap();
+        cmd.env("MARE_FAUX_SCRIPT", script_path);
+    }
+    let mut child = cmd.spawn().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({}), |_| json!(null));
+    c.request(method, params);
+
+    // Block until the spawned process actually enters the pre-start async boundary.
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = accept_tx.send(listener.accept());
+    });
+    let (mut stream, _) = match accept_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(res) => res.unwrap(),
+        Err(_) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let mut err = String::new();
+            let _ = stderr.read_to_string(&mut err);
+            panic!("barrier listener did not receive connection for {method}; stderr:\n{err}");
+        }
+    };
+
+    let LineRpc { r, w, .. } = c;
+    drop(w);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = String::new();
+        let _ = BufReader::new(r).read_to_string(&mut output);
+        let _ = tx.send(output);
+    });
+
+    // Release the barrier only after stdin EOF has been delivered.
+    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    let _ = stream.flush();
+    drop(stream);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let mut err = String::new();
+            let _ = stderr.read_to_string(&mut err);
+            panic!("RPC process hung after stdin EOF during pre-start {method}; stderr:\n{err}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let output = rx.recv_timeout(Duration::from_secs(1)).expect("RPC stdout did not close");
+    let messages: Vec<Value> = output.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert!(status.success(), "{status}");
+    assert!(
+        !messages.iter().any(|message| message["method"] == "stream.failed"),
+        "EOF is connection closure, not a stream failure: {messages:?}"
+    );
+    (home, messages)
+}
+
+#[test]
+fn rpc_stdin_eof_cancels_pre_start_prompt_without_tool_side_effects() {
+    let script = json!([
+        {"tool_calls": [{"name":"bash", "arguments":{"command":"touch should-not-run"}}]},
+        {"text":"must not run"}
+    ]);
+    let (home, messages) = run_pre_start_rpc_eof_barrier(
+        Some(script),
+        None,
+        |url| {
+            format!(
+                r#"return {{
+    name = "barrier",
+    apply = function(ctx)
+        ctx:on("frontend/busy", function()
+            mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
+            return nil
+        end, {{ priority = 100 }})
+    end,
+}}"#
+            )
+        },
+        "prompt",
+        json!({"text": "run tool", "wait": false}),
+    );
+    assert!(
+        !messages.iter().any(|m| m["method"] == "event" && m["params"]["type"] == "agent/start"),
+        "pre-start prompt must not start a turn after stdin EOF: {messages:?}"
+    );
+    assert!(!home.path().join("should-not-run").exists(), "tool side effect ran after stdin EOF");
+}
+
+#[test]
+fn rpc_stdin_eof_cancels_pre_start_command_without_side_effects() {
+    let (home, messages) = run_pre_start_rpc_eof_barrier(
+        None,
+        Some("mare.setup { plugins = { commands = { enabled = false } } }\n"),
+        |url| {
+            format!(
+                r#"return {{
+    name = "barrier",
+    provide = {{ "commands" }},
+    apply = function(ctx)
+        local commands = {{
+            register = function() end,
+            local_only = function(_, _, line)
+                if line == "/sideeffect" then
+                    mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
+                end
+                return false
+            end,
+            alias = function() end,
+            run = function(_, _, line)
+                if line == "/sideeffect" then
+                    mare.fs.write(mare.cwd .. "/command-ran", "ran")
+                end
+                return true
+            end,
+            list = function() return mare.json.array() end,
+            get = function() return nil end,
+        }}
+        ctx:provide("commands", commands)
+        ctx:on("input/submit", function(ev)
+            if ev.text == "/sideeffect" then
+                ev.handled = commands.run(commands, ctx, ev.text)
+            end
+        end, {{ priority = 100 }})
+    end,
+}}"#
+            )
+        },
+        "command.run",
+        json!({"text": "/sideeffect"}),
+    );
+    assert!(
+        !messages.iter().any(|m| m["method"] == "event" && m["params"]["type"] == "agent/start"),
+        "pre-start command must not start work after stdin EOF: {messages:?}"
+    );
+    assert!(!home.path().join("command-ran").exists(), "command side effect ran after stdin EOF");
+}
+
+#[test]
+fn rpc_stdin_eof_disconnects_while_stdout_remains_open() {
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([{"text":"x".repeat(4000), "delay_ms":25}]).to_string()).unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    c.call("initialize", json!({}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
+    c.request("prompt", json!({"text":"go", "wait":true}));
+    loop {
+        let m = c.read();
+        if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
+            break;
+        }
+    }
+    let LineRpc { r, w, .. } = c;
+    drop(w);
+    // The initialize reply and first stream frame above establish that the connection
+    // is running. Keep its output reader alive while awaiting input-EOF teardown.
+    let end = Instant::now() + Duration::from_secs(5);
+    let completed = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(completed, "stdin EOF must close the primary connection while stdout remains open");
+    drop(r);
+}
+
+#[test]
+fn rpc_output_failure_aborts_a_command_started_turn() {
+    use std::time::{Duration, Instant};
+    let home = tempfile::tempdir().unwrap();
+    let plugins = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins).unwrap();
+    std::fs::write(
+        plugins.join("start_turn.lua"),
+        r#"return { name = "start-turn", optional = { "commands", "agent" }, apply = function(ctx)
+      ctx.commands:register("start-turn", { run = function()
+        ctx:spawn(function() ctx.agent:prompt("from command") end)
+      end })
+    end }"#,
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            {"text":"x".repeat(4000), "delay_ms":25,
+             "tool_calls":[{"name":"bash", "arguments":{"command":"touch should-not-run"}}]},
+            {"text":"done"}
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), input);
+    c.call("initialize", json!({}), |_| json!(null));
+    c.call("events.subscribe", json!({"include":["agent/stream"]}), |_| json!(null));
+    c.request("command.run", json!({"text":"/start-turn"}));
+    loop {
+        let m = c.read();
+        if m["method"] == "event" && m["params"]["type"] == "agent/stream" {
+            break;
+        }
+    }
+    let LineRpc { r, w, .. } = c;
+    drop(r); // stdout has lost its reader; keep stdin writable
+    let end = Instant::now() + Duration::from_secs(5);
+    let completed = loop {
+        if child.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    drop(w);
+    assert!(completed, "the command-started turn survived output failure");
+    assert!(!home.path().join("should-not-run").exists());
+}
