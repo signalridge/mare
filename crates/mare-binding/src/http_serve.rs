@@ -34,6 +34,10 @@ const DEFAULT_MAX_CONCURRENCY: usize = 64;
 const DEFAULT_MAX_CONNECTIONS: usize = 256;
 const DEFAULT_CLOSE_GRACE_MS: u64 = 5000;
 const MAX_CLOSE_GRACE_MS: u64 = 3_600_000;
+const DEFAULT_BODY_STALL_MS: u64 = 60_000;
+const MAX_BODY_STALL_MS: u64 = 3_600_000;
+/// How often a stalled request-body pump re-checks the socket for a peer disconnect.
+const PEER_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 const STREAM_QUEUE_CAPACITY: usize = 16;
 const WS_QUEUE_CAPACITY: usize = 64;
 
@@ -235,6 +239,7 @@ struct ServeCtx {
     token: Option<Arc<String>>,
     max_body_bytes: usize,
     close_grace: std::time::Duration,
+    body_stall: std::time::Duration,
     shutdown: CancellationToken,
     tasks: ActiveTasks,
     req_sem: Arc<Semaphore>,
@@ -498,6 +503,19 @@ async fn handle_http_request(
     Ok(resp)
 }
 
+/// Resolves once the peer has closed or reset the connection, even while unread request bytes are
+/// still pending in the socket (the read side reports `read_closed` on FIN/RST).
+async fn peer_gone(read_half: &tokio::net::tcp::OwnedReadHalf) {
+    loop {
+        match read_half.ready(tokio::io::Interest::READABLE).await {
+            Ok(r) if !r.is_read_closed() => {}
+            _ => return,
+        }
+        // Readable only because request bytes are pending: poll again later instead of spinning.
+        tokio::time::sleep(PEER_PROBE_INTERVAL).await;
+    }
+}
+
 async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::sync::OwnedSemaphorePermit>) {
     let shutdown = ctx.shutdown.clone();
     let conn_cancel = shutdown.child_token();
@@ -510,6 +528,7 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     let conn_cancel_pump = conn_cancel.clone();
     let upgrade_phase_pump = upgrade_phase.clone();
     let peer_eof_pump = peer_eof.clone();
+    let body_stall = ctx.body_stall;
     #[cfg(test)]
     let test_hooks_pump = ctx.test_hooks.clone();
     let mut pump_guard = AbortOnDrop::new(mare_shared::authority::spawn_local(async move {
@@ -549,20 +568,35 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
                     }
                     hooks.on_duplex_stalled.notify_waiters();
                 }
-                let stall = tokio::time::sleep(std::time::Duration::from_millis(200));
-                tokio::select! {
-                    biased;
-                    _ = conn_cancel_pump.cancelled() => return,
-                    res = &mut write_fut => match res {
-                        Ok(0) | Err(_) => return,
-                        Ok(w) => written += w,
-                    },
-                    _ = stall, if upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED => {
-                        // Bounded stall: handler is not draining the 64 KiB duplex buffer.
-                        // Explicitly cancel and close the connection instead of dropping the writer
-                        // and silently discarding input.
-                        conn_cancel_pump.cancel();
-                        return;
+                // Normal backpressure: wait for the handler to drain the duplex. The connection is
+                // only closed when the peer disconnects or the (configurable, generous) body stall
+                // timeout expires; both paths cancel the connection explicitly, so request bytes are
+                // never silently discarded.
+                let mut stall = std::pin::pin!(tokio::time::sleep(body_stall));
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = conn_cancel_pump.cancelled() => return,
+                        res = &mut write_fut => match res {
+                            Ok(0) | Err(_) => return,
+                            Ok(w) => {
+                                written += w;
+                                break;
+                            }
+                        },
+                        _ = &mut stall, if upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED => {
+                            conn_cancel_pump.cancel();
+                            return;
+                        }
+                        _ = peer_gone(&read_half), if !peer_eof_pump.0.load(Ordering::Acquire) => {
+                            peer_eof_pump.0.store(true, Ordering::Release);
+                            peer_eof_pump.1.notify_waiters();
+                            if upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
+                                conn_cancel_pump.cancel();
+                                return;
+                            }
+                            // Upgraded: the WebSocket reader drains the bounded remainder itself.
+                        }
                     }
                 }
             }
@@ -721,6 +755,11 @@ where
         Some(n) => u64::try_from(n).unwrap_or(u64::MAX).min(MAX_CLOSE_GRACE_MS),
         None => DEFAULT_CLOSE_GRACE_MS,
     };
+    let body_stall_ms = match opts.get::<Option<i64>>("body_stall_ms")? {
+        Some(n) if n < 0 => return nil_err(&lua, "body_stall_ms must be non-negative"),
+        Some(n) => u64::try_from(n).unwrap_or(u64::MAX).min(MAX_BODY_STALL_MS),
+        None => DEFAULT_BODY_STALL_MS,
+    };
     let token: Option<String> = opts.get::<Option<String>>("token")?.filter(|s| !s.is_empty());
 
     if !is_loopback_host(&host) {
@@ -747,6 +786,7 @@ where
         token: token.map(Arc::new),
         max_body_bytes,
         close_grace: std::time::Duration::from_millis(close_grace_ms),
+        body_stall: std::time::Duration::from_millis(body_stall_ms),
         shutdown: shutdown.clone(),
         tasks: tasks.clone(),
         req_sem: Arc::new(Semaphore::new(max_concurrency)),

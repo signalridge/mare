@@ -25,6 +25,8 @@ async fn start_serve_with_hooks(lua: &Lua, opts_expr: &str) -> (mlua::AnyUserDat
     (ud, hooks)
 }
 
+#[path = "http_serve_tests_body.rs"]
+mod body;
 #[path = "http_serve_tests_limits.rs"]
 mod limits;
 #[path = "http_serve_tests_plain.rs"]

@@ -420,7 +420,7 @@ async fn queued_expect_continue_disconnect_releases_conn_permit() {
 }
 
 #[tokio::test]
-async fn unread_large_body_disconnect_cancels_and_releases_permits() {
+async fn unread_body_disconnect_behind_full_window_cancels_via_body_stall() {
     let local = tokio::task::LocalSet::new();
     local
         .run_until(async {
@@ -461,6 +461,9 @@ async fn unread_large_body_disconnect_cancels_and_releases_permits() {
                     {
                         max_connections = 1,
                         max_concurrency = 1,
+                        -- 128 KiB can fill the server receive window, so the client FIN may never
+                        -- arrive; the body stall timeout is the bounded fallback.
+                        body_stall_ms = 100,
                         handler = function(req)
                             if req.path == "/ping" then
                                 return { status = 200, body = "ok" }
@@ -612,6 +615,7 @@ async fn stalled_request_body_closes_connection_when_client_unread_large_respons
                     {
                         max_connections = 1,
                         max_concurrency = 1,
+                        body_stall_ms = 100,
                         handler = function(req)
                             if req.path == "/ping" then
                                 return { status = 200, body = "ok" }
