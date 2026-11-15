@@ -476,3 +476,39 @@ async fn a_replacement_provider_constrains_the_public_setter_and_restoration_ali
     })
     .await
 }
+
+/// A provider built with a metatable `__index` is one provider: the methods Lua callers can
+/// reach are the methods JSON callers see listed and can call (one way of reading it).
+#[tokio::test]
+async fn metatable_providers_expose_the_same_methods_to_lua_and_json() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        exec(
+            &host,
+            r#"
+            local base = {get = function() return {from = 'base'} end, extra = function() return {from = 'extra'} end}
+            REMOVE = C:provide('meta-probe', setmetatable({}, {__index = base}), {contract = {methods = {
+                get = {doc = 'g', expose = 'both', result = {type = 'object'}},
+                extra = {doc = 'e', expose = 'both', optional = true, result = {type = 'object'}},
+                absent = {doc = 'a', expose = 'both', optional = true, result = {type = 'object'}},
+            }}})
+            assert(C:inject('meta-probe'):extra().from == 'extra')
+            assert(C:call_service('meta-probe', 'extra', {}).from == 'extra', 'an __index method is callable as JSON')
+            assert(not pcall(C.call_service, C, 'meta-probe', 'absent', {}), 'an unimplemented optional method is not')
+        "#,
+        )
+        .await;
+        let listed = host.kernel.service_exports();
+        let methods =
+            listed.iter().find(|s| s["name"] == "meta-probe").unwrap()["methods"].as_object().unwrap().clone();
+        assert!(
+            methods.contains_key("extra") && methods.contains_key("get") && !methods.contains_key("absent"),
+            "{methods:?}"
+        );
+        exec(&host, "assert(REMOVE())").await;
+        host.shutdown().await;
+    })
+    .await
+}

@@ -72,6 +72,9 @@ struct ServiceEntry {
     exports: Option<dispatch::service_rpc::ServiceExports>,
     /// backend runs outside local confinement (a remote provider)
     unconfined: bool,
+    /// contract methods the provider implements, read once at registration with the same
+    /// `Table::get` the validation uses (so `__index` providers count), never under the lock
+    implemented: std::collections::BTreeSet<String>,
 }
 
 /// `ctx:with_service(name, fn)`: `fn` ran for the provider entry `entry` inside the child ctx

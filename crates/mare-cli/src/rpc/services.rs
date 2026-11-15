@@ -115,11 +115,12 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     let named = named.as_ref().and_then(J::as_str).ok_or_else(|| invalid("session_id is required"))?.to_owned();
     let unknown =
         || failure(codes::INVALID_PARAMS, "unknown_session", format!("session `{named}` is not open in this process"));
+    // hold first, then read the instance: no switch can fall between the check and the call
+    let hold = SessionHold::take(conn)?;
     let instance = open_session(conn).await;
     if instance.as_ref().map(|(id, _)| id.as_str()) != Some(named.as_str()) {
         return Err(unknown());
     }
-    let hold = SessionHold::take(conn).map_err(|message| failure(codes::INVALID_PARAMS, "stale_session", message))?;
     let call = conn.host.kernel.call_service_export(conn.ctx.clone(), service, method, arguments, request_cancel());
     let value = CALL_SESSION.scope(named.clone(), call).await.map_err(error);
     let after = open_session(conn).await;
@@ -135,13 +136,22 @@ pub(super) async fn call(conn: &Rc<Conn>, service: &str, method: &str, mut argum
     Ok(value)
 }
 
-/// A hold on the current session for one bound call; released however the call ends.
+/// A hold on the current session for one bound call; released however the call ends. There is
+/// no unbound way through: without a session provider that can hold, the call is refused.
 struct SessionHold(Option<Function>);
 impl SessionHold {
-    fn take(conn: &Conn) -> Result<Self, String> {
-        let Some(session) = conn.host.service_table("session") else { return Ok(Self(None)) };
-        let Ok(hold) = session.get::<Function>("hold") else { return Ok(Self(None)) };
-        hold.call::<Function>((session, conn.ctx.clone())).map(|release| Self(Some(release))).map_err(|e| e.to_string())
+    fn take(conn: &Conn) -> Result<Self, proto::RpcError> {
+        let unavailable = |why: String| failure(codes::METHOD_NOT_FOUND, "unavailable", why);
+        let session = conn
+            .host
+            .service_table("session")
+            .ok_or_else(|| unavailable("session-scoped calls need a session service".into()))?;
+        let hold = session
+            .get::<Function>("hold")
+            .map_err(|_| unavailable("the session service cannot bind a call to its session (no `hold`)".into()))?;
+        hold.call::<Function>((session, conn.ctx.clone()))
+            .map(|release| Self(Some(release)))
+            .map_err(|e| failure(codes::INVALID_PARAMS, "stale_session", e.to_string()))
     }
 }
 impl Drop for SessionHold {

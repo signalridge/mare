@@ -199,12 +199,10 @@ impl ServiceExports {
 }
 
 /// Does the provider implement `method`? An optional contract method may be absent; it is then
-/// neither listed nor callable. A raw read: no provider code runs under the kernel lock.
-fn implemented(provider: &Value, method: &str) -> bool {
-    match provider {
-        Value::Table(table) => matches!(table.raw_get::<Value>(method), Ok(Value::Function(_))),
-        _ => false,
-    }
+/// neither listed nor callable. The set was read at registration exactly as validation reads
+/// the provider (metatable `__index` included), so Lua and JSON callers see the same methods.
+fn implemented(entry: &crate::ServiceEntry, method: &str) -> bool {
+    entry.implemented.contains(method)
 }
 
 /// Errors a guard raises are values `{code, message}` (SPEC 5.8.1 part two) that print as the
@@ -355,7 +353,7 @@ impl Kernel {
             let methods: BTreeMap<_, _> = exports
                 .methods
                 .iter()
-                .filter(|(name, method)| method.spec.remote() && implemented(&entry.value, name))
+                .filter(|(name, method)| method.spec.remote() && implemented(entry, name))
                 .map(|(name, method)| {
                     let mut item = method.spec.describe();
                     item["unconfined"] = json!(entry.unconfined);
@@ -394,7 +392,7 @@ impl Kernel {
                 .exports
                 .as_ref()
                 .and_then(|exports| exports.methods.get(method))
-                .filter(|definition| definition.spec.remote() && implemented(&entry.value, method))
+                .filter(|definition| definition.spec.remote() && implemented(entry, method))
                 .ok_or(ServiceCallError::MethodUnavailable)?;
             (entry.value.clone(), definition.clone(), entry.lifetime.clone(), entry.unconfined)
         };
@@ -442,7 +440,7 @@ impl Kernel {
             .as_ref()?
             .methods
             .get(method)
-            .filter(|definition| definition.spec.remote() && implemented(&entry.value, method))
+            .filter(|definition| definition.spec.remote() && implemented(entry, method))
             .map(|definition| definition.spec.clone())
     }
 

@@ -280,7 +280,7 @@ impl Kernel {
         let exports = super::service_rpc::ServiceExports::derive(self.lua(), name, &contract)?;
         // Table::get performs Lua indexing, including __index. Do not hold the kernel lock:
         // an __index function may call back into the kernel.
-        let validate = || -> mlua::Result<()> {
+        let validate = || -> mlua::Result<BTreeSet<String>> {
             let Value::Table(table) = &value else {
                 return Err(mlua::Error::runtime(format!("service `{name}` must be a table")));
             };
@@ -291,19 +291,29 @@ impl Kernel {
                     )));
                 }
             }
+            let mut implemented: BTreeSet<String> = contract.required.iter().cloned().collect();
             for method in &contract.optional {
-                if !matches!(table.get::<Value>(method.as_str())?, Value::Nil | Value::Function(_)) {
-                    return Err(mlua::Error::runtime(format!(
-                        "service `{name}` optional method `{method}` must be a function"
-                    )));
+                match table.get::<Value>(method.as_str())? {
+                    Value::Nil => {}
+                    Value::Function(_) => {
+                        implemented.insert(method.clone());
+                    }
+                    _ => {
+                        return Err(mlua::Error::runtime(format!(
+                            "service `{name}` optional method `{method}` must be a function"
+                        )));
+                    }
                 }
             }
-            Ok(())
+            Ok(implemented)
         };
-        if let Err(e) = validate() {
-            self.contract_problem(&plugin, name, Some(&e.to_string()));
-            return Err(e);
-        }
+        let implemented = match validate() {
+            Ok(implemented) => implemented,
+            Err(e) => {
+                self.contract_problem(&plugin, name, Some(&e.to_string()));
+                return Err(e);
+            }
+        };
         self.contract_problem(&plugin, name, None);
         let mut st = self.st();
         if !st.ctxs.get(&ctx).is_some_and(|c| !c.disposed) {
@@ -324,6 +334,7 @@ impl Kernel {
                 lifetime: tokio_util::sync::CancellationToken::new(),
                 exports,
                 unconfined: options.unconfined,
+                implemented,
             },
         );
         drop(st);
