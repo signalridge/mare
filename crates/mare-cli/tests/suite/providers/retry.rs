@@ -543,25 +543,52 @@ async fn llm_exponential_backoff_sequence_is_pinned_with_paused_time() {
 
 #[tokio::test(start_paused = true)]
 async fn prepare_backoff_sequence_and_budget_are_pinned_with_paused_time() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     local(async {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let times = Arc::new(std::sync::Mutex::new(Vec::<tokio::time::Instant>::new()));
+        let times_srv = times.clone();
+        let auth_srv = tokio::spawn(async move {
+            let err_body = r#"{"error":"temporarily_unavailable"}"#;
+            let ok_body = r#"{"access_token":"new-access","refresh_token":"r2","expires_in":3600}"#;
+            let err_resp = format!(
+                "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_body}",
+                err_body.len()
+            );
+            let ok_resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
+                ok_body.len()
+            );
+            let responses = [
+                err_resp.as_str(),
+                err_resp.as_str(),
+                ok_resp.as_str(),
+                // Second prepare() call: 4x 503 to verify RETRIES=2 stops after 3 attempts (1 + 2).
+                err_resp.as_str(),
+                err_resp.as_str(),
+                err_resp.as_str(),
+                err_resp.as_str(),
+            ];
+            for resp in responses {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                times_srv.lock().unwrap().push(tokio::time::Instant::now());
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
         let base = server.base.clone();
-        server.route(
-            "/auth/oauth/token",
-            vec![
-                Resp::status(503, r#"{"error":"temporarily_unavailable"}"#),
-                Resp::status(503, r#"{"error":"temporarily_unavailable"}"#),
-                Resp::status(200, r#"{"access_token":"new-access","refresh_token":"r2","expires_in":3600}"#),
-            ],
-        );
         let h = provider_host(
             &mut env,
             &server,
-            json!({ "plugins": { "provider-openai": { "codex_base_url": format!("{base}/codex"), "auth_base_url": format!("{base}/auth") } } }),
+            json!({ "plugins": { "provider-openai": { "codex_base_url": format!("{base}/codex"), "auth_base_url": format!("http://{addr}") } } }),
         )
         .await;
-        let t0 = tokio::time::Instant::now();
         let ok: bool = eval(
             &h,
             r#"
@@ -571,13 +598,33 @@ return ok == true
 "#,
         )
         .await;
-        let elapsed = t0.elapsed();
         assert!(ok, "prepare must succeed after 2 retries");
-        assert_eq!(server.count("/auth/oauth/token"), 3, "1 initial + 2 retries");
-        assert!(
-            elapsed >= std::time::Duration::from_millis(1250),
-            "prepare BACKOFF_MS = {{250, 1000}} must sleep at least 1250ms in paused time, got {elapsed:?}"
-        );
+        let seen1 = {
+            let mut guard = times.lock().unwrap();
+            let v = guard.clone();
+            guard.clear();
+            v
+        };
+        assert_eq!(seen1.len(), 3, "1 initial + 2 retries: {seen1:?}");
+        let d1 = seen1[1].duration_since(seen1[0]);
+        let d2 = seen1[2].duration_since(seen1[1]);
+        assert!(d1 >= std::time::Duration::from_millis(250) && d1 < std::time::Duration::from_millis(400), "first interval ~250ms: {d1:?}");
+        assert!(d2 >= std::time::Duration::from_millis(1000) && d2 < std::time::Duration::from_millis(1200), "second interval ~1000ms: {d2:?}");
+
+        // Counter-example: exceeding RETRIES = 2 stops retrying after 3 requests (1 initial + 2 retries).
+        let ok_exhausted: bool = eval(
+            &h,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({ ["openai-codex"] = { type = "oauth", access = "old", refresh = "r1", expires = 0, account_id = "acct" } }), { mode = 384 })
+local ok = LLM:prepare(nil, assert(LLM:resolve(nil, "openai/gpt-6.1-terra")))
+return ok == true
+"#,
+        )
+        .await;
+        assert!(ok_exhausted, "prepare proceeds with cached token after exhausting RETRIES=2");
+        let seen2 = times.lock().unwrap().clone();
+        assert_eq!(seen2.len(), 3, "exhausting RETRIES=2 must stop after 3 requests (1 initial + 2 retries): {seen2:?}");
+        auth_srv.abort();
         h.shutdown().await;
     })
     .await
