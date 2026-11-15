@@ -400,6 +400,8 @@ async fn client_disconnect_cancels_request_token() {
             stream.write_all(b"GET /hang HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").await.unwrap();
 
             started_rx.await.unwrap();
+            // Abortive close (RST): a plain FIN is a half-close and does not cancel.
+            stream.set_zero_linger().unwrap();
             drop(stream);
 
             tokio::time::timeout(Duration::from_secs(3), cancelled_rx)

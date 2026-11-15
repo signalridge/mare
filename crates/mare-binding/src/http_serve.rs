@@ -504,15 +504,35 @@ async fn handle_http_request(
     Ok(resp)
 }
 
-/// Resolves once the peer has closed or reset the connection, even while unread request bytes are
-/// still pending in the socket (the read side reports `read_closed` on FIN/RST).
-async fn peer_gone(read_half: &tokio::net::tcp::OwnedReadHalf) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PeerGone {
+    /// FIN: the peer finished sending. For HTTP this is a half-close, not a disconnect.
+    Fin,
+    /// RST or another socket error: the peer is gone.
+    Reset,
+}
+
+/// Resolves once the peer half-closed (FIN, unless `ignore_fin`) or reset the connection, even
+/// while unread request bytes are still pending in the socket.
+async fn peer_gone(read_half: &tokio::net::tcp::OwnedReadHalf, ignore_fin: bool) -> PeerGone {
+    let sock: &TcpStream = read_half.as_ref();
     loop {
-        match read_half.ready(tokio::io::Interest::READABLE).await {
-            Ok(r) if !r.is_read_closed() => {}
-            _ => return,
+        match sock.ready(tokio::io::Interest::READABLE).await {
+            Ok(r) if r.is_read_closed() => {
+                // A reset records a socket error (SO_ERROR) even while request bytes are still
+                // pending; a FIN only yields pending bytes or a clean EOF.
+                let mut probe = [0u8; 1];
+                if !matches!(sock.take_error(), Ok(None)) || sock.peek(&mut probe).await.is_err() {
+                    return PeerGone::Reset;
+                }
+                if !ignore_fin {
+                    return PeerGone::Fin;
+                }
+            }
+            Ok(_) => {}
+            Err(_) => return PeerGone::Reset,
         }
-        // Readable only because request bytes are pending: poll again later instead of spinning.
+        // Poll again later instead of spinning on cached readiness.
         tokio::time::sleep(PEER_PROBE_INTERVAL).await;
     }
 }
@@ -539,12 +559,15 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
                 biased;
                 _ = conn_cancel_pump.cancelled() => break,
                 res = read_half.read(&mut buf) => match res {
-                    Ok(0) | Err(_) => {
-                        if upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
+                    res @ (Ok(0) | Err(_)) => {
+                        // Only a read error (RST) is a disconnect. A clean EOF is a half-close: the
+                        // client may still wait for the response, so let hyper finish the request
+                        // (`half_close(true)`); a peer that fully closed is noticed when writing.
+                        if res.is_err() && upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
                             conn_cancel_pump.cancel();
                         }
                         // Lets a backpressured WebSocket reader drain the bounded remainder and
-                        // observe the disconnect.
+                        // observe the end of the stream.
                         peer_eof_pump.0.store(true, Ordering::Release);
                         peer_eof_pump.1.notify_waiters();
                         break;
@@ -574,6 +597,7 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
                 // timeout expires; both paths cancel the connection explicitly, so request bytes are
                 // never silently discarded.
                 let mut stall = std::pin::pin!(tokio::time::sleep(body_stall));
+                let mut fin_seen = false;
                 loop {
                     tokio::select! {
                         biased;
@@ -589,14 +613,20 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
                             conn_cancel_pump.cancel();
                             return;
                         }
-                        _ = peer_gone(&read_half), if !peer_eof_pump.0.load(Ordering::Acquire) => {
+                        gone = peer_gone(&read_half, fin_seen) => {
                             peer_eof_pump.0.store(true, Ordering::Release);
                             peer_eof_pump.1.notify_waiters();
-                            if upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
+                            if gone == PeerGone::Reset && upgrade_phase_pump.load(Ordering::Acquire) != UPGRADE_SUCCEEDED {
                                 conn_cancel_pump.cancel();
                                 return;
                             }
-                            // Upgraded: the WebSocket reader drains the bounded remainder itself.
+                            // FIN (half-close) or upgraded: keep delivering the pending bytes; only
+                            // a later reset (or the stall timeout) tears the connection down.
+                            fin_seen = true;
+                            #[cfg(test)]
+                            if let Some(hooks) = &test_hooks_pump {
+                                hooks.on_peer_half_close.notify_waiters();
+                            }
                         }
                     }
                 }
@@ -620,7 +650,7 @@ async fn serve_stream(stream: TcpStream, ctx: ServeCtx, conn_permit: Arc<tokio::
     };
     let svc = service_fn(move |req| handle_http_request(req, ctx.clone(), conn_ctx.clone()));
     let io = PumpIo { reader: duplex_rx, writer: write_half };
-    let mut conn = http1::Builder::new().serve_connection(TokioIo::new(io), svc).with_upgrades();
+    let mut conn = http1::Builder::new().half_close(true).serve_connection(TokioIo::new(io), svc).with_upgrades();
     tokio::select! {
         biased;
         _ = shutdown.cancelled() => {}

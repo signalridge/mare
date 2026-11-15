@@ -284,6 +284,8 @@ async fn post_expect_100_continue_unread_body_disconnect_cancels_and_releases_pe
                 .unwrap();
 
             started_rx.await.unwrap();
+            // Abortive close (RST): a plain FIN is a half-close and does not cancel.
+            stream.set_zero_linger().unwrap();
             drop(stream);
 
             tokio::time::timeout(Duration::from_secs(3), cancelled_rx)
@@ -382,6 +384,8 @@ async fn queued_expect_continue_disconnect_releases_conn_permit() {
             tokio::time::timeout(Duration::from_secs(3), permit_wait)
                 .await
                 .expect("queued request must enter req_sem permit wait");
+            // Abortive close (RST): a plain FIN is a half-close and does not cancel.
+            conn2.set_zero_linger().unwrap();
             drop(conn2);
 
             // While conn1 STILL holds req_sem (and 1 of 2 connection permits), conn3 must be
@@ -573,6 +577,8 @@ async fn handler_ignoring_cancel_aborted_on_disconnect_releases_permits() {
             stream.write_all(b"GET /stuck HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await.unwrap();
 
             started_rx.await.unwrap();
+            // Abortive close (RST): a plain FIN is a half-close and does not cancel.
+            stream.set_zero_linger().unwrap();
             drop(stream);
 
             let resp = tokio::time::timeout(Duration::from_secs(3), reqwest::get(format!("http://{addr}/ping")))

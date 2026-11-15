@@ -92,8 +92,8 @@ async fn sse_client_disconnect_cancels_request_token() {
                                         sent = true
                                         return { data = "first" }
                                     end
-                                    req.cancel:wait()
-                                    return nil
+                                    -- Live stream: a client that closed (FIN) is noticed on the next write.
+                                    return { data = "tick" }
                                 end
                             }
                         end
