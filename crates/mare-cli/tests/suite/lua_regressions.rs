@@ -111,12 +111,30 @@ fn run_mare_app_ready(plugin_code: &str, faux_script: Option<Value>) -> Value {
 
 #[test]
 fn wait_child_timeout_kills_and_reaps_hanging_process() {
-    let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+    if std::env::var_os("MARE_TEST_SLEEP_CHILD").is_some() {
+        std::thread::sleep(Duration::from_secs(30));
+        return;
+    }
+    let exe = std::env::current_exe().unwrap();
+    let mut child = ChildGuard(Some(
+        Command::new(exe)
+            .args([
+                "--exact",
+                "suite::lua_regressions::wait_child_timeout_kills_and_reaps_hanging_process",
+                "--nocapture",
+            ])
+            .env("MARE_TEST_SLEEP_CHILD", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    ));
     let start = Instant::now();
-    let err = wait_child_with_timeout(&mut child, Duration::from_millis(100)).unwrap_err();
+    let err = wait_child_with_timeout(child.0.as_mut().unwrap(), Duration::from_millis(100)).unwrap_err();
     assert!(err.contains("did not exit within"), "unexpected error: {err}");
     assert!(start.elapsed() < Duration::from_secs(2), "timeout took too long: {:?}", start.elapsed());
-    assert!(child.try_wait().unwrap().is_some(), "child should be reaped after timeout");
+    assert!(child.0.as_mut().unwrap().try_wait().unwrap().is_some(), "child should be reaped after timeout");
+    child.0.take();
 }
 
 #[test]

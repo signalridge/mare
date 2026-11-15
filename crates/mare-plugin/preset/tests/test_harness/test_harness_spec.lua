@@ -36,6 +36,8 @@ describe("mare.test", function()
 			__index = { extra = 42 },
 		})
 		expect.eq(c, { value = 1 })
+		expect.ne({ value = 1, extra = 42 }, c)
+		expect.ne(c, { value = 1, extra = 42 })
 	end)
 
 	it("distinguishes mare.json.array({}) from {} in deep_eq", function()
