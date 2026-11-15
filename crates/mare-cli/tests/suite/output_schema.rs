@@ -550,21 +550,28 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     let mut c = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
     c.call("initialize", json!({ "capabilities": { "services": true } }), |_| json!(null));
 
-    // Extreme negative exponent in outputSchema (raw JSON literal) must not panic the RPC task.
+    // Extreme negative exponent in outputSchema (raw JSON literal) must not panic the RPC task
+    // and must be rejected because 1.0e-9223372036854775808 cannot be represented losslessly in Lua.
     use std::io::Write as _;
     let raw_prompt = r#"{"jsonrpc":"2.0","id":9001,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":1.0e-9223372036854775808,"properties":{"x":{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}"#;
     writeln!(c.w, "{raw_prompt}").unwrap();
     c.w.flush().unwrap();
     let resp = c.wait(9001, |_| json!(null));
-    assert!(resp.get("error").is_none(), "{resp}");
-    assert_eq!(resp["result"]["result"]["structured"], json!({ "x": 0 }), "{resp}");
+    assert_eq!(resp["error"]["code"], -32602, "expected invalidParams rejection: {resp}");
 
-    // Extreme negative exponent in services.register schema (exercises json_to_lua_lossless) must not panic.
-    let raw_svc = r#"{"jsonrpc":"2.0","id":9002,"method":"services.register","params":{"name":"ext","methods":{"ping":{"doc":"ping","parameters":{"type":"object","default":1.0e-9223372036854775808},"result":{"type":"object"}}}}}"#;
+    // Exponent beyond i128 bounds must also be rejected cleanly without panicking.
+    let raw_huge_exp = r#"{"jsonrpc":"2.0","id":9002,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":1.0e-999999999999999999999999999999999999999,"properties":{"x":{"type":"number"}}}}}"#;
+    writeln!(c.w, "{raw_huge_exp}").unwrap();
+    c.w.flush().unwrap();
+    let huge_resp = c.wait(9002, |_| json!(null));
+    assert_eq!(huge_resp["error"]["code"], -32602, "expected invalidParams rejection: {huge_resp}");
+
+    // Extreme negative exponent in services.register schema (exercises json_to_lua_lossless) must be rejected cleanly.
+    let raw_svc = r#"{"jsonrpc":"2.0","id":9003,"method":"services.register","params":{"name":"ext","methods":{"ping":{"doc":"ping","parameters":{"type":"object","default":1.0e-9223372036854775808},"result":{"type":"object"}}}}}"#;
     writeln!(c.w, "{raw_svc}").unwrap();
     c.w.flush().unwrap();
-    let svc_resp = c.wait(9002, |_| json!(null));
-    assert!(svc_resp.get("error").is_none(), "{svc_resp}");
+    let svc_resp = c.wait(9003, |_| json!(null));
+    assert!(svc_resp.get("error").is_some(), "expected lossless rejection: {svc_resp}");
 
     // Non-lossless integer in services.register is cleanly rejected with an RPC error.
     let bad_svc = c.call(
@@ -583,7 +590,31 @@ fn rpc_extreme_exponent_schemas_do_not_panic_and_reject_cleanly() {
     );
     assert!(bad_svc.get("error").is_some(), "expected lossless rejection: {bad_svc}");
 
-    // Connection remains healthy after extreme-exponent requests.
+    // Connection remains healthy after rejected extreme-exponent requests:
+    // exact-representable numbers in outputSchema and services.register succeed.
+    let ok_prompt = r#"{"jsonrpc":"2.0","id":9004,"method":"prompt","params":{"text":"hi","wait":true,"outputSchema":{"type":"object","default":{"x":0.5},"properties":{"x":{"type":"number","multipleOf":1e-308,"minimum":-1e308,"maximum":1e308}}}}}"#;
+    writeln!(c.w, "{ok_prompt}").unwrap();
+    c.w.flush().unwrap();
+    let ok_resp = c.wait(9004, |_| json!(null));
+    assert!(ok_resp.get("error").is_none(), "{ok_resp}");
+    assert_eq!(ok_resp["result"]["result"]["structured"], json!({ "x": 0 }), "{ok_resp}");
+
+    let ok_svc = c.call(
+        "services.register",
+        json!({
+            "name": "okext",
+            "methods": {
+                "ping": {
+                    "doc": "ping",
+                    "parameters": { "type": "object", "default": { "x": 0.5 } },
+                    "result": { "type": "object" }
+                }
+            }
+        }),
+        |_| json!(null),
+    );
+    assert!(ok_svc.get("error").is_none(), "{ok_svc}");
+
     let list = c.call("services.list", json!({}), |_| json!(null));
     assert!(list.get("error").is_none(), "{list}");
 
