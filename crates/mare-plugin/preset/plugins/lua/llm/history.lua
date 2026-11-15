@@ -78,7 +78,11 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 	if tools then
 		offered = {}
 		for _, t in ipairs(tools) do
-			offered[t.name] = true
+			-- hosted/server tools (e.g. `{ type = "web_search" }`) have no name and are never called
+			-- by the model as function tools, so they don't make a function call "offered"
+			if t.name ~= nil then
+				offered[t.name] = true
+			end
 		end
 	end
 	local no_images = model.images == false
