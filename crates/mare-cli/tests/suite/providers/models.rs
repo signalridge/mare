@@ -756,3 +756,74 @@ return ok1,
     })
     .await
 }
+
+#[tokio::test]
+async fn openai_api_key_models_discovery_rejects_error_and_non_array_data_and_preserves_cache() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/openai/models",
+            vec![
+                Resp::status(200, r#"{"object":"list","data":[{"id":"gpt-cached-api","name":"GPT Cached API"}]}"#),
+                Resp::status(200, r#"{"error":{"message":"rate_limited"},"data":[{"id":"gpt-top-err"}]}"#),
+                Resp::status(200, r#"{"data":{}}"#),
+                Resp::status(200, r#"{"data":"bad"}"#),
+                Resp::status(200, r#"{"data":[{"id":"gpt-elem-ok"},{"error":"model_unavailable"}]}"#),
+                Resp::status(200, r#"{"data":[null,{"id":"gpt-after-null"}]}"#),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "catalog_refresh_ms": 0 } } })).await;
+        let (
+            first_ok,
+            top_err,
+            empty_obj_err,
+            str_data_err,
+            elem_err,
+            null_elem_err,
+            still_present,
+            rejected_absent,
+        ): (bool, String, String, String, String, String, bool, bool) = eval(
+            &h,
+            r#"
+local out1 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve(nil, "openai/gpt-cached-api") ~= nil
+local out2 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out3 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out4 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out5 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local out6 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local r = LLM:resolve(nil, "openai/gpt-cached-api")
+local r_top = LLM:resolve(nil, "openai/gpt-top-err")
+local r_elem = LLM:resolve(nil, "openai/gpt-elem-ok")
+local r_null = LLM:resolve(nil, "openai/gpt-after-null")
+return ok1,
+  tostring(out2.openai),
+  tostring(out3.openai),
+  tostring(out4.openai),
+  tostring(out5.openai),
+  tostring(out6.openai),
+  r ~= nil and r.listed == true,
+  (r_top == nil or r_top.listed == nil)
+    and (r_elem == nil or r_elem.listed == nil)
+    and (r_null == nil or r_null.listed == nil)
+"#,
+        )
+        .await;
+        assert!(first_ok, "initial discovery should succeed");
+        assert!(top_err.contains("invalid response"), "top-level error must fail: {top_err}");
+        assert!(empty_obj_err.contains("invalid response"), "empty object data must fail: {empty_obj_err}");
+        assert!(str_data_err.contains("invalid response"), "non-array string data must fail: {str_data_err}");
+        assert!(elem_err.contains("invalid response"), "element error must fail: {elem_err}");
+        assert!(null_elem_err.contains("invalid response"), "null element must fail: {null_elem_err}");
+        assert!(still_present, "previously cached dynamic model must be preserved");
+        assert!(rejected_absent, "models from rejected batches must not be registered");
+        let cache = std::fs::read_to_string(env.home.path().join("state/models-cache/openai.json")).unwrap();
+        assert!(cache.contains("gpt-cached-api"), "disk cache must not be overwritten: {cache}");
+        assert!(!cache.contains("gpt-top-err"), "disk cache must not include rejected top-err batch: {cache}");
+        assert!(!cache.contains("gpt-elem-ok"), "disk cache must not include rejected elem-err batch: {cache}");
+        assert!(!cache.contains("gpt-after-null"), "disk cache must not include rejected null-elem batch: {cache}");
+        h.shutdown().await;
+    })
+    .await
+}

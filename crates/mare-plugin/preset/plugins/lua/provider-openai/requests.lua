@@ -33,6 +33,8 @@ return function(D)
 		}, "user")
 	end
 
+	local codex_models = require("provider-openai.codex_models")
+
 	--- GET {base}/models with an API key
 	local function list_models_at(name, base, key)
 		if not key then
@@ -46,19 +48,35 @@ return function(D)
 			redirect = "same-origin",
 		})
 		if not resp.ok then
-			error(("%s GET /models: HTTP %s"):format(name, tostring(resp.status)))
+			error(("%s GET /models: HTTP %s"):format(name, tostring(resp.status)), 0)
 		end
-		local j = resp:json() or {}
+		local raw = resp:text()
+		local ok_decode, lossless = pcall(mare.json.decode_lossless, raw)
+		if
+			not ok_decode
+			or type(lossless) ~= "table"
+			or codex_models.is_array(lossless)
+			or codex_models.has_error_field(lossless)
+			or not codex_models.is_array(lossless.data)
+		then
+			error(("%s GET /models: invalid response"):format(name), 0)
+		end
 		local out = {}
-		for _, m in ipairs(type(j.data) == "table" and j.data or {}) do
-			if type(m) == "table" and type(m.id) == "string" then
-				out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
+		for _, m in ipairs(lossless.data) do
+			if
+				type(m) ~= "table"
+				or codex_models.is_array(m)
+				or codex_models.has_error_field(m)
+				or type(m.id) ~= "string"
+				or m.id == ""
+			then
+				error(("%s GET /models: invalid response"):format(name), 0)
 			end
+			out[#out + 1] = { id = m.id, name = type(m.name) == "string" and m.name or nil }
 		end
 		return out
 	end
 
-	local codex_models = require("provider-openai.codex_models")
 	--- GET {codex_base_url}/codex/models?client_version=... with ChatGPT OAuth (Codex models_endpoint.rs)
 	local function list_models_codex()
 		local base, berr = codex_models.valid_base(cfg.codex_base_url)
