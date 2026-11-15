@@ -338,7 +338,8 @@ mod tests {
 
         let rows = table.rows(cap);
         assert_eq!(rows.len(), cap);
-        let hot = rows.iter().find(|r| r.plugin == "hot_plugin" && r.event == "render").expect("hot key must be tracked");
+        let hot =
+            rows.iter().find(|r| r.plugin == "hot_plugin" && r.event == "render").expect("hot key must be tracked");
         assert_eq!(hot.count, 20);
         assert!((hot.total_ms - 100.0).abs() < 1.0);
         assert!((hot.max_ms - 5.0).abs() < 1.0);
