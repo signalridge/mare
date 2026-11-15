@@ -196,7 +196,11 @@ local function register_browse_and_thinking(ctx, commands)
 			return require("commands.thinking")(ctx, args)
 		end,
 	})
-	commands.alias(commands, ctx, "effort", "thinking")
+	-- local helper keeps the `alias("x", "y")` form that scripts/gen_docs.py scans for alias names
+	local function alias(n, target)
+		commands.alias(commands, ctx, n, target)
+	end
+	alias("effort", "thinking")
 end
 
 local function register_ops(ctx, commands)
