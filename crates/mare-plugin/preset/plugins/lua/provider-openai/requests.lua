@@ -65,7 +65,11 @@ return function(D)
 		if not base then
 			error(berr, 0)
 		end
-		local ok_auth, a = pcall(fresh_oauth)
+		local pc = llm:provider_config("openai") or {}
+		local ok_auth, a = pcall(fresh_oauth, false, nil, {
+			proxy = pc.proxy,
+			connect_timeout_ms = pc.connect_timeout_ms,
+		})
 		if not ok_auth then
 			error(type(a) == "table" and a.message or tostring(a), 0)
 		end
@@ -83,11 +87,16 @@ return function(D)
 			headers[k] = v
 		end
 		local url = mare.http.build_url(base .. "/codex/models", { client_version = codex_models.client_version() })
+		local expected_origin = codex_models.origin(url)
 		local wire = { provider = "openai", url = url, headers = headers }
 		wire = ctx:waterfall_local("provider/request", wire) or wire
 		local ok_url, uerr = codex_models.valid_base(wire.url)
 		if not ok_url then
 			error(uerr, 0)
+		end
+		local actual_origin = codex_models.origin(wire.url)
+		if not expected_origin or not actual_origin or actual_origin ~= expected_origin then
+			error("openai GET /codex/models: provider/request changed origin", 0)
 		end
 		local resp = mare.http.request({
 			method = "GET",
@@ -102,7 +111,7 @@ return function(D)
 			error(("openai GET /codex/models: HTTP %s"):format(tostring(resp.status)), 0)
 		end
 		local j = resp:json()
-		if type(j) ~= "table" or type(j.models) ~= "table" then
+		if type(j) ~= "table" or not codex_models.is_array(j.models) then
 			error("openai GET /codex/models: invalid response", 0)
 		end
 		local out, seen = {}, {}

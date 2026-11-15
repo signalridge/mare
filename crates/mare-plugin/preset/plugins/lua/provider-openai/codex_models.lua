@@ -22,6 +22,63 @@ function M.valid_base(raw)
 	return nil, "codex_base_url must use https (or loopback http)"
 end
 
+function M.origin(raw)
+	if type(raw) ~= "string" or raw == "" then
+		return nil
+	end
+	local scheme, authority = raw:match("^([Hh][Tt][Tt][Pp][Ss]?)://([^/?#]+)")
+	if not scheme or not authority or authority:find("@", 1, true) then
+		return nil
+	end
+	scheme = scheme:lower()
+	local host, port_str
+	if authority:sub(1, 1) == "[" then
+		local bracketed, rest = authority:match("^(%[[^%]]+%])(.*)$")
+		if not bracketed then
+			return nil
+		end
+		host = bracketed:lower()
+		if rest ~= "" then
+			port_str = rest:match("^:(%d+)$")
+			if not port_str then
+				return nil
+			end
+		end
+	else
+		local h, rest = authority:match("^([^:]+)(.*)$")
+		if not h or h == "" then
+			return nil
+		end
+		host = h:lower()
+		if rest ~= "" then
+			port_str = rest:match("^:(%d+)$")
+			if not port_str then
+				return nil
+			end
+		end
+	end
+	local port = port_str and tonumber(port_str) or (scheme == "https" and 443 or 80)
+	if not port or port < 1 or port > 65535 then
+		return nil
+	end
+	return ("%s://%s:%d"):format(scheme, host, port)
+end
+
+function M.is_array(t)
+	if type(t) ~= "table" then
+		return false
+	end
+	local n = #t
+	local count = 0
+	for k in pairs(t) do
+		if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then
+			return false
+		end
+		count = count + 1
+	end
+	return count == n
+end
+
 function M.client_version()
 	local v = type(mare.version) == "string" and mare.version or ""
 	return v:match("^(%d+%.%d+%.%d+)") or (v ~= "" and v or "0.1.0")

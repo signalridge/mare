@@ -29,12 +29,24 @@ return function(D)
 		refresh_token_reused = "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.",
 		refresh_token_invalidated = "Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
 	}
-	local function token_request(form, timeout_ms)
+	local function auth_http_opts(req_opts)
+		local pc = llm:provider_config("openai") or {}
+		local opts = type(req_opts) == "table" and req_opts or {}
+		return {
+			proxy = opts.proxy ~= nil and opts.proxy or pc.proxy,
+			connect_timeout_ms = opts.connect_timeout_ms ~= nil and opts.connect_timeout_ms or pc.connect_timeout_ms,
+		}
+	end
+
+	local function token_request(form, timeout_ms, req_opts)
+		local http_opts = auth_http_opts(req_opts)
 		local r = mare.http.request({
 			method = "POST",
 			url = (cfg.auth_base_url or AUTH_BASE) .. "/oauth/token",
 			form = form,
 			timeout_ms = timeout_ms or 30000,
+			proxy = http_opts.proxy,
+			connect_timeout_ms = http_opts.connect_timeout_ms,
 			redirect = "same-origin",
 		})
 		local text = r:text()
@@ -90,7 +102,7 @@ return function(D)
 	--- cancel only ends the wait for the lock, never a refresh in flight (the server would have
 	--- rotated the token and the new one would be lost). The refresh itself has 15 s.
 	local EARLY_MS = 5 * 60 * 1000
-	local function fresh_oauth(force, cancel)
+	local function fresh_oauth(force, cancel, req_opts)
 		local a = oauth()
 		if not a then
 			return nil
@@ -147,7 +159,8 @@ return function(D)
 				end
 				local n = token_request(
 					{ grant_type = "refresh_token", refresh_token = d.refresh, client_id = CLIENT_ID },
-					15000
+					15000,
+					req_opts
 				)
 				n.refresh = n.refresh or d.refresh
 				n.account_id = n.account_id or d.account_id

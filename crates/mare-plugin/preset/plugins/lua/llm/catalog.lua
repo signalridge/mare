@@ -183,6 +183,21 @@ return function(D)
 		end
 	end
 
+	local function is_array(t)
+		if type(t) ~= "table" then
+			return false
+		end
+		local n = #t
+		local count = 0
+		for k in pairs(t) do
+			if type(k) ~= "number" or k < 1 or k > n or k % 1 ~= 0 then
+				return false
+			end
+			count = count + 1
+		end
+		return count == n
+	end
+
 	-- model catalogue refresh: in the background after ui/ready (never on the startup path),
 	-- for providers whose cache is older than catalog_refresh_ms; a failure keeps what's there
 	function llm.refresh_models(_, _, name, opts)
@@ -191,7 +206,7 @@ return function(D)
 			return 0
 		end
 		local list = p.list_models()
-		if type(list) ~= "table" then
+		if not is_array(list) then
 			return 0
 		end
 		local md = models_dev(opts and opts.force)

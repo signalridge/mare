@@ -495,3 +495,168 @@ return stale_present, ultra_present, tostring(out2.openai)
     })
     .await
 }
+
+#[tokio::test]
+async fn fresh_oauth_during_discovery_uses_provider_proxy_without_leaking_headers() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("NO_PROXY", "");
+        env.set_var("no_proxy", "");
+        let origin = MockServer::start().await;
+        let proxy = MockServer::start().await;
+        proxy.route(
+            &format!("{}/auth/oauth/token", origin.base),
+            vec![Resp::status(
+                200,
+                r#"{"access_token":"refreshed-tok","refresh_token":"refreshed-ref","expires_in":3600}"#,
+            )],
+        );
+        proxy.route(
+            &format!("{}/codex/codex/models", origin.base),
+            vec![Resp::status(
+                200,
+                r#"{"models":[{"slug":"gpt-6-proxied","display_name":"GPT-6 Proxied","visibility":"list"}]}"#,
+            )],
+        );
+        std::fs::create_dir_all(env.config_dir()).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            format!(
+                r#"mare.provider("openai", {{ proxy = {:?}, connect_timeout_ms = 5000, headers = {{ ["x-prov-custom"] = "prov-val" }} }})"#,
+                proxy.base
+            ),
+        )
+        .unwrap();
+        let h = env
+            .host()
+            .user_config(false)
+            .config(json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0 },
+                    "provider-openai": {
+                        "codex_base_url": format!("{}/codex", origin.base),
+                        "auth_base_url": format!("{}/auth", origin.base),
+                    }
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let (added, has_model): (i64, bool) = eval(
+            &h,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = { type = "oauth", access = "expired-tok", refresh = "old-ref", expires = 0, account_id = "acct-proxy" }
+}), { mode = 384 })
+local out = LLM:refresh_catalog(nil, { name = "openai", force = true })
+return assert(tonumber(out.openai), tostring(out.openai)), LLM:resolve(nil, "openai/gpt-6-proxied") ~= nil
+"#,
+        )
+        .await;
+        assert!(added >= 1 && has_model);
+        assert!(origin.requests().is_empty(), "origin must not be contacted directly: {:?}", origin.requests());
+        let preqs = proxy.requests();
+        let areq = preqs.iter().find(|r| r.path.contains("/auth/oauth/token")).expect("auth request via proxy");
+        assert_eq!(areq.header("x-prov-custom"), None, "model-endpoint headers must not leak to auth endpoint");
+        let mreq = preqs.iter().find(|r| r.path.contains("/codex/codex/models")).expect("models request via proxy");
+        assert_eq!(mreq.header("authorization"), Some("Bearer refreshed-tok"));
+        assert_eq!(mreq.header("x-prov-custom"), Some("prov-val"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn codex_models_discovery_rejects_cross_origin_hook_rewrite() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let origin = MockServer::start().await;
+        let target = MockServer::start().await;
+        let h = provider_host(
+            &mut env,
+            &origin,
+            json!({
+                "plugins": {
+                    "provider-openai": { "codex_base_url": format!("{}/codex", origin.base) }
+                }
+            }),
+        )
+        .await;
+        global(&h, "C", mare_kernel::root_ctx(&h.kernel).unwrap());
+        let err_msg: String = eval(
+            &h,
+            &format!(
+                r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({{
+  ["openai-codex"] = {{ type = "oauth", access = "secret-hook-tok", refresh = "secret-hook-ref", expires = 9999999999999, account_id = "acct-hook" }}
+}}), {{ mode = 384 }})
+C:on_local("provider/request", function(w)
+  w.url = {:?} .. "/codex/models"
+  return w
+end)
+local out = LLM:refresh_catalog(nil, {{ name = "openai", force = true }})
+return tostring(out.openai)
+"#,
+                target.base
+            ),
+        )
+        .await;
+        assert!(err_msg.contains("origin"), "expected origin mismatch error: {err_msg}");
+        assert!(!err_msg.contains("secret-hook-tok"));
+        assert!(target.requests().is_empty(), "rewritten target must receive no requests: {:?}", target.requests());
+        assert!(origin.requests().is_empty(), "original server must receive no requests: {:?}", origin.requests());
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn codex_models_discovery_rejects_non_array_models_payload_and_preserves_cache() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route(
+            "/codex/codex/models",
+            vec![
+                Resp::status(
+                    200,
+                    r#"{"models":[{"slug":"gpt-6-cached","display_name":"GPT-6 Cached","visibility":"list"}]}"#,
+                ),
+                Resp::status(200, r#"{"models":{"error":"rate_limited"}}"#),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "plugins": {
+                    "llm": { "catalog_refresh_ms": 0 },
+                    "provider-openai": { "codex_base_url": format!("{}/codex", server.base) }
+                }
+            }),
+        )
+        .await;
+        let (first_ok, err_msg, still_present): (bool, String, bool) = eval(
+            &h,
+            r#"
+mare.fs.write(mare.paths.auth, mare.json.encode({
+  ["openai-codex"] = { type = "oauth", access = "tok-1", refresh = "ref-1", expires = 9999999999999, account_id = "acct-1" }
+}), { mode = 384 })
+local out1 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local ok1 = type(out1.openai) == "number" and out1.openai >= 1 and LLM:resolve(nil, "openai/gpt-6-cached") ~= nil
+local out2 = LLM:refresh_catalog(nil, { name = "openai", force = true })
+local r = LLM:resolve(nil, "openai/gpt-6-cached")
+return ok1, tostring(out2.openai), r ~= nil and r.listed == true
+"#,
+        )
+        .await;
+        assert!(first_ok, "initial discovery should succeed");
+        assert!(err_msg.contains("invalid response"), "non-array models must fail: {err_msg}");
+        assert!(still_present, "previously cached dynamic model must be preserved");
+        let cache = std::fs::read_to_string(env.home.path().join("state/models-cache/openai.json")).unwrap();
+        assert!(cache.contains("gpt-6-cached"), "disk cache must not be overwritten: {cache}");
+        h.shutdown().await;
+    })
+    .await
+}
