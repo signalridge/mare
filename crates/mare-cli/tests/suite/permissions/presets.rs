@@ -327,3 +327,60 @@ async fn unrecognized_preset_or_untrusted_preset_errors_in_safe_state() {
     })
     .await
 }
+
+/// An invalid permission configuration keeps the safe state when a session saved with
+/// `full-access` is resumed at startup or loaded at runtime: the saved preset must not reopen
+/// tool execution (CFG-SEC terra sec-0210 #1).
+#[tokio::test]
+async fn invalid_preset_config_is_not_reopened_by_resumed_or_loaded_session() {
+    local(async {
+        let env = TestEnv::new().await;
+        let path = env.write_session(
+            "saved-full-access.jsonl",
+            &[
+                json!({"type": "message", "id": "m1", "parentId": null, "message": {"role": "user", "content": "hi"}}),
+                json!({"type": "custom", "kind": "permission/preset", "data": {"preset": "full-access", "source": "user"}}),
+            ],
+        );
+        let build = |args: Value| {
+            let mut b = env
+                .host()
+                .faux(json!([{ "text": "MUST NOT RUN" }]))
+                .config(json!({ "plugins": { "permissions": { "enabled": true, "preset": "read_only" } } }))
+                .args(args);
+            b.opts.project_trusted = true;
+            async move {
+                let h = b.build().await;
+                expose(&h);
+                global(&h, "P", h.service_table("permissions").unwrap());
+                h
+            }
+        };
+        let assert_safe = |h: std::sync::Arc<mare_host::Host>, stage: &'static str| async move {
+            assert_eq!(eval::<String>(&h, "return P:preset()").await, "off", "{stage}");
+            let verdict: String =
+                eval(&h, r#"return C:policy("tool/before", { id = "t1", name = "write", arguments = {} }).decision"#)
+                    .await;
+            assert_eq!(verdict, "deny", "{stage}");
+            let req = h.prompt("hello", json!({})).await.unwrap();
+            assert_eq!(req["not_sent"], true, "{stage}: {req}");
+            assert!(req["error"].as_str().unwrap_or_default().contains("unknown preset"), "{stage}: {req}");
+        };
+
+        // 1. Startup resume of the saved session.
+        let h = build(json!({ "resume": path.to_string_lossy() })).await;
+        assert_safe(h.clone(), "startup resume").await;
+        h.shutdown().await;
+
+        // 2. Runtime `session/loaded` of the same session.
+        let h = build(json!({})).await;
+        global(&h, "S", h.service_table("session").unwrap());
+        global(&h, "TARGET", path.to_string_lossy().to_string());
+        let (ok, err): (bool, String) =
+            eval(&h, "local ok, err = pcall(S.load, S, nil, TARGET) return ok, tostring(err)").await;
+        assert!(ok, "session load failed: {err}");
+        assert_safe(h.clone(), "runtime load").await;
+        h.shutdown().await;
+    })
+    .await
+}

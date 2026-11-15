@@ -100,7 +100,7 @@ return function(D)
 	end
 
 	local OVERLAY = { "enabled", "tier", "tools", "enabled_tools", "disabled_tools", "description", "required" }
-	local merged = {} -- name → { raw, source, file }
+	local merged = {} -- name → { raw, source, file, overlays }
 	local order = {}
 	local function add_source(map, source, file)
 		if type(map) ~= "table" then
@@ -135,6 +135,8 @@ return function(D)
 					if changed then
 						prev.source = source
 						prev.file = file
+						prev.overlays = prev.overlays or {}
+						prev.overlays[#prev.overlays + 1] = { source = source, file = file }
 					end
 				else
 					if not prev then

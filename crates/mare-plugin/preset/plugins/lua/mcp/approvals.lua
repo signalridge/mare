@@ -97,6 +97,14 @@ return function(D)
 			tools = r.tools,
 			enabled_tools = r.enabled_tools,
 			disabled_tools = r.disabled_tools,
+			-- project overlays may change these (config.lua OVERLAY): they decide whether the
+			-- server starts, whether it starts eagerly and what the model is told about it
+			enabled = r.enabled,
+			required = r.required,
+			description = r.description,
+			-- each partial overlay's layer and file (nil when none, so keys of plain definitions
+			-- keep their persisted bytes)
+			overlays = e.overlays,
 		}
 		return e.name .. "|" .. mare.crypto.sha256(canon(identity)):sub(1, 16)
 	end

@@ -73,6 +73,12 @@ return function(D)
 	end)
 
 	local function restore_from_session()
+		-- An invalid permission configuration keeps the safe failure state: a preset saved in
+		-- the session must not reopen tool execution over a configuration that failed validation.
+		local valid, config_err = initial_preset()
+		if not valid then
+			return nil, config_err
+		end
 		if mare.args and mare.args.permission then
 			return false
 		end

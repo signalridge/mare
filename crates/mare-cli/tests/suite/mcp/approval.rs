@@ -516,7 +516,15 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
         assert_eq!(fake.count("start"), 0);
         h.shutdown().await;
 
-        // Trusted project with --approve-mcps: approved and started.
+        // Trusted project with --approve-mcps, from a fresh approval state: the untrusted run
+        // above already persisted an approval, so drop it to prove this stage approves on its own.
+        let approvals_path = env.home.path().join("state/mcp-approvals.json");
+        let _ = std::fs::remove_file(&approvals_path);
+        let h = project_trusted(env.host().no_session()).build().await;
+        expose(&h);
+        let listing = state(h.clone()).await;
+        assert!(listing.contains("needs_approval"), "approval state was not reset: {listing}");
+        h.shutdown().await;
         let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
         expose(&h);
         wait_until(15, "the approved partially-overridden server", || {
@@ -524,6 +532,8 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
             async move { eval::<bool>(&h, "return T:get(nil, 'mcp__usr__echo') ~= nil").await }
         })
         .await;
+        let approvals = std::fs::read_to_string(&approvals_path).unwrap();
+        assert!(approvals.contains("usr|"), "trusted stage did not persist its approval: {approvals}");
         h.shutdown().await;
 
         // Changing `tools` in `.mcp.json` invalidates the fingerprint and requires approval again.
@@ -539,6 +549,52 @@ async fn mcp_project_partial_override_on_user_server_requires_approval_and_trust
         assert!(listing.contains("needs_approval"), "changed tools must re-ask approval: {listing}");
         assert_eq!(fake.count("start"), starts);
         h.shutdown().await;
+    })
+    .await
+}
+
+/// A project overlay that changes only `enabled` or `required` on an approved server is a new
+/// identity: an approval written by this version for the plain definition does not cover it
+/// (CFG-SEC terra sec-0210 #2).
+#[tokio::test]
+async fn mcp_overlay_of_enabled_or_required_invalidates_existing_approval() {
+    local(async {
+        let env = TestEnv::new().await;
+        let fake = Fake::new(&env, "overlay-enabled-required");
+        let entry = with(fake.entry(json!({})), json!({ "tier": "direct" }));
+        std::fs::write(env.cwd.join(".mcp.json"), json!({ "mcpServers": { "proj": entry } }).to_string()).unwrap();
+        let state = |h: std::sync::Arc<mare_host::Host>| async move {
+            eval::<String>(
+                &h,
+                r#"local req = { action = "list", lines = {}, code = 0 }
+                   C:emit("mcp/cli", req) return table.concat(req.lines, "\n")"#,
+            )
+            .await
+        };
+        // The approval of the plain definition, written by the current version.
+        let h = project_trusted(env.host().args(json!({ "no_session": true, "approve_mcps": true }))).build().await;
+        expose(&h);
+        wait_until(15, "the approved server", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return T:get(nil, 'mcp__proj__echo') ~= nil").await }
+        })
+        .await;
+        h.shutdown().await;
+
+        std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
+        for overlay in
+            [json!({ "enabled": true }), json!({ "required": true }), json!({ "enabled": true, "required": true })]
+        {
+            std::fs::write(env.cwd.join(".mare/mcp.json"), json!({ "mcpServers": { "proj": overlay } }).to_string())
+                .unwrap();
+            let starts = fake.count("start");
+            let h = project_trusted(env.host().no_session()).build().await;
+            expose(&h);
+            let listing = state(h.clone()).await;
+            assert!(listing.contains("needs_approval"), "overlay {overlay} reused the old approval: {listing}");
+            assert_eq!(fake.count("start"), starts, "overlay {overlay} started without approval");
+            h.shutdown().await;
+        }
     })
     .await
 }

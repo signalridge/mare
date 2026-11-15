@@ -26,6 +26,7 @@ return function(D)
 			raw = m.raw,
 			source = m.source,
 			file = m.file,
+			overlays = m.overlays,
 			tools = {},
 			names = {},
 			registered = {},
