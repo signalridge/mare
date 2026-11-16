@@ -535,8 +535,9 @@
 
 | | |
 |---|---|
-| `mare.setup(opts)` | Layers, lowest first: defaults &lt; state.json &lt; user init.lua &lt; project .mare/init.lua &lt; env `MARE_<NAME>` &lt; CLI `--set name=value`. Unknown names / wrong types only warn (did-you-mean), they never fail; `/config` shows each value with its source and file:line. |
+| `mare.setup(opts)` | Layers, lowest first: defaults &lt; state.json &lt; user init.lua &lt; project .mare/init.lua &lt; env `MARE_<NAME>` &lt; CLI `--set name=value`. An unknown name warns (did-you-mean); a wrong type or value is reported and keeps the default (`--strict-config` refuses to start on either); `/config` shows each value with its source and file:line. |
 | `mare.plugin(name, overrides)` | Override a plugin's default config (lazy.nvim merge: tables merge recursively, lists replace). |
+| `mare.config_clear(path)` | Clear one layer's override at `path` (`nil` cannot say "clear"). In a config file the value (any depth, e.g. `"plugins.web.search.engine"`) and its sources go, so the default or a later layer applies. At runtime the runtime write of a whole option (`"name"` or `"plugins.<plugin>.<option>"`) goes and the startup configuration shows through again, applied and announced like a write. Clearing what nothing set does nothing. |
 | `mare.config_sensitive(path)` | Hide a configuration path and all its descendants in `/config` diagnostics (for example, `plugins.myplugin.private_value`). This does not encrypt the configuration or redact arbitrary plugin output. Marks are retained during config reloads. |
 | `mare.config_sensitive_paths()` |  |
 | `mare.config_is_sensitive(path)` | Whether a dotted configuration path is sensitive (via `mare.config_sensitive`, `mare.options[k].sensitive`, or sensitive key/segment names such as `api_key`, `headers`, `query`). |

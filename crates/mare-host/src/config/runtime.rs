@@ -59,8 +59,8 @@ impl Host {
         let k = self.kernel.clone();
         mare.set(
             "_plugin_sync",
-            lua.create_function(move |lua, (name, keys, values): (String, Vec<String>, Table)| {
-                plugin_sync(&k, lua, &name, &keys, &values)
+            lua.create_function(move |lua, (name, keys, values, running): (String, Vec<String>, Table, Table)| {
+                plugin_sync(&k, lua, &name, &keys, &values, &running)
             })?,
         )?;
         let k = self.kernel.clone();
@@ -165,7 +165,8 @@ fn all_live(k: &mare_kernel::Kernel, name: &str, t: &Table) -> bool {
 }
 
 /// The committed values of `keys` (absent ones removed) into the kernel's config copy and, when
-/// they all apply live, the running plugin's `cfg`. Only these keys: a concurrent write to another
+/// they all apply live, the values in effect (an absent key's declared default) into the running
+/// plugin's `cfg`. Only these keys: a concurrent write to another
 /// key is never overwritten from a stale snapshot.
 fn plugin_sync(
     k: &mare_kernel::Kernel,
@@ -173,6 +174,7 @@ fn plugin_sync(
     name: &str,
     keys: &[String],
     values: &Table,
+    effective: &Table,
 ) -> mlua::Result<()> {
     let mut cfg = k.config();
     if let Some(root) = cfg.as_object_mut() {
@@ -198,7 +200,7 @@ fn plugin_sync(
     });
     if let (true, Some(running)) = (live, k.plugin_cfg(name)) {
         for key in keys {
-            match values.raw_get::<Value>(key.as_str())? {
+            match effective.raw_get::<Value>(key.as_str())? {
                 Value::Table(v) if !whole(k, name, key) => {
                     let one = lua.create_table()?;
                     one.raw_set(key.as_str(), v)?;

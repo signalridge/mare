@@ -356,6 +356,11 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
         let h = env.host().user_config(false).no_session().build().await;
         expose(&h);
         exec(&h, "G = C:inject('guard')").await;
+        // a refused first write of an option with a default leaves the running value at that
+        // default, not nil (the rollback re-syncs an absent key as its declared default)
+        let first: String =
+            eval(&h, "local ok, e = pcall(mare.plugin, 'guard', { policy = 'never' }) return tostring(ok) .. ' ' .. G:read()").await;
+        assert_eq!(first, r#"false "ask""#, "running value after a refused first write");
         let write = |lua: &'static str| {
             let h = h.clone();
             async move { eval::<String>(&h, &format!("local ok, e = pcall(mare.plugin, 'guard', {{ policy = {lua} }}) return ok and 'ok' or tostring(e)")).await }
@@ -450,6 +455,63 @@ async fn an_invalid_core_value_is_reported_and_keeps_the_default() {
             eval(&h, "return mare.json.encode(mare._check_config({ reduce_motion = 'again', editor = 'ed' }, 'cli'))")
                 .await;
         assert_eq!(checked, r#"{"editor":"ed"}"#, "the command line layer drops it the same way");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// SPEC 5.8.2 第 4 条: `mare.config_clear(path)` clears one layer's override (`nil` cannot say
+/// "clear"). In a config file it removes what earlier files set, so the declared default applies;
+/// at runtime it removes the runtime write, so the startup configuration shows through again (not
+/// the default), with its source, the running value and an `option/changed`. Clearing a path
+/// nothing set is a no-op.
+///
+/// Reference tests: Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:2033` (removing a field
+/// lets the lower layer's definition show through) and
+/// `codex-rs/app-server/src/config_manager_service_tests.rs:756` (clearing a missing key is a
+/// no-op); dsh `packages/settings/settings/tests/configuration.spec.ts:22` (`unset` brings the
+/// default back); Kimi `packages/agent-core-v2/test/app/config/config.test.ts:631` (`set(k,
+/// undefined)` does not delete, an explicit replace does — the reason for a clear call).
+#[tokio::test]
+async fn config_clear_removes_one_layer_and_lets_the_one_below_show() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+        std::fs::write(env.config_dir().join("plugins/live.lua"), LIVE).unwrap();
+        std::fs::write(
+            env.config_dir().join("init.lua"),
+            "mare.setup { model = 'faux/echo', reduce_motion = true, border = 'single' }\n\
+             mare.plugin('live', { rate = 3, boot = 'z' })\n\
+             mare.config_clear('reduce_motion')\n\
+             mare.config_clear('plugins.live.boot')\n\
+             mare.config_clear('never_set')\n",
+        )
+        .unwrap();
+        let h = env.host().user_config(false).no_session().build().await;
+        expose(&h);
+        let (motion, src, boot): (String, bool, String) = eval(
+            &h,
+            "return tostring(mare.o.reduce_motion), mare.config_sources()['reduce_motion'] ~= nil, C:inject('live'):read('boot')",
+        )
+        .await;
+        assert_eq!((motion.as_str(), src, boot.as_str()), ("false", false, "a"), "cleared in the file: defaults");
+
+        exec(&h, "CHANGED = {} C:on('option/changed', function(e) CHANGED[#CHANGED + 1] = e.name .. '=' .. tostring(e.value) end)").await;
+        exec(&h, "mare.plugin('live', { rate = 5 }); mare.o.border = 'double'").await;
+        exec(&h, "mare.config_clear('plugins.live.rate'); mare.config_clear('border')").await;
+        let (rate, rate_layer, border): (i64, String, String) = eval(
+            &h,
+            "return C:inject('live'):read('rate'), mare.config_sources()['plugins.live.rate'].layer, mare.o.border",
+        )
+        .await;
+        assert_eq!(rate, 3, "the startup value shows through, not the default 1");
+        assert_ne!(rate_layer, "runtime", "its source is the startup layer again");
+        assert_eq!(border, "single");
+        assert_eq!(h.kernel.config()["plugins"]["live"]["rate"], 3);
+        let changed: Vec<String> = eval(&h, "return CHANGED").await;
+        assert!(changed.contains(&"plugins.live.rate=3".to_string()), "{changed:?}");
+        exec(&h, "mare.config_clear('plugins.live.rate')").await;
+        assert_eq!(eval::<i64>(&h, "return C:inject('live'):read('rate')").await, 3, "a second clear is a no-op");
         h.shutdown().await;
     })
     .await

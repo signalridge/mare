@@ -851,14 +851,39 @@ local function plugin_snapshot(name, t)
 	return snap
 end
 
--- the committed values of `keys` to the kernel copy and the running cfg (absent keys removed)
+-- the committed values of `keys` to the kernel copy (absent keys removed) and the running cfg
+-- (an absent key there is its declared default, as at startup)
 local function plugin_sync(name, keys)
 	local own = (C.plugins or {})[name] or {}
-	local values = {}
+	local defaults = (mare._plugin_defaults or {})[name] or {}
+	local values, running = {}, {}
 	for _, k in ipairs(keys) do
 		values[k] = mare._deepcopy(own[k])
+		if own[k] ~= nil then
+			running[k] = mare._deepcopy(own[k])
+		else
+			running[k] = mare._deepcopy(defaults[k])
+		end
 	end
-	mare._plugin_sync(name, keys, values)
+	mare._plugin_sync(name, keys, values, running)
+end
+
+-- path -> what the first runtime write of that option replaced (whether it existed, its value,
+-- the sources at and below it): `mare.config_clear` at runtime puts it back
+mare._runtime_base = mare._runtime_base or {}
+local function remember_base(path, existed, value, sources)
+	if mare._runtime_base[path] == nil then
+		mare._runtime_base[path] = { existed = existed, value = mare._deepcopy(value), sources = sources }
+	end
+end
+local function sources_at(path)
+	local out = {}
+	for sk, src in pairs(mare._sources) do
+		if sk == path or sk:sub(1, #path + 1) == path .. "." then
+			out[sk] = src
+		end
+	end
+	return out
 end
 
 local function plugin_restore(name, snap)
@@ -894,6 +919,82 @@ function mare._plugin_undo(name, snap, effective)
 	mare._plugin_notify(name, effective)
 end
 
+--- mare.config_clear(path): clear one layer's override (SPEC 5.8.2 第 4 条; `nil` cannot say
+--- "clear"). In a config file: the value at `path` (any depth) and its sources go, so the default or
+--- a later layer applies. At runtime: the runtime write of an option (`name` or
+--- `plugins.<plugin>.<option>`) goes and the startup configuration shows through again, with its
+--- source, applied and announced like a write. A path nothing set is a no-op.
+function mare.config_clear(path)
+	guard_option_write()
+	assert(type(path) == "string" and path ~= "", "config_clear: path must be a non-empty string")
+	if not runtime_write() then
+		local parts = {}
+		for part in path:gmatch("[^.]+") do
+			parts[#parts + 1] = part
+		end
+		local t = C
+		for i = 1, #parts - 1 do
+			t = type(t) == "table" and t[parts[i]] or nil
+		end
+		if type(t) == "table" then
+			t[parts[#parts]] = nil
+		end
+		clear_sources(path)
+		return
+	end
+	local plugin, key = path:match("^plugins%.([^.]+)%.([^.]+)$")
+	if not plugin and path:find(".", 1, true) then
+		error("config_clear at runtime takes a whole option: `name` or `plugins.<plugin>.<option>`", 2)
+	end
+	local base = mare._runtime_base[path]
+	if base == nil then
+		return -- nothing was written at runtime
+	end
+	mare._runtime_base[path] = nil
+	local function restore_sources()
+		clear_sources(path)
+		for sk, src in pairs(base.sources or {}) do
+			mare._sources[sk] = src
+		end
+	end
+	if not plugin then
+		if base.existed then
+			C[path] = mare._deepcopy(base.value)
+		else
+			C[path] = nil
+		end
+		restore_sources()
+		if mare._option_changed then
+			mare._option_changed(path, mare.o[path])
+		end
+		return
+	end
+	C.plugins = C.plugins or {}
+	C.plugins[plugin] = C.plugins[plugin] or {}
+	local own = C.plugins[plugin]
+	local snap = plugin_snapshot(plugin, { [key] = true })
+	if base.existed then
+		own[key] = mare._deepcopy(base.value)
+	else
+		own[key] = nil
+	end
+	restore_sources()
+	if mare._plugin_apply then
+		plugin_sync(plugin, { key })
+		local value = own[key]
+		if value == nil then
+			value = mare._deepcopy(((mare._plugin_defaults or {})[plugin] or {})[key])
+		end
+		local ok, err = pcall(mare._plugin_apply, plugin, { [key] = value })
+		if not ok then
+			plugin_restore(plugin, snap)
+			mare._runtime_base[path] = base
+			error(err, 2)
+		end
+		mare._plugin_notify(plugin, { [key] = value })
+	end
+end
+
 --- mare.plugin(name, opts): deep-merge over the plugin's default opts
 function mare.plugin(name, t)
 	guard_option_write()
@@ -911,6 +1012,18 @@ function mare.plugin(name, t)
 	C.plugins = C.plugins or {}
 	C.plugins[name] = C.plugins[name] or {}
 	local snap = runtime and plugin_snapshot(name, t or {}) or nil
+	if snap then
+		for _, k in ipairs(snap.keys) do
+			local path = "plugins." .. name .. "." .. k
+			local srcs = {}
+			for sk, src in pairs(snap.sources) do
+				if sk == path or sk:sub(1, #path + 1) == path .. "." then
+					srcs[sk] = src
+				end
+			end
+			remember_base(path, snap.existed[k], snap.old[k], srcs)
+		end
+	end
 	local own = C.plugins[name]
 	merge(own, t or {})
 	local schema = mare._plugin_schemas[name] or {}
@@ -1081,6 +1194,7 @@ mare.o = setmetatable({}, {
 			if #problems > 0 then
 				error(table.concat(problems, "; "), 2)
 			end
+			remember_base(name, C[name] ~= nil, C[name], sources_at(name))
 		end
 		C[name] = value
 		record(name, mare._layer_runtime or nil, where())

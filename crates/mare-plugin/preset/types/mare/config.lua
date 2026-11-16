@@ -59,14 +59,22 @@
 ---@field max_depth? integer maximum edges from the root (default 4; zero disables delegation)
 
 --- Layers, lowest first: defaults < state.json < user init.lua < project .mare/init.lua
---- < env `MARE_<NAME>` < CLI `--set name=value`. Unknown names / wrong types only warn
---- (did-you-mean), they never fail; `/config` shows each value with its source and file:line.
+--- < env `MARE_<NAME>` < CLI `--set name=value`. An unknown name warns (did-you-mean); a wrong
+--- type or value is reported and keeps the default (`--strict-config` refuses to start on either);
+--- `/config` shows each value with its source and file:line.
 ---@param opts mare.SetupOpts
 function mare.setup(opts) end
 --- Override a plugin's default config (lazy.nvim merge: tables merge recursively, lists replace).
 ---@param name string
 ---@param overrides table
 function mare.plugin(name, overrides) end
+--- Clear one layer's override at `path` (`nil` cannot say "clear"). In a config file the value
+--- (any depth, e.g. `"plugins.web.search.engine"`) and its sources go, so the default or a later
+--- layer applies. At runtime the runtime write of a whole option (`"name"` or
+--- `"plugins.<plugin>.<option>"`) goes and the startup configuration shows through again, applied
+--- and announced like a write. Clearing what nothing set does nothing.
+---@param path string
+function mare.config_clear(path) end
 --- Hide a configuration path and all its descendants in `/config` diagnostics (for example,
 --- `plugins.myplugin.private_value`). This does not encrypt the configuration or redact arbitrary
 --- plugin output. Marks are retained during config reloads.
