@@ -313,6 +313,7 @@ local STOPS = {
 	model_context_window_exceeded = "length",
 	pause_turn = "paused",
 	refusal = "filtered",
+	sensitive = "filtered",
 }
 
 local function malformed(what)
@@ -572,7 +573,8 @@ function M.new_parser(sink, on_error, opts)
 		local msg = { role = "assistant", content = content, usage = P.usage, stop_reason = P.stop or "stop" }
 		if P.stop == "filtered" then
 			-- show the refusal (pi anthropic-messages.ts:1946-1949); there may be no text at all
-			msg.error = "the model declined to answer (refusal)"
+			msg.error = ("the model declined to answer (%s)"):format(P.raw_stop or "refusal")
+			msg.raw_stop_reason = P.raw_stop
 		elseif P.stop == "other" then
 			msg.raw_stop_reason = P.raw_stop
 		end

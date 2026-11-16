@@ -1009,3 +1009,31 @@ async fn responses_drop_fields_skips_reply_left_retry() {
     })
     .await
 }
+
+/// Anthropic `stop_reason: "sensitive"` with empty content must map to `stop_reason: "filtered"`
+/// (never retried as a server error) and preserve `raw_stop_reason: "sensitive"`.
+#[tokio::test]
+async fn anthropic_sensitive_stop_reason_is_non_retryable_filtered_and_preserves_raw() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let sensitive_sse = "\
+event: message_start\n\
+data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_sensitive\",\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\n\
+event: message_delta\n\
+data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"sensitive\"},\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}\n\n\
+event: message_stop\n\
+data: {\"type\":\"message_stop\"}\n\n";
+        server.route("/anthropic", vec![Resp::sse(sensitive_sse), Resp::sse(sensitive_sse)]);
+        let h = provider_host(&mut env, &server, json!({ "plugins": { "llm": { "retries": 2 } } })).await;
+
+        let m = ask(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_eq!(m["stop_reason"], "filtered", "{m}");
+        assert_eq!(m["raw_stop_reason"], "sensitive", "{m}");
+        assert!(m["error"].as_str().is_some_and(|e| e.contains("sensitive")), "{m}");
+        assert_eq!(server.count("/anthropic"), 1, "sensitive stop_reason must not be retried: {m}");
+
+        h.shutdown().await;
+    })
+    .await
+}
