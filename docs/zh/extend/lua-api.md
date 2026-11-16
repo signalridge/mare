@@ -256,7 +256,6 @@
 | `ctx.llm:classify(err, cancelled)` | The shared error classifier (SPEC §8.1, after pi utils/retry.ts): user cancel → non-retryable limits → retryable → context overflow. |
 | `ctx.llm:http_error(label, resp, opts)` | An error table for a non-2xx provider response: message/code/type, Retry-After (seconds, HTTP date, retry-after-ms), x-should-retry, context overflow, 413 body too large, 401/403 auth. |
 | `ctx.llm:close_response(resp)` | Close a provider response now (its connection is released at once, not at GC); a response without `close` (a transport plugin's) is left alone. |
-| `ctx.llm:with_response(resp, fn)` | Run `fn(resp)` and close the response on every exit (end, error, cancel); errors re-raised. |
 | `ctx.llm:stream_error(label, e, opts)` | A provider's mid-stream error event as an error table classified like an HTTP error: `code`, `type`, `status` go through the same mapping (overflow, quota, rate limit, overloaded, auth). |
 | `ctx.llm:transform_messages(messages, model, tools, policy)` | The history as the target model will see it (never written back): other models' thinking → text (no signatures), tool ids normalized, calls to tools no longer offered → text, images → paths when the model takes none. |
 | `ctx.llm:fingerprint(req)` | The crash-guard key of a request (session, model, tail of the history). |
