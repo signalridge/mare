@@ -25,6 +25,7 @@ mod opencode_go;
 mod opencode_recordings;
 mod openrouter_cache;
 mod params;
+mod pi_port;
 mod protocol_quirks;
 mod reasoning;
 mod request_shape;
