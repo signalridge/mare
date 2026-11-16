@@ -285,10 +285,21 @@ local function line_diff(expected, actual)
 	return table.concat(out, "\n")
 end
 
+local function fnv1a_hex(s)
+	local h = 2166136261
+	for i = 1, #s do
+		h = ((h ~ string.byte(s, i)) * 16777619) & 0xffffffff
+	end
+	return string.format("%08x", h)
+end
+
 local function sanitize_snapshot_name(name)
 	local safe = name:gsub("[^%w%-_]+", "_"):gsub("^_+", ""):gsub("_+$", "")
 	if safe == "" then
-		return "snapshot"
+		safe = "snapshot"
+	end
+	if safe ~= name then
+		return safe .. "_" .. fnv1a_hex(name)
 	end
 	return safe
 end
@@ -343,6 +354,18 @@ function expect.snapshot(value, name)
 	local snap_dir = spec_dir ~= "" and (spec_dir .. "/snapshots") or "snapshots"
 	local snap_path = snap_dir .. "/" .. spec_stem .. "__" .. safe_name .. ".snap"
 	local pending_path = snap_path .. ".new"
+
+	active_spec.used_snapshots = active_spec.used_snapshots or {}
+	if active_spec.used_snapshots[snap_path] ~= nil then
+		error(
+			"snapshot name collision: "
+				.. snap_path
+				.. " already used by "
+				.. tostring(active_spec.used_snapshots[snap_path]),
+			2
+		)
+	end
+	active_spec.used_snapshots[snap_path] = snap_name
 
 	local actual_body = serialize_snapshot(value)
 	local existing_raw = snapshot_io.read_file(snap_path)

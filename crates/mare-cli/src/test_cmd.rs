@@ -145,6 +145,11 @@ pub(crate) async fn run(
         Ok(2)
     } else if !failures.is_empty() {
         Ok(1)
+    } else if let Some(pattern) = filter
+        && total_cases == 0
+    {
+        eprintln!("mare test: no tests matched filter {pattern:?}");
+        Ok(2)
     } else {
         Ok(0)
     }

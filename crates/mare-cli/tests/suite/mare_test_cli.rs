@@ -79,6 +79,13 @@ end)
     let (code, stdout, stderr) = run_mare_test(&proj, &home, &["--no-plugins", "tests/pass_spec.lua"], &[]);
     let combined = format!("{stdout}\n{stderr}");
     assert_eq!(code, Some(0), "expected exit 0 for single passing spec:\n{combined}");
+
+    // 4. --filter matching 0 tests returns exit code 2 with a clear message.
+    let (code, stdout, stderr) =
+        run_mare_test(&proj, &home, &["--no-plugins", "--filter", "nonexistent_filter_xyz"], &[]);
+    let combined = format!("{stdout}\n{stderr}");
+    assert_eq!(code, Some(2), "expected exit 2 when --filter matches 0 tests:\n{combined}");
+    assert!(combined.contains("no tests matched filter"), "expected clear filter message:\n{combined}");
 }
 
 #[test]
@@ -170,4 +177,46 @@ end)
     assert_eq!(code, Some(1), "expected exit 1 on snapshot mismatch:\n{combined}");
     assert!(pending_file.exists(), ".snap.new should be written on mismatch");
     assert!(combined.contains("-"), "expected diff in output:\n{combined}");
+}
+
+#[test]
+fn mare_test_snapshot_names_with_punctuation_do_not_collide() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let proj = tmp.path().join("proj");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(proj.join("tests")).unwrap();
+
+    std::fs::write(
+        proj.join("tests/collide_spec.lua"),
+        r#"local describe, it, expect = mare.test.describe, mare.test.it, mare.test.expect
+describe("collision", function()
+    it("keeps slash and colon distinct", function()
+        expect.snapshot("slash_val", "a/b")
+        expect.snapshot("colon_val", "a:b")
+    end)
+    it("keeps space and underscore distinct", function()
+        expect.snapshot("space_val", "a b")
+        expect.snapshot("under_val", "a_b")
+    end)
+end)
+"#,
+    )
+    .unwrap();
+
+    let (code, stdout, stderr) = run_mare_test(&proj, &home, &["--no-plugins", "--update-snapshots"], &[]);
+    let combined = format!("{stdout}\n{stderr}");
+    assert_eq!(code, Some(0), "expected exit 0 creating distinct snapshots:\n{combined}");
+
+    let snap_dir = proj.join("tests/snapshots");
+    let snap_count = std::fs::read_dir(&snap_dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "snap"))
+        .count();
+    assert_eq!(snap_count, 4, "expected 4 distinct .snap files, found {snap_count}");
+
+    let (code, stdout, stderr) = run_mare_test(&proj, &home, &["--no-plugins"], &[("MARE_UPDATE_SNAPSHOTS", "no")]);
+    let combined = format!("{stdout}\n{stderr}");
+    assert_eq!(code, Some(0), "expected exit 0 verifying all 4 distinct snapshots:\n{combined}");
 }
