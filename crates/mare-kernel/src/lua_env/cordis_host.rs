@@ -126,6 +126,10 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     let t = lua.create_table()?;
     let k = kernel.clone();
     t.set("capture", lua.create_function(move |lua, ()| Ok(Scope::capture(lua, k.clone())))?)?;
+    // CK-2 interface §7: the row list (cordis-ext) and the owner / events / definition / reload
+    // primitives (mare-fix)
+    t.set("rows", crate::plugins::rows::rows_prim(lua, kernel.clone())?)?;
+    crate::plugins::prims::add_prims(lua, &t, kernel.clone())?;
     let root = Scope::root(kernel);
     t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task"))?)?;
     Ok(t)
