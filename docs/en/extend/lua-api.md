@@ -211,7 +211,7 @@ Defined in `types/mare/services/llm.gen.lua`, `types/mare/services/llm.lua`.
 | `ctx.llm:cancel_side_requests(session_id)` | Optional lifecycle extension: cancel auxiliary requests belonging to a session. |
 | `ctx.llm:side_requests_pending(session_id)` | Optional lifecycle extension: whether auxiliary requests still belong to a session. |
 | `ctx.llm:register_provider(p)` |  |
-| `ctx.llm:providers()` |  |
+| `ctx.llm:providers()` | What each registered provider is, as data (never its functions). |
 | `ctx.llm:provider_config(name)` | A provider's merged config (`mare.config.providers[name]`); may carry secrets. |
 | `ctx.llm:login_io(lio)` | The login io for an interactive login: `lio` completed with the connected UI's say/ask/choose. |
 | `ctx.llm:no_browser()` | Whether this frontend cannot open a browser (headless, SSH): logins pick a device flow. |
@@ -554,6 +554,7 @@ Defined in `types/mare.lua`, `types/mare/config.lua`, `types/mare/loader.lua`, `
 | `mare.reload_version()` | The host's reload state as an opaque string: it changes with every config or plugin reload (and while one is running or incomplete). Compare it with an earlier value to tell whether a cached decision (e.g. a tool approval) predates a reload. `"closed"` once the host is gone. |
 | `mare.deprecate(old, new, version)` | Mark an API deprecated (Neovim `vim.deprecate`): call it from the old function; warns once per call site, naming the caller. Returns the message, or nil when already shown. |
 | `mare.error(code, message, data)` | A mare.Error value to raise with `error(value, 0)`: a core code or one the service declares (`<service>.<name>`), with data its declaration describes. It keeps its fields through service proxies, ctx:call_service and mare.exec.run. |
+| `mare.shared(name)` | One table per name for the life of the Lua VM, the same for every plugin and kept across plugin reloads and provider replacement: state the providers of one contract share (the session holds: `mare.shared("session.holds")`). |
 | `mare.log(level, msg)` |  |
 | `mare.date(fmt, ms)` |  |
 

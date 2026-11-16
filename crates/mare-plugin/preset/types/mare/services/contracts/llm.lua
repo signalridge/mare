@@ -136,7 +136,9 @@ return {
 				access = "peer",
 			},
 			select_model = {
-				doc = "set_model with history restoration flags (provider plumbing).",
+				doc = "set_model with history restoration flags (provider plumbing). Every model selection "
+					.. "goes through it (set_model, restoration, tree navigation): a replacement provider puts "
+					.. "its constraints here; overriding set_model without select_model is refused.",
 				expose = "spi",
 				authorizes = "set_model",
 				errors = { "unknown_model", "model_unavailable" },

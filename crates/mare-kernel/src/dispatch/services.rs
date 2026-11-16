@@ -351,6 +351,24 @@ impl Kernel {
                     }
                 }
             }
+            // a method that performs another's operation (`authorizes`: select_model performs
+            // set_model, and restoration and tree navigation use it) is where a provider puts its
+            // constraint: overriding the public one alone would leave those paths unconstrained
+            let own = |key: &str| matches!(table.raw_get::<Value>(key), Ok(Value::Function(_)));
+            let mut performers: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
+            for (method, spec) in &contract.methods {
+                if let Some(public) = &spec.authorizes {
+                    performers.entry(public.as_str()).or_default().push(method.as_str());
+                }
+            }
+            for (public, methods) in performers {
+                if own(public) && !methods.iter().any(|method| own(method)) {
+                    let list = methods.join("`, `");
+                    return Err(mlua::Error::runtime(format!(
+                        "service `{name}` overrides `{public}` without `{list}`: every `{public}` goes through them (restoration and tree navigation too), so a constraint belongs there"
+                    )));
+                }
+            }
             // a full contract is the whole public surface: a function it does not declare is
             // either declared (lua/spi) or kept local to the provider (SPEC 5.8.1 part one)
             if contract.full {

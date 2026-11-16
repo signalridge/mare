@@ -453,29 +453,55 @@ async fn a_replacement_provider_constrains_the_public_setter_and_restoration_ali
             "constrained.jsonl",
             &[msg("m1", None, "user", "TARGET"), json!({"type":"model", "model":"faux/echo2", "at":"m1"})],
         );
+        // a tree: the m2 branch records faux/echo2, the m3 branch does not
+        let tree = env.write_session(
+            "tree.jsonl",
+            &[
+                msg("m1", None, "user", "ROOT"),
+                msg("m2", Some("m1"), "user", "TWO"),
+                json!({"type":"model", "model":"faux/echo2", "at":"m2"}),
+                msg("m3", Some("m1"), "user", "THREE"),
+            ],
+        );
         let host = env.host().faux(json!([])).build().await;
         expose(&host);
         global(&host, "L", host.service_table("llm").unwrap());
         global(&host, "TARGET", target.to_string_lossy().to_string());
+        global(&host, "TREE", tree.to_string_lossy().to_string());
         exec(
             &host,
             r#"
             local builtin = L
             local replacement = setmetatable({
                 select_model = function(self, caller, ref, opts)
+                    -- record every selection that reaches the constraint, and the refusals
+                    TRIED[#TRIED + 1] = ref
                     if ref == 'faux/echo2' then
+                        REFUSED[#REFUSED + 1] = ref
                         error({ code = 'llm.model_unavailable', message = 'faux/echo2 is not offered here' }, 0)
                     end
                     return builtin.select_model(self, caller, ref, opts)
                 end,
             }, { __index = builtin })
+            TRIED, REFUSED = {}, {}
             REMOVE = C:provide('llm', replacement)
             local P = C:inject('llm')
             local ok, err = pcall(P.set_model, P, 'faux/echo2', { save = false })
             assert(not ok and tostring(err):find('not offered here', 1, true), tostring(err))
             assert(P:set_model('faux/echo', { save = false }).ref == 'faux/echo')
+            local refused_load = #REFUSED
             assert(S:load(nil, TARGET))
+            assert(#REFUSED == refused_load + 1, 'restoration did not go through select_model')
             assert(P:current().ref == 'faux/echo', 'restoration went around the provider constraint')
+            -- tree navigation restores the branch's model through the same select_model
+            assert(S:load(nil, TREE))
+            local refused_before = #REFUSED
+            local ok, err = pcall(S.set_leaf, S, nil, 'm2')
+            -- the navigation reached the replacement's select_model with the branch's model, and
+            -- that refusal is what kept the model (not some other failure of set_leaf)
+            assert(#REFUSED == refused_before + 1 and REFUSED[#REFUSED] == 'faux/echo2',
+                'tree navigation did not go through select_model: ' .. tostring(ok) .. ' ' .. tostring(err))
+            assert(P:current().ref == 'faux/echo', 'tree navigation went around the provider constraint')
             assert(REMOVE())
         "#,
         )
@@ -894,6 +920,31 @@ async fn optional_methods_exist_for_lua_and_json_alike() {
         )
         .await;
         assert_eq!(seen, "false|nil");
+        host.shutdown().await;
+    })
+    .await
+}
+
+/// Every model selection goes through select_model (its contract: authorizes = set_model), so a
+/// replacement provider that overrides set_model but not select_model would leave restoration
+/// and tree navigation unconstrained: such a provider is refused at registration (API2c 8).
+#[tokio::test]
+async fn a_replacement_overriding_only_the_public_setter_is_refused() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        global(&host, "L", host.service_table("llm").unwrap());
+        let refused: String = eval(
+            &host,
+            r#"local replacement = setmetatable({
+                   set_model = function(self, caller, ref, opts) return L.set_model(self, caller, ref, opts) end,
+               }, { __index = L })
+               local ok, e = pcall(C.provide, C, 'llm', replacement)
+               return ok and 'accepted' or tostring(e)"#,
+        )
+        .await;
+        assert!(refused.contains("select_model"), "{refused}");
         host.shutdown().await;
     })
     .await
