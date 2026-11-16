@@ -162,7 +162,7 @@ mare 以请求的形式发送这些回调。对每一个都要用结果或错误
 
 | 回调 | 参数 | 结果 |
 |---|---|---|
-| `tool.call` | `{name, callId, arguments}` | `{content, isError?}`。`content` 是字符串，或 `{type:"text", text}` 与 `{type:"image", data, mime}` 块的列表。缺失或无效的 `content` 会变成工具错误，绝不会变成空的成功。 |
+| `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`。`content` 是字符串，或 `{type:"text", text}` 与 `{type:"image", data, mime}` 块的列表。缺失或无效的 `content` 会变成工具错误，绝不会变成空的成功。当工具批次的每个结果都设置 `terminate: true` 时，运行会停止而不再询问模型（仍由 `agent/turn-stopping` 决定）。 |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
 | `hook.call` | `{event, mode, args}` | `{value?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}`（`null` = 已取消） |

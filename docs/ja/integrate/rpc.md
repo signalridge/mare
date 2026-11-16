@@ -162,7 +162,7 @@ mare はこれらをリクエストとして送ります。それぞれに、結
 
 | コールバック | パラメーター | 結果 |
 |---|---|---|
-| `tool.call` | `{name, callId, arguments}` | `{content, isError?}`。`content` は文字列、または `{type:"text", text}` と `{type:"image", data, mime}` のブロックのリストです。`content` がない、または不正な場合は、空の成功ではなくツールエラーになります。 |
+| `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`。`content` は文字列、または `{type:"text", text}` と `{type:"image", data, mime}` のブロックのリストです。`content` がない、または不正な場合は、空の成功ではなくツールエラーになります。ツールバッチのすべての結果が `terminate: true` を設定した場合、モデルに再度問い合わせずに実行を停止します（`agent/turn-stopping` が最終決定します）。 |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
 | `hook.call` | `{event, mode, args}` | `{value?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = 取り消し) |

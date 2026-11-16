@@ -162,7 +162,7 @@ mare sends these as requests. Answer each with a result or an error.
 
 | Callback | Params | Result |
 |---|---|---|
-| `tool.call` | `{name, callId, arguments}` | `{content, isError?}`. `content` is a string or a list of `{type:"text", text}` and `{type:"image", data, mime}` blocks. A missing or invalid `content` becomes a tool error, never an empty success. |
+| `tool.call` | `{name, callId, arguments}` | `{content, isError?, terminate?}`. `content` is a string or a list of `{type:"text", text}` and `{type:"image", data, mime}` blocks. A missing or invalid `content` becomes a tool error, never an empty success. When every result of a tool batch sets `terminate: true`, the run stops instead of asking the model again (`agent/turn-stopping` still decides). |
 | `approval.request` | `{kind: "tool"\|"network", callId?, tool?, arguments, command?, diff?, host?, cwd, reason?, sideEffect?, unconfined, proposedAmendment?}` | `{decision, amendment?, reason?}` |
 | `hook.call` | `{event, mode, args}` | `{value?}` |
 | `ui.select` | `{title, body?, items: [{label, detail?}], selected?}` | `{index}` (`null` = cancelled) |
