@@ -604,7 +604,18 @@ pub fn rpc_methods(lua: &Lua, contracts: Value) -> mlua::Result<BTreeMap<String,
 /// Mark the positional Lua arguments with the shapes their shaped JSON object has
 /// (lua::apply_shape): named parameters by name, the trailing opts table field by field.
 pub(crate) fn mark_arguments(lua: &Lua, spec: &MethodSpec, args: &mlua::MultiValue, object: &Json) -> mlua::Result<()> {
-    let mut marks = mare_shared::lua::ShapeMarks::default();
+    // check first, change nothing: a call refused for a conflict leaves the caller's tables alone
+    mark_arguments_with(lua, spec, args, object, mare_shared::lua::ShapeMarks::dry())?;
+    mark_arguments_with(lua, spec, args, object, mare_shared::lua::ShapeMarks::default())
+}
+
+fn mark_arguments_with(
+    lua: &Lua,
+    spec: &MethodSpec,
+    args: &mlua::MultiValue,
+    object: &Json,
+    mut marks: mare_shared::lua::ShapeMarks,
+) -> mlua::Result<()> {
     for (index, value) in args.iter().enumerate() {
         match spec.order.get(index) {
             Some(key) => {

@@ -1258,7 +1258,15 @@ pub fn apply_shape(lua: &Lua, value: &Value, shaped: &serde_json::Value) -> mlua
 
 /// What each table was shaped as during one delivery (see [`apply_shape`]).
 #[derive(Default)]
-pub struct ShapeMarks(std::collections::HashMap<usize, serde_json::Value>);
+pub struct ShapeMarks(std::collections::HashMap<usize, serde_json::Value>, bool);
+
+impl ShapeMarks {
+    /// Marks that only check: the same conflicts are found, no table is changed (a delivery that
+    /// may still be refused checks first, so a refused call leaves the caller's tables alone).
+    pub fn dry() -> Self {
+        Self(Default::default(), true)
+    }
+}
 
 pub fn apply_shape_with(
     lua: &Lua,
@@ -1298,13 +1306,13 @@ fn mark(lua: &Lua, value: &Value, shaped: &serde_json::Value, marks: &mut ShapeM
     marks.0.insert(pointer, shaped.clone());
     match shaped {
         serde_json::Value::Array(items) if items.is_empty() => {
-            if table.is_empty() {
+            if table.is_empty() && !marks.1 {
                 table.set_metatable(Some(lua.array_metatable()))?;
             }
             return Ok(true);
         }
         serde_json::Value::Object(map) if map.is_empty() => {
-            if table.is_empty() && table.metatable().is_some_and(|meta| meta == lua.array_metatable()) {
+            if !marks.1 && table.is_empty() && table.metatable().is_some_and(|meta| meta == lua.array_metatable()) {
                 table.set_metatable(None)?;
             }
             return Ok(true);
@@ -1326,6 +1334,9 @@ fn mark(lua: &Lua, value: &Value, shaped: &serde_json::Value, marks: &mut ShapeM
         if !mark(lua, &field, child, marks)? {
             // shared with a place that needs other shapes: this place gets its own copy
             let Value::Table(shared) = field else { continue };
+            if marks.1 {
+                continue;
+            }
             let copy = Value::Table(copy_table(lua, &shared)?);
             mark(lua, &copy, child, marks)?;
             table.raw_set(key, copy)?;

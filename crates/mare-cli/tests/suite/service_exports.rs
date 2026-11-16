@@ -723,6 +723,15 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
         )
         .await;
         assert_eq!(same, "false|nil");
+        // a refused call leaves the caller's tables as they were (lazy#44 #7: the positional
+        // argument's empty table had been marked as an array before the conflict was found)
+        let untouched: String = eval(
+            &host,
+            "local p = { b = {} } local before = mare.json.encode(p) pcall(P.alias_in, P, p, p) \
+             return before .. '|' .. mare.json.encode(p)",
+        )
+        .await;
+        assert_eq!(untouched, r#"{"b":{}}|{"b":{}}"#);
         // a JSON caller: arrays where the schema says array, objects where it says object; the
         // untyped field keeps the old encoding (an empty table is an object)
         let listed: String = eval(&host, "return mare.json.encode(C:call_service('shape', 'list', {}))").await;
