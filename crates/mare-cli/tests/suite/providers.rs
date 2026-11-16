@@ -13,6 +13,7 @@ mod anthropic_cache_usage;
 mod auth;
 mod cache_retention;
 mod codex_retry;
+mod dsh_recovery;
 mod errors;
 mod finish_and_usage;
 mod golden_wire;
