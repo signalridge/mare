@@ -191,9 +191,10 @@ async fn supersede_cancel_timeout_and_invalid_nodes_keep_source() {
             assert(old_token:is_cancelled())
             release_tx:send(true)
             assert(done_rx:recv())
-            assert(C.ui:markdown_snapshot("edit") == nil and C.ui:markdown_snapshot("old-session") == nil and late_updates == 0)
+            assert(C.ui:markdown_snapshot("edit") == nil and C.ui:markdown_snapshot("old-session") == nil)
             C.ui:markdown_document("new-session", "```delayed\nnew\n```", {on_update=watch_doc()})
             assert(wait("new-session").generation > old_generation)
+            assert(late_updates == 0, "old-session delivered late update after session/new")
         "##,
         )
         .await;
@@ -323,6 +324,7 @@ mod pty_graphics {
         pty: PtySession,
         session_report: PathBuf,
         new_report: PathBuf,
+        reflow_report: PathBuf,
         cancel_started: PathBuf,
     }
 
@@ -351,6 +353,7 @@ mod pty_graphics {
         let (cmd, caps_report) = cmd.report("ui/caps");
         let (cmd, ready_report) = cmd.report("ui/ready");
         let (cmd, new_report) = cmd.report("session/new");
+        let (cmd, reflow_report) = cmd.report("ui/reflow");
         let cmd = cmd.respond(move |buf| {
             if !answered_cb.load(Ordering::Relaxed)
                 && find_subslice(buf, b"\x1b[c").is_some()
@@ -372,7 +375,7 @@ mod pty_graphics {
         let expected = if images { "kitty" } else { "none" };
         assert_eq!(caps["images"], expected, "caps: {caps}");
         p.wait_file(&ready_report);
-        PresentationPty { pty: p, session_report, new_report, cancel_started }
+        PresentationPty { pty: p, session_report, new_report, reflow_report, cancel_started }
     }
 
     #[test]
@@ -450,22 +453,30 @@ mod pty_graphics {
             { "text": body, "delay_ms": 30 },
             { "text": "```drawing\nnew generation\n```" }
         ]);
-        let PresentationPty { pty: mut p, cancel_started, .. } =
+        let PresentationPty { pty: mut p, cancel_started, reflow_report, .. } =
             start_presentation_pty(script, &["--no-session"], true, false);
         p.send(b"cancel diagram\r");
         p.wait_raw("CANCEL-TAIL", |raw| find_subslice(raw, b"CANCEL-TAIL").is_some());
         p.wait_file(&cancel_started);
         p.send(b"\x03");
         p.wait_text("interrupted", |s| s.to_ascii_lowercase().contains("interrupted"));
-        // Timing-independent terminal output barrier: `slow-cancel` yields once after
-        // `r.cancel:wait()` so any late render delivery is queued ahead of `ctx.ui:invalidate("cancel-barrier")`
-        // on the `UiCmd` FIFO. Seeing `CANCEL-BARRIER-1` in the PTY stream proves the TUI render
-        // loop processed all prior UI commands and flushed that frame. Draining via `wait_exit`
-        // after the next turn ensures no late `variant_png` (`size.0 < size.1`) was emitted.
+        // Timing-independent terminal output barrier: `slow-cancel` yields after `r.cancel:wait()`
+        // so any late render delivery is queued ahead of `ctx.ui:invalidate("cancel-barrier")`
+        // on the `UiCmd` FIFO. Then trigger a resize reflow (`ui/reflow`) so any debounced
+        // `BlockUpdate` replay and background image preparation run before we proceed, and again
+        // after the next turn's image so cached images are flushed before `wait_exit` drains PTY.
         p.wait_raw("CANCEL-BARRIER-1", |raw| find_subslice(raw, b"CANCEL-BARRIER-1").is_some());
+        let _ = std::fs::remove_file(&reflow_report);
+        p.resize(99, 30);
+        p.wait_file(&reflow_report);
         assert!(image_records(&p.bytes()).is_empty(), "cancelled occurrence produced late image bytes");
         p.send(b"next\r");
         p.wait_raw("next turn image", |raw| !image_records(raw).is_empty());
+        let mark = p.bytes().len();
+        let _ = std::fs::remove_file(&reflow_report);
+        p.resize(98, 30);
+        p.wait_file(&reflow_report);
+        p.wait_raw("rescaled next turn image", |raw| !image_records(&raw[mark..]).is_empty());
         p.send(b"\x03\x03");
         p.wait_exit(15);
         let recs = image_records(&p.bytes());
@@ -507,7 +518,7 @@ mod pty_graphics {
             { "text": "```drawing\nslow-cancel\n```\n\nAFTER-GEN" },
             { "text": "```drawing\nnew scope\n```" }
         ]);
-        let PresentationPty { pty: mut p, new_report, cancel_started, .. } =
+        let PresentationPty { pty: mut p, new_report, reflow_report, cancel_started, .. } =
             start_presentation_pty(script, &["--no-session"], true, false);
         p.send(b"old scope\r");
         p.wait_raw("AFTER-GEN", |raw| find_subslice(raw, b"AFTER-GEN").is_some());
@@ -517,11 +528,19 @@ mod pty_graphics {
         p.wait_screen("/new", |s| s.contains("/new"));
         p.send(b"\r");
         p.wait_file(&new_report);
-        // Same `UiCmd` FIFO barrier + PTY exit drain as `cancelled_turn_and_no_image_terminal`.
+        // Same `UiCmd` FIFO barrier + resize reflow + PTY exit drain as `cancelled_turn_and_no_image_terminal`.
         p.wait_raw("CANCEL-BARRIER-1", |raw| find_subslice(raw, b"CANCEL-BARRIER-1").is_some());
+        let _ = std::fs::remove_file(&reflow_report);
+        p.resize(99, 30);
+        p.wait_file(&reflow_report);
         assert!(image_records(&p.bytes()).is_empty(), "old generation emitted a late graph");
         p.send(b"new scope\r");
         p.wait_raw("new scope image", |raw| !image_records(raw).is_empty());
+        let mark = p.bytes().len();
+        let _ = std::fs::remove_file(&reflow_report);
+        p.resize(98, 30);
+        p.wait_file(&reflow_report);
+        p.wait_raw("rescaled new scope image", |raw| !image_records(&raw[mark..]).is_empty());
         p.send(b"\x03\x03");
         p.wait_exit(15);
         let recs = image_records(&p.bytes());

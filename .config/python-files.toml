@@ -3,9 +3,19 @@
 # must not exceed `max_lines`, and `crates/**/tests/` may only hold `migrating` entries.
 
 [[file]]
+path = "scripts/check_commit_evidence.py"
+category = "check"
+max_lines = 1426
+
+[[file]]
+path = "scripts/check_coverage_floors.py"
+category = "check"
+max_lines = 1043
+
+[[file]]
 path = "scripts/check_lua_public_api.py"
 category = "check"
-max_lines = 515
+max_lines = 565
 
 [[file]]
 path = "scripts/check_python.py"
@@ -13,9 +23,19 @@ category = "check"
 max_lines = 304
 
 [[file]]
+path = "scripts/check_ui_ratchet.py"
+category = "check"
+max_lines = 1380
+
+[[file]]
 path = "scripts/test_accept.py"
 category = "check"
-max_lines = 164
+max_lines = 631
+
+[[file]]
+path = "scripts/test_gen_docs.py"
+category = "check"
+max_lines = 63
 
 [[file]]
 path = "scripts/bench.py"
@@ -53,12 +73,6 @@ max_lines = 105
 id = "L4"
 
 [[file]]
-path = "scripts/test_lua_regressions.py"
-category = "migrating"
-max_lines = 346
-id = "L5"
-
-[[file]]
 path = "scripts/gen_options.py"
 category = "migrating"
 max_lines = 136
@@ -67,7 +81,7 @@ id = "L6"
 [[file]]
 path = "scripts/gen_docs.py"
 category = "migrating"
-max_lines = 626
+max_lines = 690
 id = "L7"
 
 [[file]]

@@ -10,12 +10,12 @@ return {
 		local turn_ended = false
 		local turn_tx, turn_rx = mare.task.channel()
 		ctx:on("agent/end", function()
-			turn_ended = true
-			turn_tx:send(true)
 			local p = mare.env("PRESENTATION_SESSION_REPORT")
 			if p then
 				mare.fs.write(p, mare.json.encode(ctx.session:info()))
 			end
+			turn_ended = true
+			turn_tx:send(true)
 		end)
 		local slow_done_tx, slow_done_rx = mare.task.channel()
 		local cancel_seq, cancel_barrier = 0, nil
@@ -39,6 +39,7 @@ return {
 					end
 					r.cancel:wait()
 					mare.task.spawn(function()
+						mare.task.yield()
 						mare.task.yield()
 						cancel_barrier = "CANCEL-BARRIER-" .. seq
 						ctx.ui:invalidate("cancel-barrier")

@@ -266,15 +266,26 @@ impl MareCmd {
         #[cfg(unix)]
         let reader_thread = std::thread::spawn(move || {
             // Poll with a timeout (not a blocking read) so `hang_up` can make this thread drop
-            // its master fd and produce a real hangup.
+            // its master fd and produce a real hangup, and so `wait_exit` can drain buffered
+            // bytes before joining.
             let mut buf = [0u8; 8192];
-            while !stop2.load(Ordering::Relaxed) {
+            loop {
+                let stopping = stop2.load(Ordering::Acquire);
                 let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
                 // SAFETY: one valid pollfd for the master fd, which the terminal keeps open until
                 // a hangup has stopped this thread.
-                let n = unsafe { libc::poll(&mut pfd, 1, 50) };
-                if n <= 0 {
+                let n = unsafe { libc::poll(&mut pfd, 1, if stopping { 0 } else { 50 }) };
+                if n < 0 {
+                    break;
+                }
+                if n == 0 {
+                    if stopping {
+                        break;
+                    }
                     continue;
+                }
+                if stopping && (pfd.revents & libc::POLLIN) == 0 {
+                    break;
                 }
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
@@ -471,7 +482,7 @@ impl PtySession {
     pub fn hang_up(&mut self) {
         #[cfg(unix)]
         {
-            self.stop.store(true, Ordering::Relaxed);
+            self.stop.store(true, Ordering::Release);
             if let Some(t) = self.reader.take() {
                 let _ = t.join();
             }
@@ -511,6 +522,7 @@ impl PtySession {
         let end = Instant::now() + Duration::from_secs(secs);
         loop {
             if let Some(ok) = self.try_exit() {
+                self.hang_up();
                 return ok;
             }
             if Instant::now() > end {
