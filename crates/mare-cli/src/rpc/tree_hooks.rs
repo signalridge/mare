@@ -48,9 +48,6 @@ impl mare_kernel::RemoteChannel for ConnRemote {
 
 /// On the tree: the connection's fiber and its reverse channel. No-op on the Rust engine.
 pub(super) async fn connect(conn: &Rc<Conn>) {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return;
-    }
     let kernel = &conn.host.kernel;
     kernel.set_remote_hooks(proto::headless::REMOTE_HOOKS);
     kernel.set_remote_channel(conn.ctx_id, Some(Rc::new(ConnRemote(Rc::downgrade(conn)))));
@@ -64,9 +61,6 @@ pub(super) async fn connect(conn: &Rc<Conn>) {
 
 /// The connection is gone: its fiber (and every hook on it) and its channel.
 pub(super) async fn disconnect(conn: &Rc<Conn>) {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return;
-    }
     if let Some(rpc) = rpc_service(conn)
         && let Ok(invoke) = invoker(conn)
         && let Err(error) = invoke.call_async::<mlua::Value>((rpc, "disconnect", conn.ctx_id)).await
@@ -92,9 +86,6 @@ fn mode_name(mode: proto::HookMode) -> Option<&'static str> {
 /// or the connection is closed). Calling a service with it makes the connection the caller; what a
 /// call registers is an effect of the connection's fiber, withdrawn when the connection ends.
 pub(super) fn connection_ctx(conn: &Rc<Conn>) -> Option<mlua::Value> {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return None;
-    }
     let rpc = rpc_service(conn)?;
     match invoker(conn).ok()?.call::<mlua::Value>((rpc, "context", conn.ctx_id)) {
         Ok(mlua::Value::Nil) | Err(_) => None,
@@ -178,9 +169,6 @@ pub(super) fn subscribe_policy(
 
 /// `hooks.next { next_id }`: the inner value of this connection's remote waterfall step.
 pub(super) async fn next(conn: &Rc<Conn>, params: proto::HooksNextParams) -> Result<J, (i64, String)> {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return Err((codes::METHOD_NOT_FOUND, "hooks.next needs the cordis tree".into()));
-    }
     let rpc = rpc_service(conn).ok_or_else(|| (codes::INTERNAL_ERROR, "the rpc host plugin is not running".into()))?;
     let invoke = invoker(conn).map_err(|e| (codes::INTERNAL_ERROR, e.to_string()))?;
     let value = invoke

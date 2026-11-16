@@ -905,7 +905,6 @@ fn mare_plugins_follows_the_global_flags() {
             .args(extra)
             .args(["plugins", "--json"])
             .env("MARE_HOME", home.path())
-            .env("MARE_CORDIS_TREE", "1")
             .current_dir(home.path())
             .stdin(Stdio::null())
             .output()

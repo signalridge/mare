@@ -11,13 +11,12 @@ use serde_json::Value;
 /// loader's dump as JSON.
 async fn load(opts: HostOptions) -> Result<Value> {
     let host = Host::new(opts).await?;
-    // CK-2: the tree runs on the loader only with MARE_CORDIS_TREE=1 until the transition layer
-    // carries every built-in (lifecycle.rs); otherwise there is no booted tree to ask
+    // the loader runs the plugin tree (CK-2); a host whose boot failed has none to ask
     let booted = match host.kernel.cordis_boot() {
         Ok(b) => b,
         Err(e) => {
             host.shutdown().await;
-            return Err(anyhow!("the plugin tree is not run by the loader in this session (MARE_CORDIS_TREE=1): {e}"));
+            return Err(anyhow!("the plugin tree did not boot: {e}"));
         }
     };
     let dump: Option<String> = host

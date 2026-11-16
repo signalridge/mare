@@ -5,35 +5,10 @@ use mlua::{Function, Table, Value};
 use crate::{Ctx, CtxState, Kernel, PluginDef};
 
 impl Kernel {
-    /// Apply all definitions in dependency order. Failures are recorded, never fatal.
+    /// Start the plugin tree (batch-10 CK-2): boot.lua's `booted.start`, one cordis fiber per
+    /// enabled row. Failures are recorded, never fatal.
     pub async fn start(&self) -> anyhow::Result<()> {
-        if Self::cordis_tree() {
-            return self.start_cordis().await;
-        }
-        let defs = self.st().defs.clone();
-        let (order, failed) = Self::resolve_partial(&defs);
-        for (i, e) in failed {
-            let msg = format!("plugin {} not started: {e}", defs[i].name);
-            tracing::warn!("{msg}");
-            self.st().problems.push(msg);
-        }
-        for i in order {
-            let d = defs[i].clone();
-            if let Err(e) = self.apply(&d).await {
-                let msg = format!("plugin {} failed: {e}", d.name);
-                tracing::warn!("{msg}");
-                self.st().problems.push(msg);
-            }
-        }
-        Ok(())
-    }
-
-    /// Batch-10 CK-2: run the plugin tree on cordis (boot.lua) instead of this module. Opt-in
-    /// (`MARE_CORDIS_TREE=1`, exactly) until the transition layer carries every built-in; then it is the
-    /// only path and this module shrinks to `plugin_config` and `shutdown` (mare-fix).
-    pub fn cordis_tree() -> bool {
-        // only "1" turns it on: unset, empty or anything else keeps the old path
-        std::env::var_os("MARE_CORDIS_TREE").is_some_and(|v| v == "1")
+        self.start_cordis().await
     }
 
     /// Start the plugin tree through boot.lua (`booted.start`): one cordis fiber per enabled row.
@@ -271,12 +246,11 @@ impl Kernel {
     pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> Vec<String> {
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut unconfirmed = Vec::new();
-        // on the cordis tree: close it for good (cordis-lua X2 root:close()), every fiber unloading
-        // — session writers, jobs and the rest release here — and its asynchronous cleanup awaited
-        // until the deadline; past it, the plugins whose
-        // fibers have not unloaded are reported (booted.unsettled()) and their cleanup goes on
-        // without us waiting
-        if Self::cordis_tree() && tokio::time::timeout(left(), self.close_cordis_tree()).await.is_err() {
+        // close the tree for good (cordis-lua X2 root:close()), every fiber unloading — session
+        // writers, jobs and the rest release here — and its asynchronous cleanup awaited until the
+        // deadline; past it, the plugins whose fibers have not unloaded are reported
+        // (booted.unsettled()) and their cleanup goes on without us waiting
+        if tokio::time::timeout(left(), self.close_cordis_tree()).await.is_err() {
             unconfirmed.extend(self.cordis_unsettled());
         }
         let order = self.st().order.clone();

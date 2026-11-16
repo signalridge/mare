@@ -13,9 +13,6 @@ end }"#;
 
 #[tokio::test]
 async fn a_listener_added_after_app_ready_runs_once_with_its_arguments() {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return; // the old path has no sticky events
-    }
     local(async {
         let env = TestEnv::new().await;
         let b = env.host().user_plugins().no_session();
@@ -45,9 +42,6 @@ end }"#;
 /// its deadline and report the rest as unconfirmed.
 #[tokio::test]
 async fn close_lists_the_plugins_whose_cleanup_has_not_finished() {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return;
-    }
     local(async {
         let env = TestEnv::new().await;
         let dir = env.home.path().join("config/plugins");
@@ -86,9 +80,6 @@ end }"#;
 /// as unconfirmed; the others have unloaded.
 #[tokio::test]
 async fn shutdown_until_stops_at_the_deadline_and_names_the_cleanup_that_never_returns() {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return;
-    }
     local(async {
         let env = TestEnv::new().await;
         let dir = env.home.path().join("config/plugins");

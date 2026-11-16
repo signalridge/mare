@@ -85,53 +85,28 @@ impl Host {
         // CK-2 tree: the whole tree follows the rows once (loader apply_rows): a changed row
         // updates its fiber with the new config, a row turned off is disposed, the rest are left
         // alone. Reloading each name would replace its definition and keep the old config.
-        if mare_kernel::Kernel::cordis_tree() {
-            let pending: Vec<String> = self.reload_pending.borrow().iter().cloned().collect();
-            if !pending.is_empty() {
-                // the changed plugins' definitions are read again first (a broken one keeps its
-                // plugin running as it is and is retried by the next config reload)
-                for (n, message) in self.kernel.prepare_changed_defs(&pending).await {
-                    self.reload_retry.borrow_mut().insert(n);
-                    failures.push(message);
-                }
-                match self.kernel.apply_rows_report().await {
-                    Ok(report) => {
-                        self.reload_pending.borrow_mut().clear();
-                        if !report.failures.is_empty() {
-                            self.reload_retry.borrow_mut().extend(pending.iter().cloned());
-                        }
-                        reloaded.extend(pending);
-                        failures.extend(report.failures);
-                    }
-                    Err(e) => {
-                        self.reload_pending.borrow_mut().clear();
-                        self.reload_retry.borrow_mut().extend(pending);
-                        tracing::warn!("reload config: {e}");
-                        failures.push(format!("config reload failed: {e}"));
-                    }
-                }
+        let pending: Vec<String> = self.reload_pending.borrow().iter().cloned().collect();
+        if !pending.is_empty() {
+            // the changed plugins' definitions are read again first (a broken one keeps its
+            // plugin running as it is and is retried by the next config reload)
+            for (n, message) in self.kernel.prepare_changed_defs(&pending).await {
+                self.reload_retry.borrow_mut().insert(n);
+                failures.push(message);
             }
-        }
-        for n in names.into_iter().filter(|_| !mare_kernel::Kernel::cordis_tree()) {
-            if self.reload_pending.borrow().contains(&n) && definitions.contains(&n) {
-                match self.kernel.reload_report_in_host_transaction(Some(&n)).await {
-                    // finished, failed or not: what didn't start counts like a startup failure
-                    // (SPEC §3.3: blocks only when essential, required or from a package); a
-                    // plugin whose new definition failed keeps running on the old one
-                    Ok(report) => {
-                        self.reload_pending.borrow_mut().remove(&n);
-                        if !report.failures.is_empty() {
-                            self.reload_retry.borrow_mut().insert(n.clone());
-                        }
-                        reloaded.extend(report.applied);
-                        failures.extend(report.failures);
+            match self.kernel.apply_rows_report().await {
+                Ok(report) => {
+                    self.reload_pending.borrow_mut().clear();
+                    if !report.failures.is_empty() {
+                        self.reload_retry.borrow_mut().extend(pending.iter().cloned());
                     }
-                    Err(e) => {
-                        self.reload_pending.borrow_mut().remove(&n);
-                        self.reload_retry.borrow_mut().insert(n.clone());
-                        tracing::warn!("reload {n}: {e}");
-                        failures.push(format!("plugin {n} reload failed: {e}"));
-                    }
+                    reloaded.extend(pending);
+                    failures.extend(report.failures);
+                }
+                Err(e) => {
+                    self.reload_pending.borrow_mut().clear();
+                    self.reload_retry.borrow_mut().extend(pending);
+                    tracing::warn!("reload config: {e}");
+                    failures.push(format!("config reload failed: {e}"));
                 }
             }
         }

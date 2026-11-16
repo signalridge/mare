@@ -260,7 +260,7 @@ impl RemoteMethod {
             }
             Value::Nil => (None, CancellationToken::new()),
             // the cordis tree: the legacy layer's compat ctx, whose `id` is the caller's owner
-            Value::Table(compat) if mare_kernel::Kernel::cordis_tree() => {
+            Value::Table(compat) => {
                 let id: u64 = compat.raw_get("id")?;
                 let caller = lua.create_userdata(mare_kernel::Ctx { id, kernel: connection.host.kernel.weak() })?;
                 let (id, cancel) = connection.host.kernel.service_caller(&caller).map_err(mlua::Error::external)?;
@@ -466,7 +466,7 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
     // the cordis tree has one slot per service (SPEC 3.2): an explicit replacement withdraws this
     // connection's own earlier provision first; another owner's provision stays and the provide is
     // refused (already_provided)
-    if definition.replace && mare_kernel::Kernel::cordis_tree() {
+    if definition.replace {
         let own: Vec<String> = conn
             .service_registrations
             .borrow()
@@ -559,15 +559,9 @@ async fn register(conn: &Rc<Conn>, definition: proto::services::RegisterParams) 
         options.set("contract", contract)?;
     }
     options.set("unconfined", true)?;
-    let provide: Function = lua
-        .load("local owner,name,implementation,options=...;return owner:provide(name,implementation,options)")
-        .into_function()?;
     // the cordis tree: provided from the connection's fiber through the contracts host plugin
-    let remove: Function = if mare_kernel::Kernel::cordis_tree() {
-        super::tree_hooks::provide(conn, &definition.name, mlua::Value::Table(implementation), options)?
-    } else {
-        provide.call((conn.ctx.clone(), definition.name.clone(), implementation, options))?
-    };
+    let remove: Function =
+        super::tree_hooks::provide(conn, &definition.name, mlua::Value::Table(implementation), options)?;
     conn.service_registrations
         .borrow_mut()
         .insert(id.clone(), Registration { remove, cancel, name: definition.name.clone() });

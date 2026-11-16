@@ -97,25 +97,4 @@ impl Kernel {
         }
         Ok(order)
     }
-
-    /// Names of active plugins that (transitively) depend on `name`.
-    pub(crate) fn dependents(&self, name: &str) -> Vec<String> {
-        let st = self.st();
-        let defs = &st.defs;
-        let mut out: Vec<String> = vec![];
-        let mut frontier = vec![name.to_string()];
-        while let Some(cur) = frontier.pop() {
-            let Some(cd) = defs.iter().find(|d| d.name == cur) else { continue };
-            for d in defs {
-                if d.name == cur || out.contains(&d.name) || d.name == name {
-                    continue;
-                }
-                if d.inject.iter().chain(d.optional.iter()).any(|s| cd.provide.contains(s)) {
-                    out.push(d.name.clone());
-                    frontier.push(d.name.clone());
-                }
-            }
-        }
-        out
-    }
 }

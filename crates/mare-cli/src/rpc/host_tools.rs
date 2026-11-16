@@ -279,21 +279,6 @@ fn err_result(lua: &mlua::Lua, msg: &str) -> mlua::Result<Table> {
     Ok(t)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum DispatchCategory {
-    Observer,
-    Checked,
-    Policy,
-}
-
-/// Subscribe a host hook as a kernel listener on the connection ctx.
-pub(super) fn subscribe_hook(conn: &Rc<Conn>, h: proto::HookSpec) -> mlua::Result<u64> {
-    let observer = hook_callback(conn, &h, DispatchCategory::Observer)?;
-    let checked = hook_callback(conn, &h, DispatchCategory::Checked)?;
-    let policy = hook_callback(conn, &h, DispatchCategory::Policy)?;
-    conn.host.kernel.on_dispatch(conn.ctx_id, &h.event, observer, checked, policy, h.priority)
-}
-
 /// Atomically subscribe a batch of host hooks, rolling back prior listeners if any item fails.
 pub(super) fn subscribe_hooks_batch(
     conn: &Rc<Conn>,
@@ -316,69 +301,45 @@ pub(super) fn subscribe_hooks_batch(
     }
     // the cordis tree: a remote hook is a listener on the connection's fiber (policy mode keeps the
     // Rust engine until the policy service replaces it)
-    if mare_kernel::Kernel::cordis_tree() {
-        let mut tree: Vec<(String, mlua::Value)> = vec![];
-        let engine: Vec<(String, u64)> = vec![];
-        let undo = |tree: Vec<(String, mlua::Value)>, engine: Vec<(String, u64)>| {
-            for (_, disposer) in tree.into_iter().rev() {
-                super::tree_hooks::dispose(conn, disposer);
-            }
-            for (_, listener_id) in engine.into_iter().rev() {
-                conn.host.kernel.off(listener_id);
-            }
-        };
-        for h in hooks {
-            let id = alloc_reg_id(conn, "hook");
-            if h.mode == proto::HookMode::Policy {
-                // a voter of the policy service, from the connection's fiber (batch-10 §2.4.3)
-                match super::tree_hooks::subscribe_policy(conn, &id, &h) {
-                    Ok(dispose) => tree.push((id, dispose)),
-                    Err(err) => {
-                        undo(tree, engine);
-                        return Err(err);
-                    }
-                }
-            } else {
-                match super::tree_hooks::subscribe(conn, &id, &h) {
-                    Ok(dispose) => tree.push((id, dispose)),
-                    Err(err) => {
-                        undo(tree, engine);
-                        return Err(err);
-                    }
-                }
-            }
+    let mut tree: Vec<(String, mlua::Value)> = vec![];
+    let engine: Vec<(String, u64)> = vec![];
+    let undo = |tree: Vec<(String, mlua::Value)>, engine: Vec<(String, u64)>| {
+        for (_, disposer) in tree.into_iter().rev() {
+            super::tree_hooks::dispose(conn, disposer);
         }
-        let mut ids = vec![];
-        for (id, dispose) in tree {
-            ids.push(id.clone());
-            conn.tree_hooks.borrow_mut().insert(id, dispose);
+        for (_, listener_id) in engine.into_iter().rev() {
+            conn.host.kernel.off(listener_id);
         }
-        for (id, listener_id) in engine {
-            ids.push(id.clone());
-            conn.hook_registrations.borrow_mut().insert(id, listener_id);
-        }
-        return Ok(ids);
-    }
-    if let Some(h) = hooks.iter().find(|h| matches!(h.mode, proto::HookMode::Parallel | proto::HookMode::Serial)) {
-        return Err((codes::INVALID_PARAMS, format!("`{}`: parallel and serial hooks need the cordis tree", h.event)));
-    }
-    let mut subscribed: Vec<(String, u64)> = Vec::with_capacity(hooks.len());
+    };
     for h in hooks {
-        match subscribe_hook(conn, h) {
-            Ok(listener_id) => subscribed.push((alloc_reg_id(conn, "hook"), listener_id)),
-            Err(err) => {
-                for (_, listener_id) in subscribed.into_iter().rev() {
-                    conn.host.kernel.off(listener_id);
+        let id = alloc_reg_id(conn, "hook");
+        if h.mode == proto::HookMode::Policy {
+            // a voter of the policy service, from the connection's fiber (batch-10 §2.4.3)
+            match super::tree_hooks::subscribe_policy(conn, &id, &h) {
+                Ok(dispose) => tree.push((id, dispose)),
+                Err(err) => {
+                    undo(tree, engine);
+                    return Err(err);
                 }
-                return Err((codes::INTERNAL_ERROR, err.to_string()));
+            }
+        } else {
+            match super::tree_hooks::subscribe(conn, &id, &h) {
+                Ok(dispose) => tree.push((id, dispose)),
+                Err(err) => {
+                    undo(tree, engine);
+                    return Err(err);
+                }
             }
         }
     }
-    let mut ids = Vec::with_capacity(subscribed.len());
-    let mut map = conn.hook_registrations.borrow_mut();
-    for (id, listener_id) in subscribed {
+    let mut ids = vec![];
+    for (id, dispose) in tree {
         ids.push(id.clone());
-        map.insert(id, listener_id);
+        conn.tree_hooks.borrow_mut().insert(id, dispose);
+    }
+    for (id, listener_id) in engine {
+        ids.push(id.clone());
+        conn.hook_registrations.borrow_mut().insert(id, listener_id);
     }
     Ok(ids)
 }
@@ -402,121 +363,3 @@ pub(super) fn unsubscribe_hooks(conn: &Conn, ids: Vec<String>) -> Vec<String> {
     removed
 }
 
-/// Why a peer may no longer receive `event` through a hook it registered, or None while the
-/// session still grants it: the event must still be public and `hooks.subscribe` still granted.
-fn peer_hook_revoked(conn: &Conn, event: &str) -> Option<&'static str> {
-    if conn.primary {
-        return None;
-    }
-    if !conn.allowed(methods::HOOKS_SUBSCRIBE) {
-        return Some("hooks.subscribe is no longer granted to this peer");
-    }
-    if !proto::headless::is_public_with(event, &crate::headless::public_extra(&conn.host)) {
-        return Some("the event is no longer public");
-    }
-    None
-}
-
-fn hook_callback(conn: &Rc<Conn>, h: &proto::HookSpec, category: DispatchCategory) -> mlua::Result<Function> {
-    let lua = conn.host.lua();
-    let weak = Rc::downgrade(conn);
-    let event = h.event.clone();
-    let policy = category == DispatchCategory::Policy;
-    let mode = if policy { proto::HookMode::Policy } else { h.mode };
-    lua.create_async_function(move |lua, args: MultiValue| {
-        let weak = weak.clone();
-        let event = event.clone();
-        // read before the first await: what the producer is dispatching (waterfall or not)
-        let replaces = mare_kernel::dispatch_replaces();
-        async move {
-            let deny = |lua: &mlua::Lua, why: &str| -> mlua::Result<Value> {
-                let t = lua.create_table()?;
-                t.set("decision", "deny")?;
-                t.set("reason", format!("RPC host hook: {why}"))?;
-                Ok(Value::Table(t))
-            };
-            let Some(conn) = weak.upgrade() else {
-                return if policy {
-                    deny(&lua, "disconnected")
-                } else {
-                    Err(mlua::Error::runtime(format!("RPC host hook {event} disconnected")))
-                };
-            };
-            if !policy && mode == proto::HookMode::Policy {
-                return Err(mlua::Error::runtime(format!(
-                    "RPC host hook {event} subscribed in policy mode cannot handle non-policy dispatch"
-                )));
-            }
-            if !conn.caps.borrow().hooks {
-                return match category {
-                    DispatchCategory::Policy => deny(&lua, "capabilities.hooks is required"),
-                    DispatchCategory::Checked => Err(mlua::Error::runtime(format!(
-                        "RPC host hook {event} failed: capabilities.hooks is required"
-                    ))),
-                    DispatchCategory::Observer => Ok(Value::Nil),
-                };
-            }
-            // The session may withdraw what it granted while the hook stays registered: a
-            // peer's hook is checked again on every delivery (as its event stream is).
-            if let Some(why) = peer_hook_revoked(&conn, &event) {
-                return if policy { deny(&lua, why) } else { Ok(Value::Nil) };
-            }
-            let projected = match mare_kernel::project_event_args(&lua, &event, args) {
-                Ok(projected) => projected,
-                Err(why) => {
-                    return if policy {
-                        deny(&lua, &format!("argument conversion failed: {why}"))
-                    } else {
-                        Err(mlua::Error::runtime(format!("RPC host hook {event} argument conversion failed: {why}")))
-                    };
-                }
-            };
-            let params = match serde_json::to_value(proto::HookCallParams {
-                event: event.clone(),
-                mode,
-                args: projected.json_args.clone(),
-                hook: None,
-                next_id: None,
-            }) {
-                Ok(params) => params,
-                Err(why) => {
-                    return if policy {
-                        deny(&lua, &format!("hook params serialization failed: {why}"))
-                    } else {
-                        Err(mlua::Error::runtime(format!("RPC host hook {event} params serialization failed: {why}")))
-                    };
-                }
-            };
-            let Some(v) = conn.call(methods::HOOK_CALL, params).await else {
-                // timeout / disconnect / error reply
-                return if policy {
-                    deny(&lua, "no answer (timeout or disconnect)")
-                } else {
-                    Err(mlua::Error::runtime(format!(
-                        "RPC host hook {event} failed: no answer (timeout, disconnect, or error)"
-                    )))
-                };
-            };
-            let r: proto::HookCallResult = match serde_json::from_value(v) {
-                Ok(r) => r,
-                Err(e) if policy => return deny(&lua, &format!("invalid answer: {e}")),
-                Err(e) => return Err(mlua::Error::runtime(format!("RPC host hook {event} invalid answer: {e}"))),
-            };
-            match (mode, r.value) {
-                (proto::HookMode::Policy, None | Some(J::Null))
-                | (proto::HookMode::Emit, _)
-                | (_, None)
-                | (_, Some(J::Null)) => Ok(Value::Nil),
-                // a vote is its own value: it need not carry the (projected) argument back
-                (proto::HookMode::Policy, Some(v)) => match mare_kernel::answer_to_lua(&lua, &v) {
-                    Ok(value) => Ok(value),
-                    Err(e) => deny(&lua, &format!("invalid answer: {e}")),
-                },
-                // only a waterfall's answer replaces the argument and must restore it; a bail
-                // result is its own value (by what the producer dispatched, not the subscription)
-                (_, Some(v)) if replaces => mare_kernel::restore_event_result(&lua, &projected, &v),
-                (_, Some(v)) => mare_kernel::answer_to_lua(&lua, &v),
-            }
-        }
-    })
-}

@@ -352,11 +352,8 @@ impl Kernel {
     /// CK-2 §13: start the rows held back at startup (`startup = "deferred"`), through the
     /// `loader` host plugin (`loader:start_deferred()`), and wait until they have started. The
     /// host calls it once it is ready (after the TUI's `ui/ready`, after `app/ready` in `-p`, at
-    /// once under RPC/ACP); later calls do nothing. Off the cordis tree it does nothing.
+    /// once under RPC/ACP); later calls do nothing.
     pub async fn start_deferred(&self) -> anyhow::Result<()> {
-        if !Self::cordis_tree() {
-            return Ok(());
-        }
         mare_shared::profile::mark("deferred plugins");
         let result = self.loader_call("start_deferred").await;
         self.lua().set_named_registry_value(DEFERRED_STARTED, true)?;
@@ -390,7 +387,7 @@ impl Kernel {
 
     /// Whether rows with `startup = "deferred"` exist and have not started yet.
     pub fn deferred_pending(&self) -> bool {
-        if !Self::cordis_tree() || self.lua().named_registry_value::<bool>(DEFERRED_STARTED).unwrap_or(false) {
+        if self.lua().named_registry_value::<bool>(DEFERRED_STARTED).unwrap_or(false) {
             return false;
         }
         self.lua()
@@ -440,9 +437,6 @@ impl Kernel {
     }
 
     async fn loader_call(&self, method: &str) -> anyhow::Result<()> {
-        if !Self::cordis_tree() {
-            return Ok(());
-        }
         let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
         let call: Function = self
             .lua()

@@ -43,9 +43,6 @@ end }"#;
 
 #[tokio::test]
 async fn the_first_request_is_not_held_up_by_a_deferred_plugin() {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return;
-    }
     local(async {
         let env = TestEnv::new().await;
         write_plugin(&env, "slow", SLOW);
@@ -66,9 +63,6 @@ async fn the_first_request_is_not_held_up_by_a_deferred_plugin() {
 
 #[tokio::test]
 async fn a_deferred_plugins_service_is_waited_for_not_missing() {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return;
-    }
     local(async {
         let env = TestEnv::new().await;
         write_plugin(&env, "lazysvc", LAZY_SVC);
@@ -86,9 +80,6 @@ async fn a_deferred_plugins_service_is_waited_for_not_missing() {
 
 #[tokio::test]
 async fn a_deferred_plugins_command_is_waited_for_not_unknown() {
-    if !mare_kernel::Kernel::cordis_tree() {
-        return;
-    }
     local(async {
         let env = TestEnv::new().await;
         write_plugin(&env, "lazycmd", LAZY_CMD);
