@@ -299,10 +299,9 @@ impl Kernel {
 
     /// Plugin list with status, for `/plugins`.
     pub fn plugin_status(&self) -> Vec<(String, String, bool)> {
-        let st = self.st();
-        st.defs
-            .iter()
-            .map(|d| (d.name.clone(), d.source.origin.as_str().to_string(), st.active.contains_key(&d.name)))
-            .collect()
+        let tree = self.plugin_tree().unwrap_or_default();
+        let active = |name: &str| tree.iter().any(|r| r.id == name && r.refused.is_none() && r.active());
+        let defs = self.st().defs.clone();
+        defs.iter().map(|d| (d.name.clone(), d.source.origin.as_str().to_string(), active(&d.name))).collect()
     }
 }

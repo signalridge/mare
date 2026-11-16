@@ -1,8 +1,9 @@
-//! Starting, applying, disposing and shutting down plugins; each plugin's merged config.
+//! Starting and closing the plugin tree, the kernel-held ctxs' disposal, each plugin's merged
+//! config.
 
 use mlua::{Function, Table, Value};
 
-use crate::{Ctx, CtxState, Kernel, PluginDef};
+use crate::{Kernel, PluginDef};
 
 impl Kernel {
     /// Start the plugin tree (batch-10 CK-2): boot.lua's `booted.start`, one cordis fiber per
@@ -66,75 +67,6 @@ impl Kernel {
             }
         }
         Ok(merged)
-    }
-
-    pub async fn apply(&self, d: &PluginDef) -> anyhow::Result<()> {
-        if self.st().active.contains_key(&d.name) {
-            return Ok(());
-        }
-        for s in &d.inject {
-            if !self.service_available(s) {
-                anyhow::bail!("required service `{s}` is not available");
-            }
-        }
-        let cfg = self.plugin_config(d)?;
-        self.st().cfgs.insert(d.name.clone(), cfg.clone());
-        let id = {
-            let mut st = self.st();
-            let id = st.next_id;
-            st.next_id += 1;
-            let index = st.defs.iter().position(|x| x.name == d.name).unwrap_or(usize::MAX);
-            st.provided.remove(&d.name);
-            st.ctxs.insert(
-                id,
-                CtxState {
-                    rank: (d.source.origin as u8, index),
-                    plugin: d.name.clone(),
-                    disposers: vec![],
-                    tasks: vec![],
-                    disposed: false,
-                    cancel: tokio_util::sync::CancellationToken::new(),
-                    config: Some(cfg.clone()),
-                    registrations: Default::default(),
-                },
-            );
-            st.active.insert(d.name.clone(), id);
-            st.order.push(d.name.clone());
-            id
-        };
-        self.add_module_dir(d);
-        let ctx = self.lua().create_userdata(Ctx { id, kernel: self.weak() })?;
-        let apply: Option<Function> = d.table.get("apply")?;
-        let t0 = std::time::Instant::now();
-        let res = match apply {
-            Some(apply) => mare_shared::lua::call_async::<()>(self.lua(), &apply, (ctx, cfg)).await,
-            None => Ok(()),
-        };
-        let took = t0.elapsed();
-        mare_shared::profile::record(&format!("plugin {} ({})", d.name, d.source.origin.as_str()), took);
-        if took > std::time::Duration::from_millis(5) {
-            tracing::warn!("plugin {} took {:.1}ms to load (budget 5ms)", d.name, took.as_secs_f64() * 1000.0);
-        }
-        if let Err(e) = res {
-            self.dispose_ctx(id).await;
-            return Err(anyhow::anyhow!("{e}"));
-        }
-        Ok(())
-    }
-
-    /// The `cfg` table the running plugin `name` received (see [`State`]'s `cfgs`).
-    pub fn plugin_cfg(&self, name: &str) -> Option<Table> {
-        if !self.is_active(name) {
-            return None;
-        }
-        self.st().cfgs.get(name).cloned()
-    }
-
-    pub async fn dispose_plugin(&self, name: &str) {
-        let id = self.st().active.get(name).copied();
-        if let Some(id) = id {
-            self.dispose_ctx(id).await;
-        }
     }
 
     pub async fn dispose_ctx(&self, id: u64) {
@@ -232,15 +164,17 @@ impl Kernel {
         drop(st);
     }
 
-    /// Dispose everything in reverse activation order and stop the Lua watchdog task.
+    /// Close the plugin tree for good (cordis-lua X2 `root:close()`: every fiber unloads, their
+    /// asynchronous cleanup awaited, later registrations refused), release what the kernel still
+    /// holds for JSON callers, and stop the Lua watchdog task.
     pub async fn shutdown(&self) {
         let _ = self.shutdown_until(tokio::time::Instant::now() + std::time::Duration::from_secs(86_400 * 365)).await;
     }
 
-    /// [`Kernel::shutdown`] bounded by `deadline`: every release is started (a disposal runs in
-    /// its own task, so starting it is not waiting for it) and waited for until the deadline; one
-    /// that does not finish in time never keeps the ones after it from starting. Returns what
-    /// did not confirm: plugin names, then "release retries" / "watchdog".
+    /// [`Kernel::shutdown`] bounded by `deadline`: the tree's close, the release retries and the
+    /// watchdog's stop are each waited for until the deadline; one that does not finish in time
+    /// never keeps the next from starting. Returns what did not confirm: the plugins still
+    /// unloading, then "release retries" / "watchdog".
     pub async fn shutdown_until(&self, deadline: tokio::time::Instant) -> Vec<String> {
         let left = || deadline.saturating_duration_since(tokio::time::Instant::now());
         let mut unconfirmed = Vec::new();
@@ -250,12 +184,6 @@ impl Kernel {
         // (booted.unsettled()) and their cleanup goes on without us waiting
         if tokio::time::timeout(left(), self.close_cordis_tree()).await.is_err() {
             unconfirmed.extend(self.cordis_unsettled());
-        }
-        let order = self.st().order.clone();
-        for name in order.iter().rev() {
-            if tokio::time::timeout(left(), self.dispose_plugin(name)).await.is_err() {
-                unconfirmed.push(name.clone());
-            }
         }
         if tokio::time::timeout(left(), self.retry_releases()).await.is_err() {
             unconfirmed.push("release retries".into());
@@ -294,10 +222,6 @@ impl Kernel {
                 vec!["plugin tree".into()]
             }
         }
-    }
-
-    pub fn is_active(&self, name: &str) -> bool {
-        self.st().active.contains_key(name)
     }
 
     /// The value plugin `name` runs with for option `key` when its committed value is `committed`

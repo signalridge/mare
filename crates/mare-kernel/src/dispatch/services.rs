@@ -255,10 +255,6 @@ return make_proxy, function(f, g, r) resolve, guard, restricted = f, g, r end, a
 pub(crate) use super::contracts::parse_contracts;
 
 impl Kernel {
-    pub(crate) fn service_available(&self, name: &str) -> bool {
-        self.st().services.get(name).is_some_and(|entries| entries.iter().any(|entry| !entry.lifetime.is_cancelled()))
-    }
-
     /// Register a service. The stack is ordered by origin priority (builtin < package < user <
     /// project, then load order) — not by apply order — so a user override always wins, even
     /// when the builtin it shadows is applied later or reloaded.

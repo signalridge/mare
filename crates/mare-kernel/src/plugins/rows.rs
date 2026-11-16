@@ -297,6 +297,16 @@ impl Kernel {
         Ok((config, print))
     }
 
+    /// The `cfg` table the running plugin `name` received (recorded by the loader's mark_active),
+    /// which a runtime write of an `apply = "live"`/`"next_op"` option updates in
+    /// place (SPEC 5.8.2 第 6 条); `None` when it is not running.
+    pub fn plugin_cfg(&self, name: &str) -> Option<Table> {
+        if !self.plugin_active(name) {
+            return None;
+        }
+        self.st().cfgs.get(name).cloned()
+    }
+
     /// `/reload config` on the cordis tree, step one: the changed plugins' definitions are read
     /// again (as the per-plugin reload did). A definition that loads replaces the registered one
     /// (its fingerprint changes when its file did, so apply_rows rebuilds it); one that fails is

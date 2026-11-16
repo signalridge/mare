@@ -1470,7 +1470,7 @@ async fn mistyped_deny_args_rejects_rule_instead_of_allowing_bypass() {
             Err(_) => {}
             Ok(h) => {
                 let diag: String = eval(&h, "return mare.json.encode({ failed = mare._plugin_failed, warnings = mare.config_warnings() })").await;
-                assert!(!h.kernel.is_active("permissions"), "permissions must not start when rules are invalid: {diag}");
+                assert!(!h.kernel.plugin_active("permissions"), "permissions must not start when rules are invalid: {diag}");
                 h.shutdown().await;
             }
         }

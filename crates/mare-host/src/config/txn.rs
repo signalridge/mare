@@ -81,7 +81,7 @@ async fn announce(lua: mlua::Lua, k: mare_kernel::Kernel, n: Notice) {
         let enabled =
             cfg.get("plugins").and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|v| v.as_bool())
                 != Some(false);
-        if k.is_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
+        if k.plugin_active(name) || (enabled && definitions.iter().any(|d| d == name)) {
             let err = match k.reload_report(Some(name)).await {
                 Ok(report) if report.failures.is_empty() => None,
                 Ok(report) => Some(report.failures.join("; ")),

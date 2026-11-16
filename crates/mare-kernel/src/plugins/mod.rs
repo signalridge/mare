@@ -10,3 +10,4 @@ pub(crate) mod provide_check;
 pub(crate) mod reload;
 pub(crate) mod rows;
 mod startup;
+pub(crate) mod tree;

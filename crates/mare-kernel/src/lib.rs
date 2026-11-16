@@ -44,6 +44,7 @@ pub use plugins::ctx_api::{root_ctx, test_ctx};
 pub use plugins::overrides::OverrideRefusal;
 pub use plugins::prims::DEFAULT_POLICY_TIMEOUT;
 pub use plugins::reload::ReloadReport;
+pub use plugins::tree::PluginTreeRow;
 pub use source::{Declared, Origin, PluginDef, PluginSource, ServiceContract};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -139,8 +140,8 @@ struct State {
     declared: Vec<Declared>,
     /// plugin name -> ctx id (active only)
     active: HashMap<String, u64>,
-    /// plugin name -> the `cfg` table its latest apply received: a runtime write of an option
-    /// declared `apply = "live"`/`"next_op"` updates it in place (SPEC 5.8.2 第 6 条)
+    /// plugin name -> the `cfg` table its fiber received (the loader's mark_active): a runtime
+    /// write of an option declared `apply = "live"`/`"next_op"` updates it in place (SPEC 5.8.2 第 6 条)
     cfgs: HashMap<String, mlua::Table>,
     /// activation order (names)
     order: Vec<String>,

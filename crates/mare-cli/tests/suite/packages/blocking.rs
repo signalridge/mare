@@ -255,7 +255,7 @@ async fn closing_a_core_builtins_slot_loads_no_source_and_does_not_block() {
         let h = mare_host::Host::new(opts).await.unwrap();
         assert_eq!(blocked_reason(&h).await, None, "a closed slot is a deliberate disable");
         assert!(h.plugin_warnings().iter().all(|w| !w.contains("slot sentinel")), "{:?}", h.plugin_warnings());
-        assert!(!h.kernel.is_active("session"));
+        assert!(!h.kernel.plugin_active("session"));
         h.shutdown().await;
     })
     .await

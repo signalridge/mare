@@ -32,10 +32,7 @@ impl Kernel {
         let current = self.st().defs.clone();
         let removed: Vec<String> =
             current.iter().filter(|c| !wanted.iter().any(|w| w.name == c.name)).map(|c| c.name.clone()).collect();
-        let order = self.st().order.clone();
-        for n in order.iter().rev().filter(|n| removed.contains(n)) {
-            self.dispose_plugin(n).await;
-        }
+        // the plugin tree drops the rows no longer defined when it follows the new row list
         let mut added = vec![];
         let mut replaced = vec![];
         {

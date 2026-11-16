@@ -815,14 +815,14 @@ async fn j_required_plugin_disabled_after_failed_reload_recovers_when_fixed() {
         )
         .await;
         assert_ne!(err, "ok", "review_timeout_ms = 0 must fail reload: {err}");
-        assert!(!h.kernel.is_active("approvals"), "failed reload leaves approvals inactive");
+        assert!(!h.kernel.plugin_active("approvals"), "failed reload leaves approvals inactive");
         let fixed: String = eval(
             &h,
             "local ok, e = pcall(mare.plugin, 'approvals', { review_timeout_ms = 30000 }); return ok and 'ok' or tostring(e)",
         )
         .await;
         assert_eq!(fixed, "ok", "fixing review_timeout_ms must reload and recover approvals: {fixed}");
-        assert!(h.kernel.is_active("approvals"), "approvals must be active again after fix");
+        assert!(h.kernel.plugin_active("approvals"), "approvals must be active again after fix");
         h.shutdown().await;
     })
     .await

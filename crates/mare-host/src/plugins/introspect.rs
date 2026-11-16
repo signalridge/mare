@@ -71,7 +71,7 @@ pub(crate) fn install(host: &Arc<Host>, mare: &Table) -> mlua::Result<()> {
 
 /// Turned off explicitly by the current config (`enabled = false`) and not running.
 fn is_disabled_now(host: &Host, name: &str) -> bool {
-    !host.kernel.is_active(name) && disabled(&host.kernel.config(), name)
+    !host.kernel.plugin_active(name) && disabled(&host.kernel.config(), name)
 }
 
 /// `mare.PluginStatus` of plugin `name`: {name, defined, active, disabled, origin?, overrides?,
@@ -83,7 +83,7 @@ fn status_row(lua: &Lua, host: &Host, name: &str, failed: &[PluginFailure]) -> m
     t.set("name", name)?;
     let def = k.def(name);
     t.set("defined", def.is_some())?;
-    t.set("active", k.is_active(name))?;
+    t.set("active", k.plugin_active(name))?;
     t.set("disabled", is_disabled_now(host, name))?;
     if let Some(d) = &def {
         t.set("origin", d.source.origin.as_str())?;

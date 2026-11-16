@@ -297,7 +297,7 @@ pub(crate) fn running_def(kernel: &Kernel, src: &mare_kernel::PluginSource) -> O
         .def_names()
         .into_iter()
         .filter_map(|n| kernel.def(&n))
-        .find(|d| d.source.path == src.path && d.source.origin == src.origin && kernel.is_active(&d.name))
+        .find(|d| d.source.path == src.path && d.source.origin == src.origin && kernel.plugin_active(&d.name))
 }
 
 /// A finished reload's notices, one short line each: a plugin left inactive as its failure
