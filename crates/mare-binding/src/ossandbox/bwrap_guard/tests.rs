@@ -311,19 +311,36 @@ async fn exited_wrapper_retains_target_while_group_member_is_live() {
     // This fixture runs a plain shell, not bubblewrap; exercise the legacy group watcher.
     prepared.use_legacy_lifecycle_for_test();
     let monitor = prepared.start_monitor().unwrap().unwrap();
+    // The surviving member runs until the test releases it (not for a fixed time), so the
+    // retention checks below cannot race its exit on a loaded host.
+    let release = dir.path().join("release-member");
     let mut command = tokio::process::Command::new("sh");
-    command.args(["-c", "sleep 0.7 & echo ready"]).stdout(std::process::Stdio::piped()).kill_on_drop(true);
+    command
+        .args(["-c", r#"(while [ ! -e "$1" ]; do sleep 0.01; done) & echo ready"#, "sh"])
+        .arg(&release)
+        .stdout(std::process::Stdio::piped())
+        .kill_on_drop(true);
     <platform::Process as ProcessBackend>::isolate(&mut command);
     let mut child = platform::spawn(&mut command).unwrap();
     let pid = child.id().unwrap();
+    struct KillGroup(u32);
+    impl Drop for KillGroup {
+        fn drop(&mut self) {
+            unsafe { libc::kill(-(self.0 as libc::pid_t), libc::SIGKILL) };
+        }
+    }
+    let _group = KillGroup(pid);
     monitor.attach(Some(pid)).unwrap();
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).await.unwrap();
     assert_eq!(line.trim(), "ready");
     child.wait().await.unwrap();
-    assert!(group_has_live_processes(pid).unwrap(), "test requires a surviving group member");
+    assert_eq!(unsafe { libc::kill(-(pid as libc::pid_t), 0) }, 0, "test requires a surviving group member");
     assert!(dir.path().join(".mare").exists(), "a live group member keeps the target");
-    tokio::time::timeout(Duration::from_secs(3), monitor.finished()).await.unwrap();
+    std::fs::write(&release, "").unwrap();
+    // `finished` fires once the watcher saw the group empty and dropped the lease. The bound
+    // only catches a hang: one /proc group observation can take seconds under load.
+    tokio::time::timeout(Duration::from_secs(60), monitor.finished()).await.expect("monitor never finished");
     assert!(!dir.path().join(".mare").exists());
 }
 

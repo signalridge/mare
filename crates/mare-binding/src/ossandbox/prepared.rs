@@ -753,6 +753,11 @@ mod snapshot_tests {
         super::super::bwrap_guard::FAIL_PROC_INSPECTION.with(|f| f.set(false));
     }
 
+    /// Ceiling for an "eventually" wait: it only catches a hang. Release latency is not what
+    /// these tests check, and on a loaded host one legacy /proc group observation alone can take
+    /// seconds (bwrap_guard/mod.rs `group_has_live_processes`).
+    const HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(60);
+
     #[tokio::test]
     async fn monitor_faults_do_not_leak_or_leave_a_running_child() {
         use crate::platform::{self, ProcessBackend};
@@ -782,19 +787,23 @@ mod snapshot_tests {
                 let mut child = platform::spawn(&mut cmd).unwrap();
                 let result = crate::proc::attach_monitor(Some(monitor), &mut child);
                 if fault == 3 {
-                    assert!(result.is_ok(), "old-kernel /proc fallback must work");
+                    let monitor = result.expect("old-kernel /proc fallback must work").expect("monitored call");
                     crate::proc::kill_group(child.id(), crate::platform::Signal::Kill);
                     child.start_kill().unwrap();
                     child.wait().await.unwrap();
+                    // `finished` fires only after the lease owner dropped the leases: an event, not
+                    // a clock (the release itself waits for a clean /proc group observation).
+                    tokio::time::timeout(HANG_GUARD, monitor.finished())
+                        .await
+                        .expect("fault 3: monitor never finished");
                 } else {
                     assert!(result.is_err(), "monitor attach fault must be reported");
                     assert!(child.try_wait().unwrap().is_some(), "failed child must be reaped before return");
                 }
             }
-            for _ in 0..200 {
-                if !dir.path().join(".mare").exists() {
-                    break;
-                }
+            // Faults 2 and 4: the owner releases on its own thread after `after_kill`.
+            let deadline = tokio::time::Instant::now() + HANG_GUARD;
+            while dir.path().join(".mare").exists() && tokio::time::Instant::now() < deadline {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
             assert!(!dir.path().join(".mare").exists(), "fault {fault} leaked a target");
