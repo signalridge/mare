@@ -184,4 +184,9 @@ function M.openrouter_cost(usage) end
 ---@return number|nil
 function M.usage_cost(model, usage, subscription) end
 
+--- Derive a model's image capability (`true`, `false`, or `nil` when unknown).
+---@param model mare.Model|table|nil
+---@return boolean|nil
+function M.model_images(model) end
+
 return M

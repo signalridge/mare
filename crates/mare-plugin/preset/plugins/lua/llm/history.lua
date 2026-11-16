@@ -4,6 +4,8 @@
 -- After pi `ai/src/api/transform-messages.ts` (MIT, translated) and Kimi `tool-call-id.ts` (MIT):
 -- runs on a copy of the history for every request; the session keeps the original.
 
+local lib = require("mare_lib")
+
 local function sanitize_id(id, max)
 	local s = string.gsub(tostring(id or ""), "[^%w_%-]", "_")
 	if max and #s > max then
@@ -85,7 +87,7 @@ local function transform_messages(messages, model, tools, id_policy, route, defa
 			end
 		end
 	end
-	local no_images = model.images == false
+	local no_images = lib.model_images(model) == false
 	local map = id_map(messages, id_policy or {})
 	local textified = {} -- tool call ids turned into text
 	local function image_text(b)

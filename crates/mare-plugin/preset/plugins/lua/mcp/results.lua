@@ -1,5 +1,7 @@
 -- mcp.results: MCP results as content parts, long-text cuts, image support;
 -- part of the `mcp` plugin (plugins/mcp.lua), loaded at the start of its apply (SPEC §3.2.1).
+local lib = require("mare_lib")
+
 return function(D)
 	local ctx, cfg = D.ctx, D.cfg
 
@@ -10,7 +12,7 @@ return function(D)
 			local llm = ctx:inject("llm")
 			return llm and llm:current()
 		end)
-		return not (ok and type(model) == "table" and model.images == false)
+		return not (ok and type(model) == "table" and lib.model_images(model) == false)
 	end
 
 	--- long text: middle cut, full text in a private file named in the result (pi mcp.md:234)
