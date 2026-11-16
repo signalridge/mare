@@ -503,7 +503,7 @@ local function append_non_empty_part(parts, text, trailing_nl)
 end
 
 --- Streaming state machine: feed SSE events, get the final assistant message.
-function M.new_parser(sink)
+function M.new_parser(sink, on_error)
 	local stream = require("mare_lib")
 	local P = { content = {}, tools = {}, usage = nil, stop = "stop", text_idx = {}, error = nil }
 	local has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
@@ -743,7 +743,11 @@ function M.new_parser(sink)
 
 	function P.finish()
 		if P.error then
-			error(M.classify(P.error, P.error_code, nil, P.error_obj))
+			local e = M.classify(P.error, P.error_code, nil, P.error_obj)
+			if on_error then
+				e = on_error(e, P.error) or e
+			end
+			error(e)
 		end
 		if not P.completed then
 			-- Codex: a stream that ends without response.completed was cut off; retry it

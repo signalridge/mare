@@ -416,6 +416,9 @@ return function(D)
 				resp.status,
 				j and j.error
 			)
+			if (resp.status == 400 or resp.status == 422) and e.reply_left == nil then
+				e.reply_left = llm:parse_reply_left(msg)
+			end
 			-- Retry-After: seconds, HTTP date or retry-after-ms (parsed by mare.http)
 			e.retry_after_ms = mare.http.retry_after(resp.headers or {}) or e.retry_after_ms
 			local hdrs = resp.headers or {}
@@ -448,7 +451,12 @@ return function(D)
 		if limits then
 			ctx:emit("llm/rate-limits", { provider = prov.name, limits = limits })
 		end
-		local P = M.new_parser(sink)
+		local P = M.new_parser(sink, function(e, raw_msg)
+			if e.reply_left == nil then
+				e.reply_left = llm:parse_reply_left(raw_msg)
+			end
+			return e
+		end)
 		local hook_events = ctx:has_local_listeners("provider/event")
 		-- closed on every exit (end, error, cancel): the connection is released now, not at GC
 		local msg = require("mare_lib").with_response(llm, resp, function()

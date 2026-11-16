@@ -118,12 +118,11 @@ return function(D)
 					pcall(conn.close, conn)
 					local err = j.error or {}
 					local code = err.code
-					local e = M.classify(
-						("%s %d: %s"):format(prov.label, j.status or j.status_code, err.message or msg),
-						code,
-						j.status or j.status_code,
-						err
-					)
+					local st = j.status or j.status_code
+					local e = M.classify(("%s %d: %s"):format(prov.label, st, err.message or msg), code, st, err)
+					if (st == 400 or st == 422 or st == nil) and e.reply_left == nil then
+						e.reply_left = llm:parse_reply_left(err.message or msg)
+					end
 					if code == "websocket_connection_limit_reached" or code == "previous_response_not_found" then
 						e.retryable, e.kind = true, "transport"
 					end

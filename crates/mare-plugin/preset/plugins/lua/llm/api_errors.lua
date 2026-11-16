@@ -122,9 +122,15 @@ return function(D)
 		return nil
 	end
 
+	--- parse_reply_left(msg) -> remaining output tokens available in the context window when
+	--- only prompt + max_tokens exceeded it, or nil.
+	function llm.parse_reply_left(_, _, msg)
+		return parse_reply_left(msg)
+	end
+
 	-- the provider-independent part of an API error's kind: too many / too large images,
 	-- context overflow, 413, auth, the provider's own codes (`opts.map`), other 4xx → invalid
-	local function api_kind(err, msg, code, status, api, j, opts)
+	local function api_kind(err, msg, code, status, api, j, opts, label)
 		-- the provider's image wording (`opts.image_limit`) is checked first: "too many images"
 		-- is neither a context overflow nor a rate limit ("too many")
 		if opts.image_limit and opts.image_limit(msg, code) then
@@ -137,8 +143,13 @@ return function(D)
 				err.reply_left = left
 			end
 		end
-		local overflow = is_overflow(msg, { code = code, status = status, provider = opts.provider })
-			or (opts.overflow and opts.overflow(msg, code))
+		local overflow = is_overflow(msg, {
+			code = code,
+			type = err.type,
+			status = status,
+			provider = opts.provider or label,
+			extra = opts.overflow,
+		})
 		if overflow then
 			err.kind = "context_overflow"
 		elseif status == 413 then
@@ -200,7 +211,7 @@ return function(D)
 		elseif xs == "false" then
 			err.should_retry = false
 		end
-		api_kind(err, msg, code, status, api, j, opts)
+		api_kind(err, msg, code, status, api, j, opts, label)
 		if rid and not tostring(err.message):find(rid, 1, true) then
 			err.message = ("%s [request-id: %s]"):format(err.message, rid)
 		end
@@ -236,7 +247,7 @@ return function(D)
 			request_id = rid,
 			retry_after_ms = lib.retry_after_from_text(msg),
 		}
-		api_kind(err, msg, code, status, e, nil, opts)
+		api_kind(err, msg, code, status, e, nil, opts, label)
 		if rid and not tostring(err.message):find(rid, 1, true) then
 			err.message = ("%s [request-id: %s]"):format(err.message, rid)
 		end

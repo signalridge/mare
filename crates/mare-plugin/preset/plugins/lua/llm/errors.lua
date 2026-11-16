@@ -12,6 +12,7 @@
 local LIMIT_WORDS = {
 	"insufficient_quota",
 	"exceeded_current_quota_error",
+	"exceeded your current quota",
 	"out of budget",
 	"quota exceeded",
 	"credit balance",
@@ -201,7 +202,6 @@ local OVERFLOW_PATTERNS = {
 	"prompt too long",
 	"prompt exceeds max length",
 	"prompt 超长",
-	"request_too_large",
 	"input is too long for",
 	"too large for the model'?s configured input limit",
 	"exceeded this model context window limit",
@@ -231,6 +231,7 @@ local OVERFLOW_PATTERNS = {
 	"too many tokens",
 	"token limit exceeded",
 	"exceeds the maximum number of tokens",
+	"exceed context limit",
 	-- Chinese overflow messages
 	"输入过长",
 	"输入太长",
@@ -247,10 +248,26 @@ local OVERFLOW_PATTERNS = {
 	"超过模型最大",
 }
 
+local NON_OVERFLOW_CODES = {
+	rate_limit_exceeded = true,
+	rate_limit = true,
+	insufficient_quota = true,
+	exceeded_current_quota_error = true,
+	usage_limit_reached = true,
+}
+
+local QUOTA_CODES = {
+	insufficient_quota = true,
+	exceeded_current_quota_error = true,
+}
+
 local function is_overflow(msg, opts)
 	opts = opts or {}
 	if opts.code == "context_length_exceeded" then
 		return true
+	end
+	if opts.status == 429 or NON_OVERFLOW_CODES[opts.code or ""] or NON_OVERFLOW_CODES[opts.type or ""] then
+		return false
 	end
 	local raw = tostring(msg or "")
 	local m = string.lower(raw)
@@ -259,10 +276,16 @@ local function is_overflow(msg, opts)
 			return false
 		end
 	end
+	if is_minute_rate(m) then
+		return false
+	end
 	for _, pat in ipairs(OVERFLOW_PATTERNS) do
 		if m:find(pat) then
 			return true
 		end
+	end
+	if opts.extra and opts.extra(msg, opts.code) then
+		return true
 	end
 	local prov = string.lower(tostring(opts.provider or ""))
 	if prov == "cerebras" then
@@ -297,6 +320,9 @@ local function classify(err, cancelled)
 	end
 	if FATAL_KINDS[t.kind or ""] then
 		return t.kind, false
+	end
+	if QUOTA_CODES[t.code or ""] or QUOTA_CODES[t.type or ""] then
+		return "quota", false
 	end
 	-- a per-minute / per-second quota is a rate limit, not an exhausted account (SPEC §8.1),
 	-- unless a longer window (hours/days) or account balance wording is also present (magpie routing.go:650)

@@ -381,37 +381,39 @@ async fn context_overflow_patterns_cover_providers_and_exclude_rate_limits() {
         let mut env = TestEnv::new().await;
         let server = MockServer::start().await;
         let overflow_msgs = [
-            "Prompt too long",                                                                   // z.ai 1261
-            "Prompt exceeds max length",                                                         // z.ai CN 1261
-            "Prompt 超长",                                                                       // z.ai CN
-            "This model's maximum prompt length is 131072 but the request contains 537812",      // xAI
-            "Please reduce the length of the messages or completion",                            // Groq
-            "The input (516368 tokens) is longer than the model's context length (262144).",     // Together
-            "the request exceeds the available context size, try increasing it",                 // llama.cpp
-            "tokens to keep from the initial prompt is greater than the context length",         // LM Studio
-            "Your request exceeded model token limit: 128000 (requested: 140000)",               // Kimi For Coding
+            "Prompt too long",                                                                     // z.ai 1261
+            "Prompt exceeds max length",                                                           // z.ai CN 1261
+            "Prompt 超长",                                                                         // z.ai CN
+            "This model's maximum prompt length is 131072 but the request contains 537812",        // xAI
+            "Please reduce the length of the messages or completion",                              // Groq
+            "The input (516368 tokens) is longer than the model's context length (262144).",       // Together
+            "the request exceeds the available context size, try increasing it",                   // llama.cpp
+            "tokens to keep from the initial prompt is greater than the context length",           // LM Studio
+            "Your request exceeded model token limit: 128000 (requested: 140000)",                 // Kimi For Coding
             "Prompt contains 50000 tokens, too large for model with 32768 maximum context length", // Mistral
-            "Range of input length should be [1, 129024]",                                       // DashScope
-            "prompt too long; exceeded max context length by 100918 tokens",                     // Ollama
-            "Prompt has 256,468 tokens, but the configured context size is 256,000 tokens",      // DS4
-            "Requested input length 600010 exceeds maximum input length 131071",                 // DeepInfra
-            "`inputs` tokens + `max_new_tokens` must be <= 131073",                              // HF TGI
-            "number of input tokens exceeds maximum length",                                     // Amazon Nova
-            "This text request is too large for the model's configured input limit.",            // OpenCode Go
-            "exceeded this model context window limit",                                          // Cloudflare
-            "输入长度超过模型最大上下文限制",                                                    // Chinese
+            "Range of input length should be [1, 129024]",                                         // DashScope
+            "prompt too long; exceeded max context length by 100918 tokens",                       // Ollama
+            "Prompt has 256,468 tokens, but the configured context size is 256,000 tokens",        // DS4
+            "Requested input length 600010 exceeds maximum input length 131071",                   // DeepInfra
+            "`inputs` tokens + `max_new_tokens` must be <= 131073",                                // HF TGI
+            "number of input tokens exceeds maximum length",                                       // Amazon Nova
+            "This text request is too large for the model's configured input limit.",              // OpenCode Go
+            "exceeded this model context window limit",                                            // Cloudflare
+            "输入长度超过模型最大上下文限制",                                                      // Chinese
         ];
-        let compat_resps: Vec<Resp> = overflow_msgs
-            .iter()
-            .map(|m| Resp::status(400, json!({"error": {"message": m}}).to_string()))
-            .collect();
+        let mut compat_resps: Vec<Resp> =
+            overflow_msgs.iter().map(|m| Resp::status(400, json!({"error": {"message": m}}).to_string())).collect();
+        compat_resps.push(Resp::status(400, ""));
         server.route("/compat", compat_resps);
+        server.route("/cerebras", vec![Resp::status(400, "")]);
 
         // Exclusions: rate limits and Cohere max_tokens validation must NOT be context_overflow.
         let exclusion_msgs = [
             (429, "Throttling error: Too many tokens, please wait before trying again."),
             (400, "max_tokens must be less than or equal to 4096"),
             (429, "Rate limit exceeded, please retry after 30 seconds."),
+            (429, "Token usage per minute exceeds the limit of 10000"),
+            (429, "Rate limit exceeded: prompt is too long"),
         ];
         let mut anthropic_resps: Vec<Resp> = Vec::new();
         for (status, m) in &exclusion_msgs {
@@ -425,9 +427,22 @@ async fn context_overflow_patterns_cover_providers_and_exclude_rate_limits() {
         }
         server.route("/anthropic", anthropic_resps);
 
-        let h = provider_host(&mut env, &server, json!({
-            "providers": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
-        })).await;
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 },
+                    "cerebras": {
+                        "api": "openai-compat",
+                        "base_url": format!("{}/cerebras", server.base),
+                        "api_key": "test-key",
+                        "models": { "llama-3.3-70b": {} }
+                    }
+                }
+            }),
+        )
+        .await;
 
         for (idx, expected_msg) in overflow_msgs.iter().enumerate() {
             let msg = stream(&h, "deepseek/deepseek-chat").await;
@@ -444,20 +459,24 @@ async fn context_overflow_patterns_cover_providers_and_exclude_rate_limits() {
         // 3) Generic rate limit -> retried as rate_limit, succeeds
         let m3 = stream(&h, "anthropic/claude-sonnet-5-5").await;
         assert_ne!(m3["stop_reason"], "error", "rate limit should retry and succeed: {m3}");
+        // 4) Minute rate limit with "exceeds the limit of N" -> retried as rate_limit, succeeds
+        let m4 = stream(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_ne!(m4["stop_reason"], "error", "minute rate limit must retry and succeed: {m4}");
+        // 5) Rate limit whose message also contains provider overflow wording -> exclusion still wins
+        let m5 = stream(&h, "anthropic/claude-sonnet-5-5").await;
+        assert_ne!(m5["stop_reason"], "error", "rate-limit exclusion must override provider overflow: {m5}");
 
-        // Cerebras bodyless 400 -> context_overflow (pi overflow.test.ts:133-139)
-        let is_cerebras_overflow: bool = eval(
-            &h,
-            r#"local e = LLM:http_error(nil, "Cerebras", { status = 400, headers = {}, text = function() return "" end }, { provider = "cerebras" })
-               return e.kind == "context_overflow""#,
-        ).await;
-        assert!(is_cerebras_overflow, "Cerebras bodyless 400 must be context_overflow");
-        let is_other_overflow: bool = eval(
-            &h,
-            r#"local e = LLM:http_error(nil, "DeepSeek", { status = 400, headers = {}, text = function() return "" end }, { provider = "deepseek" })
-               return e.kind == "context_overflow""#,
-        ).await;
-        assert!(!is_other_overflow, "Non-Cerebras bodyless 400 must not be context_overflow");
+        // Cerebras bodyless 400 through the real compat provider route -> context_overflow (pi overflow.test.ts:133-139)
+        let cerebras_msg = stream(&h, "cerebras/llama-3.3-70b").await;
+        assert_eq!(
+            cerebras_msg["error_kind"], "context_overflow",
+            "Cerebras bodyless 400 must be context_overflow: {cerebras_msg}"
+        );
+        let deepseek_msg = stream(&h, "deepseek/deepseek-chat").await;
+        assert_eq!(
+            deepseek_msg["error_kind"], "invalid",
+            "Non-Cerebras bodyless 400 must not be context_overflow: {deepseek_msg}"
+        );
 
         h.shutdown().await;
     })
@@ -516,9 +535,15 @@ async fn max_tokens_exceeding_remaining_window_retries_with_remaining_room() {
                 "code": "invalid_request_error"
             }
         });
-        let too_little_room = json!({
+        let small_valid_room = json!({
             "error": {
                 "message": "This model's maximum context length is 1000000 tokens. However, you requested 1380000 tokens (996000 in the messages, 384000 in the completion).",
+                "type": "invalid_request_error"
+            }
+        });
+        let too_little_room = json!({
+            "error": {
+                "message": "This model's maximum context length is 1000000 tokens. However, you requested 1380000 tokens (999500 in the messages, 380500 in the completion).",
                 "type": "invalid_request_error"
             }
         });
@@ -526,6 +551,8 @@ async fn max_tokens_exceeding_remaining_window_retries_with_remaining_room() {
             "/compat",
             vec![
                 Resp::status(400, too_high_cap.to_string()),
+                Resp::sse(fixture("openai-compat.sse")),
+                Resp::status(400, small_valid_room.to_string()),
                 Resp::sse(fixture("openai-compat.sse")),
                 Resp::status(400, too_little_room.to_string()),
             ],
@@ -539,10 +566,18 @@ async fn max_tokens_exceeding_remaining_window_retries_with_remaining_room() {
         let second_body: Value = serde_json::from_str(&reqs[1].body).unwrap();
         assert_eq!(second_body["max_tokens"], 293216, "second request must cap max_tokens to 1000000 - 706784");
 
-        // Room < 8192 (4000 left) must NOT retry and must surface as context_overflow
+        // Room < 8192 but valid (4000 left) must ALSO retry with capped max_tokens = 4000
+        let msg_4k = stream(&h, "deepseek/deepseek-reasoner").await;
+        assert_ne!(msg_4k["stop_reason"], "error", "4000 remaining room must retry and succeed: {msg_4k}");
+        assert_eq!(server.count("/compat"), 4, "4000 remaining room must retry once");
+        let reqs = server.requests();
+        let fourth_body: Value = serde_json::from_str(&reqs[3].body).unwrap();
+        assert_eq!(fourth_body["max_tokens"], 4000, "fourth request must cap max_tokens to 4000");
+
+        // Genuinely tiny room (500 left) must NOT retry and must surface as context_overflow
         let overflow = stream(&h, "deepseek/deepseek-reasoner").await;
         assert_eq!(overflow["error_kind"], "context_overflow", "{overflow}");
-        assert_eq!(server.count("/compat"), 3, "room < 8192 must not retry");
+        assert_eq!(server.count("/compat"), 5, "tiny room (500) must not retry");
         h.shutdown().await;
     })
     .await
@@ -573,6 +608,14 @@ async fn chinese_error_wording_and_per_minute_429_classification() {
                 Resp::status(429, r#"{"error":{"message":"账户余额不足，请充值后重试"}}"#),
                 // 4) 429 with longer window ("per minute" + "in 2 hours") -> quota (non-retryable)
                 Resp::status(429, r#"{"error":{"message":"rate limit per minute exceeded, quota resets in 2 hours"}}"#),
+                // 5) 429 with OpenAI quota-exhaustion wording (plan and billing details) -> quota (non-retryable, dsh service.spec.ts:142)
+                Resp::status(429, r#"{"error":{"message":"You exceeded your current quota, please check your plan and billing details."}}"#),
+                // 6) 429 with type="insufficient_quota" and NO code (compat gateway) -> quota (non-retryable)
+                Resp::status(429, r#"{"error":{"message":"Quota exceeded for this organization","type":"insufficient_quota"}}"#),
+                // 7) 429 minute rate limit that also mentions "check billing" -> rate_limit (retryable)
+                Resp::status(429, r#"{"error":{"message":"Rate limit per minute exceeded, please check billing settings and retry"}}"#)
+                    .header("retry-after", "0"),
+                Resp::sse(fixture("openai-compat.sse")),
             ],
         );
         let h = provider_host(
@@ -595,7 +638,17 @@ async fn chinese_error_wording_and_per_minute_429_classification() {
 
         let m4 = stream(&h, "deepseek/deepseek-chat").await;
         assert_eq!(m4["error_kind"], "quota", "429 with longer window (hours) must be quota: {m4}");
-        assert_eq!(server.count("/compat"), 6);
+
+        let m5 = stream(&h, "deepseek/deepseek-chat").await;
+        assert_eq!(m5["error_kind"], "quota", "429 exceeded your current quota must be quota: {m5}");
+
+        let m6 = stream(&h, "deepseek/deepseek-chat").await;
+        assert_eq!(m6["error_kind"], "quota", "429 with type=insufficient_quota and no code must be quota: {m6}");
+
+        let m7 = stream(&h, "deepseek/deepseek-chat").await;
+        assert_ne!(m7["stop_reason"], "error", "429 minute rate with check billing must still retry: {m7}");
+
+        assert_eq!(server.count("/compat"), 10);
         h.shutdown().await;
     })
     .await
@@ -613,8 +666,16 @@ async fn payload_too_large_413_offloads_images_and_retries() {
         server.route(
             "/compat",
             vec![
-                Resp::status(413, r#"{"error":{"message":"Request Entity Too Large"}}"#),
+                // 1) request_too_large byte limit 413 -> payload_too_large -> offload_images (Kimi errors.test.ts:433)
+                Resp::status(
+                    413,
+                    r#"{"error":{"message":"request_too_large: Request exceeds the maximum allowed number of bytes"}}"#,
+                ),
+                Resp::sse(ok_sse.clone()),
+                // 2) 413 with explicit token-overflow wording -> context_overflow -> compact (Kimi errors.test.ts:447)
+                Resp::status(413, r#"{"error":{"message":"prompt is too long: 210000 tokens > 200000 maximum"}}"#),
                 Resp::sse(ok_sse),
+                // 3) 413 with 0 images to offload -> error stands
                 Resp::status(413, r#"{"error":{"message":"Request Entity Too Large"}}"#),
             ],
         );
@@ -623,23 +684,38 @@ async fn payload_too_large_413_offloads_images_and_retries() {
         exec(
             &h,
             r#"OFFLOAD_CALLS = 0
+            COMPACT_CALLS = 0
             K = C:inject("compact")
             K.offload_images = function(_, _, opts)
                 OFFLOAD_CALLS = OFFLOAD_CALLS + 1
                 if OFFLOAD_CALLS == 1 then return 2 end
                 return 0
+            end
+            K.run = function(_, _, opts)
+                COMPACT_CALLS = COMPACT_CALLS + 1
+                return true
             end"#,
         )
         .await;
 
         let ok = h.prompt("with images", json!({})).await.unwrap();
         assert_eq!(eval::<i64>(&h, "return OFFLOAD_CALLS").await, 1);
-        assert_eq!(server.count("/compat"), 2, "413 with offloaded images must retry: {ok}");
+        assert_eq!(eval::<i64>(&h, "return COMPACT_CALLS").await, 0);
+        assert_eq!(server.count("/compat"), 2, "413 request_too_large with offloaded images must retry: {ok}");
 
-        // Second turn: no images left to offload (offload_images returns 0) -> error stands
+        let ok_token = h.prompt("token overflow 413", json!({})).await.unwrap();
+        assert_eq!(
+            eval::<i64>(&h, "return COMPACT_CALLS").await,
+            1,
+            "token-overflow 413 must trigger compaction: {ok_token}"
+        );
+        assert_eq!(eval::<i64>(&h, "return OFFLOAD_CALLS").await, 1, "token-overflow 413 must not call offload_images");
+        assert_eq!(server.count("/compat"), 4, "token-overflow 413 must retry after compaction");
+
+        // Third turn: no images left to offload (offload_images returns 0) -> error stands
         let err = h.prompt("no images", json!({})).await.unwrap();
         assert!(err.to_string().contains("413") || err.to_string().contains("too large"), "{err}");
-        assert_eq!(server.count("/compat"), 3, "413 with 0 offloaded images must not retry");
+        assert_eq!(server.count("/compat"), 5, "413 with 0 offloaded images must not retry");
         h.shutdown().await;
     })
     .await
@@ -697,6 +773,173 @@ async fn http_errors_preserve_server_request_id() {
                return e.request_id"#,
         ).await;
         assert_eq!(rid.as_deref(), Some("req-anth-42"));
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// PROV-E1 review #1: Minute rate limit 429 ("Token usage per minute exceeds the limit of 10000")
+/// must retry as rate_limit and succeed WITHOUT triggering agent compaction.
+#[tokio::test]
+async fn minute_rate_limit_429_retries_without_compaction() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let ok_sse = compat_events(&[json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]})]);
+        server.route(
+            "/compat",
+            vec![
+                Resp::status(429, r#"{"error":{"message":"Token usage per minute exceeds the limit of 10000"}}"#)
+                    .header("retry-after", "0"),
+                Resp::sse(ok_sse),
+            ],
+        );
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "model": "deepseek/deepseek-chat",
+                "providers": { "llm": { "retries": 1, "retry_base_ms": 1, "retry_max_ms": 2 } }
+            }),
+        )
+        .await;
+        expose(&h);
+        exec(
+            &h,
+            r#"COMPACTED = 0
+            K = C:inject("compact")
+            K.run = function(_, _, opts) COMPACTED = COMPACTED + 1 return true end"#,
+        )
+        .await;
+
+        let result = h.prompt("go", json!({})).await.unwrap();
+        assert_eq!(
+            eval::<i64>(&h, "return COMPACTED").await,
+            0,
+            "429 minute rate limit must not trigger compaction: {result}"
+        );
+        assert_eq!(server.count("/compat"), 2, "429 minute rate limit must retry and succeed: {result}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// PROV-E1 review #4: OpenAI Responses route (HTTP and in-stream error paths) wires
+/// parse_reply_left and retries with max_output_tokens = remaining room.
+#[tokio::test]
+async fn responses_route_retries_with_remaining_reply_room() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let err_msg = "This model's maximum context length is 100000 tokens. However, you requested 120000 tokens (80000 in the messages, 40000 in the completion).";
+        let stream_err = format!(
+            "event: response.failed\ndata: {}\n\n",
+            json!({
+                "type": "response.failed",
+                "response": { "error": { "message": err_msg, "code": "context_length_exceeded" } }
+            })
+        );
+        server.route(
+            "/openai",
+            vec![
+                Resp::status(400, json!({"error": {"message": err_msg, "code": "invalid_request_error"}}).to_string()),
+                Resp::sse(fixture("openai-responses.sse")),
+                Resp::sse(stream_err),
+                Resp::sse(fixture("openai-responses.sse")),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let m_http = stream(&h, "openai/gpt-6.1-terra").await;
+        assert_ne!(m_http["stop_reason"], "error", "Responses HTTP 400 with reply_left must retry: {m_http}");
+        let reqs = server.requests();
+        let body2: Value = serde_json::from_str(&reqs[1].body).unwrap();
+        assert_eq!(body2["max_output_tokens"], 20000, "second Responses request must set max_output_tokens = 20000");
+
+        let m_stream = stream(&h, "openai/gpt-6.1-terra").await;
+        assert_ne!(m_stream["stop_reason"], "error", "Responses in-stream error with reply_left must retry: {m_stream}");
+        let reqs = server.requests();
+        let body4: Value = serde_json::from_str(&reqs[3].body).unwrap();
+        assert_eq!(body4["max_output_tokens"], 20000, "fourth Responses request must set max_output_tokens = 20000");
+        assert_eq!(server.count("/openai"), 4);
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// PROV-E1 review #6: Budget-adjusted reply_left retry must run on_attempt (stopping on
+/// persistence failure) and emit llm/retry with reset = true when partial output was streamed.
+#[tokio::test]
+async fn budget_adjusted_retry_runs_on_attempt_and_emits_retry_reset() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let err_msg = "This model's maximum context length is 100000 tokens. However, you requested 120000 tokens (80000 in the messages, 40000 in the completion).";
+        let partial_then_err = format!(
+            "data: {}\n\ndata: {}\n\n",
+            json!({"choices":[{"index":0,"delta":{"content":"partial "}}]}),
+            json!({"error":{"message": err_msg, "code": "invalid_request_error"}})
+        );
+        server.route(
+            "/compat",
+            vec![
+                // Case 1: on_attempt fails -> no second call
+                Resp::status(400, json!({"error": {"message": err_msg}}).to_string()),
+                // Case 2: partial output then error -> on_attempt succeeds, llm/retry emitted with reset=true
+                Resp::sse(partial_then_err),
+                Resp::sse(fixture("openai-compat.sse")),
+            ],
+        );
+        let h = provider_host(&mut env, &server, json!({})).await;
+        expose(&h);
+
+        // Case 1: on_attempt returns false -> must fail with kind="persist" and NOT make a 2nd request
+        let m_persist: Value = mare_shared::lua::lua_to_json(
+            h.lua(),
+            h.lua()
+                .load(
+                    r#"local m = LLM:resolve(nil, "deepseek/deepseek-reasoner")
+                    ON_ATTEMPT_CALLS = 0
+                    return LLM:stream(nil, {
+                        model = m,
+                        messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},
+                        on_attempt = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return false end,
+                    })"#,
+                )
+                .call_async::<mlua::Value>(())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(m_persist["error_kind"], "persist", "on_attempt failure must surface as persist: {m_persist}");
+        assert_eq!(eval::<i64>(&h, "return ON_ATTEMPT_CALLS").await, 1);
+        assert_eq!(server.count("/compat"), 1, "on_attempt failure must prevent second provider call");
+
+        // Case 2: partial output before error -> llm/retry emitted with reset = true
+        let m_reset: Value = mare_shared::lua::lua_to_json(
+            h.lua(),
+            h.lua()
+                .load(
+                    r#"local m = LLM:resolve(nil, "deepseek/deepseek-reasoner")
+                    RETRY_EVENTS = {}
+                    ON_ATTEMPT_CALLS = 0
+                    C:on("llm/retry", function(ev) table.insert(RETRY_EVENTS, ev) end)
+                    return LLM:stream(nil, {
+                        model = m,
+                        messages = {{ role = "user", content = {{ { type = "text", text = "hi" } }} }},
+                        on_attempt = function() ON_ATTEMPT_CALLS = ON_ATTEMPT_CALLS + 1 return true end,
+                    })"#,
+                )
+                .call_async::<mlua::Value>(())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_ne!(m_reset["stop_reason"], "error", "partial+error with reply_left must retry and succeed: {m_reset}");
+        assert_eq!(eval::<i64>(&h, "return ON_ATTEMPT_CALLS").await, 1);
+        assert_eq!(eval::<i64>(&h, "return #RETRY_EVENTS").await, 1);
+        assert!(eval::<bool>(&h, "return RETRY_EVENTS[1].reset == true").await);
+        assert_eq!(server.count("/compat"), 3);
         h.shutdown().await;
     })
     .await

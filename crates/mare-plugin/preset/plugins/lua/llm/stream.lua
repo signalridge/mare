@@ -321,6 +321,26 @@ return function(D)
 		local attempt, overloaded = math.max(0, math.floor(tonumber(req.attempt) or 0)), 0
 		local auth_refreshed = false
 		local reply_capped = false
+		local function before_retry(next_attempt_num, delay_ms, err_res, kind, reset)
+			-- the caller records the new attempt (request marker) before it is sent
+			if req.on_attempt then
+				local okr, perr = pcall(req.on_attempt, next_attempt_num)
+				if not okr then
+					ctx:log("warn", "on_attempt failed before a retry: " .. err_text(perr))
+				end
+				if not okr or perr == false then
+					return failed({ message = "session write failed before a retry", kind = "persist" }, "persist")
+				end
+			end
+			ctx:emit("llm/retry", {
+				attempt = next_attempt_num,
+				delay_ms = delay_ms,
+				error = err_text(err_res),
+				kind = kind,
+				reset = reset,
+			})
+			return nil
+		end
 		local function attempts()
 			while true do
 				-- nothing is committed before the provider's end signal: a failed attempt's partial
@@ -434,16 +454,28 @@ return function(D)
 				local cancelled = req.cancel and req.cancel:is_cancelled()
 				-- prompt fits in the context window, only prompt + max_tokens exceeded it:
 				-- cap max_tokens to the remaining window and resend once instead of compacting (magpie #2)
+				local min_reply = tonumber(type(model) == "table" and model.min_output_tokens)
+				if min_reply then
+					min_reply = math.max(1, math.floor(min_reply))
+				else
+					min_reply =
+						math.min(1024, math.max(1, tonumber(type(model) == "table" and model.max_tokens) or 1024))
+				end
 				if
 					not cancelled
 					and not reply_capped
 					and type(res) == "table"
 					and type(res.reply_left) == "number"
-					and res.reply_left >= 8192
+					and res.reply_left >= min_reply
 					and (req.max_tokens == nil or req.max_tokens > res.reply_left)
 				then
 					reply_capped = true
 					req.max_tokens = res.reply_left
+					attempt = attempt + 1
+					local persist_err = before_retry(attempt, 0, res, "context_overflow", emitted)
+					if persist_err then
+						return persist_err
+					end
 					goto next_attempt
 				end
 				local kind, retryable = classify(res, cancelled)
@@ -498,23 +530,10 @@ return function(D)
 				if kind == "transport" or kind == "stream_closed" then
 					req.fresh_connection = true
 				end
-				-- the caller records the new attempt (request marker) before it is sent
-				if req.on_attempt then
-					local okr, perr = pcall(req.on_attempt, attempt)
-					if not okr then
-						ctx:log("warn", "on_attempt failed before a retry: " .. err_text(perr))
-					end
-					if not okr or perr == false then
-						return failed({ message = "session write failed before a retry", kind = "persist" }, "persist")
-					end
+				local persist_err = before_retry(attempt, delay, res, kind, emitted)
+				if persist_err then
+					return persist_err
 				end
-				ctx:emit("llm/retry", {
-					attempt = attempt,
-					delay_ms = delay,
-					error = err_text(res),
-					kind = kind,
-					reset = emitted,
-				})
 				if not mare.task.sleep(delay, req.cancel) then
 					return aborted()
 				end

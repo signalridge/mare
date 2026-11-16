@@ -599,11 +599,18 @@ return {
 					error({ message = tostring(resp) })
 				end
 				local err_opts = {
+					provider = name,
 					overflow = OVERFLOW,
 					image_limit = IMAGE_LIMIT,
 					map = function(err, api)
 						local code = err.code or ""
-						if code == "insufficient_quota" or code == "exceeded_current_quota_error" then
+						local etype = err.type or ""
+						if
+							code == "insufficient_quota"
+							or etype == "insufficient_quota"
+							or code == "exceeded_current_quota_error"
+							or etype == "exceeded_current_quota_error"
+						then
 							err.kind = "quota"
 						elseif code == "rate_limit_exceeded" then
 							err.kind = "rate_limit"
