@@ -513,4 +513,46 @@ mod tests {
             assert_eq!(pre.cli_trust, trust, "trust for {args:?}");
         }
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn pre_scan_preserves_non_utf8_cwd_paths() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        use std::path::PathBuf;
+
+        let bad_bytes = b"/tmp/bad-\xff";
+        let expected = PathBuf::from(OsString::from_vec(bad_bytes.to_vec()));
+
+        let cases: Vec<Vec<OsString>> = vec![
+            vec![OsString::from("mare"), OsString::from_vec(b"-C/tmp/bad-\xff".to_vec()), OsString::from("--approve")],
+            vec![OsString::from("mare"), OsString::from_vec(b"-C=/tmp/bad-\xff".to_vec())],
+            vec![OsString::from("mare"), OsString::from_vec(b"-pC/tmp/bad-\xff".to_vec())],
+            vec![OsString::from("mare"), OsString::from("-C"), OsString::from_vec(bad_bytes.to_vec())],
+            vec![OsString::from("mare"), OsString::from_vec(b"--cwd=/tmp/bad-\xff".to_vec())],
+            vec![OsString::from("mare"), OsString::from("--cwd"), OsString::from_vec(bad_bytes.to_vec())],
+            vec![
+                OsString::from("mare"),
+                OsString::from("--append-system-prompt=--approve"),
+                OsString::from_vec(b"-C/tmp/bad-\xff".to_vec()),
+            ],
+        ];
+
+        for args in &cases {
+            let cli = Cli::try_parse_from(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+            let pre = pre_scan_args(args.iter().cloned());
+            assert_eq!(pre.cwd.as_ref(), Some(&expected), "cwd for {args:?}");
+            assert_eq!(pre.cwd, cli.cwd, "cwd agrees with clap for {args:?}");
+            assert_eq!(pre.cwd.as_ref().unwrap().as_os_str().as_bytes(), bad_bytes);
+        }
+
+        // Non-UTF-8 value on another flag must not prevent pre_scan_args from finding -C.
+        let pre = pre_scan_args([
+            OsString::from("mare"),
+            OsString::from_vec(b"--append-system-prompt=\xff".to_vec()),
+            OsString::from_vec(b"-C/tmp/bad-\xff".to_vec()),
+        ]);
+        assert_eq!(pre.cwd.as_ref(), Some(&expected));
+        assert_eq!(pre.cli_trust, None);
+    }
 }

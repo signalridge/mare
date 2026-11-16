@@ -5,7 +5,7 @@
 //! short values (`-C/dir`), short clusters (`-pC/dir`) and values of other options that merely
 //! look like these flags (`--append-system-prompt=--approve`) are told apart the same way.
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use clap::CommandFactory;
@@ -70,19 +70,112 @@ fn grammar() -> Grammar {
     g
 }
 
-fn is_negative_number(s: &str) -> bool {
-    s.strip_prefix('-').is_some_and(|n| !n.is_empty() && n.parse::<f64>().is_ok())
+fn is_negative_number(s: &OsStr) -> bool {
+    s.to_str().is_some_and(|s| s.strip_prefix('-').is_some_and(|n| !n.is_empty() && n.parse::<f64>().is_ok()))
 }
 
 /// Whether clap would take `next` as the value of an option that `takes` one.
-fn value_follows(t: Takes, next: Option<&str>) -> bool {
+fn value_follows(t: Takes, next: Option<&OsStr>) -> bool {
     match (t, next) {
         (_, None) | (Takes::Nothing, _) => false,
-        (Takes::Value, Some(n)) => !n.starts_with('-') || n == "-",
+        (Takes::Value, Some(n)) => !n.as_encoded_bytes().starts_with(b"-") || n == "-",
         (Takes::Optional { negative_numbers }, Some(n)) => {
-            !n.starts_with('-') || n == "-" || (negative_numbers && is_negative_number(n))
+            !n.as_encoded_bytes().starts_with(b"-") || n == "-" || (negative_numbers && is_negative_number(n))
         }
     }
+}
+
+#[cfg(unix)]
+fn split_long(s: &OsStr) -> Option<(Option<&str>, Option<OsString>)> {
+    use std::os::unix::ffi::OsStrExt;
+    let long = s.as_bytes().strip_prefix(b"--")?;
+    let (name_bytes, attached) = match long.iter().position(|&b| b == b'=') {
+        Some(pos) => (&long[..pos], Some(OsStr::from_bytes(&long[pos + 1..]).to_os_string())),
+        None => (long, None),
+    };
+    Some((std::str::from_utf8(name_bytes).ok(), attached))
+}
+
+#[cfg(not(unix))]
+fn split_long(s: &OsStr) -> Option<(Option<&str>, Option<OsString>)> {
+    let long = s.to_str()?.strip_prefix("--")?;
+    let (name, attached) = match long.split_once('=') {
+        Some((n, v)) => (Some(n), Some(OsString::from(v))),
+        None => (Some(long), None),
+    };
+    Some((name, attached))
+}
+
+#[cfg(unix)]
+fn scan_short_cluster(s: &OsStr, g: &Grammar, next: Option<&OsStr>, out: &mut PreScan) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Some(cluster) = s.as_bytes().strip_prefix(b"-").filter(|c| !c.is_empty()) else {
+        return false;
+    };
+    let Some(chunk) = cluster.utf8_chunks().next() else {
+        return false;
+    };
+    for (at, c) in chunk.valid().char_indices() {
+        let t = g.short.get(&c).copied().unwrap_or(Takes::Nothing);
+        if c == 'V' {
+            out.skip_discovery = true;
+        }
+        if t == Takes::Nothing {
+            continue;
+        }
+        // the rest of the cluster is this option's value (clap drops a leading '=')
+        let rest = &cluster[at + c.len_utf8()..];
+        let (value, consumed_next) = if !rest.is_empty() {
+            let val = rest.strip_prefix(b"=").unwrap_or(rest);
+            (Some(OsStr::from_bytes(val).to_os_string()), false)
+        } else if value_follows(t, next) {
+            (next.map(OsStr::to_os_string), true)
+        } else {
+            (None, false)
+        };
+        if c == 'C'
+            && let Some(v) = value
+        {
+            out.cwd = Some(PathBuf::from(v));
+        }
+        return consumed_next;
+    }
+    false
+}
+
+#[cfg(not(unix))]
+fn scan_short_cluster(s: &OsStr, g: &Grammar, next: Option<&OsStr>, out: &mut PreScan) -> bool {
+    let Some(s) = s.to_str() else {
+        return false;
+    };
+    let Some(cluster) = s.strip_prefix('-').filter(|c| !c.is_empty()) else {
+        return false;
+    };
+    for (at, c) in cluster.char_indices() {
+        let t = g.short.get(&c).copied().unwrap_or(Takes::Nothing);
+        if c == 'V' {
+            out.skip_discovery = true;
+        }
+        if t == Takes::Nothing {
+            continue;
+        }
+        // the rest of the cluster is this option's value (clap drops a leading '=')
+        let rest = &cluster[at + c.len_utf8()..];
+        let (value, consumed_next) = if !rest.is_empty() {
+            (Some(OsString::from(rest.strip_prefix('=').unwrap_or(rest))), false)
+        } else if value_follows(t, next) {
+            (next.map(OsStr::to_os_string), true)
+        } else {
+            (None, false)
+        };
+        if c == 'C'
+            && let Some(v) = value
+        {
+            out.cwd = Some(PathBuf::from(v));
+        }
+        return consumed_next;
+    }
+    false
 }
 
 pub(crate) fn pre_scan_args<I, S>(args: I) -> PreScan
@@ -91,64 +184,42 @@ where
     S: Into<OsString>,
 {
     let g = grammar();
-    let args: Vec<String> = args.into_iter().skip(1).map(|a| a.into().to_string_lossy().into_owned()).collect();
+    let args: Vec<OsString> = args.into_iter().skip(1).map(Into::into).collect();
     let mut out = PreScan { cwd: None, no_plugins: false, cli_trust: None, skip_discovery: false };
     let mut i = 0;
     while i < args.len() {
-        let s = args[i].as_str();
-        let next = args.get(i + 1).map(String::as_str);
+        let s = args[i].as_os_str();
+        let next = args.get(i + 1).map(OsString::as_os_str);
         i += 1;
         if s == "--" {
             break;
         }
-        if let Some(long) = s.strip_prefix("--") {
-            let (name, attached) = match long.split_once('=') {
-                Some((n, v)) => (n, Some(v)),
-                None => (long, None),
-            };
-            let t = g.long.get(name).copied().unwrap_or(Takes::Nothing);
+        if let Some((name, attached)) = split_long(s) {
+            let t = name.and_then(|n| g.long.get(n).copied()).unwrap_or(Takes::Nothing);
             let value = match attached {
-                Some(v) => Some(v.to_string()),
+                Some(v) => Some(v),
                 None if value_follows(t, next) => {
                     i += 1;
-                    next.map(str::to_string)
+                    next.map(OsStr::to_os_string)
                 }
                 None => None,
             };
             match name {
-                "no-plugins" | "clean" => out.no_plugins = true,
-                "approve" => out.cli_trust = Some(true),
-                "no-approve" => out.cli_trust = Some(false),
-                "version" => out.skip_discovery = true,
-                "cwd" => out.cwd = value.map(PathBuf::from).or(out.cwd),
+                Some("no-plugins" | "clean") => out.no_plugins = true,
+                Some("approve") => out.cli_trust = Some(true),
+                Some("no-approve") => out.cli_trust = Some(false),
+                Some("version") => out.skip_discovery = true,
+                Some("cwd") => {
+                    if let Some(v) = value {
+                        out.cwd = Some(PathBuf::from(v));
+                    }
+                }
                 _ => {}
             }
             continue;
         }
-        let Some(cluster) = s.strip_prefix('-').filter(|c| !c.is_empty()) else { continue };
-        // positional values (prompt text) never start with '-' except a lone '-'
-        for (at, c) in cluster.char_indices() {
-            let t = g.short.get(&c).copied().unwrap_or(Takes::Nothing);
-            if c == 'V' {
-                out.skip_discovery = true;
-            }
-            if t == Takes::Nothing {
-                continue;
-            }
-            // the rest of the cluster is this option's value (clap drops a leading '=')
-            let rest = &cluster[at + c.len_utf8()..];
-            let value = if !rest.is_empty() {
-                Some(rest.strip_prefix('=').unwrap_or(rest).to_string())
-            } else if value_follows(t, next) {
-                i += 1;
-                next.map(str::to_string)
-            } else {
-                None
-            };
-            if c == 'C' {
-                out.cwd = value.map(PathBuf::from).or(out.cwd);
-            }
-            break;
+        if scan_short_cluster(s, &g, next, &mut out) {
+            i += 1;
         }
     }
     out
