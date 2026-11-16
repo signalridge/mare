@@ -96,7 +96,7 @@ return function(D)
 		if D.disabled and opts.persist then
 			return nil, "durable session disabled"
 		end
-		if S.readonly then
+		if S.readonly and opts.persist then
 			return nil, "session is read-only"
 		end
 		local original_messages = messages
@@ -154,6 +154,15 @@ return function(D)
 			return nil, tostring(captured)
 		end
 		record, messages = captured.record, captured.messages
+		local ok_proj, proj_err = pcall(function()
+			record = mare.projection.project(record, { preserve_invalid = true })
+			for i, message in ipairs(messages) do
+				messages[i] = mare.projection.project(message, { preserve_invalid = true })
+			end
+		end)
+		if not ok_proj then
+			return nil, tostring(proj_err)
+		end
 		local owner, generation, leaf = S.id, S.generation, S.leaf
 		return D.store.run_host(function(active)
 			local entries, ids, next_leaf = {}, {}, leaf
@@ -193,7 +202,7 @@ return function(D)
 					end
 				end
 				S.msg_count = S.msg_count + #messages
-			end, { persist = opts.persist, sync = opts.persist })
+			end, { persist = opts.persist, sync = opts.persist, allow_readonly = not opts.persist })
 			if not ok then
 				return nil, "step commit failed: " .. tostring(err)
 			end

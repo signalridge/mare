@@ -107,7 +107,7 @@ return function(D)
 		end
 		return M.state(name)
 	end
-	function M.begin(step, cancel, turn_id)
+	function M.begin(step, cancel, turn_id, on_admit)
 		if cancel:is_cancelled() then
 			return nil, "aborted"
 		end
@@ -115,6 +115,12 @@ return function(D)
 		local verdict = ctx:policy("agent/step-ready", event)
 		if not verdict or verdict.decision ~= "allow" then
 			return nil, verdict and verdict.reason or "model step was not admitted"
+		end
+		if on_admit then
+			local ok_a, err_a = on_admit()
+			if not ok_a then
+				return nil, err_a
+			end
 		end
 		event.candidates = {}
 		local states, names = snapshot(), {}
@@ -143,7 +149,7 @@ return function(D)
 		reserved = event
 		return event
 	end
-	function M.accept(step, cancel, turn_id, visible_messages, event)
+	function M.accept(step, cancel, turn_id, visible_messages, event, on_commit)
 		if not event then
 			return nil, "model step reservation is missing"
 		end
@@ -276,7 +282,7 @@ return function(D)
 				return nil, "session service is unavailable for step state"
 			end
 			local info = session:info()
-			local persistent = not info.ephemeral and mare.mode ~= "child"
+			local persistent = not info.ephemeral and not info.readonly and mare.mode ~= "child"
 			local ok, err = session:commit_step(
 				{
 					version = 1,
@@ -298,6 +304,9 @@ return function(D)
 				ctx:log("warn", "step state deferred: " .. tostring(err))
 				disclosures = {}
 			else
+				if on_commit then
+					on_commit(disclosures)
+				end
 				for _, message in ipairs(disclosures) do
 					ctx:emit("agent/message", { message = copy(message), entry_id = session:entry_id(message) })
 				end

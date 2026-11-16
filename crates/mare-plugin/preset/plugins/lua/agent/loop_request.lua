@@ -91,20 +91,27 @@ return function(D)
 			ctx:emit("agent/error", { error = S.run_error })
 			return nil, nil
 		end
-		-- Commit the step's participant state and disclosures once, then show the disclosures
-		-- to this request and keep them in the conversation.
-		local accepted, step_error, step_id, disclosures =
-			D.steps.accept(S.turns, S.token, A.turn_id, history, reservation)
+		-- Commit the step's participant state and disclosures once, installing them into the
+		-- active conversation before agent/message and agent/step-committed fire.
+		local accepted, step_error, step_id, disclosures = D.steps.accept(
+			S.turns,
+			S.token,
+			A.turn_id,
+			history,
+			reservation,
+			function(committed)
+				for _, message in ipairs(committed or {}) do
+					A.messages[#A.messages + 1] = message
+					if A.run_msgs then
+						A.run_msgs[#A.run_msgs + 1] = message
+					end
+					history[#history + 1] = message
+				end
+			end
+		)
 		if not accepted then
 			fail_step(S, step_error)
 			return nil, nil
-		end
-		for _, message in ipairs(disclosures or {}) do
-			A.messages[#A.messages + 1] = message
-			if A.run_msgs then
-				A.run_msgs[#A.run_msgs + 1] = message
-			end
-			history[#history + 1] = message
 		end
 		local req = {
 			model = model,

@@ -199,3 +199,196 @@ async fn invalid_participant_registration_is_rejected() {
     })
     .await
 }
+
+#[tokio::test]
+async fn disclosure_and_step_state_project_registered_secrets() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "ok" }])).build().await;
+        expose(&h);
+        let raw_secret = "STEP_SECRET_VALUE_9999";
+        let result_json: String = eval(
+            &h,
+            &format!(
+                r#"
+                local KEEP = mare.projection.register("{raw_secret}")
+                local emitted = {{}}
+                C:on("agent/message", function(ev)
+                    emitted[#emitted + 1] = ev.message
+                end)
+                local rm = A:step_participant(C, "demo.secret", function()
+                    return {{
+                        state = {{ token = "{raw_secret}" }},
+                        disclosures = {{ {{ source = "ctx", text = "diff: {raw_secret}" }} }},
+                    }}
+                end, {{ output = "transaction" }})
+                local res = A:prompt(C, "hello")
+                rm()
+                local msgs = A:messages(C)
+                return mare.json.encode({{
+                    err = res.error,
+                    emitted = emitted,
+                    msgs = msgs,
+                    state = A:step_state(C, "demo.secret"),
+                }})
+            "#
+            ),
+        )
+        .await;
+        let r: Value = serde_json::from_str(&result_json).unwrap();
+        assert!(r["err"].is_null(), "{r}");
+        let emitted_str = r["emitted"].to_string();
+        assert!(!emitted_str.contains(raw_secret), "secret leaked in agent/message: {emitted_str}");
+        let msgs_str = r["msgs"].to_string();
+        assert!(!msgs_str.contains(raw_secret), "secret leaked in A.messages: {msgs_str}");
+        let state_str = r["state"].to_string();
+        assert!(!state_str.contains(raw_secret), "secret leaked in step_state: {state_str}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn step_ready_denial_keeps_rejected_prompt_and_queue_out_of_history() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "clean-reply" }])).build().await;
+        expose(&h);
+        let result_json: String = eval(
+            &h,
+            r#"
+            local allow = false
+            local seen_prompts = {}
+            C:on("request/build", function(req)
+                seen_prompts[#seen_prompts + 1] = req.messages
+                return req
+            end)
+            C:on("agent/step-ready", function()
+                if not allow then
+                    return { decision = "deny", reason = "env not ready" }
+                end
+                return { decision = "allow" }
+            end)
+            local denied = A:prompt(C, "rejected-first-prompt")
+            local after_deny_len = #A:messages(C)
+            allow = true
+            local ok = A:prompt(C, "accepted-second-prompt")
+            return mare.json.encode({
+                denied_error = denied.error,
+                after_deny_len = after_deny_len,
+                ok_text = ok.text,
+                seen_prompts = seen_prompts,
+            })
+        "#,
+        )
+        .await;
+        let r: Value = serde_json::from_str(&result_json).unwrap();
+        assert!(r["denied_error"].as_str().unwrap_or("").contains("env not ready"), "{r}");
+        assert_eq!(r["after_deny_len"], 0, "rejected prompt must not enter history: {r}");
+        let seen_str = r["seen_prompts"].to_string();
+        assert!(!seen_str.contains("rejected-first-prompt"), "rejected prompt leaked into later request: {seen_str}");
+        assert!(seen_str.contains("accepted-second-prompt"), "{seen_str}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn step_committed_sees_disclosure_state_and_fires_for_pure_state_tx() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "text": "tx-ok" }, { "text": "state-ok" }])).build().await;
+        expose(&h);
+        let result_json: String = eval(
+            &h,
+            r#"
+            local seen_in_committed = {}
+            C:on("agent/step-committed", function(ev)
+                seen_in_committed[#seen_in_committed + 1] = {
+                    step = ev.step,
+                    tx = A:step_state(C, "demo.tx"),
+                    st = A:step_state(C, "demo.state"),
+                }
+            end)
+            local rm_tx = A:step_participant(C, "demo.tx", function()
+                return {
+                    state = { last_id = "d1" },
+                    disclosures = { { source = "hooks", text = "ctx" } },
+                }
+            end, { output = "transaction" })
+            local r1 = A:prompt(C, "first")
+            rm_tx()
+
+            local rm_st = A:step_participant(C, "demo.state", function()
+                return { count = 7 }
+            end)
+            local r2 = A:prompt(C, "second")
+            rm_st()
+
+            return mare.json.encode({
+                e1 = r1.error,
+                e2 = r2.error,
+                seen = seen_in_committed,
+            })
+        "#,
+        )
+        .await;
+        let r: Value = serde_json::from_str(&result_json).unwrap();
+        assert!(r["e1"].is_null() && r["e2"].is_null(), "{r}");
+        let seen = r["seen"].as_array().unwrap();
+        assert_eq!(seen.len(), 2, "agent/step-committed must fire for both tx and pure state commits: {r}");
+        assert_eq!(seen[0]["tx"]["last_id"], "d1", "tx state must be visible inside agent/step-committed: {r}");
+        assert_eq!(seen[1]["st"]["count"], 7, "pure state tx must fire agent/step-committed: {r}");
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn readonly_session_commits_required_disclosure_in_memory() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h_owner = env.host().faux(json!([{ "text": "seeded" }])).build().await;
+        expose(&h_owner);
+        exec(&h_owner, r#"A:prompt(C, "seed")"#).await;
+        let path: String = eval(&h_owner, "return S:info(nil).path").await;
+        h_owner.shutdown().await;
+
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(mare_store::lock_path(std::path::Path::new(&path)))
+            .unwrap();
+        lock.try_lock().unwrap();
+        let h_ro = env.host().faux(json!([{ "text": "ro-ok" }])).build().await;
+        expose(&h_ro);
+        global(&h_ro, "PATH", path.clone());
+        let result_json: String = eval(
+            &h_ro,
+            r#"
+            mare.ui.connected = function() return true end
+            mare.ui.select = function() return 2 end
+            S:load(nil, PATH)
+            local info = S:info(nil)
+            assert(info.readonly, "expected readonly session")
+            local rm = A:step_participant(C, "demo.required_ro", function()
+                return {
+                    state = { ok = true },
+                    disclosures = { { source = "time", text = "now" } },
+                }
+            end, { output = "transaction", failure_policy = "required" })
+            local res = A:prompt(C, "hi")
+            rm()
+            return mare.json.encode({ text = res.text, err = res.error })
+        "#,
+        )
+        .await;
+        let r: Value = serde_json::from_str(&result_json).unwrap();
+        assert!(r["err"].is_null(), "readonly session must commit required disclosure in memory: {r}");
+        assert_eq!(r["text"], "ro-ok", "{r}");
+
+        drop(lock);
+        h_ro.shutdown().await;
+    })
+    .await
+}

@@ -101,10 +101,12 @@ return function(D)
 			preflight.check_readiness(S)
 		end
 		local first_lease <close> = preflight.acquire_first_lease(S)
-		preflight.enqueue_initial_inputs(S, first_user, opts)
+		if S.run_error then
+			preflight.enqueue_initial_inputs(S, first_user, opts)
+		end
 
 		local tool_cache = { defs = nil, model = nil, gen = nil }
-		local lease_state = { used_first = false }
+		local lease_state = { used_first = false, enqueued_initial = false }
 		while not S.run_error do
 			-- A request owns the reload gate from assembly through streaming. Closing the Lua
 			-- scope (including cancellation/error) releases it; tool execution happens later.
@@ -113,11 +115,24 @@ return function(D)
 				break
 			end
 			local request_lease <close> = lease
-			-- Admit the model step (agent/step-ready) and stage state participants before any
-			-- yielding context hook; the reservation is released when this iteration ends.
-			local reservation, reservation_error = D.steps.begin(S.turns, S.token, A.turn_id)
+			-- Admit the model step (agent/step-ready) before consuming initial inputs, then
+			-- stage state participants so they see the admitted input while denials leave
+			-- conversation history and queued inputs untouched.
+			local function on_admit()
+				if not lease_state.enqueued_initial then
+					lease_state.enqueued_initial = true
+					preflight.enqueue_initial_inputs(S, first_user, opts)
+					if S.run_error then
+						return false, S.run_error
+					end
+				end
+				return true
+			end
+			local reservation, reservation_error = D.steps.begin(S.turns, S.token, A.turn_id, on_admit)
 			if not reservation then
-				request.fail_step(S, reservation_error)
+				if not S.run_error then
+					request.fail_step(S, reservation_error)
+				end
 				break
 			end
 			local step_reservation <close> = setmetatable({}, {
