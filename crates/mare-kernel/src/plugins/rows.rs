@@ -33,6 +33,14 @@ impl Kernel {
                 self.add_problem(msg);
             }
         }
+        // `plugins.<name>.enabled = false` turns a definition off; at startup the host leaves it
+        // out of the definitions, but a config reload keeps the definitions and only re-reads the
+        // config, so the row is disabled here (CK-2 checkpoint g)
+        let config = self.config();
+        let off = |name: &str| {
+            config.get("plugins").and_then(|p| p.get(name)).and_then(|p| p.get("enabled")).and_then(|e| e.as_bool())
+                == Some(false)
+        };
         let rows = lua.create_table()?;
         for d in defs.iter().filter(|d| !conflicts.iter().any(|c| c.refused == d.name)) {
             let row = lua.create_table()?;
@@ -45,6 +53,9 @@ impl Kernel {
             }
             if let Some(o) = d.replaced {
                 row.set("overrides", o.as_str())?;
+            }
+            if off(&d.name) {
+                row.set("disabled", true)?;
             }
             rows.push(row)?;
         }
@@ -86,6 +97,45 @@ impl Kernel {
             out.push(item)?;
         }
         Ok(out)
+    }
+}
+
+impl Kernel {
+    /// The cordis tree follows the current rows (boot.lua `booted.reload()` → `loader:apply_rows`):
+    /// rows whose config changed update their fiber with the new config, rows turned off are
+    /// disposed, rows turned on start, the others are left alone. `/reload config` uses it in
+    /// tree mode (CK-2 checkpoints b, c, g); a per-name reload would replace the definition and
+    /// keep the fiber's old config.
+    pub async fn apply_rows_report(&self) -> anyhow::Result<crate::ReloadReport> {
+        // the same transaction as a reload: a new generation, tool calls wait while it runs, and
+        // it stays "incomplete" if it is cancelled midway
+        const TARGET: &str = "<rows>";
+        self.0.reload_incomplete.lock().unwrap().insert(TARGET.to_string());
+        self.0.reload_generation.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.reloading.send_modify(|n| *n += 1);
+        struct Done<'a>(&'a tokio::sync::watch::Sender<u32>);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.send_modify(|n| *n = n.saturating_sub(1));
+            }
+        }
+        let _done = Done(&self.0.reloading);
+        let result = self.apply_rows_inner().await;
+        self.0.reload_incomplete.lock().unwrap().remove(TARGET);
+        result
+    }
+
+    async fn apply_rows_inner(&self) -> anyhow::Result<crate::ReloadReport> {
+        let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
+        let reload: Function = booted.get("reload")?;
+        let report: Table = mare_shared::lua::call_async(self.lua(), &reload, mlua::Value::Nil).await?;
+        let applied = report.get::<Option<Vec<String>>>("applied")?.unwrap_or_default();
+        let mut failures = vec![];
+        for msg in report.get::<Option<Vec<String>>>("failures")?.unwrap_or_default() {
+            self.add_problem(msg.clone());
+            failures.push(msg);
+        }
+        Ok(crate::ReloadReport { applied, failures })
     }
 }
 
