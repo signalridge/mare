@@ -71,6 +71,9 @@ return function(D)
 			copy[key] = value
 		end
 		copy.tools = tools
+		-- constrained once: its tool calls are bound to exactly these declarations, so every
+		-- attempt of this request sends them as they are (llm/stream.lua)
+		copy._tools_constrained = true
 		return copy
 	end
 end

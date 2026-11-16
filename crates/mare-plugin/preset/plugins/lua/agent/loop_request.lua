@@ -94,7 +94,9 @@ return function(D)
 		if req.model ~= model or not model_snapshot.equal(req.model, frozen_model) then
 			error("request/build changed the request model after tool declaration")
 		end
-		-- plugin tool constraints narrow the declarations before they are bound (llm:constrain_tools)
+		-- plugin tool constraints narrow the declarations before they are bound (llm:constrain_tools);
+		-- they see the request's purpose, the conversation's own
+		req.purpose = req.purpose or "agent"
 		req = ctx.llm:constrain_request(req)
 		local declared_tools, request_tools = ctx.tools:bind_declarations(req.tools)
 		local decl_holder = { tools = declared_tools }

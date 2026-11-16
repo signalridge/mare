@@ -75,3 +75,49 @@ async fn a_tool_constraint_narrows_every_provider_attempt_until_removed() {
     })
     .await
 }
+
+/// What a request declares and what its tool calls may execute are one snapshot: a constraint
+/// that changes between the attempts of one request does not narrow the retry's declarations
+/// below the executable binding made for it (lazy#48 #1).
+#[tokio::test]
+async fn a_retried_request_declares_what_its_binding_allows() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        env.set_var("OPENAI_API_KEY", "test-openai");
+        let server = MockServer::start().await;
+        server.route("/openai", vec![Resp::status(500, "{}"), Resp::sse(openai_done())]);
+        let h = env
+            .host()
+            .config(json!({
+                "model": "openai/gpt-6.1-terra",
+                "plugins": {
+                    "provider-openai": { "base_url": format!("{}/openai", server.base) },
+                    "llm": { "retries": 1, "retry_base_ms": 1 },
+                }
+            }))
+            .no_session()
+            .build()
+            .await;
+        expose(&h);
+        global(&h, "LLM", h.service_table("llm").unwrap());
+        let _: mlua::Value = eval(
+            &h,
+            r#"
+            local calls = 0
+            LLM:constrain_tools(nil, function()
+                calls = calls + 1
+                -- the first application allows two tools; a later one would allow only one
+                return calls == 1 and { "read", "bash" } or { "read" }
+            end)
+            A:prompt(nil, "hi")
+            "#,
+        )
+        .await;
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2, "{reqs:?}");
+        assert_eq!(declared(&reqs[0].json()), ["bash", "read"]);
+        assert_eq!(declared(&reqs[1].json()), ["bash", "read"], "the retry declared less than its binding allows");
+        h.shutdown().await;
+    })
+    .await
+}

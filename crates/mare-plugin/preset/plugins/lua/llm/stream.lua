@@ -379,7 +379,13 @@ return function(D)
 						publish(safe)
 					end
 				end
-				local ok, res = pcall(p.stream, projection.request(D.constrain_tools(req)), wrapped)
+				local ok, res = pcall(
+					p.stream,
+					-- a request already constrained (and bound) keeps that one snapshot on every
+					-- attempt; anything else (side requests, no executable binding) is constrained here
+					projection.request(req._tools_constrained and req or D.constrain_tools(req)),
+					wrapped
+				)
 				local flushed, flush_error = pcall(function()
 					if ok and type(res) == "table" and res.stop_reason ~= "aborted" and res.stop_reason ~= "error" then
 						for _, ev in ipairs(filtered:finish()) do
