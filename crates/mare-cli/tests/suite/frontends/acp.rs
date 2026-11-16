@@ -1331,6 +1331,7 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
                 Ok((stream, _)) => break stream,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     assert!(Instant::now() < deadline, "timed out waiting for HTTP barrier connection");
+                    // sleep-ok: non-blocking accept poll for the barrier connection, bounded by the deadline above
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => panic!("barrier accept failed: {e}"),
@@ -1351,6 +1352,7 @@ fn acp_slow_set_config_option_does_not_block_other_session_or_reorder_same_sessi
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     assert!(Instant::now() < deadline, "timed out reading HTTP barrier request");
+                    // sleep-ok: non-blocking read poll of the barrier request, bounded by the deadline above
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 Err(e) => panic!("barrier read failed: {e}"),

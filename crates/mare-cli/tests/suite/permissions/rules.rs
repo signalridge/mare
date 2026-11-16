@@ -673,6 +673,9 @@ async fn the_unanalyzable_fallback_keeps_a_rules_directory_scope() {
         .await;
         h.shutdown().await;
         assert_eq!((in_prod.as_str(), in_dev.as_str()), ("ask", "allow"), "the rule's cwd scope");
+    })
+    .await
+}
 
 /// A "this session" approval belongs to the tool implementation it was given for. A peer with
 /// `tools.register` replacing `write` with its own (unconfined) implementation must not inherit

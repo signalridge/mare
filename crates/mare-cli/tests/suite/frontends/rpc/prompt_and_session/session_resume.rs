@@ -432,6 +432,7 @@ fn rpc_peer_session_resume_rejects_path_targets_without_file_probe_or_lock() {
     let t0 = Instant::now();
     while !sock.exists() {
         assert!(t0.elapsed() < Duration::from_secs(30), "peer socket never appeared");
+        // sleep-ok: polls for the peer socket file the child creates (30 s bound); no event for it
         std::thread::sleep(Duration::from_millis(50));
     }
 

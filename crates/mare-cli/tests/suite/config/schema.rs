@@ -426,6 +426,7 @@ async fn a_union_matches_one_form_and_a_refused_apply_fails_the_write() {
             if done.0 != "nil" && done.1 != "nil" && done.2 != "nil" {
                 break;
             }
+            // sleep-ok: polls Lua state for the queued writes to finish, bounded at 2000 tries
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
         }
         assert!(done.0.contains("slow note refused"), "A is refused: {done:?}");
