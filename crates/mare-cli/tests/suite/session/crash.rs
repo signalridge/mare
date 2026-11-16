@@ -69,9 +69,41 @@ fn lossy_bounded_utf8(bytes: &[u8], max_bytes: usize) -> String {
     s
 }
 
+/// The bounded read loop shared by the Unix and Windows readers. The deadline is checked at
+/// the top of every iteration: a continuously readable pipe never reaches the wait path, so
+/// that check is the only thing that bounds it short of the byte cap. `now` and `wait_readable`
+/// are injected so a test can prove it with a reader that never runs dry.
+fn read_bounded_loop(
+    reader: &mut impl std::io::Read,
+    deadline: std::time::Instant,
+    mut now: impl FnMut() -> std::time::Instant,
+    mut wait_readable: impl FnMut(std::time::Duration) -> bool,
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        let remaining = STDERR_DIAG_MAX_BYTES.saturating_sub(out.len());
+        if remaining == 0 || now() >= deadline {
+            break;
+        }
+        let cap = buf.len().min(remaining);
+        match reader.read(&mut buf[..cap]) {
+            Ok(0) => break,
+            Ok(n) => out.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let Some(rem) = deadline.checked_duration_since(now()) else { break };
+                if !wait_readable(rem) {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    out
+}
+
 #[cfg(unix)]
 fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::time::Duration) -> String {
-    use std::io::Read;
     use std::os::fd::AsRawFd;
     let Some(mut stderr) = stderr else {
         return String::new();
@@ -82,81 +114,54 @@ fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::
         unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
     }
     let deadline = std::time::Instant::now() + timeout;
-    let mut out = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let remaining = STDERR_DIAG_MAX_BYTES.saturating_sub(out.len());
-        if remaining == 0 || std::time::Instant::now() >= deadline {
-            break;
-        }
-        let cap = buf.len().min(remaining);
-        match stderr.read(&mut buf[..cap]) {
-            Ok(0) => break,
-            Ok(n) => out.extend_from_slice(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
-                    break;
-                };
-                let ms = rem.as_millis().min(i32::MAX as u128) as i32;
-                let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-                let rc = unsafe { libc::poll(&mut pfd, 1, ms) };
-                if rc <= 0 {
-                    break;
-                }
-            }
-            Err(_) => break,
-        }
-    }
+    let out = read_bounded_loop(&mut stderr, deadline, std::time::Instant::now, |rem| {
+        let ms = rem.as_millis().min(i32::MAX as u128) as i32;
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        unsafe { libc::poll(&mut pfd, 1, ms) > 0 }
+    });
     lossy_bounded_utf8(&out, STDERR_DIAG_MAX_BYTES)
 }
 
+/// An anonymous pipe has no non-blocking read on Windows; peek first and report an empty
+/// pipe as `WouldBlock` so the shared loop handles it like the Unix reader.
 #[cfg(windows)]
-fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::time::Duration) -> String {
-    use std::io::Read;
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, GetLastError, HANDLE};
-    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+struct PeekedPipe(std::process::ChildStderr);
 
-    let Some(mut stderr) = stderr else {
-        return String::new();
-    };
-    let handle = stderr.as_raw_handle() as HANDLE;
-    let deadline = std::time::Instant::now() + timeout;
-    let mut out = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let remaining = STDERR_DIAG_MAX_BYTES.saturating_sub(out.len());
-        if remaining == 0 || std::time::Instant::now() >= deadline {
-            break;
-        }
+#[cfg(windows)]
+impl std::io::Read for PeekedPipe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, GetLastError, HANDLE};
+        use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+        let handle = self.0.as_raw_handle() as HANDLE;
         let mut avail = 0u32;
         let ok = unsafe {
             PeekNamedPipe(handle, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut avail, std::ptr::null_mut())
         };
         if ok == 0 {
             if unsafe { GetLastError() } == ERROR_BROKEN_PIPE {
-                break;
+                return Ok(0);
             }
-            let cap = buf.len().min(remaining);
-            match stderr.read(&mut buf[..cap]) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => out.extend_from_slice(&buf[..n]),
-            }
-            continue;
+            return self.0.read(buf);
         }
-        if avail > 0 {
-            let to_read = (avail as usize).min(buf.len()).min(remaining);
-            match stderr.read(&mut buf[..to_read]) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => out.extend_from_slice(&buf[..n]),
-            }
-            continue;
+        if avail == 0 {
+            return Err(std::io::ErrorKind::WouldBlock.into());
         }
-        let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            break;
-        };
-        std::thread::park_timeout(rem.min(std::time::Duration::from_millis(5)));
+        let n = (avail as usize).min(buf.len());
+        self.0.read(&mut buf[..n])
     }
+}
+
+#[cfg(windows)]
+fn read_stderr_bounded(stderr: Option<std::process::ChildStderr>, timeout: std::time::Duration) -> String {
+    let Some(stderr) = stderr else {
+        return String::new();
+    };
+    let deadline = std::time::Instant::now() + timeout;
+    let out = read_bounded_loop(&mut PeekedPipe(stderr), deadline, std::time::Instant::now, |rem| {
+        std::thread::park_timeout(rem.min(std::time::Duration::from_millis(5)));
+        true
+    });
     lossy_bounded_utf8(&out, STDERR_DIAG_MAX_BYTES)
 }
 
@@ -652,6 +657,35 @@ fn read_stderr_bounded_caps_invalid_utf8_output_at_char_boundary() {
         out.len(),
         STDERR_DIAG_MAX_BYTES
     );
+}
+
+#[test]
+fn read_bounded_loop_stops_at_deadline_while_the_reader_stays_readable_below_the_byte_cap() {
+    use std::time::{Duration, Instant};
+
+    // Never runs dry and never blocks: one byte per read, so the wait path is never taken
+    // and the byte cap is ~64k reads away. Each clock reading advances 1 ms.
+    struct Endless(usize);
+    impl std::io::Read for Endless {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0 += 1;
+            buf[0] = b'x';
+            Ok(1)
+        }
+    }
+    let start = Instant::now();
+    let mut ticks = 0u32;
+    let clock = || {
+        ticks += 1;
+        start + Duration::from_millis(u64::from(ticks))
+    };
+    let mut reader = Endless(0);
+    let out = read_bounded_loop(&mut reader, start + Duration::from_millis(80), clock, |_| {
+        panic!("a continuously readable reader must never wait")
+    });
+    assert_eq!(reader.0, 79, "reads must stop when the clock crosses the deadline");
+    assert_eq!(out.len(), 79);
+    assert!(out.len() < STDERR_DIAG_MAX_BYTES, "the byte cap must not be what stopped it");
 }
 
 #[test]

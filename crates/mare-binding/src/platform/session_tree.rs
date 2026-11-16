@@ -3,38 +3,109 @@
 //! never infer ownership from a name, user, terminal path, or a caller-supplied group id.
 use std::{collections::BTreeMap, io};
 
+/// Fields a complete `/proc/<pid>/stat` record has after the `(comm)` field on every
+/// Linux kernel since 2.6.24 (`state` .. `guest_time`); fewer means we cannot trust it.
 #[cfg(target_os = "linux")]
-struct ProcStat<'a> {
-    state: &'a str,
-    pgid: i32,
-    sid: u32,
+const STAT_FIELDS_AFTER_COMM: usize = 42;
+
+/// What is known about one `/proc` entry. `Unknown` is never treated as "gone".
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Member {
+    Gone,
+    Zombie,
+    Ids { sid: u32, pgid: i32 },
+    Unknown,
+}
+
+/// Parse a record only if it is complete: it names `pid`, ends with the kernel's trailing
+/// newline, and carries every field. A command name may itself contain `)` and spaces, so
+/// a truncated read can look like a well-formed zombie; completeness is what rules that out.
+#[cfg(target_os = "linux")]
+fn parse_stat(pid: i32, stat: &[u8]) -> Option<Member> {
+    let body = stat.strip_suffix(b"\n")?;
+    let open = body.iter().position(|&b| b == b'(')?;
+    if std::str::from_utf8(&body[..open]).ok()?.trim_end().parse::<i32>().ok()? != pid {
+        return None;
+    }
+    let end = body.iter().rposition(|&b| b == b')')?;
+    let fields: Vec<&str> = std::str::from_utf8(&body[end + 1..]).ok()?.split_whitespace().collect();
+    if fields.len() < STAT_FIELDS_AFTER_COMM {
+        return None;
+    }
+    if fields[0] == "Z" {
+        return Some(Member::Zombie);
+    }
+    Some(Member::Ids { pgid: fields[2].parse().ok()?, sid: fields[3].parse().ok()? })
+}
+
+/// Ask the kernel directly. `getsid`/`getpgid` are not subject to `/proc` mount options
+/// such as `hidepid=1`, so an unreadable entry of another user can still be placed.
+#[cfg(target_os = "linux")]
+fn kernel_ids(pid: i32) -> Member {
+    let gone_or_unknown = || {
+        if io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) { Member::Gone } else { Member::Unknown }
+    };
+    let sid = unsafe { libc::getsid(pid) };
+    if sid < 0 {
+        return gone_or_unknown();
+    }
+    let pgid = unsafe { libc::getpgid(pid) };
+    if pgid < 0 {
+        return gone_or_unknown();
+    }
+    Member::Ids { sid: sid as u32, pgid }
+}
+
+/// Trust a complete stat record; otherwise (unreadable, truncated) fall back to the kernel.
+#[cfg(target_os = "linux")]
+fn classify(pid: i32, stat: io::Result<Vec<u8>>, kernel: &mut impl FnMut(i32) -> Member) -> Member {
+    match stat {
+        Ok(stat) => parse_stat(pid, &stat).unwrap_or_else(|| kernel(pid)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) => Member::Gone,
+        Err(_) => kernel(pid),
+    }
 }
 
 #[cfg(target_os = "linux")]
-fn parse_stat(stat: &[u8]) -> Option<ProcStat<'_>> {
-    let end = stat.iter().rposition(|&b| b == b')')?;
-    let fields = std::str::from_utf8(&stat[end + 1..]).ok()?;
-    let mut fields = fields.split_whitespace();
-    let state = fields.next()?;
-    let _parent = fields.next()?;
-    let pgid = fields.next()?.parse::<i32>().ok()?;
-    let sid = fields.next()?.parse::<u32>().ok()?;
-    Some(ProcStat { state, pgid, sid })
+fn proc_pids() -> io::Result<Vec<i32>> {
+    let mut pids = Vec::new();
+    for entry in std::fs::read_dir("/proc")? {
+        if let Some(pid) = entry?.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) {
+            pids.push(pid);
+        }
+    }
+    Ok(pids)
+}
+
+#[cfg(target_os = "linux")]
+fn read_stat(pid: i32) -> io::Result<Vec<u8>> {
+    std::fs::read(format!("/proc/{pid}/stat"))
+}
+
+#[cfg(target_os = "linux")]
+fn groups_in(
+    pids: &[i32],
+    session: u32,
+    read: &mut impl FnMut(i32) -> io::Result<Vec<u8>>,
+    kernel: &mut impl FnMut(i32) -> Member,
+) -> BTreeMap<i32, i32> {
+    let mut groups = BTreeMap::new();
+    for &pid in pids {
+        // An unreadable member still has a group to signal; the kernel places it.
+        if let Member::Ids { sid, pgid } = classify(pid, read(pid), kernel)
+            && sid == session
+            && pgid > 0
+        {
+            groups.insert(pgid, pid);
+        }
+    }
+    groups
 }
 
 #[cfg(target_os = "linux")]
 fn groups(session: u32) -> io::Result<BTreeMap<i32, i32>> {
-    let mut groups = BTreeMap::new();
-    for entry in std::fs::read_dir("/proc")? {
-        let entry = entry?;
-        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-        let Ok(stat) = std::fs::read(entry.path().join("stat")) else { continue };
-        let Some(parsed) = parse_stat(&stat) else { continue };
-        if parsed.sid == session && parsed.state != "Z" && parsed.pgid > 0 {
-            groups.insert(parsed.pgid, pid);
-        }
-    }
-    Ok(groups)
+    Ok(groups_in(&proc_pids()?, session, &mut read_stat, &mut kernel_ids))
 }
 
 #[cfg(target_os = "macos")]
@@ -73,34 +144,24 @@ pub(super) fn alive(session: u32) -> bool {
 
 #[cfg(target_os = "linux")]
 pub(super) fn tree_alive(root: u32) -> io::Result<bool> {
-    tree_alive_in(std::path::Path::new("/proc"), root)
+    Ok(tree_alive_in(&proc_pids()?, root, &mut read_stat, &mut kernel_ids))
 }
 
+/// Only a process confirmed gone, a zombie, or confirmed outside the root's session and
+/// group is excluded; anything that cannot be placed keeps the tree alive.
 #[cfg(target_os = "linux")]
-fn stat_alive(stat_path: &std::path::Path, root: u32, root_pgid: Option<i32>) -> bool {
-    let stat = match std::fs::read(stat_path) {
-        Ok(stat) => stat,
-        Err(err) if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) => return false,
-        // Non-NotFound read errors (e.g. PermissionDenied) mean we cannot prove the process is outside the tree.
-        Err(_) => return true,
-    };
-    let Some(parsed) = parse_stat(&stat) else {
-        return true;
-    };
-    parsed.state != "Z" && (parsed.sid == root || root_pgid == Some(parsed.pgid))
-}
-
-#[cfg(target_os = "linux")]
-fn tree_alive_in(proc_dir: &std::path::Path, root: u32) -> io::Result<bool> {
+fn tree_alive_in(
+    pids: &[i32],
+    root: u32,
+    read: &mut impl FnMut(i32) -> io::Result<Vec<u8>>,
+    kernel: &mut impl FnMut(i32) -> Member,
+) -> bool {
     let root_pgid = i32::try_from(root).ok();
-    for entry in std::fs::read_dir(proc_dir)? {
-        let entry = entry?;
-        let Some(_pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else { continue };
-        if stat_alive(&entry.path().join("stat"), root, root_pgid) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    pids.iter().any(|&pid| match classify(pid, read(pid), kernel) {
+        Member::Gone | Member::Zombie => false,
+        Member::Ids { sid, pgid } => sid == root || root_pgid == Some(pgid),
+        Member::Unknown => true,
+    })
 }
 
 pub(super) fn signal(session: u32, signal: i32) -> io::Result<()> {
@@ -122,45 +183,5 @@ pub(super) fn signal(session: u32, signal: i32) -> io::Result<()> {
 }
 
 #[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::tree_alive_in;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn tree_alive_treats_unreadable_or_malformed_stat_as_live_and_not_found_or_zombie_as_dead() {
-        let dir = tempfile::tempdir().unwrap();
-        let proc_dir = dir.path();
-
-        // 1. PermissionDenied on /proc/<pid>/stat must be treated conservatively as live (true).
-        let pid_unreadable = proc_dir.join("100");
-        std::fs::create_dir(&pid_unreadable).unwrap();
-        let stat_unreadable = pid_unreadable.join("stat");
-        std::fs::write(&stat_unreadable, b"100 (other) S 1 999 999 0").unwrap();
-        std::fs::set_permissions(&stat_unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let res_perm = tree_alive_in(proc_dir, 42);
-        std::fs::set_permissions(&stat_unreadable, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(res_perm.unwrap(), "PermissionDenied reading /proc/<pid>/stat must not report exited");
-        std::fs::remove_dir_all(&pid_unreadable).unwrap();
-
-        // 2. Malformed /proc/<pid>/stat must be treated conservatively as live (true).
-        let pid_malformed = proc_dir.join("101");
-        std::fs::create_dir(&pid_malformed).unwrap();
-        std::fs::write(pid_malformed.join("stat"), b"101 (broken").unwrap();
-        assert!(tree_alive_in(proc_dir, 42).unwrap(), "malformed stat must not report exited");
-        std::fs::remove_dir_all(&pid_malformed).unwrap();
-
-        // 3. NotFound (directory without stat) and Zombie ('Z') matching root must return false.
-        let pid_vanished = proc_dir.join("102");
-        std::fs::create_dir(&pid_vanished).unwrap();
-        let pid_zombie = proc_dir.join("103");
-        std::fs::create_dir(&pid_zombie).unwrap();
-        std::fs::write(pid_zombie.join("stat"), b"103 (zomb) Z 1 42 42 0").unwrap();
-        assert!(!tree_alive_in(proc_dir, 42).unwrap(), "NotFound stat and Z zombie must report not live");
-
-        // 4. Live process matching root sid/pgid returns true.
-        let pid_live = proc_dir.join("104");
-        std::fs::create_dir(&pid_live).unwrap();
-        std::fs::write(pid_live.join("stat"), b"104 (worker) S 1 42 42 0").unwrap();
-        assert!(tree_alive_in(proc_dir, 42).unwrap(), "live member must report true");
-    }
-}
+#[path = "session_tree_tests.rs"]
+mod tests;
