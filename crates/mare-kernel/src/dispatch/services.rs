@@ -100,9 +100,16 @@ end
 -- `ctx:service(name)` outside the provider's own unrestricted code: the selected provider,
 -- pinned (identity is stable per provider), called like the implementation itself
 -- (`view:method(caller, ...)`), every method under its contract guard.
+-- keyed by provider, then by service name: one table may be provided under several names, and
+-- each name's view checks that name's contract
 local pinned_views = setmetatable({}, { __mode = "k" })
 local function pinned_view(name, impl)
-  local p = pinned_views[impl]
+  local by_name = pinned_views[impl]
+  if not by_name then
+    by_name = {}
+    pinned_views[impl] = by_name
+  end
+  local p = by_name[name]
   if p then return p end
   local bound = {}
   local function bind(k)
@@ -132,7 +139,7 @@ local function pinned_view(name, impl)
     __newindex = function() error(("service view `%s` is read-only"):format(name), 2) end,
     __tostring = function() return "service view: " .. name end,
   })
-  pinned_views[impl] = p
+  by_name[name] = p
   return p
 end
 local function current(name)

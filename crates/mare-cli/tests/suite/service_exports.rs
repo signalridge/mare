@@ -768,3 +768,32 @@ async fn llm_providers_are_data_without_the_providers_functions() {
     })
     .await
 }
+
+/// A pinned service view belongs to one service: the same implementation table provided under
+/// two names gives each name its own view, checked against that name's contract (API2c 3: the
+/// view cache was keyed by the table alone).
+#[tokio::test]
+async fn one_table_provided_under_two_names_has_a_view_per_name() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        // another ctx (the root's): not the provider, so it gets pinned views
+        global(&host, "OTHER", mare_kernel::root_ctx(&host.kernel).unwrap());
+        let seen: String = eval(
+            &host,
+            r#"local impl = { a_only = function() return "a" end, b_only = function() return "b" end }
+               local base = { doc = 'x', expose = 'both', result = { type = 'string' } }
+               C:provide('view-a2', impl, { contract = { methods = { a_only = base, b_only = base } } })
+               local va = OTHER:service('view-a2')
+               local first = va:b_only(nil)
+               C:provide('view-b', impl, { contract = { methods = { a_only = base, b_only = base } } })
+               local vb = OTHER:service('view-b')
+               return tostring(vb) .. '|' .. first .. '|' .. vb:b_only(nil)"#,
+        )
+        .await;
+        assert_eq!(seen, "service view: view-b|b|b");
+        host.shutdown().await;
+    })
+    .await
+}
