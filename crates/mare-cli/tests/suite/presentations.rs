@@ -446,6 +446,7 @@ mod pty_graphics {
         resumed.wait_exit(15);
     }
 
+    // 参考测试：/mnt/riku/ghq/github.com/deepseek-ai/deepseek-harness/python/sdk/tests/test_client.py#L506
     #[test]
     fn cancelled_turn_and_no_image_terminal() {
         let body = format!("```drawing\nslow-cancel\n```\n\nCANCEL-TAIL {}", "pending ".repeat(300));
@@ -460,11 +461,12 @@ mod pty_graphics {
         p.wait_file(&cancel_started);
         p.send(b"\x03");
         p.wait_text("interrupted", |s| s.to_ascii_lowercase().contains("interrupted"));
-        // Timing-independent terminal output barrier: `slow-cancel` yields after `r.cancel:wait()`
-        // so any late render delivery is queued ahead of `ctx.ui:invalidate("cancel-barrier")`
-        // on the `UiCmd` FIFO. Then trigger a resize reflow (`ui/reflow`) so any debounced
-        // `BlockUpdate` replay and background image preparation run before we proceed, and again
-        // after the next turn's image so cached images are flushed before `wait_exit` drains PTY.
+        // Timing-independent terminal output barrier: `slow-cancel` arms `CANCEL-BARRIER-1`
+        // only when `ui/presentation-render-done` fires after the outer presenter task finishes
+        // handling the render return value (and sending any `BlockUpdate`). Then trigger a resize
+        // reflow (`ui/reflow`) so any debounced `BlockUpdate` replay and background image
+        // preparation run before we proceed, and again after the next turn's image so cached
+        // images are flushed before `wait_exit` drains PTY.
         p.wait_raw("CANCEL-BARRIER-1", |raw| find_subslice(raw, b"CANCEL-BARRIER-1").is_some());
         let _ = std::fs::remove_file(&reflow_report);
         p.resize(99, 30);

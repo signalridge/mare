@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,16 @@ use serde_json::Value;
 use super::WAIT_SECS;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(20); // sleep-ok
+#[cfg(unix)]
+const STOP_NONE: u8 = 0;
+#[cfg(unix)]
+const STOP_NOW: u8 = 1;
+#[cfg(unix)]
+const STOP_DRAIN: u8 = 2;
+#[cfg(unix)]
+const DRAIN_MAX_DURATION: Duration = Duration::from_millis(200);
+#[cfg(unix)]
+const DRAIN_MAX_BYTES: usize = 512 * 1024;
 
 type Responder = Box<dyn FnMut(&[u8]) -> Option<Vec<u8>> + Send>;
 
@@ -257,7 +267,7 @@ impl MareCmd {
         let resp_ref = responder.clone();
 
         #[cfg(unix)]
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicU8::new(STOP_NONE));
         #[cfg(unix)]
         let stop2 = stop.clone();
         #[cfg(unix)]
@@ -265,31 +275,49 @@ impl MareCmd {
 
         #[cfg(unix)]
         let reader_thread = std::thread::spawn(move || {
-            // Poll with a timeout (not a blocking read) so `hang_up` can make this thread drop
-            // its master fd and produce a real hangup, and so `wait_exit` can drain buffered
-            // bytes before joining.
+            // Poll with a timeout (not a blocking read) so `hang_up` can stop this thread
+            // immediately without draining, and `wait_exit` can drain buffered bytes with a
+            // strict time/byte bound before closing the master fd.
             let mut buf = [0u8; 8192];
+            let mut drain_started: Option<Instant> = None;
+            let mut drained_bytes: usize = 0;
             loop {
-                let stopping = stop2.load(Ordering::Acquire);
+                let mode = stop2.load(Ordering::Acquire);
+                if mode == STOP_NOW {
+                    break;
+                }
+                if mode == STOP_DRAIN {
+                    let started = *drain_started.get_or_insert_with(Instant::now);
+                    if started.elapsed() >= DRAIN_MAX_DURATION || drained_bytes >= DRAIN_MAX_BYTES {
+                        break;
+                    }
+                }
                 let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
                 // SAFETY: one valid pollfd for the master fd, which the terminal keeps open until
                 // a hangup has stopped this thread.
-                let n = unsafe { libc::poll(&mut pfd, 1, if stopping { 0 } else { 50 }) };
+                let n = unsafe { libc::poll(&mut pfd, 1, if mode == STOP_NONE { 50 } else { 0 }) };
                 if n < 0 {
                     break;
                 }
+                let mode = stop2.load(Ordering::Acquire);
+                if mode == STOP_NOW {
+                    break;
+                }
                 if n == 0 {
-                    if stopping {
+                    if mode == STOP_DRAIN {
                         break;
                     }
                     continue;
                 }
-                if stopping && (pfd.revents & libc::POLLIN) == 0 {
+                if mode == STOP_DRAIN && (pfd.revents & libc::POLLIN) == 0 {
                     break;
                 }
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
+                        if mode == STOP_DRAIN {
+                            drained_bytes = drained_bytes.saturating_add(n);
+                        }
                         let snapshot = {
                             let mut guard = sink.lock().unwrap();
                             guard.extend_from_slice(&buf[..n]);
@@ -358,7 +386,7 @@ pub struct PtySession {
     out: Arc<Mutex<Vec<u8>>>,
     responder: Arc<Mutex<Option<Responder>>>,
     #[cfg(unix)]
-    stop: Arc<AtomicBool>,
+    stop: Arc<AtomicU8>,
     reader: Option<std::thread::JoinHandle<()>>,
     home: Option<tempfile::TempDir>,
     home_path: PathBuf,
@@ -480,9 +508,13 @@ impl PtySession {
 
     /// The terminal goes away: every master fd is closed (the kernel hangs up the session).
     pub fn hang_up(&mut self) {
+        self.stop_and_close(true);
+    }
+
+    fn stop_and_close(&mut self, immediate: bool) {
         #[cfg(unix)]
         {
-            self.stop.store(true, Ordering::Release);
+            self.stop.store(if immediate { STOP_NOW } else { STOP_DRAIN }, Ordering::Release);
             if let Some(t) = self.reader.take() {
                 let _ = t.join();
             }
@@ -493,6 +525,7 @@ impl PtySession {
         }
         #[cfg(windows)]
         {
+            let _ = immediate;
             self.writer.lock().unwrap().take();
             self.term.take();
             if let Some(t) = self.reader.take() {
@@ -522,7 +555,7 @@ impl PtySession {
         let end = Instant::now() + Duration::from_secs(secs);
         loop {
             if let Some(ok) = self.try_exit() {
-                self.hang_up();
+                self.stop_and_close(false);
                 return ok;
             }
             if Instant::now() > end {
@@ -610,5 +643,57 @@ mod tests {
         let live = MareCmd::new_with_env([(OsString::from("MARE_TEST_ALLOW_LIVE"), OsString::from("1"))]);
         assert_eq!(live.env_value("MARE_TEST_ALLOW_LIVE"), Some(OsStr::new("1")));
         assert_eq!(live.env_value("MARE_TEST_OFFLINE"), None);
+    }
+
+    // 参考测试：/mnt/riku/ghq/github.com/openai/codex/codex-rs/utils/pty/src/tests.rs#L1104
+    #[cfg(unix)]
+    #[test]
+    fn hang_up_and_wait_exit_are_bounded_under_continuous_output() {
+        // 1. Active hang_up while child continuously writes to PTY.
+        let mut p = MareCmd::new()
+            .no_init()
+            .shell_wrap(
+                "sh",
+                vec![
+                    "-c".to_string(),
+                    "printf 'READY\\n'; exec yes xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+                        .to_string(),
+                ],
+            )
+            .pty(80, 24);
+        p.wait_raw("continuous x output", |b| b.windows(16).any(|w| w == b"xxxxxxxxxxxxxxxx"));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            p.hang_up();
+            let _ = tx.send(p);
+        });
+        let mut p = rx.recv_timeout(Duration::from_secs(2)).expect("hang_up hung under continuous PTY output");
+        handle.join().unwrap();
+        let _ = p.wait_exit(5);
+
+        // 2. Post-exit drain when a background descendant keeps writing to PTY slave.
+        let mut p2 = MareCmd::new()
+            .no_init()
+            .shell_wrap(
+                "sh",
+                vec![
+                    "-c".to_string(),
+                    "(trap '' HUP; touch ready; exec yes yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy) & while [ ! -f ready ]; do :; done; printf 'PARENT-EXIT\\n'"
+                        .to_string(),
+                ],
+            )
+            .pty(80, 24);
+        p2.wait_raw("PARENT-EXIT", |b| b.windows(11).any(|w| w == b"PARENT-EXIT"));
+
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let handle2 = std::thread::spawn(move || {
+            let _ = p2.wait_exit(5);
+            let _ = tx2.send(p2);
+        });
+        let p2 =
+            rx2.recv_timeout(Duration::from_secs(3)).expect("wait_exit hung draining continuous descendant PTY output");
+        handle2.join().unwrap();
+        drop(p2);
     }
 }

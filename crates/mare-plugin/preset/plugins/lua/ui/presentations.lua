@@ -231,6 +231,12 @@ return function(D, service)
 							pending.done = true
 							deliver(doc)
 						end
+						ctx:emit("ui/presentation-render-done", {
+							document_id = doc.id,
+							block_id = request.block_id,
+							generation = owned_generation,
+							accepted = false,
+						})
 						return
 					end
 					if ok and finished and value ~= nil then
@@ -291,6 +297,12 @@ return function(D, service)
 					end
 					pending.done = true
 					deliver(doc)
+					ctx:emit("ui/presentation-render-done", {
+						document_id = doc.id,
+						block_id = request.block_id,
+						generation = owned_generation,
+						accepted = ok and finished and value ~= nil and doc.blocks[block.start] ~= nil,
+					})
 				end)
 			end
 			::continue::

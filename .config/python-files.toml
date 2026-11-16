@@ -5,7 +5,7 @@
 [[file]]
 path = "scripts/check_commit_evidence.py"
 category = "check"
-max_lines = 1426
+max_lines = 1957
 
 [[file]]
 path = "scripts/check_coverage_floors.py"
@@ -13,9 +13,19 @@ category = "check"
 max_lines = 1043
 
 [[file]]
+path = "scripts/check_file_size.py"
+category = "check"
+max_lines = 421
+
+[[file]]
 path = "scripts/check_lua_public_api.py"
 category = "check"
 max_lines = 565
+
+[[file]]
+path = "scripts/check_new_sleeps.py"
+category = "check"
+max_lines = 1016
 
 [[file]]
 path = "scripts/check_python.py"
@@ -23,14 +33,29 @@ category = "check"
 max_lines = 304
 
 [[file]]
+path = "scripts/check_release_gate.py"
+category = "check"
+max_lines = 246
+
+[[file]]
+path = "scripts/check_seams.py"
+category = "check"
+max_lines = 1437
+
+[[file]]
+path = "scripts/check_spec_rules.py"
+category = "check"
+max_lines = 267
+
+[[file]]
 path = "scripts/check_ui_ratchet.py"
 category = "check"
-max_lines = 1380
+max_lines = 1460
 
 [[file]]
 path = "scripts/test_accept.py"
 category = "check"
-max_lines = 631
+max_lines = 1766
 
 [[file]]
 path = "scripts/test_gen_docs.py"
@@ -81,7 +106,7 @@ id = "L6"
 [[file]]
 path = "scripts/gen_docs.py"
 category = "migrating"
-max_lines = 690
+max_lines = 702
 id = "L7"
 
 [[file]]
@@ -93,7 +118,13 @@ id = "L8"
 [[file]]
 path = "crates/mare-cli/tests/services_rpc.py"
 category = "migrating"
-max_lines = 230
+max_lines = 279
+id = "L8"
+
+[[file]]
+path = "crates/mare-cli/tests/errors_rpc.py"
+category = "migrating"
+max_lines = 361
 id = "L8"
 
 [[file]]

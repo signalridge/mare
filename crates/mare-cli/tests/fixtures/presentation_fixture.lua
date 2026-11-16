@@ -19,6 +19,16 @@ return {
 		end)
 		local slow_done_tx, slow_done_rx = mare.task.channel()
 		local cancel_seq, cancel_barrier = 0, nil
+		local pending_cancel_blocks = {}
+		ctx:on("ui/presentation-render-done", function(ev)
+			local key = ev and (tostring(ev.block_id) .. ":" .. tostring(ev.generation))
+			local seq = key and pending_cancel_blocks[key]
+			if seq then
+				pending_cancel_blocks[key] = nil
+				cancel_barrier = "CANCEL-BARRIER-" .. seq
+				ctx.ui:invalidate("cancel-barrier")
+			end
+		end)
 		ctx.ui:widget("cancel-barrier", {
 			slot = "above-editor",
 			render = function()
@@ -32,18 +42,12 @@ return {
 					slow_done_tx:send(true)
 				elseif r.source:find("slow-cancel", 1, true) then
 					cancel_seq = cancel_seq + 1
-					local seq = cancel_seq
+					pending_cancel_blocks[tostring(r.block_id) .. ":" .. tostring(r.generation)] = cancel_seq
 					local s = mare.env("PRESENTATION_CANCEL_STARTED")
 					if s then
 						mare.fs.write(s, "1")
 					end
 					r.cancel:wait()
-					mare.task.spawn(function()
-						mare.task.yield()
-						mare.task.yield()
-						cancel_barrier = "CANCEL-BARRIER-" .. seq
-						ctx.ui:invalidate("cancel-barrier")
-					end)
 				elseif r.source:find("fence", 1, true) then
 					slow_done_rx:recv()
 				elseif r.source:find("slow", 1, true) and mare.env("PRESENTATION_WAIT_AGENT_END") and not turn_ended then
