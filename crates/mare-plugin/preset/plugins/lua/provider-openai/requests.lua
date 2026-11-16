@@ -249,7 +249,7 @@ return function(D)
 		return id:match("^gpt%-5%.[0-4]") ~= nil or id:match("^gpt%-4") ~= nil or id:match("^o[34]") ~= nil
 	end
 
-	local function apply_prompt_cache(body, prov, req, model, codex, url)
+	local function apply_prompt_cache(body, prov, req, model, codex, url, is_compact)
 		local lib = require("mare_lib")
 		local prov_cfg = prov.name and (mare.config.providers or {})[prov.name] or nil
 		local route_cfg = prov.route_cfg
@@ -269,9 +269,10 @@ return function(D)
 		end
 
 		if explicit_mode and not codex then
+			local effective_long = supports_long and not is_compact
 			if retention == "none" then
 				body.prompt_cache_options = { mode = "explicit" }
-			elseif retention == "long" and not read_only and supports_long then
+			elseif retention == "long" and not read_only and effective_long then
 				if req.session_id then
 					body.prompt_cache_key = req.session_id
 				end
@@ -281,12 +282,16 @@ return function(D)
 				if req.session_id then
 					body.prompt_cache_key = req.session_id
 				end
-				if retention == "long" and not supports_long and source and source ~= "default" then
+				if retention == "long" and not read_only and not effective_long and source and source ~= "default" then
+					local reason = is_compact
+							and "/responses/compact only supports 30m prompt cache TTL; using short default"
+						or "does not support long prompt cache retention; using short default"
 					lib.warn_cache_limitation(
 						ctx,
-						("provider-openai: %s/%s does not support long prompt cache retention; using short default"):format(
+						("provider-openai: %s/%s %s"):format(
 							tostring(prov.name or "openai"),
-							tostring(model.id or "?")
+							tostring(model.id or "?"),
+							reason
 						)
 					)
 				end
@@ -694,7 +699,7 @@ return function(D)
 			headers[name] = value
 		end
 		put_auth(headers, auth)
-		apply_prompt_cache(body, OPENAI, req, model, codex, url)
+		apply_prompt_cache(body, OPENAI, req, model, codex, url, true)
 		if req.session_id then
 			headers["session-id"] = req.session_id
 			headers["thread-id"] = req.session_id

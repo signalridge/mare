@@ -470,7 +470,7 @@ mare.plugin("provider-faux", { script_json = '[{"text":"ok"}]' })
         ("provider-opencode-go.cache_retention", "short"),
         ("provider-opencode-go.supports_long_cache_retention", "false"),
     ] {
-        let out = std::process::Command::new(mare_bin())
+        let out = mare_cmd()
             .args(["--strict-config", "--no-session", "--set", &format!("plugins.{key}={value}"), "-p", "hi"])
             .env("MARE_HOME", home.path())
             .current_dir(home.path())
@@ -480,7 +480,7 @@ mare.plugin("provider-faux", { script_json = '[{"text":"ok"}]' })
         assert_eq!(out.status.code(), Some(0), "{key}={value} failed under --strict-config: {err}");
     }
 
-    let bad = std::process::Command::new(mare_bin())
+    let bad = mare_cmd()
         .args([
             "--strict-config",
             "--no-session",
@@ -696,6 +696,104 @@ async fn invalid_cache_retention_is_rejected() {
         let err = res["error"].as_str().unwrap_or("");
         assert!(err.contains("cache_retention"), "unexpected error: {err}");
         assert_eq!(server.requests().len(), 0, "invalid cache_retention must not send HTTP request");
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn openai_responses_compact_omits_12h_ttl_with_long_retention() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let compact_resp = json!({
+            "output": [
+                { "type": "compaction", "encrypted_content": "ENC-COMPACTED" }
+            ]
+        });
+        server.route("/openai/responses/compact", vec![Resp::status(200, compact_resp.to_string())]);
+        server.route("/openai/responses", vec![Resp::sse(responses_text("ok"))]);
+
+        let h = provider_host(
+            &mut env,
+            &server,
+            json!({
+                "providers": {
+                    "openai": { "cache_retention": "long" }
+                }
+            }),
+        )
+        .await;
+
+        exec(
+            &h,
+            r#"
+            CACHE_WARNS = {}
+            local orig_notify = mare.ui and mare.ui.notify
+            mare.ui = mare.ui or {}
+            mare.ui.notify = function(msg, level)
+                CACHE_WARNS[#CACHE_WARNS + 1] = { msg = tostring(msg), level = tostring(level) }
+                if orig_notify then pcall(orig_notify, msg, level) end
+            end
+
+            local oa = assert(LLM:resolve(nil, "openai/gpt-6.1-terra"))
+            local msgs = { { role = "user", content = { { type = "text", text = "hi" } } } }
+
+            local res, err = LLM:compact_remote(nil, {
+                model = oa,
+                system = "S",
+                session_id = "sess-compact",
+                messages = msgs,
+            })
+            assert(res, tostring(err))
+
+            LLM:stream(nil, {
+                model = oa,
+                system = "S",
+                session_id = "sess-stream",
+                messages = msgs,
+            }, function() end)
+            "#,
+        )
+        .await;
+
+        let reqs = server.requests();
+        assert_eq!(reqs.len(), 2);
+
+        let compact_req = reqs
+            .iter()
+            .find(|r| r.path == "/openai/responses/compact")
+            .expect("compact request");
+        let b_compact = compact_req.json();
+        assert_eq!(b_compact["prompt_cache_key"], "sess-compact");
+        assert!(
+            b_compact.get("prompt_cache_options").is_none(),
+            "/responses/compact must not send prompt_cache_options with ttl=12h: {b_compact}"
+        );
+
+        let stream_req = reqs
+            .iter()
+            .find(|r| r.path == "/openai/responses")
+            .expect("stream request");
+        let b_stream = stream_req.json();
+        assert_eq!(b_stream["prompt_cache_key"], "sess-stream");
+        assert_eq!(
+            b_stream["prompt_cache_options"],
+            json!({ "ttl": "12h" }),
+            "normal /responses must keep 12h ttl"
+        );
+
+        let warns_val: mlua::Value = h.lua().load("return CACHE_WARNS").eval().unwrap();
+        let warns = mare_shared::lua::lua_to_json(h.lua(), warns_val).unwrap();
+        let warn_arr = warns.as_array().expect("CACHE_WARNS array");
+        assert!(
+            warn_arr.iter().any(|w| {
+                let msg = w["msg"].as_str().unwrap_or("");
+                msg.contains("gpt-6.1-terra") && msg.contains("/responses/compact")
+            }),
+            "expected caller-visible ui.notify warning when long retention cannot be satisfied on /responses/compact: {warns}"
+        );
 
         h.shutdown().await;
     })

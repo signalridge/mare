@@ -30,17 +30,20 @@ local function OVERFLOW(msg)
 		or m:find("input token count", 1, true) ~= nil
 end
 
-local function ephemeral_cache_control()
+local function ephemeral_cache_control(marker)
+	if type(marker) == "table" then
+		return { type = marker.type or "ephemeral", ttl = marker.ttl }
+	end
 	return { type = "ephemeral" }
 end
 
-local function add_cache_control_to_text_content(msg)
+local function add_cache_control_to_text_content(msg, marker)
 	local content = msg.content
 	if type(content) == "string" then
 		if content == "" then
 			return false
 		end
-		msg.content = { { type = "text", text = content, cache_control = ephemeral_cache_control() } }
+		msg.content = { { type = "text", text = content, cache_control = ephemeral_cache_control(marker) } }
 		return true
 	end
 	if type(content) ~= "table" then
@@ -49,7 +52,7 @@ local function add_cache_control_to_text_content(msg)
 	for i = #content, 1, -1 do
 		local part = content[i]
 		if type(part) == "table" and part.type == "text" then
-			part.cache_control = ephemeral_cache_control()
+			part.cache_control = ephemeral_cache_control(marker)
 			return true
 		end
 	end
@@ -58,20 +61,20 @@ end
 
 --- Anthropic-style prompt-cache breakpoints on Chat Completions (pi `openai-completions.ts:1080-1182`):
 --- system prompt, last tool definition, and last conversation message with non-empty text.
-local function apply_anthropic_cache_control(messages, tools)
+local function apply_anthropic_cache_control(messages, tools, marker)
 	for _, msg in ipairs(messages or {}) do
 		if msg.role == "system" or msg.role == "developer" then
-			add_cache_control_to_text_content(msg)
+			add_cache_control_to_text_content(msg, marker)
 			break
 		end
 	end
 	if type(tools) == "table" and #tools > 0 then
-		tools[#tools].cache_control = ephemeral_cache_control()
+		tools[#tools].cache_control = ephemeral_cache_control(marker)
 	end
 	for i = #(messages or {}), 1, -1 do
 		local msg = messages[i]
 		if msg.role == "user" or msg.role == "assistant" or msg.role == "tool" then
-			if add_cache_control_to_text_content(msg) then
+			if add_cache_control_to_text_content(msg, marker) then
 				break
 			end
 		end
@@ -753,29 +756,6 @@ return {
 					)
 				local use_anthropic_cc = cc_format == "anthropic"
 					or (is_openrouter and type(model.id) == "string" and model.id:match("^anthropic/") ~= nil)
-				if use_anthropic_cc then
-					local cc = lib.anthropic_cache_control(retention, supports_long, read_only)
-					if cc ~= nil then
-						local function attach_cc(msg)
-							local marker = { type = cc.type, ttl = cc.ttl }
-							if type(msg.content) == "string" then
-								msg.content = { { type = "text", text = msg.content, cache_control = marker } }
-							elseif type(msg.content) == "table" and #msg.content > 0 then
-								msg.content[#msg.content].cache_control = marker
-							end
-						end
-						local msgs = body.messages
-						if msgs[1] and (msgs[1].role == "system" or msgs[1].role == "developer") then
-							attach_cc(msgs[1])
-						end
-						for i = #msgs, 1, -1 do
-							if msgs[i].role == "user" then
-								attach_cc(msgs[i])
-								break
-							end
-						end
-					end
-				end
 				local tools = M.convert_tools(req.tools, dialect)
 				if #tools > 0 then
 					body.tools = tools
@@ -783,14 +763,11 @@ return {
 						body.tool_choice = "none" -- summary requests (SPEC §5.5.1)
 					end
 				end
-				if
-					is_openrouter
-					and type(model.id) == "string"
-					and model.id:sub(1, 10) == "anthropic/"
-					and req.cache ~= false
-					and req.cache ~= "read"
-				then
-					apply_anthropic_cache_control(body.messages, body.tools)
+				if use_anthropic_cc then
+					local cc = lib.anthropic_cache_control(retention, supports_long, read_only)
+					if cc ~= nil then
+						apply_anthropic_cache_control(body.messages, body.tools, cc)
+					end
 				end
 				local cache_key = type(req.prompt_cache_key) == "string"
 						and req.prompt_cache_key ~= ""
