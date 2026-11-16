@@ -13,9 +13,20 @@ tokio::task_local! {
     static OWNER: u64;
 }
 
-/// The owner `prims.owner.enter` set for the running task, if any.
+/// The owner the running task acts for (`prims.owner.enter`, or a captured cordis scope), if
+/// any; `None` is the host itself (Rust, root).
 pub(crate) fn current_owner() -> Option<u64> {
     OWNER.try_with(|id| *id).ok()
+}
+
+/// Run `fut` as `owner`'s work (or as the host's when `None`). A cordis host scope captures
+/// `current_owner()` with the grant and runs its callbacks through this, so the emitter identity
+/// of an event is the scope's owner and cannot be passed in as an argument (fidelity review A2).
+pub(crate) async fn in_owner<F: std::future::Future>(owner: Option<u64>, fut: F) -> F::Output {
+    match owner {
+        Some(id) => OWNER.scope(id, fut).await,
+        None => fut.await,
+    }
 }
 
 pub(crate) fn parse_policy_options(opts: Option<&Table>) -> mlua::Result<crate::PolicyOptions> {
@@ -207,7 +218,7 @@ fn owner_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::R
     t.set(
         "enter",
         lua.create_async_function(|lua, (id, f, args): (u64, Function, MultiValue)| async move {
-            OWNER.scope(id, mare_shared::lua::call_async::<MultiValue>(&lua, &f, args)).await
+            in_owner(Some(id), mare_shared::lua::call_async::<MultiValue>(&lua, &f, args)).await
         })?,
     )?;
     Ok(t)
@@ -247,19 +258,30 @@ fn events_table(lua: &Lua, weak: &std::sync::Weak<crate::KernelInner>) -> mlua::
     let w = weak.clone();
     t.set("policy_epoch", lua.create_function(move |_, ()| Ok(kernel(&w)?.policy_epoch()))?)?;
     let w = weak.clone();
-    // dispatch(owner, mode, event, ...): the kernel's dispatch modes until CK-E; `mode` is the
-    // old ctx method name (emit, emit_local, emit_checked[_local], bail[_local], policy,
-    // policy_with (opts first), rewrite, waterfall[_local], waterfall_checked[_local]; the
-    // waterfall forms take the value first)
+    // dispatch(mode, event, ...): the kernel's dispatch modes until CK-E; `mode` is the old ctx
+    // method name (emit, emit_local, emit_checked[_local], bail[_local], policy, policy_with
+    // (opts first), rewrite, waterfall[_local], waterfall_checked[_local]; the waterfall forms
+    // take the value first). The emitter is the running scope's owner (`emitter()`), never an
+    // argument; a closed owner cannot emit.
     t.set(
         "dispatch",
-        lua.create_async_function(move |lua, (owner, mode, event, rest): (u64, String, String, MultiValue)| {
+        lua.create_async_function(move |lua, (mode, event, rest): (String, String, MultiValue)| {
             let w = w.clone();
             async move {
                 let k = kernel(&w)?;
-                k.owner_live(owner)?;
+                if let Some(owner) = current_owner() {
+                    k.owner_live(owner)?;
+                }
                 dispatch(&lua, &k, &mode, &event, rest).await
             }
+        })?,
+    )?;
+    // emitter() -> the owner id the running work acts for, or "host" (Rust and the root)
+    t.set(
+        "emitter",
+        lua.create_function(|lua, ()| match current_owner() {
+            Some(id) => Ok(Value::Integer(id as i64)),
+            None => Ok(Value::String(lua.create_string("host")?)),
         })?,
     )?;
     Ok(t)
@@ -404,13 +426,12 @@ mod tests {
                 local id = prims.owner.open("probe", "user")
                 local n = 0
                 prims.events.on(id, "probe/ping", function(v) n = n + v end)
-                prims.events.dispatch(id, "emit", "probe/ping", 2)
+                prims.owner.enter(id, prims.events.dispatch, "emit", "probe/ping", 2)
                 local seen = n
                 assert(prims.events.has_listeners("probe/ping"))
                 prims.owner.close(id)
                 prims.owner.close(id) -- idempotent
-                local root = prims.owner.open("<root>", "root")
-                prims.events.dispatch(root, "emit", "probe/ping", 5)
+                prims.events.dispatch("emit", "probe/ping", 5)
                 return seen, n
                 "#,
             )
@@ -444,6 +465,30 @@ mod tests {
         assert!(err.contains("is closed"), "{err}");
     }
 
+    /// The emitter is the running scope's owner: a closed owner cannot emit, the host is "host".
+    #[tokio::test]
+    async fn the_emitter_comes_from_the_running_scope() {
+        let k = kernel_with_prims();
+        let (host, inside, err): (String, bool, String) = k
+            .lua()
+            .load(
+                r#"
+                local id = prims.owner.open("probe", "user")
+                local inside = prims.owner.enter(id, prims.events.emitter) == id
+                prims.owner.close(id)
+                local ok, e = pcall(prims.owner.enter, id, prims.events.dispatch, "emit", "probe/x")
+                assert(not ok)
+                return prims.events.emitter(), inside, tostring(e)
+                "#,
+            )
+            .eval_async()
+            .await
+            .unwrap();
+        assert_eq!(host, "host");
+        assert!(inside);
+        assert!(err.contains("is closed"), "{err}");
+    }
+
     /// `enter` attributes the running work to an owner; outside it there is none.
     #[tokio::test]
     async fn enter_sets_the_current_owner_for_the_call_only() {
@@ -474,9 +519,9 @@ mod tests {
             .load(
                 r#"
                 local id = prims.owner.open("probe", "user")
-                local v = prims.events.dispatch(id, "policy_with", "custom/policy", { require_explicit_approval = true }, {})
+                local v = prims.events.dispatch("policy_with", "custom/policy", { require_explicit_approval = true }, {})
                 prims.events.on(id, "probe/w", function(x) return x * 10 end)
-                local w = prims.events.dispatch(id, "waterfall", "probe/w", 4)
+                local w = prims.events.dispatch("waterfall", "probe/w", 4)
                 return v.decision, w
                 "#,
             )
