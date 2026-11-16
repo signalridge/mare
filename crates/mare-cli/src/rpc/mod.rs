@@ -65,7 +65,7 @@ mod terminal;
 mod wait_probe;
 mod web;
 
-pub use serve::{run, serve_peer};
+pub use serve::{run, serve, serve_peer};
 
 /// `mare rpc schema`: the protocol layer (Rust types) plus every remote method derived from the
 /// built-in service contracts (SPEC §5.8.1). No provider runs; the contracts are data.

@@ -28,7 +28,8 @@ mod login_cmd;
 mod not_sent;
 mod peer;
 mod plain;
-mod rpc;
+#[doc(hidden)]
+pub mod rpc;
 mod sandbox_cmd;
 mod signals;
 mod startup_error;

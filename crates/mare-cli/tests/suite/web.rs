@@ -983,8 +983,11 @@ async fn web_fetch_rpc_enforces_readonly_approvals_ssrf_and_redirects() {
 
 #[tokio::test]
 async fn web_fetch_rpc_blocks_allowlisted_redirect_to_private_ip_via_proxy() {
-    // Item 5 (RPC path): `rebind.test` is in `allow`, so only the resolved non-public IP check
-    // rejects the redirect hop. Removing the IP check causes `rebind.test` to hit `/steal`.
+    // 参考测试：codex-rs/network-proxy/src/host_policy_tests.rs:35 (approval permits DNS, must still reject private resolution)
+    // Real RPC entrypoint (`mare_cli::rpc::serve` -> `web.fetch`): `rebind.test` is in `allow`,
+    // so only the resolved non-public IP check rejects the redirect hop.
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
     local(async {
         let server = MockServer::start().await;
         let port = host_port(&server.base);
@@ -1018,20 +1021,46 @@ async fn web_fetch_rpc_blocks_allowlisted_redirect_to_private_ip_via_proxy() {
         b.opts.project_trusted = true;
         let h = b.build().await;
 
-        let lua = h.lua();
-        let ctx = lua.create_table().unwrap();
-        let tok = mare_binding::task::Token(tokio_util::sync::CancellationToken::new());
-        ctx.set("cancel", lua.create_userdata(tok).unwrap()).unwrap();
-        let req = mare_shared::lua::json_to_lua(lua, &json!({ "url": format!("http://public.test:{port}/to-rebind") }))
-            .unwrap();
-        let err = h
-            .call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![req, mlua::Value::Table(ctx)]))
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("WEB_BLOCKED_URL") && err.contains("local/private"), "unexpected error: {err}");
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (srv_r, srv_w) = tokio::io::split(server_io);
+        let (cli_r, mut cli_w) = tokio::io::split(client_io);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let stop_c = stop.clone();
+        let srv_task = tokio::task::spawn_local(mare_cli::rpc::serve(h.clone(), srv_r, srv_w, true, async move {
+            stop_c.cancelled().await;
+        }));
+
+        let mut lines = tokio::io::BufReader::new(cli_r).lines();
+        let mut rpc_call = async |id: u64, method: &str, params: serde_json::Value| -> serde_json::Value {
+            let req = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            cli_w.write_all(format!("{req}\n").as_bytes()).await.unwrap();
+            cli_w.flush().await.unwrap();
+            loop {
+                let line = tokio::time::timeout(std::time::Duration::from_secs(5), lines.next_line())
+                    .await
+                    .expect("RPC response timed out")
+                    .unwrap()
+                    .expect("RPC stream closed");
+                let msg: serde_json::Value = serde_json::from_str(&line).unwrap();
+                if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
+                    return msg;
+                }
+            }
+        };
+
+        let init = rpc_call(1, "initialize", json!({ "capabilities": {} })).await;
+        assert!(init.get("result").is_some(), "initialize failed: {init}");
+
+        let resp = rpc_call(2, "web.fetch", json!({ "url": format!("http://public.test:{port}/to-rebind") })).await;
+        let err = resp["error"]["message"].as_str().unwrap_or("");
+        assert!(err.contains("WEB_BLOCKED_URL") && err.contains("local/private"), "unexpected RPC response: {resp}");
         assert_eq!(server.count("/steal"), 0);
         assert_eq!(proxy_reqs.lock().unwrap().as_slice(), [format!("CONNECT 93.184.216.34:{port} HTTP/1.1")]);
+
+        let _ = rpc_call(3, "shutdown", json!({})).await;
+        stop.cancel();
+        drop(cli_w);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), srv_task).await;
         h.shutdown().await;
     })
     .await
@@ -1131,13 +1160,56 @@ async fn web_fetch_proxy_pins_ip_across_http_https_redirects_and_fake_ip() {
 
 #[tokio::test]
 async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
-    // Items 4 & 6 (ref: dsh fetch-http.spec.ts:435-453, 471-503):
+    // 参考测试：deepseek-harness/packages/web/web-fetch-http/tests/fetch-http.spec.ts:441,
+    // codex-rs/network-proxy/src/body_budget_tests.rs:10
     // - Declared Content-Length > max_response_bytes -> WEB_FETCH_TOO_LARGE
     // - Chunked stream > max_response_bytes -> truncated=true, <= max_response_bytes, early server close
-    // - Stalled headers -> WEB_FETCH_TIMEOUT + connection closed
-    // - Stalled body -> WEB_FETCH_TIMEOUT + connection closed
+    // - Stalled headers -> WEB_FETCH_TIMEOUT + verified EOF/close
+    // - Stalled body -> WEB_FETCH_TIMEOUT + verified EOF/close
+    // - Cancelled in-flight body -> WEB_ABORTED + verified EOF/close
     // - Hanging DNS lookup -> WEB_FETCH_TIMEOUT promptly
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    async fn read_http_request_head(s: &mut tokio::net::TcpStream) -> Result<(), String> {
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 512];
+        loop {
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                return Ok(());
+            }
+            if buf.len() > 64 * 1024 {
+                return Err("request headers exceeded 64 KiB".into());
+            }
+            let n = tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut tmp))
+                .await
+                .map_err(|_| "timed out reading request headers".to_string())?
+                .map_err(|e| format!("read error in request headers: {e}"))?;
+            if n == 0 {
+                return Err("client closed before finishing request headers".into());
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+    }
+
+    async fn assert_peer_closed(s: &mut tokio::net::TcpStream) -> Result<(), String> {
+        let mut sink = [0u8; 64];
+        match tokio::time::timeout(std::time::Duration::from_secs(2), s.read(&mut sink)).await {
+            Ok(Ok(0)) => Ok(()),
+            Ok(Err(e))
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::ConnectionReset
+                        | std::io::ErrorKind::BrokenPipe
+                        | std::io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                Ok(())
+            }
+            Ok(Ok(n)) => Err(format!("expected peer close (EOF), got {n} extra bytes")),
+            Ok(Err(e)) => Err(format!("unexpected read error waiting for close: {e}")),
+            Err(_) => Err("timed out waiting for client to close socket".into()),
+        }
+    }
 
     local(async {
         // 1. Declared Content-Length > max_response_bytes (500)
@@ -1145,8 +1217,7 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         let port_cl = srv_cl.local_addr().unwrap().port();
         tokio::spawn(async move {
             if let Ok((mut s, _)) = srv_cl.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = s.read(&mut buf).await;
+                let _ = read_http_request_head(&mut s).await;
                 let _ = s
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 5000\r\n\r\nhello")
                     .await;
@@ -1158,63 +1229,94 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
         let srv_chunk = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port_chunk = srv_chunk.local_addr().unwrap().port();
         let chunk_sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let chunk_closed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let (chunk_closed_tx, chunk_closed_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         let chunk_sent_c = chunk_sent.clone();
-        let chunk_closed_c = chunk_closed.clone();
         tokio::spawn(async move {
-            if let Ok((mut s, _)) = srv_chunk.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = s.read(&mut buf).await;
-                let _ = s
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n")
-                    .await;
+            let res = async {
+                let (mut s, _) = srv_chunk.accept().await.map_err(|e| e.to_string())?;
+                read_http_request_head(&mut s).await?;
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n")
+                    .await
+                    .map_err(|e| e.to_string())?;
                 let chunk = vec![b'a'; 200];
+                let mut sink = [0u8; 64];
                 for _ in 0..20 {
                     let hdr = format!("{:x}\r\n", chunk.len());
                     if s.write_all(hdr.as_bytes()).await.is_err()
                         || s.write_all(&chunk).await.is_err()
                         || s.write_all(b"\r\n").await.is_err()
                     {
-                        break;
+                        return Ok(());
                     }
                     chunk_sent_c.fetch_add(chunk.len(), std::sync::atomic::Ordering::SeqCst);
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    tokio::select! {
+                        r = s.read(&mut sink) => {
+                            return match r {
+                                Ok(0) => Ok(()),
+                                Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof) => Ok(()),
+                                Ok(n) => Err(format!("unexpected {n} bytes after request")),
+                                Err(e) => Err(format!("read error: {e}")),
+                            };
+                        }
+                        // sleep-ok: pace chunked stream to simulate slow upstream so client closes after max_response_bytes before all chunks buffer
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+                    }
                 }
-                chunk_closed_c.notify_one();
+                Err("client never closed chunked stream".into())
             }
+            .await;
+            let _ = chunk_closed_tx.send(res);
         });
 
         // 3. Stalled headers -> timeout & close
         let srv_hdr = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port_hdr = srv_hdr.local_addr().unwrap().port();
-        let hdr_closed = std::sync::Arc::new(tokio::sync::Notify::new());
-        let hdr_closed_c = hdr_closed.clone();
+        let (hdr_closed_tx, hdr_closed_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         tokio::spawn(async move {
-            if let Ok((mut s, _)) = srv_hdr.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = s.read(&mut buf).await;
-                let mut sink = [0u8; 64];
-                let _ = s.read(&mut sink).await; // returns 0 when client closes
-                hdr_closed_c.notify_one();
+            let res = async {
+                let (mut s, _) = srv_hdr.accept().await.map_err(|e| e.to_string())?;
+                read_http_request_head(&mut s).await?;
+                assert_peer_closed(&mut s).await
             }
+            .await;
+            let _ = hdr_closed_tx.send(res);
         });
 
         // 4. Stalled body -> timeout & close
         let srv_body = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port_body = srv_body.local_addr().unwrap().port();
-        let body_closed = std::sync::Arc::new(tokio::sync::Notify::new());
-        let body_closed_c = body_closed.clone();
+        let (body_closed_tx, body_closed_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
         tokio::spawn(async move {
-            if let Ok((mut s, _)) = srv_body.accept().await {
-                let mut buf = [0u8; 1024];
-                let _ = s.read(&mut buf).await;
-                let _ = s
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npart")
-                    .await;
-                let mut sink = [0u8; 64];
-                let _ = s.read(&mut sink).await;
-                body_closed_c.notify_one();
+            let res = async {
+                let (mut s, _) = srv_body.accept().await.map_err(|e| e.to_string())?;
+                read_http_request_head(&mut s).await?;
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npart")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                assert_peer_closed(&mut s).await
             }
+            .await;
+            let _ = body_closed_tx.send(res);
+        });
+
+        // 5. Cancelled mid-body -> WEB_ABORTED & close
+        let srv_cancel = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port_cancel = srv_cancel.local_addr().unwrap().port();
+        let cancel_ready = std::sync::Arc::new(tokio::sync::Notify::new());
+        let cancel_ready_c = cancel_ready.clone();
+        let (cancel_closed_tx, cancel_closed_rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+        tokio::spawn(async move {
+            let res = async {
+                let (mut s, _) = srv_cancel.accept().await.map_err(|e| e.to_string())?;
+                read_http_request_head(&mut s).await?;
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 100\r\n\r\npart")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                cancel_ready_c.notify_one();
+                assert_peer_closed(&mut s).await
+            }
+            .await;
+            let _ = cancel_closed_tx.send(res);
         });
 
         let env = TestEnv::new().await;
@@ -1269,16 +1371,36 @@ async fn web_fetch_enforces_size_and_timeout_bounds_and_closes_connections() {
 
         assert!(!ok_cl && err_cl.contains("WEB_FETCH_TOO_LARGE"), "{err_cl}");
         assert!(ch_trunc && ch_len == 500, "len={ch_len} trunc={ch_trunc}");
-        tokio::time::timeout(std::time::Duration::from_secs(2), chunk_closed.notified()).await.unwrap();
+        chunk_closed_rx.await.unwrap().expect("chunked connection did not close cleanly");
         assert!(chunk_sent.load(std::sync::atomic::Ordering::SeqCst) < 4000, "server kept sending after cap");
 
         assert!(!ok_hdr && err_hdr.contains("WEB_FETCH_TIMEOUT"), "{err_hdr}");
-        tokio::time::timeout(std::time::Duration::from_secs(2), hdr_closed.notified()).await.unwrap();
+        hdr_closed_rx.await.unwrap().expect("stalled-header connection did not close cleanly");
 
         assert!(!ok_body && err_body.contains("WEB_FETCH_TIMEOUT"), "{err_body}");
-        tokio::time::timeout(std::time::Duration::from_secs(2), body_closed.notified()).await.unwrap();
+        body_closed_rx.await.unwrap().expect("stalled-body connection did not close cleanly");
 
-        // 5. Hanging DNS lookup must be interrupted by timeout_ms = 150ms (well under 5s delay).
+        // 5. Cancel mid-body -> WEB_ABORTED + verified socket close.
+        let lua = h.lua();
+        let ctx = lua.create_table().unwrap();
+        let cancel_tok = tokio_util::sync::CancellationToken::new();
+        ctx.set("cancel", lua.create_userdata(mare_binding::task::Token(cancel_tok.clone())).unwrap()).unwrap();
+        let req = mare_shared::lua::json_to_lua(lua, &json!({ "url": format!("http://127.0.0.1:{port_cancel}/") }))
+            .unwrap();
+        let call = h.call_service_confined("web", "fetch", mlua::MultiValue::from_vec(vec![req, mlua::Value::Table(ctx)]));
+        tokio::pin!(call);
+        let cancel_res = tokio::select! {
+            r = &mut call => panic!("cancelled fetch finished before cancel signal: {r:?}"),
+            _ = tokio::time::timeout(std::time::Duration::from_secs(2), cancel_ready.notified()) => {
+                cancel_tok.cancel();
+                call.await
+            }
+        };
+        let err_cancel = cancel_res.unwrap_err().to_string();
+        assert!(err_cancel.contains("WEB_ABORTED"), "expected WEB_ABORTED, got: {err_cancel}");
+        cancel_closed_rx.await.unwrap().expect("cancelled-body connection did not close cleanly");
+
+        // 6. Hanging DNS lookup must be interrupted by timeout_ms = 150ms (well under 5s delay).
         mare_binding::netauth::set_resolver_delay(Some(std::time::Duration::from_secs(5)));
         let start = std::time::Instant::now();
         let lua = h.lua();

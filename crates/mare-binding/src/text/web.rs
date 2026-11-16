@@ -131,12 +131,14 @@ fn format_table_cell(content: &str) -> String {
 struct TableBudget {
     remaining: std::sync::atomic::AtomicUsize,
     truncated: std::sync::atomic::AtomicBool,
+    cells_written: std::sync::atomic::AtomicUsize,
 }
 
 fn append_bounded_row<'a>(
     out: &mut String,
     cols: usize,
     limit: usize,
+    cells_written: &std::sync::atomic::AtomicUsize,
     mut cell_at: impl FnMut(usize) -> &'a str,
 ) -> bool {
     out.push('|');
@@ -147,6 +149,7 @@ fn append_bounded_row<'a>(
         out.push(' ');
         out.push_str(cell_at(i));
         out.push_str(" |");
+        cells_written.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     out.push('\n');
     out.len() < limit
@@ -245,13 +248,17 @@ fn render_gfm_table(
     let has_header = rows.first().is_some_and(|(_, _, is_header)| *is_header);
     let mut hit_limit = false;
     for (idx, (cells, aligns, _)) in rows.iter().enumerate() {
-        if !append_bounded_row(&mut out, cols, limit, |i| cells.get(i).map(String::as_str).unwrap_or("")) {
+        if !append_bounded_row(&mut out, cols, limit, &budget.cells_written, |i| {
+            cells.get(i).map(String::as_str).unwrap_or("")
+        }) {
             hit_limit = true;
             break;
         }
         if idx == 0
             && has_header
-            && !append_bounded_row(&mut out, cols, limit, |i| aligns.get(i).copied().unwrap_or("---"))
+            && !append_bounded_row(&mut out, cols, limit, &budget.cells_written, |i| {
+                aligns.get(i).copied().unwrap_or("---")
+            })
         {
             hit_limit = true;
             break;
@@ -271,6 +278,12 @@ fn render_gfm_table(
     Some(out.into())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+struct HtmlStats {
+    pre_cut_len: usize,
+    table_cells_written: usize,
+}
+
 fn html(
     input: &str,
     max_input: usize,
@@ -279,6 +292,18 @@ fn html(
     max_nodes: usize,
     max_depth: usize,
 ) -> Result<(String, bool), String> {
+    let (md, truncated, _) = html_with_stats(input, max_input, max_output, max_tags, max_nodes, max_depth)?;
+    Ok((md, truncated))
+}
+
+fn html_with_stats(
+    input: &str,
+    max_input: usize,
+    max_output: usize,
+    max_tags: usize,
+    max_nodes: usize,
+    max_depth: usize,
+) -> Result<(String, bool, HtmlStats), String> {
     if input.len() > max_input {
         return Err("HTML input exceeds max_bytes".into());
     }
@@ -290,6 +315,7 @@ fn html(
     let budget = std::sync::Arc::new(TableBudget {
         remaining: std::sync::atomic::AtomicUsize::new(max_output.saturating_add(1)),
         truncated: std::sync::atomic::AtomicBool::new(false),
+        cells_written: std::sync::atomic::AtomicUsize::new(0),
     });
     let budget_handler = budget.clone();
     let converter = htmd::HtmlToMarkdown::builder()
@@ -333,8 +359,14 @@ fn html(
         visible.extend(children.iter().cloned());
     }
     let output = converter.tree_to_markdown(&tree);
-    let truncated = output.len() > max_output || budget.truncated.load(std::sync::atomic::Ordering::Relaxed);
-    Ok((String::from_utf8_lossy(super::cut(output.as_bytes(), max_output, false, false)).into_owned(), truncated))
+    let pre_cut_len = output.len();
+    let table_cells_written = budget.cells_written.load(std::sync::atomic::Ordering::Relaxed);
+    let truncated = pre_cut_len > max_output || budget.truncated.load(std::sync::atomic::Ordering::Relaxed);
+    Ok((
+        String::from_utf8_lossy(super::cut(output.as_bytes(), max_output, false, false)).into_owned(),
+        truncated,
+        HtmlStats { pre_cut_len, table_cells_written },
+    ))
 }
 
 pub(super) fn install(lua: &Lua, t: &Table) -> mlua::Result<()> {
@@ -511,13 +543,21 @@ mod decoding_prefixes {
         let page = format!("<table>{wide_row}{narrow_rows}</table>");
         assert!(page.len() < 400_000, "unexpected page size: {}", page.len());
 
-        let start = std::time::Instant::now();
-        let (md, truncated) = html(&page, MAX_INPUT, 100_000, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap();
-        let elapsed = start.elapsed();
+        let (md, truncated, stats) =
+            html_with_stats(&page, MAX_INPUT, 100_000, MAX_TAGS, MAX_NODES, MAX_DEPTH).unwrap();
 
         assert!(truncated, "wide sparse table must be marked truncated");
         assert!(md.len() <= 100_000, "output exceeded budget: {}", md.len());
-        assert!(elapsed < std::time::Duration::from_secs(2), "conversion took too long: {elapsed:?}");
+        assert!(
+            stats.pre_cut_len <= 102_000,
+            "intermediate markdown exceeded generation budget before cut: {}",
+            stats.pre_cut_len
+        );
+        assert!(
+            stats.table_cells_written <= 40_000,
+            "table cell work exceeded generation budget: {}",
+            stats.table_cells_written
+        );
     }
 
     #[test]
