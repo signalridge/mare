@@ -5,8 +5,14 @@ return {
 	startup = "deferred",
 	provide = { "query" },
 	apply = function(ctx)
+		local cordis = require("cordis")
 		local providers = {}
-		local service = {}
+		-- a mare.Service (SPEC 3.2): inside a method `self.ctx` is the caller, so a provider
+		-- registration is an effect of the caller's fiber
+		local Query = cordis.class("Query", mare.Service)
+		function Query:constructor(owner)
+			Query.super.constructor(self, owner, "query")
+		end
 		local function changed()
 			ctx:emit("query/changed", {})
 		end
@@ -21,7 +27,7 @@ return {
 			end
 			return best
 		end
-		function service.register(_, caller, name, def)
+		function Query:register(name, def)
 			assert(type(name) == "string" and name:match("^[%w_.-]+$"), "invalid query provider name")
 			assert(not providers[name], "query provider already registered: " .. name)
 			assert(type(def) == "table" and type(def.operations) == "table", "query provider requires operations")
@@ -57,12 +63,16 @@ return {
 					changed()
 				end
 			end
-			caller:on_dispose(remove)
+			local dispose = self.ctx:effect(function()
+				return remove
+			end, "query provider " .. name)
 			changed()
-			return remove
+			return function()
+				dispose()
+			end
 		end
 
-		function service.providers()
+		function Query:providers()
 			local out = mare.json.array({})
 			for id, p in pairs(providers) do
 				local operations = mare.json.array({})
@@ -83,11 +93,11 @@ return {
 			end)
 			return out
 		end
-		function service.supports(_, _, operation)
+		function Query:supports(operation)
 			local provider = select(operation)
 			return provider ~= nil and provider.source.capability == "in-process"
 		end
-		function service.call(_, _, operation, args, opts)
+		function Query:call(operation, args, opts)
 			assert(type(operation) == "string" and type(args) == "table", "query requires operation and arguments")
 			if not mare.exec.current() then
 				error("query requires an execution context", 0)
@@ -160,6 +170,6 @@ return {
 			result.provider = p.name
 			return result
 		end
-		ctx:provide("query", service)
+		Query.new(ctx.cordis or ctx)
 	end,
 }
