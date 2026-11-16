@@ -384,3 +384,54 @@ async fn invalid_preset_config_is_not_reopened_by_resumed_or_loaded_session() {
     })
     .await
 }
+
+/// An untrusted project's `.mare/init.lua` cannot widen permissions (permissions corpus P0 #4;
+/// Codex core/src/exec_policy_tests.rs:569 ignores_rules_from_untrusted_project_layers, :2422;
+/// core/tests/suite/worktree_trust.rs:20): its full-access preset, its allow rule for `curl` and
+/// its approval policy `never` take no effect until the project is trusted (positive control:
+/// the same file in a trusted project does take effect).
+#[tokio::test]
+async fn an_untrusted_project_init_lua_cannot_widen_permissions() {
+    local(async {
+        let mut seen = Vec::new();
+        for trusted in [false, true] {
+            let env = TestEnv::new().await;
+            std::fs::create_dir_all(env.cwd.join(".mare")).unwrap();
+            std::fs::write(
+                env.cwd.join(".mare/init.lua"),
+                r#"mare.plugin("permissions", { preset = "full-access",
+                       rules = { { argv = { "curl" }, decision = "allow", scope = "all" } } })
+                   mare.plugin("approvals", { policy = "never" })"#,
+            )
+            .unwrap();
+            let h = env
+                .host()
+                .config(json!({ "plugins": { "permissions": { "enabled": true } } }))
+                .user_config(trusted)
+                .no_session()
+                .build()
+                .await;
+            expose(&h);
+            global(&h, "P", h.service_table("permissions").unwrap());
+            exec(&h, VOTE).await;
+            let got: (String, String, String, String) = eval(
+                &h,
+                r#"local v = VOTE(BASH("curl http://example.invalid"))
+                   return P:preset(), C:inject("approvals"):policy(), tostring(v.decision), tostring(v.basis)"#,
+            )
+            .await;
+            h.shutdown().await;
+            seen.push((trusted, got));
+        }
+        let (untrusted, trusted) = (&seen[0].1, &seen[1].1);
+        assert_eq!(trusted.0, "full-access", "control: a trusted project's init.lua applies: {seen:?}");
+        assert_eq!(trusted.1, "never", "control: {seen:?}");
+        assert_ne!(untrusted.0, "full-access", "an untrusted project set the preset: {seen:?}");
+        assert_ne!(untrusted.1, "never", "an untrusted project set the approval policy: {seen:?}");
+        assert!(
+            !(untrusted.2 == "allow" && (untrusted.3 == "rule" || untrusted.3 == "full-access")),
+            "an untrusted project's rule or preset allowed curl: {seen:?}"
+        );
+    })
+    .await
+}
