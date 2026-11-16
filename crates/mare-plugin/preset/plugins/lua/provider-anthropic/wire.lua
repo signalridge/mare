@@ -281,7 +281,8 @@ function M.convert_messages(messages, no_cache, opts)
 		end
 		if out[i].role == "user" then
 			local blocks = out[i].content
-			blocks[#blocks].cache_control = { type = "ephemeral" }
+			local cc = opts.cache_control
+			blocks[#blocks].cache_control = cc and { type = cc.type, ttl = cc.ttl } or { type = "ephemeral" }
 			break
 		end
 	end

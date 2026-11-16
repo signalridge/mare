@@ -40,9 +40,15 @@ return {
 			default = "auto",
 			desc = '"auto", "http" or a transport plugin\'s name (`provider/transport`).',
 		},
+		cache_retention = {
+			type = "enum",
+			choices = { "none", "short", "long" },
+			desc = 'Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).',
+		},
 	},
 	M = M,
 	apply = function(ctx, cfg)
+		require("mare_lib").validate_cache_retention(cfg.cache_retention, "provider-anthropic")
 		local llm = ctx.llm
 
 		local function api_key()

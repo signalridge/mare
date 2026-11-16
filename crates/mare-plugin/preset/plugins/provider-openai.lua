@@ -73,9 +73,15 @@ return {
 		-- user_location = { type = "approximate", country?, region?, city?, timezone? },
 		-- search_context_size = "low"|"medium"|"high", search_content_types = { "text", "image" } }
 		web_search_config = { type = "map", desc = "Policy / config passthrough of the web_search tool." },
+		cache_retention = {
+			type = "enum",
+			choices = { "none", "short", "long" },
+			desc = 'Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).',
+		},
 	},
 	M = M,
 	apply = function(ctx, cfg)
+		require("mare_lib").validate_cache_retention(cfg.cache_retention, "provider-openai")
 		if cfg.web_search ~= nil then
 			assert(
 				cfg.web_search == "disabled"

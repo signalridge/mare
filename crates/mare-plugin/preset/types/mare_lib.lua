@@ -189,4 +189,28 @@ function M.usage_cost(model, usage, subscription) end
 ---@return boolean|nil
 function M.model_images(model) end
 
+--- Validate a cache_retention value ("none" | "short" | "long").
+---@param val any
+---@param source? string
+---@return "none"|"short"|"long"|nil
+function M.validate_cache_retention(val, source) end
+
+--- Resolve effective prompt cache retention ("none" | "short" | "long"), read_only flag, and
+--- supports_long flag across request, model, provider, plugin, and global config layers.
+---@param req? table
+---@param model? table
+---@param prov_cfg? table
+---@param plugin_cfg? table
+---@return "none"|"short"|"long" retention
+---@return boolean read_only
+---@return boolean supports_long
+function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg) end
+
+--- Build an Anthropic cache_control marker table (or nil when caching is disabled / read-only).
+---@param retention "none"|"short"|"long"
+---@param supports_long boolean
+---@param read_only boolean
+---@return {type: "ephemeral", ttl?: "1h"}|nil
+function M.anthropic_cache_control(retention, supports_long, read_only) end
+
 return M

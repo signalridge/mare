@@ -901,4 +901,58 @@ function M.model_images(m)
 	return nil
 end
 
+local CACHE_RETENTION_TIERS = { none = true, short = true, long = true }
+
+--- Validate a cache_retention value ("none" | "short" | "long").
+function M.validate_cache_retention(val, source)
+	if val == nil then
+		return nil
+	end
+	if type(val) == "string" and CACHE_RETENTION_TIERS[val] then
+		return val
+	end
+	local prefix = source and (tostring(source) .. ": ") or ""
+	error({
+		message = prefix .. "invalid cache_retention: " .. tostring(val) .. " (expected none, short, or long)",
+		kind = "invalid",
+		retryable = false,
+	}, 0)
+end
+
+--- Resolve effective prompt cache retention ("none" | "short" | "long"), read_only flag, and
+--- supports_long flag across request, model, provider, plugin, and global config layers.
+--- Ref: dsh config.ts:369, pi-mono types.ts:252 / anthropic-messages.ts:82-106.
+function M.resolve_cache_retention(req, model, prov_cfg, plugin_cfg)
+	local read_only = type(req) == "table" and req.cache == "read"
+	if type(req) == "table" and req.cache == false then
+		return "none", false, false
+	end
+	local tier = (type(req) == "table" and M.validate_cache_retention(req.cache_retention, "request"))
+		or (type(model) == "table" and M.validate_cache_retention(model.cache_retention, "model"))
+		or (type(prov_cfg) == "table" and M.validate_cache_retention(prov_cfg.cache_retention, "provider"))
+		or (type(plugin_cfg) == "table" and M.validate_cache_retention(plugin_cfg.cache_retention, "plugin"))
+		or M.validate_cache_retention(mare and mare.config and mare.config.cache_retention, "config")
+		or "short"
+	local supports_long = true
+	if type(model) == "table" and model.supports_long_cache_retention ~= nil then
+		supports_long = model.supports_long_cache_retention == true
+	elseif type(prov_cfg) == "table" and prov_cfg.supports_long_cache_retention ~= nil then
+		supports_long = prov_cfg.supports_long_cache_retention == true
+	elseif type(plugin_cfg) == "table" and plugin_cfg.supports_long_cache_retention ~= nil then
+		supports_long = plugin_cfg.supports_long_cache_retention == true
+	end
+	return tier, read_only, supports_long
+end
+
+--- Build an Anthropic cache_control marker table (or nil when caching is disabled / read-only).
+function M.anthropic_cache_control(retention, supports_long, read_only)
+	if read_only or retention == "none" then
+		return nil
+	end
+	if retention == "long" and supports_long then
+		return { type = "ephemeral", ttl = "1h" }
+	end
+	return { type = "ephemeral" }
+end
+
 return M

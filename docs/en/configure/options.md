@@ -11,6 +11,7 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `agents` | table | `{ max_active = 16, max_depth = 4 }` | root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation |
 | `ambiwidth` | string |  | width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single\|double, like Vim (default single) |
 | `border` | string | `"rounded"` | panel/popup borders: rounded\|single\|double\|thick\|hidden |
+| `cache_retention` | string | `"short"` | prompt cache retention tier: none\|short\|long (default short) |
 | `char_widths` | table |  | display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … } |
 | `copy` | table |  | /copy (SPEC §6.5.2): { always_full = true } skips the code-block picker and copies the whole response |
 | `editor` | string |  | editor for Ctrl+G (default $VISUAL / $EDITOR) |
@@ -37,7 +38,7 @@ Plugin options are set with `mare.plugin("name", { ... })`; `/config` shows ever
 | `pkg` | table | `{ allow_insecure = false, concurrency = 8, timeout = 120, url_format = "https://github.com/%s.git" }` | packages (SPEC §3.3): { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { "owner/repo", … } (more extras catalogs) } |
 | `policy_timeout_ms` | number | `30000` | default timeout for policy/rewrite listeners without explicit timeout_ms (ms) |
 | `prompt` | string | `"❯"` | input prompt symbol |
-| `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config } |
+| `providers` | table |  | providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config, cache_retention, supports_long_cache_retention, supports_prompt_cache_key } |
 | `public_events` | table |  | extra event names (or prefix*) added to the public headless/RPC event stream |
 | `reduce_motion` | boolean | `false` | no spinner animation or other motion: static status text instead (SPEC §6.5) |
 | `slow_callback_ms` | number | `2` | Lua callback busy-time threshold in ms for slow-callback warnings and /profile callback timing aggregation |

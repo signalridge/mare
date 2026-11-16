@@ -539,6 +539,11 @@ return {
 			default = "auto",
 			desc = '"auto", "http" or a transport plugin\'s name (`provider/transport`).',
 		},
+		cache_retention = {
+			type = "enum",
+			choices = { "none", "short", "long" },
+			desc = 'Prompt cache retention tier: "none" | "short" | "long" (nil = global/short).',
+		},
 		endpoints = {
 			type = "map",
 			desc = "Endpoints by name: base_url, api_key_env, default_model, models and more.",
@@ -634,6 +639,7 @@ return {
 	},
 	M = M,
 	apply = function(ctx, cfg)
+		require("mare_lib").validate_cache_retention(cfg.cache_retention, "provider-openai-compat")
 		ctx:declare_local("provider/request")
 		ctx:declare_local("provider/event")
 		ctx:declare_local("provider/transport")
@@ -668,6 +674,9 @@ return {
 					supports_reasoning_effort = pc.supports_reasoning_effort,
 					list_models = pc.list_models,
 					no_key = pc.no_key,
+					cache_retention = pc.cache_retention,
+					supports_long_cache_retention = pc.supports_long_cache_retention,
+					supports_prompt_cache_key = pc.supports_prompt_cache_key,
 					models = pc.models or {},
 				}
 			end
@@ -699,6 +708,9 @@ return {
 				local is_openrouter = require("mare_lib").is_openrouter(name, wire_url)
 				local url = wire_url
 				local has_tools = type(req.tools) == "table" and #req.tools > 0
+				local lib = require("mare_lib")
+				local prov_cfg = (mare.config.providers or {})[name] or ep
+				local retention, read_only, supports_long = lib.resolve_cache_retention(req, model, prov_cfg, cfg)
 				local body = {
 					model = model.id,
 					messages = M.convert_messages(
@@ -710,6 +722,49 @@ return {
 					stream = true,
 					stream_options = { include_usage = true },
 				}
+				local base_url = llm:base_url(name, ep.base_url)
+				local is_openai_url = type(base_url) == "string" and base_url:find("api.openai.com", 1, true) ~= nil
+				local explicit_long = model.supports_long_cache_retention == true
+					or (type(prov_cfg) == "table" and prov_cfg.supports_long_cache_retention == true)
+					or ep.supports_long_cache_retention == true
+				local allow_long = supports_long and (is_openai_url or explicit_long)
+				local allow_key = model.supports_prompt_cache_key == true
+					or (type(prov_cfg) == "table" and prov_cfg.supports_prompt_cache_key == true)
+					or ep.supports_prompt_cache_key == true
+					or is_openai_url
+					or (retention == "long" and allow_long)
+				if req.session_id and retention ~= "none" and allow_key then
+					body.prompt_cache_key = req.session_id
+				end
+				if retention == "long" and not read_only and allow_long then
+					body.prompt_cache_retention = "24h"
+				end
+				local is_openrouter_anthropic = name == "openrouter"
+					and type(model.id) == "string"
+					and model.id:match("^anthropic/") ~= nil
+				if is_openrouter_anthropic then
+					local cc = lib.anthropic_cache_control(retention, supports_long, read_only)
+					if cc ~= nil then
+						local function attach_cc(msg)
+							local marker = { type = cc.type, ttl = cc.ttl }
+							if type(msg.content) == "string" then
+								msg.content = { { type = "text", text = msg.content, cache_control = marker } }
+							elseif type(msg.content) == "table" and #msg.content > 0 then
+								msg.content[#msg.content].cache_control = marker
+							end
+						end
+						local msgs = body.messages
+						if msgs[1] and (msgs[1].role == "system" or msgs[1].role == "developer") then
+							attach_cc(msgs[1])
+						end
+						for i = #msgs, 1, -1 do
+							if msgs[i].role == "user" then
+								attach_cc(msgs[i])
+								break
+							end
+						end
+					end
+				end
 				local tools = M.convert_tools(req.tools, dialect)
 				if #tools > 0 then
 					body.tools = tools

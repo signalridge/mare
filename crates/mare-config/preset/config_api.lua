@@ -54,7 +54,13 @@ mare.options = mare.options
 		providers = {
 			type = "table",
 			luals_type = "table<string, mare.ProviderOpts>",
-			desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config }",
+			desc = "providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config, cache_retention, supports_long_cache_retention, supports_prompt_cache_key }",
+		},
+		cache_retention = {
+			type = "string",
+			luals_type = '"none"|"short"|"long"',
+			default = "short",
+			desc = "prompt cache retention tier: none|short|long (default short)",
 		},
 		fallback_models = {
 			type = "table",

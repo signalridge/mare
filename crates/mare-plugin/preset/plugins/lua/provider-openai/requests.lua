@@ -242,8 +242,29 @@ return function(D)
 			parallel_tool_calls = true,
 			include = { "reasoning.encrypted_content" },
 		}
-		if req.session_id and req.cache ~= false then
+		local lib = require("mare_lib")
+		local prov_cfg = prov.name and (mare.config.providers or {})[prov.name] or nil
+		if prov.cache_retention ~= nil or prov.supports_long_cache_retention ~= nil then
+			local merged = {}
+			for k, v in pairs(prov_cfg or {}) do
+				merged[k] = v
+			end
+			if prov.cache_retention ~= nil then
+				merged.cache_retention = prov.cache_retention
+			end
+			if prov.supports_long_cache_retention ~= nil then
+				merged.supports_long_cache_retention = prov.supports_long_cache_retention
+			end
+			prov_cfg = merged
+		end
+		local retention, read_only, supports_long =
+			lib.resolve_cache_retention(req, model, prov_cfg, prov.name == "openai" and cfg or nil)
+		if req.session_id and retention ~= "none" then
 			body.prompt_cache_key = req.session_id
+		end
+		-- ChatGPT OAuth (Codex) rejects prompt_cache_retention (pi openai-responses.ts:364,370).
+		if retention == "long" and not read_only and not codex and supports_long then
+			body.prompt_cache_retention = "24h"
 		end
 		-- Codex build_session_headers + responses.rs: session-id / thread-id, the request id,
 		-- the sticky-routing token of this turn and the sub-agent kind
@@ -562,8 +583,16 @@ return function(D)
 			headers[name] = value
 		end
 		put_auth(headers, auth)
+		local lib = require("mare_lib")
+		local retention, read_only, supports_long =
+			lib.resolve_cache_retention(req, model, (mare.config.providers or {}).openai, cfg)
 		if req.session_id then
-			body.prompt_cache_key = req.session_id
+			if retention ~= "none" then
+				body.prompt_cache_key = req.session_id
+			end
+			if retention == "long" and not read_only and not codex and supports_long then
+				body.prompt_cache_retention = "24h"
+			end
 			headers["session-id"] = req.session_id
 			headers["thread-id"] = req.session_id
 			if cfg.session_header then
@@ -784,6 +813,8 @@ return function(D)
 				supports_web_search = pc.supports_web_search,
 				web_search = pc.web_search,
 				web_search_config = pc.web_search_config,
+				cache_retention = pc.cache_retention,
+				supports_long_cache_retention = pc.supports_long_cache_retention,
 				endpoint = function()
 					local key = llm:api_key(name, envs)
 					local h = { ["accept"] = "text/event-stream" }

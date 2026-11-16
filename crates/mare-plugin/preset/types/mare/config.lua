@@ -10,6 +10,7 @@
 ---@field agents? mare.AgentLimits root-shared subagent limits: non-negative integers max_active (all live descendant threads) and max_depth (edges from root); zero disables delegation
 ---@field ambiwidth? string width of East Asian ambiguous characters (bullets, ✓, ⚠ …): single|double, like Vim (default single)
 ---@field border? string panel/popup borders: rounded|single|double|thick|hidden
+---@field cache_retention? "none"|"short"|"long" prompt cache retention tier: none|short|long (default short)
 ---@field char_widths? table display width overrides { { from = 0x2600, to = 0x26FF, width = 2 }, { char = "⚡", width = 1 }, … }
 ---@field copy? table /copy (SPEC §6.5.2): { always_full = true } skips the code-block picker and copies the whole response
 ---@field editor? string editor for Ctrl+G (default $VISUAL / $EDITOR)
@@ -36,7 +37,7 @@
 ---@field pkg? table packages (SPEC §3.3): { url_format = "https://github.com/%s.git" (short names), allow_insecure = false (http://, git://), timeout = 120 (seconds per git operation), concurrency = 8 (parallel fetches), extras_sources = { "owner/repo", … } (more extras catalogs) }
 ---@field policy_timeout_ms? integer default timeout for policy/rewrite listeners without explicit timeout_ms (ms)
 ---@field prompt? string input prompt symbol
----@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config }
+---@field providers? table<string, mare.ProviderOpts> providers (mare.provider): { base_url, api_key, headers, query_params, retries, stream_idle_timeout_ms, connect_timeout_ms, wire_api, login_hint, proxy, supports_web_search, web_search, web_search_config, cache_retention, supports_long_cache_retention, supports_prompt_cache_key }
 ---@field public_events? table extra event names (or prefix*) added to the public headless/RPC event stream
 ---@field reduce_motion? boolean no spinner animation or other motion: static status text instead (SPEC §6.5)
 ---@field shutdown_grace_ms? integer grace period (ms) for cooperative tasks during host shutdown before process-tree termination
@@ -210,6 +211,9 @@ function mare.tools.disable(names) end
 ---@field route? "responses"|"anthropic"|"chat"
 --- Anthropic route: replay unsigned thinking within the current tool loop (overrides the route)
 ---@field replay_unsigned_thinking? boolean
+---@field cache_retention? "none"|"short"|"long" prompt cache retention tier (default "short")
+---@field supports_long_cache_retention? boolean whether this model supports long cache retention (Anthropic ttl="1h", OpenAI prompt_cache_retention="24h")
+---@field supports_prompt_cache_key? boolean whether this Chat Completions model supports prompt_cache_key
 --- this model's parameters: a definition (mare.ParamDef) adds or changes one, a plain value is
 --- its default (or, with `alias`, the value the alias pins)
 ---@field params? table<string, mare.ParamDef|string|boolean>
@@ -273,6 +277,9 @@ function mare.params(rule) end
 ---@field supports_web_search? boolean whether this custom Responses provider supports OpenAI-style hosted web_search
 ---@field web_search? "disabled"|"cached"|"indexed"|"live" hosted web_search mode for this provider
 ---@field web_search_config? table optional hosted web_search policy/config passthrough (filters, user_location, search_context_size, search_content_types)
+---@field cache_retention? "none"|"short"|"long" prompt cache retention tier for this provider (default "short")
+---@field supports_long_cache_retention? boolean whether this provider supports long cache retention (Anthropic ttl="1h", OpenAI prompt_cache_retention="24h")
+---@field supports_prompt_cache_key? boolean whether this Chat Completions provider supports prompt_cache_key
 --- Configure a provider (endpoint / credentials).
 ---@param name string
 ---@param opts mare.ProviderOpts
