@@ -147,8 +147,8 @@ return function(D)
 			released = true
 			if S.token == my_token then
 				S.token = nil
+				S.busy = false
 			end
-			S.busy = false
 		end
 		S.busy = true
 		S.token = my_token
@@ -226,13 +226,10 @@ return function(D)
 		end)
 		-- Esc / Ctrl+C (SPEC §6.8.1 row 9): the session stays as it was and nothing is reported
 		-- as an error
-		local cancelled = S.token:is_cancelled() and not (S.transaction and S.transaction.committed)
-		if S.token == my_token then
-			S.token = nil
-		end
+		local cancelled = my_token:is_cancelled() and not (S.transaction and S.transaction.committed)
 		if not ok then
 			if mare.task.session_error() then
-				S.busy = false
+				release_admission()
 				error(tostring(perr), 0)
 			end
 			-- a stage raising is unexpected: for a model switch it goes on as it is (the caller

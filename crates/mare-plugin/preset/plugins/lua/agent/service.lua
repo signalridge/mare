@@ -157,32 +157,42 @@ local function agent_prompt(s, _, _, text, opts)
 	opts = opts or {}
 	local failure = poison_reason()
 	if failure then
-		return { error = failure }
+		return { error = failure, rejected = true }
 	end
 	local media_err = s.check_media_support(opts)
 	if media_err then
-		return { error = media_err }
+		return { error = media_err, rejected = true }
 	end
 	if switching(s) then
-		return { error = "session switch in progress; retry" }
+		return { error = "session switch in progress; retry", rejected = true }
 	end
 	local schema_err = s.validate_output_schema(opts)
 	if schema_err then
-		return { text = "", messages = mare.json.array(), usage = {}, error = schema_err, error_kind = "invalid" }
+		return {
+			text = "",
+			messages = mare.json.array(),
+			usage = {},
+			error = schema_err,
+			error_kind = "invalid",
+			rejected = true,
+		}
 	end
 	if s.A.busy then
 		if opts.output_schema ~= nil then
-			return { error = "output_schema is not supported when queueing a follow-up on a busy agent" }
+			return {
+				error = "output_schema is not supported when queueing a follow-up on a busy agent",
+				rejected = true,
+			}
 		end
 		local accepted, err = enqueue(s, s.A.follow, text, opts)
 		if not accepted then
-			return { error = err }
+			return { error = err, rejected = true }
 		end
 		s.ctx:emit("agent/steer", { text = mare.projection.project(text) })
 		return { queued = true }
 	end
 	if compacting(s) then
-		return { error = "compaction in progress; retry" }
+		return { error = "compaction in progress; retry", rejected = true }
 	end
 	if opts.messages then
 		s.A.messages = opts.messages
@@ -199,6 +209,12 @@ local function agent_prompt(s, _, _, text, opts)
 		end
 	end
 	local turn_id = claim_prompt(s, opts)
+	if opts.wait == false then
+		s.ctx:spawn(function()
+			finish_prompt(s, text, opts, turn_id)
+		end)
+		return { started = true, queued = false, turn_id = turn_id }
+	end
 	return finish_prompt(s, text, opts, turn_id)
 end
 

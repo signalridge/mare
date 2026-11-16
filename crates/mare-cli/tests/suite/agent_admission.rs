@@ -865,3 +865,45 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
     })
     .await
 }
+
+/// Regression (`admit-r2` #2): an admitted turn that fails during execution must NOT restore the
+/// user's editor draft (only admission rejections restore the draft).
+#[tokio::test]
+async fn ui_input_execution_failure_does_not_restore_draft() {
+    local(async {
+        let env = TestEnv::new().await;
+        let h = env.host().faux(json!([{ "error": "upstream model failure" }])).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"
+            NOTIFIED = {}
+            RESTORED = {}
+            AGENT_ENDS = {}
+            mare.ui.connected = function() return true end
+            mare.ui.notify = function(text, level) NOTIFIED[#NOTIFIED + 1] = { text = text, level = level } end
+            mare.ui.set_editor = function(text, opts) RESTORED[#RESTORED + 1] = { text = text, opts = opts } end
+        "#,
+        )
+        .await;
+        h.kernel.reload(Some("ui")).await.unwrap();
+        exec(
+            &h,
+            r#"
+            C:on("agent/end", function(e) AGENT_ENDS[#AGENT_ENDS + 1] = e end)
+            C:emit("input/submit", { text = "admitted prompt that fails mid-run" })
+        "#,
+        )
+        .await;
+        wait_until(10, "admitted turn ended with execution error", || {
+            let h = h.clone();
+            async move { eval::<bool>(&h, "return #AGENT_ENDS == 1").await }
+        })
+        .await;
+        let (restored_count, end_err): (i64, Option<String>) = eval(&h, "return #RESTORED, AGENT_ENDS[1].error").await;
+        assert!(end_err.is_some(), "expected execution error on agent/end");
+        assert_eq!(restored_count, 0, "admitted turn failure must not restore draft");
+        h.shutdown().await;
+    })
+    .await
+}

@@ -867,6 +867,72 @@ fn peer_options_set_cannot_modify_owner_only_authorization_options() {
     s.shutdown();
 }
 
+#[test]
+fn inbound_message_approved_during_compaction_is_rejected_not_delivered() {
+    let mut s = session_ui(
+        json!([
+            { "text": "first ".repeat(8000) },
+            { "text": "second ".repeat(8000) },
+            { "text": "third ".repeat(8000) },
+            { "text": "slow summary ".repeat(200), "delay_ms": 40 }
+        ]),
+        "",
+        true,
+    );
+    let _wd = watchdog(s.child.id(), 45);
+    let mut c = s.peer();
+    s.primary.call("events.subscribe", json!({ "include": ["compact/start", "compact/end"] }), |_| json!(null));
+    for msg in ["msg 1", "msg 2", "msg 3"] {
+        s.primary.call("prompt", json!({ "text": msg, "wait": true }), |_| json!(null));
+    }
+
+    // Start compaction asynchronously and wait for compact/start.
+    let compact_id = s.primary.request("compact", json!({}));
+    let t0 = Instant::now();
+    loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "compact/start never arrived");
+        let m = s.primary.read();
+        assert_ne!(m.get("id").and_then(|v| v.as_u64()), Some(compact_id), "compact finished early: {m}");
+        if m["method"] == "event" && m["params"]["type"] == "compact/start" {
+            break;
+        }
+    }
+
+    // Peer sends a message while compaction is in progress; user approves delivery.
+    let r = c.call("peer.message", message("trusted-admin"), |_| json!(null));
+    assert_eq!(r["result"]["status"], "held", "{r}");
+    let t0 = Instant::now();
+    let ask = loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "the receiving user was never asked");
+        let m = s.primary.read();
+        if m["method"] == "ui.select" {
+            break m;
+        }
+    };
+    s.primary.send(json!({ "jsonrpc": "2.0", "id": ask["id"], "result": { "index": 0 } }));
+
+    // Peer must receive status="rejected" (not "delivered") with the compaction rejection reason.
+    let t0 = Instant::now();
+    let status = loop {
+        assert!(t0.elapsed() < Duration::from_secs(30), "sender got no status");
+        let m = c.read();
+        if m["method"] == "peer.message_status" {
+            break m;
+        }
+    };
+    assert_eq!(
+        status["params"]["status"], "rejected",
+        "approved peer message during compaction must not report delivered: {status}"
+    );
+    let reason = status["params"]["reason"].as_str().unwrap_or("");
+    assert!(reason.contains("compaction in progress"), "expected compaction rejection reason, got: {status}");
+
+    // Clean up compaction.
+    s.primary.call("abort", json!({}), |_| json!(null));
+    drop(c);
+    s.shutdown();
+}
+
 mod client;
 
 /// rev-base p1 must-fix 2: a peer's `include` narrows its stream and never widens it. A peer

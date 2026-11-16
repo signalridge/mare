@@ -80,7 +80,7 @@ return function(D)
 	local function submit_prompt(text, ev)
 		ctx:spawn(function()
 			local res = ctx.agent:prompt(text, { images = ev.images, image_markers = ev.image_markers })
-			if type(res) == "table" and res.error then
+			if type(res) == "table" and res.rejected and res.error then
 				ui.notify(res.error, "warning")
 				if mare.ui.connected() and type(text) == "string" and text ~= "" then
 					mare.ui.set_editor(text, { prepend = true, images = ev.images, image_markers = ev.image_markers })

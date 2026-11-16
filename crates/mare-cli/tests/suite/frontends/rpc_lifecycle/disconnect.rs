@@ -222,7 +222,7 @@ fn rpc_stdin_eof_cancels_pre_start_prompt_without_tool_side_effects() {
                 r#"return {{
     name = "barrier",
     apply = function(ctx)
-        ctx:on("frontend/busy", function()
+        ctx:on("frontend/prompt", function()
             mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
             return nil
         end, {{ priority = 100 }})

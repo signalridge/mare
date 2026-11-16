@@ -550,6 +550,16 @@ impl PromptRequestCache {
         self.total_bytes = self.total_bytes.saturating_add(entry_bytes);
         self.touch_session(&sid);
     }
+
+    fn remove(&mut self, sid: &str, rid: &str) {
+        if let Some(session) = self.sessions.get_mut(sid)
+            && let Some(removed) = session.entries.remove(rid)
+        {
+            session.bytes = session.bytes.saturating_sub(removed.bytes);
+            self.total_entries = self.total_entries.saturating_sub(1);
+            self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+        }
+    }
 }
 
 thread_local! {
@@ -986,47 +996,17 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     });
                 }
             };
+            let forget = || {
+                if let Some(((sid, rid), _)) = &dedupe_key {
+                    PROMPT_REQUESTS.with(|m| {
+                        m.borrow_mut().remove(sid, rid);
+                    });
+                }
+            };
             let video_supported = supports_video(host);
             let (blocks, images) =
                 build_ordered_input(conn, &pp.text, &pp.attachments, &pp.content, video_supported).await?;
             let text = pp.text;
-            let busy = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
-                busy = host.is_busy() => busy,
-            };
-            check_open()?;
-            if busy {
-                if validated_schema.is_some() {
-                    return Err(invalid(
-                        "outputSchema is not supported when queueing a follow-up on a busy agent".to_string(),
-                    ));
-                }
-                let mut follow_opts = json!({
-                    "images": images,
-                    "source": if conn.primary { "rpc" } else { "peer" },
-                });
-                if !blocks.is_empty() {
-                    follow_opts["content"] = json!(blocks);
-                }
-                host.follow_up_with(&text, follow_opts).await.map_err(internal)?;
-                let v =
-                    serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null);
-                remember(&v);
-                return Ok(v);
-            }
-            let compacting = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
-                res = call_service(host, "compact", "busy", vec![]) => res,
-            }
-            .ok()
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-            check_open()?;
-            if compacting {
-                return Err(rpc_err(codes::INTERNAL_ERROR, "compaction in progress; retry"));
-            }
             // the agent tags every event of this run with the turn id (`agent/start`)
             let turn_id = new_turn_id();
             let mut opts = json!({
@@ -1040,23 +1020,56 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if let Some(schema) = validated_schema {
                 opts["output_schema"] = schema;
             }
-            // record before running: a retry while this turn is still going is a duplicate too
-            remember(&json!({ "started": true, "queued": false, "turnId": turn_id }));
+            let prompt_err = |r: &J| {
+                let msg = r.get("error").and_then(J::as_str).unwrap_or("prompt rejected");
+                let is_invalid =
+                    r.get("error_kind").and_then(J::as_str) == Some("invalid") || msg.contains("output_schema");
+                if is_invalid {
+                    invalid(msg.replace("output_schema", "outputSchema"))
+                } else {
+                    rpc_err(codes::INTERNAL_ERROR, msg)
+                }
+            };
             if pp.wait {
                 if conn.output_lost.get() || conn.closed.get() || cancel.is_cancelled() {
                     return Err(rpc_err(codes::INTERNAL_ERROR, "RPC output disconnected"));
                 }
+                // record before running: a retry while this turn is still going is a duplicate too
+                remember(&json!({ "started": true, "queued": false, "turnId": turn_id }));
                 let r = host.prompt(&text, opts).await.map_err(internal)?;
+                if r.get("rejected").and_then(J::as_bool) == Some(true) {
+                    forget();
+                    return Err(prompt_err(&r));
+                }
+                if r.get("queued").and_then(J::as_bool) == Some(true) {
+                    let v = serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() })
+                        .unwrap_or(J::Null);
+                    remember(&v);
+                    return Ok(v);
+                }
                 return Ok(json!({ "started": true, "queued": false, "result": r, "turnId": turn_id }));
             }
-            let h = host.clone();
-            let c = conn.clone();
-            tokio::task::spawn_local(async move {
-                if !c.closed.get() && !c.output_lost.get() {
-                    let _ = h.prompt(&text, opts).await;
-                }
-            });
-            Ok(json!({ "started": true, "queued": false, "turnId": turn_id }))
+            opts["wait"] = J::Bool(false);
+            let r = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(rpc_err(codes::INTERNAL_ERROR, "connection closed")),
+                r = host.prompt(&text, opts) => r,
+            }
+            .map_err(internal)?;
+            check_open()?;
+            if r.get("rejected").and_then(J::as_bool) == Some(true) {
+                return Err(prompt_err(&r));
+            }
+            if r.get("queued").and_then(J::as_bool) == Some(true) {
+                let v =
+                    serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() }).unwrap_or(J::Null);
+                remember(&v);
+                return Ok(v);
+            }
+            let actual_turn_id = r.get("turn_id").and_then(J::as_str).unwrap_or(&turn_id).to_string();
+            let v = json!({ "started": true, "queued": false, "turnId": actual_turn_id });
+            remember(&v);
+            Ok(v)
         }
         methods::STEER => {
             let tp: proto::TextParams = params_req(p).map_err(invalid)?;

@@ -112,13 +112,12 @@ pub(super) async fn inbound_message(
             t.set("wait_kind", "peer")?;
             f.call_async::<Option<i64>>(t).await
         };
-        let accepted = matches!(ask.await, Ok(Some(1)));
-        let (status, reason) = if accepted {
+        let delivered = matches!(ask.await, Ok(Some(1)));
+        let (status, reason) = if delivered {
             host.emit_json("peer/released", payload.clone()).await;
-            // the sender hears "delivered" only when the agent really took the message
             match deliver_inbound(&host, &text, &payload, queue_only).await {
                 Ok(()) => ("delivered", None),
-                Err(e) => ("rejected", Some(format!("delivery failed: {e}"))),
+                Err(err) => ("rejected", Some(err)),
             }
         } else {
             host.emit_json("peer/rejected", payload.clone()).await;
@@ -167,22 +166,23 @@ fn escape_peer_data(text: &str) -> String {
 }
 
 /// Hand an accepted inbound message to the agent: a new turn when idle (unless `queue_only`),
-/// queued while busy or queue-only. Err = the agent refused the queued message.
+/// queued while busy or queue-only, or rejected if admission fails (e.g. during compaction).
 async fn deliver_inbound(host: &Arc<Host>, text: &str, payload: &J, queue_only: bool) -> Result<(), String> {
-    host.emit_json("peer/message", payload.clone()).await;
-    if queue_only || host.is_busy().await {
-        host.follow_up_with(text, json!({ "source": "peer", "peer_message": true })).await.map_err(|e| e.to_string())
-    } else {
-        // a plain prompt (not `submit`: a leading `/` in the text must never run a command)
-        let h = host.clone();
-        let t = text.to_string();
-        // `source`: not the user's prompt (the jobs plugin's wake-up limit doesn't reset)
-        let opts = json!({ "turn_id": new_turn_id(), "source": "peer", "peer_message": true });
-        tokio::task::spawn_local(async move {
-            let _ = h.prompt(&t, opts).await;
-        });
-        Ok(())
+    if queue_only {
+        host.follow_up_with(text, json!({ "source": "peer", "peer_message": true })).await.map_err(|e| e.to_string())?;
+        host.emit_json("peer/message", payload.clone()).await;
+        return Ok(());
     }
+    // a plain prompt (not `submit`: a leading `/` in the text must never run a command)
+    // `source`: not the user's prompt (the jobs plugin's wake-up limit doesn't reset)
+    // `wait: false`: atomic admission in Lua — starts, queues as follow-up if busy, or rejects.
+    let opts = json!({ "turn_id": new_turn_id(), "source": "peer", "peer_message": true, "wait": false });
+    let r = host.prompt(text, opts).await.map_err(|e| e.to_string())?;
+    if r.get("rejected").and_then(J::as_bool) == Some(true) {
+        return Err(r.get("error").and_then(J::as_str).unwrap_or("prompt rejected").to_string());
+    }
+    host.emit_json("peer/message", payload.clone()).await;
+    Ok(())
 }
 
 /// IDs identify resources within a connection; they cannot address another connection's set.
