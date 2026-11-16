@@ -21,11 +21,18 @@ const IO_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(2
 #[cfg(test)]
 static ACTIVE_PROCS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
+static ACTIVE_LINGERING_TREES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
 static LAST_SPAWNED_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[cfg(test)]
 pub(super) fn active_proc_count() -> usize {
     ACTIVE_PROCS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(test)]
+pub(super) fn active_lingering_tree_count() -> usize {
+    ACTIVE_LINGERING_TREES.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 #[cfg(test)]
@@ -48,6 +55,44 @@ impl ProcDropGuard {
 impl Drop for ProcDropGuard {
     fn drop(&mut self) {
         ACTIVE_PROCS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+struct LingeringDropGuard;
+
+#[cfg(test)]
+impl LingeringDropGuard {
+    fn new() -> Self {
+        ACTIVE_LINGERING_TREES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for LingeringDropGuard {
+    fn drop(&mut self) {
+        ACTIVE_LINGERING_TREES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+pub(super) struct LingeringTreeEntry {
+    inner: proc::LingeringProcess,
+    #[cfg(test)]
+    _guard: LingeringDropGuard,
+}
+
+impl LingeringTreeEntry {
+    fn new(inner: proc::LingeringProcess) -> Self {
+        Self {
+            inner,
+            #[cfg(test)]
+            _guard: LingeringDropGuard::new(),
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        self.inner.is_alive()
     }
 }
 
@@ -126,7 +171,34 @@ async fn drain_pipe_tasks(
 }
 
 fn reap_lingering_trees(conn: &Conn) {
-    conn.lingering_trees.borrow_mut().retain(proc::LingeringProcess::is_alive);
+    conn.lingering_trees.borrow_mut().retain(LingeringTreeEntry::is_alive);
+}
+
+fn spawn_lingering_reaper(conn: &Rc<Conn>) {
+    if conn.lingering_reaper_active.replace(true) {
+        return;
+    }
+    let weak = Rc::downgrade(conn);
+    tokio::task::spawn_local(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_millis(100));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            let Some(conn) = weak.upgrade() else {
+                break;
+            };
+            if conn.procs_cleaned_up.get() || conn.closed.get() {
+                conn.lingering_reaper_active.set(false);
+                break;
+            }
+            reap_lingering_trees(&conn);
+            if conn.lingering_trees.borrow().is_empty() {
+                conn.lingering_reaper_active.set(false);
+                break;
+            }
+        }
+    });
 }
 
 async fn pump_pipe(
@@ -253,7 +325,8 @@ pub(super) async fn handle_spawn(conn: &Rc<Conn>, p: &Option<J>) -> Result<J, (&
             if !killed && !p_conn.procs_cleaned_up.get() && !p_conn.closed.get() {
                 reap_lingering_trees(&p_conn);
                 if lingering.is_alive() {
-                    p_conn.lingering_trees.borrow_mut().push(lingering);
+                    p_conn.lingering_trees.borrow_mut().push(LingeringTreeEntry::new(lingering));
+                    spawn_lingering_reaper(&p_conn);
                 } else {
                     drop(lingering);
                 }
@@ -367,8 +440,15 @@ mod tests {
     #[tokio::test]
     async fn drain_pipe_tasks_shares_single_deadline_when_one_pipe_closes_early() {
         let (mut r1, w1) = tokio::io::duplex(64);
-        let (mut r2, _w2) = tokio::io::duplex(64);
-        drop(w1); // Close pipe 1 immediately; keep pipe 2 open.
+        let (mut r2, w2) = tokio::io::duplex(64);
+        // Keep pipe 1 open across more than half of the 250ms deadline (~160ms) before closing,
+        // while pipe 2 stays open past the deadline. A single shared 250ms deadline finishes in
+        // ~250ms, whereas two sequential 250ms deadlines would take ~410ms.
+        tokio::spawn(async move {
+            // sleep-ok: hold pipe 1 open past half of 250ms drain deadline
+            tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+            drop(w1);
+        });
 
         let t1 = tokio::spawn(async move {
             let mut buf = [0u8; 16];
@@ -390,10 +470,11 @@ mod tests {
         let started = tokio::time::Instant::now();
         let timed_out = drain_pipe_tasks(Some(t1), Some(t2), IO_DRAIN_TIMEOUT).await;
         let elapsed = started.elapsed();
+        drop(w2);
 
         assert!(timed_out, "open second pipe must trigger timeout");
         assert!(
-            elapsed < std::time::Duration::from_millis(450),
+            elapsed < std::time::Duration::from_millis(330),
             "drain_pipe_tasks must share a single 250ms deadline across stdout and stderr, took {elapsed:?}"
         );
     }

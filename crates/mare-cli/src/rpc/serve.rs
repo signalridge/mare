@@ -198,6 +198,7 @@ async fn serve_inner<R, W>(
         procs: RefCell::new(HashMap::new()),
         procs_cleaned_up: Cell::new(false),
         lingering_trees: RefCell::new(Vec::new()),
+        lingering_reaper_active: Cell::new(false),
     });
 
     // event stream → `event` notifications (same shape as `mare -p --json`)

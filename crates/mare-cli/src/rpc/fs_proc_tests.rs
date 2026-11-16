@@ -942,6 +942,7 @@ async fn assert_pid_terminated(pid: u32, msg: &str) {
             dead = true;
             break;
         }
+        // sleep-ok: poll process exit status in assert_pid_terminated
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(dead, "{msg}: pid {pid}");
@@ -1199,9 +1200,11 @@ async fn rpc_process_spawn_non_pty_single_open_pipe_times_out_within_single_dead
             let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
             assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
 
-            // Descendant closes stdout (redirects to /dev/null) so stdout EOFs immediately
-            // when the shell exits, while stderr stays open via the lingering background child.
-            let cmd = format!("sleep 30 >/dev/null & echo $! > '{}'; echo complete", marker.display());
+            // Short-lived descendant holds stdout open for ~160ms (> half of the 250ms drain
+            // timeout) before exiting, while the lingering child redirects stdout to /dev/null
+            // and keeps stderr open past the deadline. Two sequential 250ms deadlines would take
+            // >= 410ms, whereas a single shared deadline takes ~250ms.
+            let cmd = format!("sleep 0.16 & sleep 30 >/dev/null & echo $! > '{}'; echo complete", marker.display());
             let started = tokio::time::Instant::now();
             let sp = call_rpc(
                 &mut cw,
@@ -1237,7 +1240,7 @@ async fn rpc_process_spawn_non_pty_single_open_pipe_times_out_within_single_dead
             assert_eq!(exited["outputDrainTimedOut"], true, "{exited}");
             assert!(out.contains("complete"), "stdout: {out:?}");
             assert!(
-                elapsed < std::time::Duration::from_millis(450),
+                elapsed < std::time::Duration::from_millis(350),
                 "process/exited must share a single ~250ms deadline across stdout/stderr, took {elapsed:?}"
             );
 
@@ -1331,6 +1334,96 @@ async fn rpc_peer_disconnect_during_pipe_drain_terminates_lingering_descendant()
             )
             .await;
 
+            host.shutdown().await;
+        })
+        .await;
+}
+
+/// Regression test (cf. Codex `local_process.rs:2058`): when a lingering descendant exits
+/// naturally while the peer remains connected and issues no further `process.*` RPC calls,
+/// the connection-scoped background reaper must drop the `LingeringProcess` (both its `Tree`
+/// and `_sandbox` / proxy guard) promptly rather than leaking until disconnect.
+#[tokio::test]
+async fn rpc_lingering_tree_reaped_naturally_without_further_rpc_calls() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let _host_guard = HOST_LOCK.lock().await;
+            let ws = tempfile::tempdir().unwrap();
+            let marker = ws.path().join("natural_exit.pid");
+            let host = Host::new(mare_host::HostOptions {
+                cwd: ws.path().to_owned(),
+                mode: mare_plugin::Mode::Print,
+                config: json!({
+                    "model": "faux/echo",
+                    "plugins": {"permissions": {"enabled": false}},
+                    "peer": {"allow": ["process.spawn"]}
+                }),
+                load_init: false,
+                project_trusted: false,
+                args: json!({"no_session": true}),
+                no_user_plugins: true,
+            })
+            .await
+            .unwrap();
+
+            let (client, server) = tokio::io::duplex(65536);
+            let (sr, sw) = tokio::io::split(server);
+            let peer_task = tokio::task::spawn_local(serve_peer(host.clone(), sr, sw, None));
+            let (cr, mut cw) = tokio::io::split(client);
+            let mut cr = BufReader::new(cr);
+
+            let init = call_rpc(&mut cw, &mut cr, 1, "initialize", json!({"capabilities": {}})).await;
+            assert_eq!(init["result"]["protocolVersion"], proto::PROTOCOL_VERSION);
+
+            // Descendant outlives the root shell by ~800ms, then exits naturally.
+            let cmd = format!("sleep 0.8 >/dev/null 2>&1 & echo $! > '{}'; echo complete", marker.display());
+            let sp = call_rpc(
+                &mut cw,
+                &mut cr,
+                2,
+                "process.spawn",
+                json!({"processHandle": "p-natural-reap", "command": ["sh", "-c", cmd], "tty": false}),
+            )
+            .await;
+            assert!(sp.get("error").is_none(), "{sp}");
+
+            let exited = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    let msg = rpc_read(&mut cr).await;
+                    if msg.get("method").and_then(J::as_str) == Some("process/exited")
+                        && msg["params"]["processHandle"] == "p-natural-reap"
+                    {
+                        return msg["params"].clone();
+                    }
+                }
+            })
+            .await
+            .expect("process/exited must arrive promptly");
+            assert_eq!(exited["exitCode"], 0, "{exited}");
+            assert_eq!(proc_rpc::active_proc_count(), 0);
+            assert!(
+                proc_rpc::active_lingering_tree_count() >= 1,
+                "lingering tree + sandbox guard must be tracked while descendant is alive"
+            );
+
+            // Keep peer connected with zero further `process.*` calls; background reaper must
+            // drop the lingering tree + sandbox guard shortly after the child exits.
+            let reaped = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while proc_rpc::active_lingering_tree_count() > 0 {
+                    // sleep-ok: poll until background lingering reaper drops exited tree
+                    tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                }
+            })
+            .await;
+            assert!(reaped.is_ok(), "background reaper must drop lingering tree without further RPC calls");
+
+            let child_pid: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
+            #[cfg(unix)]
+            assert_pid_terminated(child_pid, "natural-exit lingering child must be terminated").await;
+
+            drop(cr);
+            drop(cw);
+            peer_task.await.unwrap();
             host.shutdown().await;
         })
         .await;

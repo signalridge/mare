@@ -214,8 +214,10 @@ struct Conn {
     /// drop their `Tree` immediately instead of inserting into `lingering_trees`
     procs_cleaned_up: Cell<bool>,
     /// process trees whose root exited normally while background descendants still run;
-    /// reaped on demand and dropped on connection teardown so peer disconnect ends them
-    lingering_trees: RefCell<Vec<mare_binding::proc::LingeringProcess>>,
+    /// reaped on demand, by a connection-scoped background reaper, and on disconnect
+    lingering_trees: RefCell<Vec<proc_rpc::LingeringTreeEntry>>,
+    /// true while a connection-scoped background task is polling `lingering_trees`
+    lingering_reaper_active: Cell<bool>,
 }
 
 #[derive(Default)]
