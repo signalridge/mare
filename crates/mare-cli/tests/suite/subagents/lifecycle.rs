@@ -420,3 +420,42 @@ async fn model_subagent_tool_list_steer_and_cancel() {
     })
     .await;
 }
+
+/// `subagent{wait=true}` returns the child's last non-empty answer and nothing else
+/// (agent-loop corpus P0 #8; deepseek-harness packages/subagent/subagent/tests/
+/// assistant-output.spec.ts:39, :67; kimi-code session/subagent/runAgentTurn.test.ts:298, :320):
+/// not its reasoning, not text it wrote before calling a tool, not the tool's output. Parent and
+/// child each run the faux script from its start (separate turn counters); the child cannot
+/// nest (max_depth 1), so its first turn's subagent call fails and it goes on with the script.
+#[tokio::test]
+async fn model_subagent_wait_returns_only_the_childs_last_answer() {
+    local(async {
+        let env = TestEnv::new().await;
+        std::fs::write(env.cwd.join("note.txt"), "TOOL-OUTPUT\n").unwrap();
+        let script = json!([
+            { "tool_calls": [{ "name": "subagent", "arguments": { "prompt": "child work", "name": "w", "wait": true } }] },
+            { "thinking": "CHILD-THINKING", "text": "EARLY-TEXT", "tool_calls": [{ "name": "read", "arguments": { "path": "note.txt" } }] },
+            { "text": "FINAL-ANSWER" },
+            { "text": "parent done" }
+        ]);
+        let h = env.host().faux(script).config(json!({ "agents": { "max_depth": 1 } })).no_session().build().await;
+        expose(&h);
+        exec(
+            &h,
+            r#"SUB = {} C:on("agent/tool-result", function(ev)
+                 if ev.message.tool_name == "subagent" then SUB[#SUB + 1] = mare.json.encode(ev.message.content) end
+               end)"#,
+        )
+        .await;
+        h.prompt("delegate", json!({})).await.unwrap();
+        let results: Vec<String> = eval(&h, "return SUB").await;
+        h.shutdown().await;
+        assert_eq!(results.len(), 1, "{results:?}");
+        let content: Value = serde_json::from_str(&results[0]).unwrap();
+        let text = content.as_str().map(str::to_string).unwrap_or_else(|| {
+            content.as_array().unwrap().iter().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("")
+        });
+        assert_eq!(text, "FINAL-ANSWER", "the subagent result is the child's last answer only: {content}");
+    })
+    .await;
+}
