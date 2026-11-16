@@ -1027,15 +1027,94 @@ class UiRatchetSelfTests(unittest.TestCase):
             errs = check_repo(repo, inflated, base_baseline=post_base)
             self.assertTrue(any("baseline-growth" in e and "keys.rs" in e for e in errs), errs)
 
+    def test_cli_entrypoint_bootstrap_and_inflation_rejection(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo = self._make_mini_repo(Path(d))
+
+            def git(*args: str) -> None:
+                subprocess.run(
+                    ["git", "-C", str(repo), *args],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+
+            def run_cli(*extra: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, str(Path(__file__).resolve()), "--root", str(repo), *extra],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            git("init")
+            git("checkout", "-B", "main")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+            git("add", ".")
+            git("commit", "-m", "main without baseline")
+
+            # Initial bootstrap commit: matching baseline succeeds with bootstrap notice.
+            git("checkout", "-b", "feat/bootstrap")
+            baseline_path = repo / ".config/ui_ratchet.json"
+            baseline_path.parent.mkdir(parents=True, exist_ok=True)
+            base = self._mini_baseline()
+            baseline_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "establish initial baseline")
+
+            ok_boot = run_cli()
+            self.assertEqual(ok_boot.returncode, 0, ok_boot.stderr)
+            self.assertIn("ui ratchet: ok (bootstrap)", ok_boot.stdout)
+            self.assertIn("NOTICE: bootstrap:", ok_boot.stderr)
+
+            # Bootstrap commit with inflated baseline (exceeding actual repo) fails.
+            bad_boot_cfg = json.loads(json.dumps(base))
+            bad_boot_cfg["hardcoded_keys"]["max_keycode_by_file"][
+                "crates/mare-cli/src/app/input/keys.rs"
+            ] = 99
+            baseline_path.write_text(json.dumps(bad_boot_cfg, indent=2), encoding="utf-8")
+            bad_boot = run_cli()
+            self.assertEqual(bad_boot.returncode, 1)
+            self.assertIn("baseline-sync", bad_boot.stderr)
+
+            # Restore valid baseline, merge to main, then test source+baseline growth fails via CLI.
+            baseline_path.write_text(json.dumps(base, indent=2), encoding="utf-8")
+            git("checkout", "main")
+            git("merge", "--no-ff", "feat/bootstrap", "-m", "merge initial baseline")
+            git("checkout", "-b", "feat/inflate")
+            keys_rs = repo / "crates/mare-cli/src/app/input/keys.rs"
+            keys_rs.write_text(
+                keys_rs.read_text() + "\nfn extra(k: KeyEvent) { let _ = k.code == KeyCode::F(12); }\n",
+                encoding="utf-8",
+            )
+            inflated = json.loads(json.dumps(base))
+            inflated["hardcoded_keys"]["max_keycode_by_file"][
+                "crates/mare-cli/src/app/input/keys.rs"
+            ] = 2
+            baseline_path.write_text(json.dumps(inflated, indent=2), encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "inflate source and baseline together")
+
+            inflate_res = run_cli()
+            self.assertEqual(inflate_res.returncode, 1)
+            self.assertIn("baseline-growth", inflate_res.stderr)
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="Run ratchet self-tests")
     parser.add_argument(
+        "--root",
+        type=Path,
+        default=ROOT,
+        help="Repository root directory (default: repo containing this script)",
+    )
+    parser.add_argument(
         "--baseline",
         type=Path,
-        default=DEFAULT_BASELINE,
-        help="Path to UI ratchet baseline JSON",
+        default=None,
+        help="Path to UI ratchet baseline JSON (default: <root>/.config/ui_ratchet.json)",
     )
     parser.add_argument(
         "--base",
@@ -1049,15 +1128,17 @@ def main() -> int:
         result = unittest.TextTestRunner(verbosity=2).run(suite)
         return 0 if result.wasSuccessful() else 1
 
-    baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+    root = args.root.resolve()
+    baseline_path = args.baseline.resolve() if args.baseline is not None else root / ".config/ui_ratchet.json"
+    baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
     try:
-        base_baseline, bootstrap_notice = resolve_base_baseline(ROOT, args.baseline, args.base)
+        base_baseline, bootstrap_notice = resolve_base_baseline(root, baseline_path, args.base)
     except (RuntimeError, ValueError, json.JSONDecodeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
     if bootstrap_notice is not None:
         print(f"NOTICE: {bootstrap_notice}", file=sys.stderr)
-    violations = check_repo(ROOT, baseline, base_baseline=base_baseline)
+    violations = check_repo(root, baseline, base_baseline=base_baseline)
     if violations:
         for v in violations:
             print(f"ERROR: {v}", file=sys.stderr)
