@@ -66,6 +66,10 @@ end
 local function admit(name, k, pinned, ...)
   local g = guard(name, k, pinned)
   if g == false then deny(name, k, 4) end
+  if g == "absent" then
+    error(setmetatable({ code = "method_not_found",
+      message = ("%s.%s is not implemented by this provider"):format(name, k) }, ERROR), 4)
+  end
   if g == nil then
     if pinned ~= nil then
       error(setmetatable({ code = "unavailable",
@@ -95,6 +99,7 @@ end
 local function contract_key(name, k, pinned)
   local g = guard(name, k, pinned)
   if g == false then deny(name, k, 3) end
+  if g == "absent" then return "absent" end
   return g ~= nil and restricted()
 end
 -- `ctx:service(name)` outside the provider's own unrestricted code: the selected provider,
@@ -134,7 +139,9 @@ local function pinned_view(name, impl, seq)
   p = setmetatable({}, {
     __index = function(_, k)
       if type(k) == "string" then check(name, k) end
-      if contract_key(name, k, seq) then return bind(k) end
+      local declared = contract_key(name, k, seq)
+      if declared == "absent" then return nil end
+      if declared then return bind(k) end
       local v = impl[k]
       if type(v) ~= "function" then return v end
       return bind(k)
@@ -187,7 +194,9 @@ local function make_proxy(name, caller)
       -- A provider's __index may run arbitrary Lua. Check before resolving it, not only
       -- when the bound function is called.
       if type(k) == "string" then check(name, k) end
-      if contract_key(name, k, nil) then return bind(k) end
+      local declared = contract_key(name, k, nil)
+      if declared == "absent" then return nil end
+      if declared then return bind(k) end
       local v = current(name)[k]
       if type(v) ~= "function" then return v end
       return bind(k)

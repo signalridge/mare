@@ -437,11 +437,20 @@ impl Kernel {
             None => entries.iter().rev().find(|e| !e.lifetime.is_cancelled()),
         };
         // nil: no full contract (or a withdrawn pinned provider); false: a full contract that
-        // does not declare `method`
-        match entry.and_then(|entry| entry.exports.as_ref()) {
-            Some(exports) => {
-                exports.guards.get(method).map(|guard| Value::Table(guard.clone())).unwrap_or(Value::Boolean(false))
-            }
+        // does not declare `method`; "absent": an optional method this registration does not
+        // implement (read once at registration, as JSON callers see it)
+        let Some(entry) = entry else { return Value::Nil };
+        match &entry.exports {
+            Some(exports) => match exports.guards.get(method) {
+                Some(_)
+                    if entry.contract.methods.get(method).is_some_and(|spec| spec.optional)
+                        && !implemented(entry, method) =>
+                {
+                    Value::String(self.lua().create_string("absent").expect("a short string"))
+                }
+                Some(guard) => Value::Table(guard.clone()),
+                None => Value::Boolean(false),
+            },
             None => Value::Nil,
         }
     }

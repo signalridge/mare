@@ -870,3 +870,31 @@ async fn a_cancelled_release_keeps_its_handles_for_the_retry() {
     })
     .await
 }
+
+/// Whether a provider has an optional method is read once, at registration, and both Lua and
+/// JSON callers go by that: a method added to the table afterwards is absent for both (API2c 7;
+/// terra api2 r4: the Lua proxy re-read the table while JSON used the snapshot).
+#[tokio::test]
+async fn optional_methods_exist_for_lua_and_json_alike() {
+    local(async {
+        let env = TestEnv::new().await;
+        let host = env.host().faux(json!([])).build().await;
+        expose(&host);
+        global(&host, "OTHER", mare_kernel::root_ctx(&host.kernel).unwrap());
+        let seen: String = eval(
+            &host,
+            r#"local impl = { base = function() return "b" end }
+               local spec = { doc = 'x', expose = 'both', result = { type = 'string' } }
+               C:provide('opt-svc', impl, { contract = { methods = { base = spec,
+                   extra = { doc = 'x', expose = 'both', result = { type = 'string' }, optional = true } } } })
+               impl.extra = function() return "late" end
+               local json = pcall(OTHER.call_service, OTHER, 'opt-svc', 'extra', {})
+               local p = OTHER:inject('opt-svc')
+               return tostring(json) .. '|' .. tostring(p.extra)"#,
+        )
+        .await;
+        assert_eq!(seen, "false|nil");
+        host.shutdown().await;
+    })
+    .await
+}
