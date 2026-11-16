@@ -61,6 +61,8 @@ mod sandbox;
 mod serve;
 mod services;
 mod terminal;
+#[cfg(test)]
+mod wait_probe;
 mod web;
 
 pub use serve::{run, serve_peer};
@@ -380,7 +382,10 @@ impl Conn {
         if self.closed.get() {
             return Err(mare_kernel::ServiceCallError::CallbackDisconnected);
         }
-        match wait_callback(rx, timeout).await {
+        let waited = wait_callback(rx, timeout);
+        #[cfg(test)]
+        let waited = wait_probe::observe(method, waited);
+        match waited.await {
             Some(Ok(Ok(v))) => Ok(v),
             Some(Ok(Err(error))) => {
                 if self.closed.get() {

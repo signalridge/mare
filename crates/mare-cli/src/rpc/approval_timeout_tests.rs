@@ -1,10 +1,13 @@
-//! FR11/LZ226 (terra b24-1600): a forwarded human approval is bound by `approvalTimeoutMs`
-//! (none by default), never by the ordinary `callbackTimeoutMs`. Driven over the real RPC
-//! server with a paused clock: once approval.request arrives, the clock jumps far past the
-//! 30 ms callback timeout and every woken task runs; then no `$/cancelRequest` may have been
-//! sent, `state.get` must report the turn busy and not cancelled, and answering the original
-//! request must still run the command.
+//! FR11/LZ226 (terra b24-1600, b30-1710): a forwarded human approval is bound by
+//! `approvalTimeoutMs` (none by default), never by the ordinary `callbackTimeoutMs`. Driven over
+//! the real RPC server with a paused clock: once approval.request arrives, the clock jumps far
+//! past the 30 ms callback timeout; the test then wakes the approval's own wait and waits until
+//! it was polled at the new time (`wait_probe`) — a wait bound by the callback timeout is over
+//! at that poll (tokio's `timeout` sees its deadline passed), the right one is still pending.
+//! Then no `$/cancelRequest` may have been sent, `state.get` must report the turn busy and not
+//! cancelled, and answering the original request must still run the command.
 
+use super::super::wait_probe::WAITS;
 use super::tests::{HOST_LOCK, rpc_read, rpc_send};
 use super::*;
 
@@ -44,11 +47,24 @@ async fn a_forwarded_approval_outlives_the_callback_timeout_and_can_still_be_ans
                 }
             };
 
-            // far past callbackTimeoutMs; let every task the jump woke run before asking
+            // the approval's wait was registered when the request was sent
+            let approval = WAITS.with_borrow(|w| {
+                let i: Vec<usize> = (0..w.len()).filter(|&i| w[i].method == methods::APPROVAL_REQUEST).collect();
+                assert_eq!(i.len(), 1, "one approval wait");
+                i[0]
+            });
+            // far past callbackTimeoutMs; then drive that wait at the new time ourselves
             tokio::time::advance(Duration::from_secs(60)).await;
-            for _ in 0..100 {
+            let jump = tokio::time::Instant::now();
+            WAITS.with_borrow(|w| w[approval].waker.clone()).expect("the approval wait was never polled").wake();
+            let mut spins = 0;
+            while !WAITS.with_borrow(|w| w[approval].polls.iter().any(|(at, _)| *at >= jump)) {
+                spins += 1;
+                assert!(spins < 100_000, "the woken approval wait was never polled");
                 tokio::task::yield_now().await;
             }
+            let finished = WAITS.with_borrow(|w| w[approval].polls.iter().any(|(_, ready)| *ready));
+            assert!(!finished, "the approval wait ended at callbackTimeoutMs (polled after the clock jump)");
             rpc_send(&mut cw, json!({"jsonrpc":"2.0","id":99,"method":"state.get","params":{}})).await;
             let state = loop {
                 let m = rpc_read(&mut cr).await;
