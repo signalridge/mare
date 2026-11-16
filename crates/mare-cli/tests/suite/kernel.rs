@@ -7,6 +7,7 @@ use mare_shared::ui::UiShared;
 
 #[path = "kernel_contracts.rs"]
 mod contracts;
+mod cordis_contexts;
 mod events_and_timers;
 mod lifecycle;
 mod lua_params;
