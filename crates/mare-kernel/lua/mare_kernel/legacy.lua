@@ -1,0 +1,311 @@
+-- The transition layer (batch-10 CK-2, removed in CK-5): plugin definitions written against the
+-- old Ctx userdata run as cordis components. `legacy(prims)` returns `component(def, origin)`,
+-- which wraps a definition table; its `apply` receives a compat ctx (A4: a wrapper at the apply
+-- boundary, not mixins over cordis's own accessors) whose old methods register on the plugin's
+-- cordis fiber, so they go when it unloads. Every old name used is counted
+-- (`legacy.hits`), the count CK-3 and CK-5 drive to zero.
+local cordis = require("cordis")
+
+return function(prims, hooks)
+	hooks = hooks or {}
+	local hits = {}
+	local function hit(name)
+		hits[name] = (hits[name] or 0) + 1
+	end
+
+	-- a service value that is not a cordis.Service keeps the old calling convention
+	-- `impl.method(impl, caller, ...)`; the caller is the consumer's compat ctx
+	local function bind(value, caller)
+		if type(value) ~= "table" or cordis.Service.is(value) then
+			return value
+		end
+		return setmetatable({}, {
+			__index = function(_, k)
+				local v = value[k]
+				if type(v) ~= "function" then
+					return v
+				end
+				return function(self, ...)
+					if rawequal(self, caller.__proxies[value]) then
+						return v(value, caller, ...)
+					end
+					return v(self, caller, ...)
+				end
+			end,
+			__newindex = function(_, k, v)
+				value[k] = v
+			end,
+		})
+	end
+
+	local function compat(ctx, def, owner, config)
+		local c = { name = def.name, config = config, id = owner, cordis = ctx, __proxies = {} }
+		local optional = {}
+		for _, name in ipairs(def.optional or {}) do
+			optional[name] = true
+		end
+
+		-- events through the Rust engine until CK-E; a registration is an effect of the fiber
+		local function listen(event, fn, opts)
+			local unsubscribe
+			local dispose = ctx:effect(function()
+				unsubscribe = prims.events.on(owner, event, fn, opts)
+				return unsubscribe
+			end, "ctx:on(" .. tostring(event) .. ")")
+			return function()
+				dispose()
+			end
+		end
+		function c:on(event, fn, opts)
+			hit("on")
+			return listen(event, fn, opts)
+		end
+		function c:once(event, fn, opts)
+			hit("once")
+			local o = {}
+			for k, v in pairs(opts or {}) do
+				o[k] = v
+			end
+			o.once = true
+			return listen(event, fn, o)
+		end
+		function c:on_local(event, fn, opts)
+			hit("on_local")
+			local o = {}
+			for k, v in pairs(opts or {}) do
+				o[k] = v
+			end
+			o["local"] = true
+			return listen(event, fn, o)
+		end
+		function c:declare_local(event)
+			hit("declare_local")
+			return prims.events.declare_local(owner, event)
+		end
+		for _, mode in ipairs({
+			"emit",
+			"emit_local",
+			"emit_checked",
+			"emit_checked_local",
+			"bail",
+			"bail_local",
+			"waterfall",
+			"waterfall_local",
+			"waterfall_checked",
+			"waterfall_checked_local",
+			"policy",
+			"policy_with",
+			"rewrite",
+		}) do
+			c[mode] = function(_, ...)
+				hit(mode)
+				return prims.events.dispatch(owner, mode, ...)
+			end
+		end
+		function c:has_listeners(event)
+			return prims.events.has_listeners(event, false)
+		end
+		function c:has_local_listeners(event)
+			return prims.events.has_listeners(event, true)
+		end
+		function c:policy_epoch()
+			return prims.events.policy_epoch()
+		end
+
+		-- lifetime
+		function c:on_dispose(fn)
+			hit("on_dispose")
+			ctx:effect(function()
+				return fn
+			end, "ctx:on_dispose()")
+		end
+		function c:after(ms, fn)
+			hit("after")
+			return ctx:after(ms, fn)
+		end
+		function c:every(ms, fn)
+			hit("every")
+			return ctx:every(ms, fn)
+		end
+		function c:spawn(fn, ...)
+			hit("spawn")
+			return ctx:spawn(fn, ...)
+		end
+
+		-- services: the cordis service table is the source of truth
+		function c:provide(name, impl, opts)
+			hit("provide")
+			local contracts = ctx.reflect:get("contracts", false)
+			if contracts then
+				return contracts:provide(ctx, name, impl, opts)
+			end
+			return ctx:provide(name, impl)
+		end
+		local function read(name)
+			local value = ctx.reflect:get(name, false)
+			if value == nil then
+				return nil
+			end
+			local proxy = c.__proxies[value]
+			if not proxy then
+				proxy = bind(value, c)
+				c.__proxies[value] = proxy
+			end
+			return proxy
+		end
+		function c:inject(name)
+			hit("inject(name)")
+			return read(name)
+		end
+		-- the old `ctx:service(name)`: an unbound view, the caller passes itself
+		-- (`view:method(caller, ...)`)
+		function c:service(name)
+			hit("service")
+			local value = ctx.reflect:get(name, false)
+			if type(value) ~= "table" or cordis.Service.is(value) then
+				return value
+			end
+			local view
+			view = setmetatable({}, {
+				__index = function(_, k)
+					local v = value[k]
+					if type(v) ~= "function" then
+						return v
+					end
+					return function(self, ...)
+						if rawequal(self, view) then
+							return v(value, ...)
+						end
+						return v(self, ...)
+					end
+				end,
+			})
+			return view
+		end
+		function c:provides(name)
+			local impl = ctx.reflect:_getImpl(name, false)
+			return impl ~= nil and impl.ctx.fiber == ctx.fiber
+		end
+		function c:with_service(name, fn)
+			hit("with_service")
+			local fiber = ctx:inject({ name }, function(sub)
+				fn(read(name), sub)
+			end)
+			return function()
+				fiber:dispose()
+			end
+		end
+		function c:permitted(service, method)
+			return mare.contracts.permitted(service, method)
+		end
+		function c:validate(service, method, value)
+			return mare.contracts.validate(service, method, value)
+		end
+
+		-- introspection and reload (the `kernel` host plugin's job once written)
+		function c:log(level, msg)
+			return prims.owner.enter(owner, mare.log, level, msg)
+		end
+		function c:reload(name)
+			hit("reload")
+			return prims.reload.gate(hooks.reload, name)
+		end
+		function c:reload_barrier()
+			return prims.reload.barrier()
+		end
+		function c:plugins()
+			return mare.plugins.list()
+		end
+		function c:problems()
+			return mare.plugins.failures()
+		end
+		function c:is_builtin()
+			return def.__origin == "builtin"
+		end
+		function c:profile_mark(label)
+			return mare.profile.mark(label)
+		end
+		function c:profile()
+			return mare.profile.report()
+		end
+		function c:slow_callbacks()
+			return mare.profile.slow_callbacks()
+		end
+		function c:callback_timings(limit)
+			return mare.profile.callback_timings(limit)
+		end
+
+		-- `ctx.<service>` for the definition's inject and optional names
+		return setmetatable(c, {
+			__index = function(_, k)
+				if type(k) ~= "string" then
+					return nil
+				end
+				if optional[k] then
+					hit("optional")
+					return read(k)
+				end
+				local ok, value = pcall(function()
+					return ctx[k]
+				end)
+				if ok and value ~= nil then
+					local proxy = c.__proxies[value]
+					if not proxy then
+						proxy = bind(value, c)
+						c.__proxies[value] = proxy
+					end
+					return proxy
+				end
+				-- the old Ctx read any service by name, declared or not (counted: CK-3 declares them)
+				hit("undeclared " .. k)
+				return read(k)
+			end,
+		})
+	end
+
+	---A cordis component for an old-style definition table.
+	local function component(def, origin)
+		-- A8: every component injects the host plugins its mixins read (`ctx:after/every/spawn`
+		-- read `task`); upstream's mixin accessors resolve through the consumer's inject
+		local inject = { "task" }
+		for _, name in ipairs(def.inject or {}) do
+			if name ~= "task" then
+				inject[#inject + 1] = name
+			end
+		end
+		local apply = def.apply
+		return {
+			name = def.name,
+			inject = inject,
+			provide = def.provide,
+			apply = function(ctx, config)
+				local owner = prims.owner.open(def.name, origin or "builtin")
+				ctx:effect(function()
+					return function()
+						prims.owner.close(owner)
+					end
+				end, "owner")
+				if not apply then
+					if prims.mark_active then
+						prims.mark_active(def.name, owner)
+					end
+					return
+				end
+				local c = compat(ctx, def, owner, config)
+				local result = prims.owner.enter(owner, apply, c, config)
+				-- interim: the kernel's active set follows the fiber (prims.mark_active)
+				if prims.mark_active then
+					prims.mark_active(def.name, owner)
+					ctx:effect(function()
+						return function()
+							prims.mark_active(def.name, nil)
+						end
+					end, "active")
+				end
+				return result
+			end,
+		}
+	end
+
+	return { component = component, hits = hits }
+end

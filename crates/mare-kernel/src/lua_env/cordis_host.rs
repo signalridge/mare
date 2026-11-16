@@ -130,6 +130,26 @@ pub(crate) fn prims(lua: &Lua, kernel: std::sync::Weak<KernelInner>) -> mlua::Re
     // primitives (mare-fix)
     t.set("rows", crate::plugins::rows::rows_prim(lua, kernel.clone())?)?;
     crate::plugins::prims::add_prims(lua, &t, kernel.clone())?;
+    // interim (until cordis-ext's plugin state replaces it): the kernel's active set follows the
+    // cordis fibers of the transition layer, so the host's startup and /plugins checks see them
+    let k = kernel.clone();
+    t.set(
+        "mark_active",
+        lua.create_function(move |_, (name, owner): (String, Option<u64>)| {
+            if let Some(kernel) = Kernel::from_weak(&k) {
+                let mut st = kernel.st();
+                match owner {
+                    Some(id) => {
+                        st.active.insert(name, id);
+                    }
+                    None => {
+                        st.active.remove(&name);
+                    }
+                }
+            }
+            Ok(())
+        })?,
+    )?;
     let root = Scope::root(kernel);
     t.set("spawn_root", lua.create_function(move |lua, f: Function| root.spawn(lua, f, "cordis.task"))?)?;
     Ok(t)

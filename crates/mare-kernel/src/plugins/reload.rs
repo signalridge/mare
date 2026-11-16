@@ -230,6 +230,21 @@ impl Kernel {
             failures.push(message);
         }
 
+        // CK-2: the cordis tree switches itself (boot.lua `booted.reload`)
+        if Self::cordis_tree() {
+            self.st().defs = new_defs.clone();
+            self.sync_plugin_flags();
+            let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
+            let reload: mlua::Function = booted.get("reload")?;
+            let report: mlua::Table = mare_shared::lua::call_async(self.lua(), &reload, name).await?;
+            let applied = report.get::<Option<Vec<String>>>("applied")?.unwrap_or_default();
+            for msg in report.get::<Option<Vec<String>>>("failures")?.unwrap_or_default() {
+                self.st().problems.push(msg.clone());
+                failures.push(msg);
+            }
+            return Ok(ReloadReport { applied, failures });
+        }
+
         // 2. switch: dispose the targets, then apply the prepared definitions in order
         let active_order = self.st().order.clone();
         for n in active_order.iter().rev() {

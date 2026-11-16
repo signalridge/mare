@@ -7,6 +7,9 @@ use crate::{Ctx, CtxState, Kernel, PluginDef};
 impl Kernel {
     /// Apply all definitions in dependency order. Failures are recorded, never fatal.
     pub async fn start(&self) -> anyhow::Result<()> {
+        if Self::cordis_tree() {
+            return self.start_cordis().await;
+        }
         let defs = self.st().defs.clone();
         let (order, failed) = Self::resolve_partial(&defs);
         for (i, e) in failed {
@@ -21,6 +24,27 @@ impl Kernel {
                 tracing::warn!("{msg}");
                 self.st().problems.push(msg);
             }
+        }
+        Ok(())
+    }
+
+    /// Batch-10 CK-2: run the plugin tree on cordis (boot.lua) instead of this module. Opt-in
+    /// (`MARE_CORDIS_TREE=1`) until the transition layer carries every built-in; then it is the
+    /// only path and this module shrinks to `plugin_config` and `shutdown` (mare-fix).
+    pub fn cordis_tree() -> bool {
+        std::env::var_os("MARE_CORDIS_TREE").is_some_and(|v| v != "0")
+    }
+
+    /// Start the plugin tree through boot.lua (`booted.start`): one cordis fiber per enabled row.
+    async fn start_cordis(&self) -> anyhow::Result<()> {
+        self.enable_kernel_libs();
+        let booted = self.cordis_boot().map_err(|e| anyhow::anyhow!("cordis boot failed: {e}"))?;
+        let start: Function = booted.get("start")?;
+        let report: Table = mare_shared::lua::call_async(self.lua(), &start, ()).await?;
+        let failures: Vec<String> = report.get::<Option<Vec<String>>>("failures")?.unwrap_or_default();
+        for msg in failures {
+            tracing::warn!("{msg}");
+            self.st().problems.push(msg);
         }
         Ok(())
     }
