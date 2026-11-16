@@ -481,3 +481,49 @@ fn rpc_primary_approval_issues_human_credential_for_protected_arguments() {
     drop(rpc);
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+/// M1: `/context` under `mare --rpc` without UI capability must not `print()` plain text to
+/// stdout (which corrupts the JSON-RPC stream); it must return only the structured breakdown.
+#[test]
+fn rpc_command_run_context_without_ui_does_not_pollute_stdout() {
+    let home = tempfile::tempdir().unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(&script, json!([]).to_string()).unwrap();
+    let mut child = mare_cmd()
+        .args(["--rpc", "--model", "faux/echo", "--no-session"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", &script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    let init = rpc.call("initialize", json!({ "capabilities": {} }), |_| json!(null));
+    assert!(init.get("error").is_none(), "{init}");
+
+    for cmd in ["/context", "/context all"] {
+        let r = rpc.call("command.run", json!({ "text": cmd }), |_| panic!("unexpected callback"));
+        assert!(r.get("error").is_none(), "{cmd}: {r}");
+        assert_eq!(r["result"]["ok"], true, "{cmd}: {r}");
+        let res = &r["result"]["result"];
+        assert!(res["total"].as_u64().is_some(), "{cmd}: expected structured breakdown, got {r}");
+        assert!(res["system"].as_u64().is_some(), "{cmd}: {r}");
+        assert!(res["messages"].as_u64().is_some(), "{cmd}: {r}");
+    }
+
+    let shutdown = rpc.call("shutdown", json!({}), |_| json!(null));
+    assert!(shutdown.get("error").is_none(), "{shutdown}");
+    let LineRpc { mut r, w, .. } = rpc;
+    drop(w);
+    use std::io::BufRead as _;
+    let mut trailing = String::new();
+    while r.read_line(&mut trailing).unwrap() > 0 {
+        let parsed: serde_json::Value = serde_json::from_str(&trailing)
+            .unwrap_or_else(|e| panic!("non-JSON line on RPC stdout ({e}): {trailing:?}"));
+        assert_eq!(parsed["jsonrpc"], "2.0", "{parsed}");
+        trailing.clear();
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
