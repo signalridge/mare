@@ -102,7 +102,8 @@ def check_spec_rules(
         return [f"missing accept script: {accept_rel}"]
 
     spec_text = spec_file.read_text(encoding="utf-8")
-    accept_steps = parse_accept_steps(accept_file.read_text(encoding="utf-8"))
+    accept_text = accept_file.read_text(encoding="utf-8")
+    accept_steps = parse_accept_steps(accept_text)
     rows = parse_371_rows(spec_text)
     if not rows:
         return ["failed to parse §3.7.1 rule table in SPEC.md"]
@@ -114,15 +115,20 @@ def check_spec_rules(
             f"§3.7 M11 is marked '已定稿' while §3.7.1 still has pending rows: {', '.join(pending_rows)}"
         )
 
+    landed_rows = [r for r in rows if "已落地" in r["status"]]
+    if not landed_rows:
+        errors.append(
+            "§3.7.1 has 0 rows marked '已落地'; spec rules check cannot pass with nothing active"
+        )
+        return errors
+
     table_results: dict[str, str] | None = None
     if table_path is not None:
         if not table_path.is_file():
             return [f"missing run table: {table_path}"]
         table_results = parse_run_table(table_path.read_text(encoding="utf-8"))
 
-    for row in rows:
-        if "已落地" not in row["status"]:
-            continue
+    for row in landed_rows:
         rid = row["id"]
         means = row["means"]
         if row["platform"] == "—":
@@ -132,6 +138,20 @@ def check_spec_rules(
                     errors.append(
                         f"§3.7.1 #{rid}: marked 已落地 but .github/workflows/release.yml has no gate job"
                     )
+            elif "commit evidence" in means:
+                ev_script = root / "scripts" / "check_commit_evidence.py"
+                if not ev_script.is_file():
+                    errors.append(
+                        f"§3.7.1 #{rid}: marked 已落地 but scripts/check_commit_evidence.py is missing"
+                    )
+                if not re.search(r'\b(?:advisory_)?step\s+"commit evidence"', accept_text):
+                    errors.append(
+                        f"§3.7.1 #{rid}: 'commit evidence' step not found in {accept_rel}"
+                    )
+            else:
+                errors.append(
+                    f"§3.7.1 #{rid}: marked 已落地 with platform '—' but has no recognized enforcement check"
+                )
             continue
 
         is_release_only = "just accept --release" in means
@@ -228,6 +248,72 @@ class SpecRulesSelfTests(unittest.TestCase):
             )
             errs = check_spec_rules(root, table_path=table, platform="linux")
             self.assertTrue(any("已定稿" in e for e in errs), errs)
+
+    def test_zero_landed_rules_fails(self):
+        # Negative test: a table where all rows are 执行待落地 must not pass.
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 5 | 接缝 | `seam inventory` | linux、macos | 执行待落地 |\n"
+                "| 8 | 行数 | `file size` | linux、macos | 执行待落地 |",
+                'step "file size" true\n',
+                "| file size | pass | 0s |\n",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("0 rows marked" in e for e in errs), errs)
+
+    def test_landed_rule_failed_in_run_table_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 8 | 行数 | `file size` | linux、macos | 已落地 |",
+                'step "file size" true\n',
+                "| file size | fail | 0s |\n",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("has result 'fail'" in e for e in errs), errs)
+
+    def test_advisory_step_does_not_satisfy_blocking_landed_rule(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 14 | 覆盖率 | `coverage floors` | linux | 已落地 |",
+                'advisory_step "coverage floors" true\n',
+                "| coverage floors | warn | 0s |\n",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("not found as" in e for e in errs), errs)
+
+    def test_dash_platform_landed_rule_without_enforcement_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 99 | 未知 | `unknown` | — | 已落地 |",
+                'step "file size" true\n',
+                "",
+            )
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("no recognized enforcement" in e for e in errs), errs)
+
+    def test_commit_evidence_dash_platform_rule_enforced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, table = self._make_tree(
+                tmp,
+                "设计已审，执行待落地",
+                "| 16 | 证据 | `commit evidence`（2026-11-16 起先只提醒） | — | 已落地 |",
+                'advisory_step "commit evidence" python3 scripts/check_commit_evidence.py\n',
+                "",
+            )
+            # Missing scripts/check_commit_evidence.py must fail
+            errs = check_spec_rules(root, table_path=table, platform="linux")
+            self.assertTrue(any("check_commit_evidence.py" in e for e in errs), errs)
+            # Present script + accept.sh invocation must pass
+            (root / "scripts" / "check_commit_evidence.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+            self.assertEqual(check_spec_rules(root, table_path=table, platform="linux"), [])
 
 
 def main() -> int:

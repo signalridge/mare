@@ -525,6 +525,8 @@ if [ "$accept_mode" = "release" ]; then
 	step "debug seams active" run_debug_seams_active
 fi
 
+step "temporary-file cleanup" check_tmp_leaks
+
 case "$spec_platform" in
 	linux|macos)
 		step "spec rules" sh -c 'python3 scripts/check_spec_rules.py --self-test && python3 scripts/check_spec_rules.py --table "'"$table"'" --platform "'"$spec_platform"'" --mode "'"$accept_mode"'"'
@@ -533,8 +535,6 @@ case "$spec_platform" in
 		na "spec rules" "linux/macos only"
 		;;
 esac
-
-step "temporary-file cleanup" check_tmp_leaks
 
 if [ -n "$steps_filter" ] && [ ! -s "$table" ]; then
 	echo "accept: --steps matched no known steps: $steps_filter" >&2

@@ -1333,6 +1333,7 @@ class AcceptanceCounterProofTests(unittest.TestCase):
             (scripts / "check_test_flags.sh").write_text("exit 0\n")
             # the new-sleeps diff gate (M11-R9) needs a repository; it is not under test here
             (scripts / "check_new_sleeps.py").write_text("import sys; sys.exit(0)\n")
+            (scripts / "check_commit_evidence.py").write_text("import sys; sys.exit(0)\n")
             subprocess.run(["git", "init", "-q", str(root)], check=True)
 
             (root / ".config").mkdir()
