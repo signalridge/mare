@@ -456,7 +456,19 @@ async fn lua_agent_prompt_and_llm_request_validate_and_forward_to_all_providers(
 
         let anthropic_body = reqs[2].json();
         assert_eq!(anthropic_body["output_config"]["format"]["type"], "json_schema", "{anthropic_body}");
-        assert_eq!(anthropic_body["output_config"]["format"]["schema"], expected_schema, "{anthropic_body}");
+        assert_eq!(
+            anthropic_body["output_config"]["format"]["schema"],
+            json!({
+                "type": "object",
+                "required": ["answer", "count"],
+                "additionalProperties": false,
+                "properties": {
+                    "answer": { "type": "string", "description": "min length: 1." },
+                    "count": { "type": "integer", "description": "minimum: 1." },
+                },
+            }),
+            "{anthropic_body}"
+        );
 
         let google_body = reqs[3].json();
         assert_eq!(google_body["generationConfig"]["responseMimeType"], "application/json", "{google_body}");
