@@ -126,9 +126,9 @@ return function(D)
 			end
 		end
 	end
-	local function mutate(change, turn_id)
+	local function mutate(change, turn_id, on_commit)
 		local expected = owner(turn_id)
-		local result
+		local result, did_commit = nil, false
 		do
 			local held <close> = lock()
 			local current = owner()
@@ -140,8 +140,12 @@ return function(D)
 			result, changed, operation = change(q)
 			if changed ~= false or operation ~= nil then
 				commit(q, {}, nil, expected, operation)
+				did_commit = true
 			end
 			enqueue_pub(snapshot())
+		end
+		if did_commit and on_commit then
+			on_commit()
 		end
 		flush_pub()
 		return result

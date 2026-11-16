@@ -1126,3 +1126,318 @@ fn rpc_wait_false_cancel_during_agent_queue_preserves_idempotent_receipt() {
     drop(rpc);
     let _ = child.wait();
 }
+
+/// Regression (`admit-r4` #3): cancelling a `wait=true` RPC request after `claim_prompt`
+/// sets `A.busy = true` and before `agent/start` listeners run (e.g. during `hook/start`)
+/// must not strand `A.busy = true` permanently.
+#[test]
+fn rpc_cancel_wait_true_before_agent_start_does_not_leak_busy() {
+    use std::io::{BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("hook_gate.lua"),
+        format!(
+            r#"
+            return {{
+                name = "hook-gate-start-test",
+                apply = function(ctx)
+                    local fired = false
+                    ctx:on("agent/start", function() end)
+                    ctx:on("hook/start", function(info)
+                        if not fired and info and info.event == "agent/start" then
+                            fired = true
+                            mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
+                        end
+                    end)
+                end,
+            }}
+            "#
+        ),
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            { "text": "first reply" },
+            { "text": "second reply" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    rpc.call("session.new", json!({}), |_| json!(null));
+
+    // Send wait=true prompt; claim_prompt sets A.busy = true, then hook/start pauses before agent/start listener.
+    let req_a = rpc.request("prompt", json!({ "text": "first", "wait": true, "requestId": "req-wait-true-cancel" }));
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = accept_tx.send(listener.accept());
+    });
+    let (mut stream, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
+
+    // Cancel while paused in hook/start (before agent/start listener).
+    rpc.notify("$/cancelRequest", json!({ "id": req_a }));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+
+    // Release the hook/start barrier.
+    let mut buf = [0u8; 256];
+    let _ = stream.read(&mut buf);
+    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    let _ = stream.flush();
+    drop(stream);
+
+    let _resp_a = rpc.wait(req_a, |_| json!(null));
+
+    // Wait briefly for the spawned/running turn to finish, then a new prompt must start (not stay stuck busy).
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    let next = rpc.call("prompt", json!({ "text": "second", "wait": true }), |_| json!(null));
+    assert_eq!(next["result"]["started"], true, "subsequent prompt must start cleanly: {next}");
+    assert_eq!(next["result"]["queued"], false, "subsequent prompt must not be queued: {next}");
+
+    rpc.call("abort", json!({}), |_| json!(null));
+    drop(rpc);
+    let _ = child.wait();
+}
+
+/// Regression (`admit-r4` #2): `wait=false` cancelled via `$/cancelRequest` during `hook/start`
+/// for `agent/queue` (after durable inbox commit, before `agent/queue` listener runs) must still
+/// record the idempotent receipt so retrying with the same `requestId` returns `queued: true, duplicate: true`.
+#[test]
+fn rpc_wait_false_cancel_in_hook_start_before_agent_queue_preserves_receipt() {
+    use std::io::{BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("hook_gate_queue.lua"),
+        format!(
+            r#"
+            return {{
+                name = "hook-gate-queue-test",
+                apply = function(ctx)
+                    local fired = false
+                    ctx:on("agent/queue", function() end)
+                    ctx:on("hook/start", function(info)
+                        if not fired and info and info.event == "agent/queue" then
+                            fired = true
+                            mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
+                        end
+                    end)
+                end,
+            }}
+            "#
+        ),
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            { "text": "slow turn ".repeat(300), "delay_ms": 20 },
+            { "text": "queued reply" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
+    rpc.call("session.new", json!({}), |_| json!(null));
+
+    let active = rpc.call("prompt", json!({ "text": "active", "wait": false }), |_| json!(null));
+    assert_eq!(active["result"]["started"], true, "{active}");
+    loop {
+        let ev = rpc.read();
+        if ev.get("method").and_then(|m| m.as_str()) == Some("event")
+            && ev["params"]["type"].as_str() == Some("agent/stream")
+        {
+            break;
+        }
+    }
+
+    // Request A (wait=false) commits to the inbox and pauses in hook/start for agent/queue.
+    let req_a =
+        rpc.request("prompt", json!({ "text": "follow once", "wait": false, "requestId": "req-hook-start-cancel" }));
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = accept_tx.send(listener.accept());
+    });
+    let (mut stream, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
+
+    // Cancel A while it is in hook/start (after inbox commit, before agent/queue listener), then release the barrier.
+    rpc.notify("$/cancelRequest", json!({ "id": req_a }));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut buf = [0u8; 256];
+    let _ = stream.read(&mut buf);
+    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    let _ = stream.flush();
+    drop(stream);
+
+    let _resp_a = rpc.wait(req_a, |_| json!(null));
+
+    // Retrying with the same requestId must return queued=true, duplicate=true (and not enqueue again).
+    let retry = rpc.call(
+        "prompt",
+        json!({ "text": "follow once", "wait": false, "requestId": "req-hook-start-cancel" }),
+        |_| json!(null),
+    );
+    assert_eq!(retry["result"]["queued"], true, "retry must return queued=true: {retry}");
+    assert_eq!(retry["result"]["duplicate"], true, "retry must be marked duplicate=true: {retry}");
+
+    rpc.call("abort", json!({}), |_| json!(null));
+    drop(rpc);
+    let _ = child.wait();
+}
+
+/// Regression (`admit-r4` #1): another request's `agent/start` (or `agent/queue`) must not mark
+/// an unrelated unadmitted request as committed or write a forged `started` receipt for it.
+#[test]
+fn rpc_cross_request_agent_start_does_not_forge_started_receipt() {
+    use std::io::{BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::process::{Command, Stdio};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+
+    let home = tempfile::tempdir().unwrap();
+    let plugins_dir = home.path().join("config/plugins");
+    std::fs::create_dir_all(&plugins_dir).unwrap();
+    std::fs::write(
+        plugins_dir.join("cross_gate.lua"),
+        format!(
+            r#"
+            return {{
+                name = "cross-gate-test",
+                apply = function(ctx)
+                    local blocked = false
+                    ctx:on("hook/start", function(info)
+                        if not blocked and info and info.event == "frontend/prompt" then
+                            blocked = true
+                            mare.http.request({{ url = "{url}", timeout_ms = 10000 }})
+                        end
+                    end)
+                    ctx:on("session/commit-ready", function(ev)
+                        if ev and ev.inbox and ev.inbox.follow then
+                            for _, item in ipairs(ev.inbox.follow) do
+                                if item.text == "req-A" then
+                                    return {{ decision = "deny", reason = "denied after B started" }}
+                                end
+                            end
+                        end
+                        return {{ decision = "allow" }}
+                    end)
+                end,
+            }}
+            "#
+        ),
+    )
+    .unwrap();
+    let script = home.path().join("script.json");
+    std::fs::write(
+        &script,
+        json!([
+            { "text": "B slow ".repeat(300), "delay_ms": 20 },
+            { "text": "unexpected A reply" }
+        ])
+        .to_string(),
+    )
+    .unwrap();
+
+    let mut child = Command::new(mare_bin())
+        .args(["--rpc", "--yolo", "--model", "faux/echo"])
+        .env("MARE_HOME", home.path())
+        .env("MARE_FAUX_SCRIPT", script)
+        .current_dir(home.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut rpc = LineRpc::new(BufReader::new(child.stdout.take().unwrap()), child.stdin.take().unwrap());
+    rpc.call("initialize", json!({}), |_| json!(null));
+    rpc.call("events.subscribe", json!({ "include": ["agent/stream", "agent/end"] }), |_| json!(null));
+    rpc.call("session.new", json!({}), |_| json!(null));
+
+    // Request A (wait=true) pauses in frontend/prompt before admission.
+    let req_a = rpc.request("prompt", json!({ "text": "req-A", "wait": true, "requestId": "req-A-cross" }));
+    let (accept_tx, accept_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = accept_tx.send(listener.accept());
+    });
+    let (mut stream, _) = accept_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
+
+    // While A is waiting in frontend/prompt, request B starts a turn (emitting agent/start).
+    let resp_b =
+        rpc.call("prompt", json!({ "text": "req-B", "wait": false, "requestId": "req-B-cross" }), |_| json!(null));
+    assert_eq!(resp_b["result"]["started"], true, "req-B must succeed: {resp_b}");
+    loop {
+        let ev = rpc.read();
+        if ev.get("method").and_then(|m| m.as_str()) == Some("event")
+            && ev["params"]["type"].as_str() == Some("agent/stream")
+        {
+            break;
+        }
+    }
+
+    // Release A's frontend/prompt barrier -> A is denied.
+    let mut buf = [0u8; 256];
+    let _ = stream.read(&mut buf);
+    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    let _ = stream.flush();
+    drop(stream);
+
+    let resp_a = rpc.wait(req_a, |_| json!(null));
+    assert!(resp_a.get("error").is_some(), "req-A must be rejected: {resp_a}");
+
+    // Retrying A with the same requestId must NOT return a forged started=true receipt.
+    let retry_a =
+        rpc.call("prompt", json!({ "text": "req-A", "wait": true, "requestId": "req-A-cross" }), |_| json!(null));
+    assert!(
+        retry_a.get("error").is_some(),
+        "retry of denied req-A must fail, not return forged started receipt: {retry_a}"
+    );
+
+    rpc.call("abort", json!({}), |_| json!(null));
+    drop(rpc);
+    let _ = child.wait();
+}

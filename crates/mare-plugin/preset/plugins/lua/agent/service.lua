@@ -7,9 +7,18 @@ local wake_if_noted -- defined below (needs run_notes)
 
 local function enqueue(s, queue, text, opts)
 	local kind = queue == s.A.steer and "steer" or "follow"
-	local ok, err = pcall(s.D.inputs.mutate, function(q)
-		q[kind][#q[kind] + 1] = s.entry(text, opts)
-	end, kind == "steer" and s.A.turn_id or nil)
+	local ok, err = pcall(
+		s.D.inputs.mutate,
+		function(q)
+			q[kind][#q[kind] + 1] = s.entry(text, opts)
+		end,
+		kind == "steer" and s.A.turn_id or nil,
+		function()
+			if opts and opts.turn_id then
+				s.ctx:emit_local("agent/commit", { turn_id = opts.turn_id, kind = "queued" })
+			end
+		end
+	)
 	if not ok then
 		return nil, tostring(err)
 	end
@@ -209,13 +218,23 @@ local function agent_prompt(s, _, _, text, opts)
 		end
 	end
 	local turn_id = claim_prompt(s, opts)
+	s.ctx:emit_local("agent/commit", { turn_id = turn_id, kind = "started" })
 	if opts.wait == false then
 		s.ctx:spawn(function()
 			finish_prompt(s, text, opts, turn_id)
 		end)
 		return { started = true, queued = false, turn_id = turn_id }
 	end
-	return finish_prompt(s, text, opts, turn_id)
+	local done_tx, done_rx = mare.task.channel()
+	s.ctx:spawn(function()
+		local ok, res = pcall(finish_prompt, s, text, opts, turn_id)
+		done_tx:send({ ok = ok, res = res })
+	end)
+	local msg = done_rx:recv()
+	if not msg.ok then
+		error(msg.res, 0)
+	end
+	return msg.res
 end
 
 local function agent_continue(s, self, caller, opts)

@@ -1135,40 +1135,41 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 }
             }
             let committed = Rc::new(Cell::new(false));
-            let q_committed = committed.clone();
-            let q_fn = host
+            let c_committed = committed.clone();
+            let c_remember = remember.clone();
+            let c_resolve = resolve_pending_ok.clone();
+            let c_turn_id = turn_id.clone();
+            let c_wait = pp.wait;
+            let c_fn = host
                 .lua()
-                .create_function(move |_, _: mlua::MultiValue| {
-                    q_committed.set(true);
-                    Ok(mlua::Value::Nil)
-                })
-                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
-            let q_id = host
-                .kernel
-                .on(conn.ctx_id, "agent/queue", q_fn, 1_000_000)
-                .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
-
-            let s_committed = committed.clone();
-            let s_remember = remember.clone();
-            let s_resolve = resolve_pending_ok.clone();
-            let s_turn_id = turn_id.clone();
-            let s_wait = pp.wait;
-            let s_fn = host
-                .lua()
-                .create_function(move |_, _: mlua::MultiValue| {
-                    s_committed.set(true);
-                    if s_wait {
-                        let v = json!({ "started": true, "queued": false, "turnId": s_turn_id });
-                        s_remember(&v);
-                        s_resolve(&v);
+                .create_function(move |_, args: mlua::MultiValue| {
+                    let Some(mlua::Value::Table(tbl)) = args.front() else {
+                        return Ok(mlua::Value::Nil);
+                    };
+                    let ev_turn_id: Option<String> = tbl.get("turn_id").ok();
+                    if ev_turn_id.as_deref() != Some(c_turn_id.as_str()) {
+                        return Ok(mlua::Value::Nil);
+                    }
+                    c_committed.set(true);
+                    let kind: Option<String> = tbl.get("kind").ok();
+                    if kind.as_deref() == Some("queued") {
+                        let v = serde_json::to_value(proto::PromptResult { queued: true, ..Default::default() })
+                            .unwrap_or(J::Null);
+                        c_remember(&v);
+                        c_resolve(&v);
+                    } else if kind.as_deref() == Some("started") && c_wait {
+                        let v = json!({ "started": true, "queued": false, "turnId": c_turn_id });
+                        c_remember(&v);
+                        c_resolve(&v);
                     }
                     Ok(mlua::Value::Nil)
                 })
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
-            let s_id = host
+            let c_id = host
                 .kernel
-                .on(conn.ctx_id, "agent/start", s_fn, 1_000_000)
+                .on(conn.ctx_id, "agent/commit", c_fn, 1_000_000)
                 .map_err(|e| rpc_err(codes::INTERNAL_ERROR, e.to_string()))?;
+            host.kernel.set_listener_local(c_id);
 
             let h = host.clone();
             let t = text;
@@ -1177,8 +1178,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             let task_committed = committed.clone();
             let (tx, mut rx) = tokio::sync::oneshot::channel();
             let task = tokio::task::spawn_local(async move {
-                let _q_guard = ListenerGuard(h.kernel.clone(), Some(q_id));
-                let _s_guard = ListenerGuard(h.kernel.clone(), Some(s_id));
+                let _c_guard = ListenerGuard(h.kernel.clone(), Some(c_id));
                 let _pending_guard = pending_guard;
                 let res = tokio::select! {
                     biased;
