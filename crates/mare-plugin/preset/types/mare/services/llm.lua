@@ -339,10 +339,14 @@ function LlmService:spawn_params(model_ref) end
 ---@param sink? fun(ev: mare.StreamEvent)
 ---@return mare.Message
 function LlmService:stream(req, sink) end
---- Register a final, monotone tool declaration constraint, applied after `request/build` and before
---- executable binding on every provider attempt, retry and fallback. The callback receives request
---- metadata and returns nil (no narrowing) or a dense list of allowed tool names; constraints
---- intersect. Returns `remove`; the constraint also ends with the registering plugin.
+--- Register a final, monotone tool declaration constraint. It is applied once per model request,
+--- after `request/build` and before executable binding: the agent's request and each fallback
+--- (a new request, rebuilt and constrained again). The retries of one request send that one
+--- snapshot, so what the model is told it may call and what its calls may execute never differ;
+--- a constraint changed meanwhile applies from the next request. Requests nothing bound (side
+--- requests) are constrained on each attempt. The callback receives request metadata and returns
+--- nil (no narrowing) or a dense list of allowed tool names; constraints intersect. Returns
+--- `remove`; the constraint also ends with the registering plugin.
 ---@param fn fun(info: {purpose?: string, session_id?: string, model_ref?: string}): string[]|nil
 ---@return fun() remove
 function LlmService:constrain_tools(fn) end
