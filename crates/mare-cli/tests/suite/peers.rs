@@ -1100,6 +1100,11 @@ fn assert_names_no_other_session(resp: &Value, ctx: &str) {
     for leak in OTHER_SESSIONS {
         assert!(!whole.contains(leak), "{ctx}: `{leak}` in {whole}");
     }
+    // nothing beyond the code rides along, and the message carries no count or id digits (the
+    // selectors these tests send contain none, so any digit came from other sessions)
+    assert_eq!(resp["error"]["data"], json!({ "code": "invalid_arguments" }), "{ctx}: {whole}");
+    let msg = resp["error"]["message"].as_str().unwrap_or_default();
+    assert!(!msg.chars().any(|c| c.is_ascii_digit()), "{ctx}: a number in {msg}");
 }
 
 /// b13a / b16 SELECTOR-LEAK: a selector error from `session.resume` is an argument error for
