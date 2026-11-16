@@ -197,7 +197,7 @@ async fn session_new(cwd: &Path, name: Option<String>) -> Result<i32> {
     let mut id = None;
     if let Some(s) = host.service_table("session")
         && let Ok(info) = s.get::<mlua::Function>("info")
-        && let Ok(mlua::Value::Table(t)) = info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await
+        && let Ok(mlua::Value::Table(t)) = info.call_async::<mlua::Value>(s).await
         && t.get::<Option<String>>("path").ok().flatten().is_some()
     {
         id = t.get::<Option<String>>("id").ok().flatten();

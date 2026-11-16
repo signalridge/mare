@@ -123,6 +123,6 @@ fn parent_selection(lua: &Lua, model: Option<&serde_json::Value>) -> Option<serd
     let svc: Table = host.service_table("llm")?;
     let f: Function = svc.get("spawn_params").ok()?;
     let model = model.map(|m| json_to_lua(lua, m)).transpose().ok()?.unwrap_or(Value::Nil);
-    let r: Value = f.call((svc, Value::Nil, model)).ok()?;
+    let r: Value = f.call((svc, model)).ok()?;
     lua_to_json(lua, r).ok().filter(|v| v.is_object())
 }

@@ -158,7 +158,7 @@ pub(super) fn validate_and_resolve_history_model(lua: &Lua, spec: &serde_json::V
         let svc =
             host.service_table("llm").ok_or_else(|| rt_err("cannot identify the source model of forked history"))?;
         let current: Function = svc.get("current")?;
-        let model: Table = current.call((svc, Value::Nil))?;
+        let model: Table = current.call(svc)?;
         Ok(Some(model.get::<String>("ref")?))
     } else {
         Ok(None)

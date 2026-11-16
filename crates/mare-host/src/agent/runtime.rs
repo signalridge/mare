@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use mlua::{Function, Lua, Table, Value};
+use mlua::{Function, Lua, Table};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -23,7 +23,7 @@ pub(super) struct ParentSession {
 pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSession>> {
     let Some(host) = lua.app_data_ref::<ParentHost>().and_then(|p| p.0.upgrade()) else { return Ok(None) };
     let Some(svc) = host.service_table("session") else { return Ok(None) };
-    let info: Table = svc.get::<Function>("info")?.call((svc.clone(), Value::Nil))?;
+    let info: Table = svc.get::<Function>("info")?.call(svc.clone())?;
     let disabled = info.get::<Option<bool>>("ephemeral")?.unwrap_or(false)
         || info.get::<Option<bool>>("readonly")?.unwrap_or(false);
     let children_dir = if disabled { None } else { info.get::<Option<String>>("children_dir")? };
@@ -33,7 +33,7 @@ pub(super) fn parent_session_identity(lua: &Lua) -> mlua::Result<Option<ParentSe
         }
         let (ok, reason): (Option<bool>, Option<String>) = svc
             .get::<Function>("prepare_children")?
-            .call((svc.clone(), Value::Nil))
+            .call(svc.clone())
             .map_err(|e| rt_err(format!("parent session must be saved before starting a recorded child: {e}")))?;
         if ok != Some(true) {
             return Err(rt_err(format!(
@@ -294,7 +294,7 @@ async fn run_child_host(mut args: ChildHostArgs) -> Result<serde_json::Value, su
     };
     steer_task.abort();
     let persist_error = host.service_table("agent").and_then(|svc| {
-        svc.get::<Function>("persist_error").ok()?.call::<Option<String>>((svc.clone(), Value::Nil)).ok().flatten()
+        svc.get::<Function>("persist_error").ok()?.call::<Option<String>>(svc.clone()).ok().flatten()
     });
     host.shutdown().await;
     if let Some(error) = persist_error {

@@ -72,7 +72,7 @@ async fn session_record(host: &Host) -> headless::SessionRecord {
     let mut rec = headless::SessionRecord { cwd: host.cwd().to_string_lossy().into_owned(), ..Default::default() };
     if let Some(s) = host.service_table("session")
         && let Ok(info) = s.get::<mlua::Function>("info")
-        && let Ok(mlua::Value::Table(t)) = info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await
+        && let Ok(mlua::Value::Table(t)) = info.call_async::<mlua::Value>(s).await
     {
         rec.id = t.get::<Option<String>>("id").ok().flatten();
         rec.path = t.get::<Option<String>>("path").ok().flatten();
@@ -190,7 +190,7 @@ pub fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
 pub(crate) async fn resume_error(host: &Host) -> Option<String> {
     let s = host.service_table("session")?;
     let info = s.get::<mlua::Function>("info").ok()?;
-    match info.call_async::<mlua::Value>((s, mlua::Value::Nil)).await {
+    match info.call_async::<mlua::Value>(s).await {
         Ok(mlua::Value::Table(t)) => t.get::<Option<String>>("resume_error").ok().flatten(),
         _ => None,
     }
