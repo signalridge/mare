@@ -44,7 +44,19 @@ M.timeout = 10000
 
 function M.new(_)
 	local sched = { errors = {}, virtual = false }
-	sched.host = host(sched.errors)
+	-- boot.lua's host (T5): the library's tasks on spawn_root, user callbacks through capture;
+	-- errors raised by tasks are still collected for the runner
+	local booted = require("mare_kernel.test").boot().host
+	sched.host = setmetatable({
+		spawn = function(fn)
+			booted.spawn(function()
+				local ok, err = pcall(fn)
+				if not ok then
+					sched.errors[#sched.errors + 1] = tostring(err)
+				end
+			end)
+		end,
+	}, { __index = booted })
 	function sched.setTimeout(fn, ms)
 		local cancelled = false
 		sched.host.spawn(function()

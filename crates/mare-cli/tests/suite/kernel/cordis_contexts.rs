@@ -8,26 +8,13 @@
 //! it ran in (`mare.exec.current().tool`) and tries one `mare.fs.write`, whose outcome is decided
 //! by the sandbox of the context it actually ran in.
 //!
-//! Status: written ahead of T3 (the kernel's `capture` binding) and T5 (boot.lua's host). The host
-//! these tests use comes from `CK0_HOST` below — today a plain mare.task host without `capture`, so
-//! the tests fail, which is the defect they exist to catch. They are `#[ignore]`d until T5 lands:
-//! then `CK0_HOST` takes boot.lua's host and the ignores go. Run them with
-//! `cargo-slot nextest run -p mare-cli --test all --run-ignored only -E 'test(cordis_contexts)'`.
+//! The cordis host is boot.lua's (`mare_kernel.test` hands tests the booted host).
 
 use crate::common::*;
 
-/// The cordis host under test. T5: replace the body with boot.lua's host (spawn / latch / sleep /
-/// now, and `capture` on the kernel binding of T3).
+/// The cordis host under test: boot.lua's host (T5), with `capture` on the kernel binding (T3).
 const CK0_HOST: &str = r#"
-    return {
-        spawn = function(fn) mare.task.spawn(fn) end,
-        latch = function()
-            local token = mare.task.token()
-            return { open = function() token:cancel() end, wait = function() token:wait() end }
-        end,
-        sleep = function(ms) mare.task.sleep(ms > 0 and math.ceil(ms) or 0) end,
-        now = function() return mare.task.clock() end,
-    }
+    return require("mare_kernel.test").boot().host
 "#;
 
 /// Lua prelude shared by the cases: the three contexts and the probe.
@@ -73,15 +60,14 @@ async fn run(code: &str) -> String {
 
 /// A listener runs in the context it was registered in, whichever context emits.
 #[tokio::test]
-#[ignore = "CK-0 T7: needs T3 capture and T5 boot.lua host"]
 async fn cordis_contexts_listeners_run_as_their_registrant() {
     local(async {
         let out = run(r#"
             local r = root()
             local out = {}
-            r:on("ck0/ping", function() out[#out + 1] = probe("host-listener", DIR .. "/host-listener") end)
+            r:on("ck0/ping", function() table.insert(out, probe("host-listener", DIR .. "/host-listener")) end)
             mare.exec.run(TOOL, function()
-                r:on("ck0/pong", function() out[#out + 1] = probe("tool-listener", DIR .. "/tool-listener") end)
+                r:on("ck0/pong", function() table.insert(out, probe("tool-listener", DIR .. "/tool-listener")) end)
             end)
             -- a restricted call emits to a host listener; the host emits to a restricted listener
             mare.exec.run(TOOL, function() r:emit("ck0/ping") end)
@@ -101,19 +87,18 @@ async fn cordis_contexts_listeners_run_as_their_registrant() {
 /// A Future reaction runs in the context it was registered in, even when another context settles
 /// the Future and the job queue is drained by a task some third context started.
 #[tokio::test]
-#[ignore = "CK-0 T7: needs T3 capture and T5 boot.lua host"]
 async fn cordis_contexts_future_reactions_run_as_their_registrant() {
     local(async {
         let out = run(r#"
             local r = root()
             local out = {}
             local f, resolve = cordis.Future.withResolvers(r.host)
-            f:next(function() out[#out + 1] = probe("host-reaction", DIR .. "/host-reaction") end)
+            f:next(function() table.insert(out, probe("host-reaction", DIR .. "/host-reaction")) end)
             mare.exec.run(TOOL, function()
-                f:next(function() out[#out + 1] = probe("tool-reaction", DIR .. "/tool-reaction") end)
+                f:next(function() table.insert(out, probe("tool-reaction", DIR .. "/tool-reaction")) end)
             end)
             mare.exec.run(PEER_CTX, function()
-                f:next(function() out[#out + 1] = probe("peer-reaction", PEER .. "/peer-reaction") end)
+                f:next(function() table.insert(out, probe("peer-reaction", PEER .. "/peer-reaction")) end)
             end)
             -- the peer settles it: none of the reactions may borrow the peer's context
             mare.exec.run(PEER_CTX, function() resolve(1) end)
@@ -135,7 +120,6 @@ async fn cordis_contexts_future_reactions_run_as_their_registrant() {
 /// The three contexts queue work into one root at once: components, their cleanups, listeners and
 /// reactions. Each outcome depends only on who handed the callback in.
 #[tokio::test]
-#[ignore = "CK-0 T7: needs T3 capture and T5 boot.lua host"]
 async fn cordis_contexts_mixed_queue_depends_only_on_the_registrant() {
     local(async {
         let out = run(r#"
@@ -143,9 +127,9 @@ async fn cordis_contexts_mixed_queue_depends_only_on_the_registrant() {
             local out = {}
             local function component(label, path)
                 return function(ctx)
-                    out[#out + 1] = probe(label .. "-apply", path .. "-apply")
+                    table.insert(out, probe(label .. "-apply", path .. "-apply"))
                     ctx:effect(function()
-                        return function() out[#out + 1] = probe(label .. "-cleanup", path .. "-cleanup") end
+                        return function() table.insert(out, probe(label .. "-cleanup", path .. "-cleanup")) end
                     end)
                 end
             end
@@ -179,7 +163,6 @@ async fn cordis_contexts_mixed_queue_depends_only_on_the_registrant() {
 /// A cleanup that blocks natively for 3 s does not hold up another fiber's load or unrelated
 /// Future reactions.
 #[tokio::test]
-#[ignore = "CK-0 T7: needs T3 capture and T5 boot.lua host"]
 async fn cordis_contexts_blocking_cleanup_does_not_stall_other_fibers() {
     local(async {
         let out = run(r#"
@@ -213,19 +196,18 @@ async fn cordis_contexts_blocking_cleanup_does_not_stall_other_fibers() {
 /// that permission does not leak back to the peer: right after the emit, and in a reaction the
 /// peer registers afterwards, the peer is still confined to its workspace.
 #[tokio::test]
-#[ignore = "CK-0 T7: needs T3 capture and T5 boot.lua host"]
 async fn cordis_contexts_peer_trigger_neither_restricts_nor_inherits_the_registrant() {
     local(async {
         let out = run(r#"
             local r = root()
             local out = {}
-            r:on("ck0/ping", function() out[#out + 1] = probe("host-listener", DIR .. "/host-listener") end)
+            r:on("ck0/ping", function() table.insert(out, probe("host-listener", DIR .. "/host-listener")) end)
             mare.exec.run(PEER_CTX, function()
                 r:emit("ck0/ping")
                 -- back in the peer: still the peer, still unable to write outside its workspace
-                out[#out + 1] = probe("peer-after-emit", DIR .. "/peer-after-emit")
+                table.insert(out, probe("peer-after-emit", DIR .. "/peer-after-emit"))
                 local f, resolve = cordis.Future.withResolvers(r.host)
-                f:next(function() out[#out + 1] = probe("peer-reaction", DIR .. "/peer-reaction") end)
+                f:next(function() table.insert(out, probe("peer-reaction", DIR .. "/peer-reaction")) end)
                 resolve(1)
                 f:next(function() end):await()
             end)
