@@ -1,0 +1,611 @@
+//! The runtime config write transaction (SPEC 5.8.2 第 6 条; review/decisions/batch-7/fable.md §3):
+//! one host queue runs each write as stage → owner apply → publish → settle | abort. The cells
+//! below are §3.2's table; every cell checks the return, the committed value and its source, the
+//! running `cfg` (and that it equals what a restart computes), the owner's live state, the exact
+//! ordered `option/changed` list, and that the queue still answers afterwards.
+//!
+//! Two stand-in owners (fixtures, not product): `own` applies each leaf as `TX.SCRIPT[path]`
+//! says (`ok`, `fail`, `block`, `fail_on_restore`), records every call in `TX.APPLIED` and what
+//! it took in `TX.LIVE` (`TX` is `mare.__tx_test`, shared with the test), reports `TX.LIVE` on `option/current` when `TX.STATEFUL`, and resets
+//! from `cfg` on `test/reset` (like the approvals plugin on `session/new`); `second` only listens
+//! to `option/apply` and follows `TX.SCRIPT2`. Barriers are channels: a blocked apply sends its
+//! path on `TX.arrive` and waits for "ok" / "fail" on `TX.release`.
+//!
+//! Reference tests: Kimi `packages/agent-core-v2/test/app/config/config.test.ts:3244` (a refused
+//! write leaves memory and file untouched), `:3048` (all domains or none), `:2993` (announced once
+//! in effect); dsh `packages/settings/settings/tests/configuration.spec.ts:48` (concurrent writes),
+//! `:79` (sibling secrets kept), `:151` (refused activation restores), `:22` (unset → default);
+//! Codex `codex-rs/app-server/tests/suite/v2/config_rpc.rs:2090` (an invalid batch writes nothing),
+//! `:2489` (a batch of edits). Compensating owner state and per-leaf unconfirmed reporting have no
+//! counterpart there; those cells use the controllable owners.
+use crate::common::*;
+use serde_json::{Value, json};
+
+const OWN: &str = r#"
+return { name = "own",
+  config_schema = {
+    flag = { type = "boolean", default = true, apply = "live", desc = "a switch" },
+    num = { type = "integer", apply = "live", desc = "no default" },
+    str = { type = "string", apply = "live", desc = "no default" },
+    obj = { type = "object", apply = "live", desc = "an object", fields = {
+      a = { type = "integer", default = 1, desc = "a" }, b = { type = "integer", default = 2, desc = "b" },
+      c = { type = "integer", desc = "c" } } },
+    list = { type = "list", items = { type = "string" }, apply = "live", desc = "a list" },
+    u = { type = "union", apply = "live", desc = "a union", variants = {
+      { type = "enum", choices = { "x", "y", "z" } },
+      { type = "object", fields = { mode = { type = "string", desc = "m" } } } } },
+    srv = { type = "map", apply = "live", desc = "servers", values = { type = "object", fields = {
+      tier = { type = "string", desc = "t" }, env = { type = "map", values = { type = "string" }, desc = "e" },
+      pin = { type = "string", sensitive = true, desc = "p" } } } },
+    cold = { type = "string", desc = "reloads" },
+  },
+  apply = function(ctx, cfg)
+    -- plugins have their own globals; the `mare` table is shared with the test
+    mare.__tx_test = mare.__tx_test or {}
+    local TX = mare.__tx_test
+    TX.CFG_OWN, TX.LIVE, TX.APPLIED = cfg, TX.LIVE or {}, TX.APPLIED or {}
+    TX.SCRIPT = TX.SCRIPT or {}
+    ctx:on("option/apply", function(ev)
+      if ev.name:sub(1, 12) ~= "plugins.own." then return end
+      local act = TX.SCRIPT[ev.name] or "ok"
+      TX.APPLIED[#TX.APPLIED + 1] = { name = ev.name, value = ev.value, restore = ev.restore == true }
+      if act == "fail_on_restore" then
+        if ev.restore then error("own cannot restore " .. ev.name) end
+        act = "ok"
+      end
+      if act == "block" then
+        TX.arrive:send(ev.name)
+        if TX.release:recv() == "fail" then error("own refuses " .. ev.name) end
+      elseif act == "fail" and not ev.restore then
+        error("own refuses " .. ev.name)
+      end
+      TX.LIVE[ev.name] = ev.value
+    end)
+    -- B7: a listener with a short timeout that blocks on the barrier when scripted "slow"
+    ctx:on("option/apply", function(ev)
+      if TX.SCRIPT[ev.name] == "slow" and not ev.restore then
+        TX.arrive:send(ev.name)
+        TX.release:recv()
+      end
+    end, { timeout_ms = 200 })
+    ctx:on("option/current", function(ev)
+      if TX.STATEFUL and ev.name:sub(1, 12) == "plugins.own." then return TX.LIVE[ev.name] end
+    end)
+    ctx:on("test/reset", function()
+      for path in pairs(TX.LIVE) do
+        local v = cfg
+        for part in path:sub(13):gmatch("[^.]+") do v = type(v) == "table" and v[part] or nil end
+        TX.LIVE[path] = v
+      end
+    end)
+  end,
+}
+"#;
+
+const SECOND: &str = r#"
+return { name = "second",
+  config_schema = { opt = { type = "string", apply = "live", desc = "the second plugin's option" } },
+  apply = function(ctx)
+    -- plugins have their own globals; the `mare` table is shared with the test
+    mare.__tx_test = mare.__tx_test or {}
+    local TX = mare.__tx_test
+    TX.SCRIPT2 = TX.SCRIPT2 or {}
+    ctx:on("option/apply", function(ev)
+      if TX.SCRIPT2[ev.name] == "fail" and not ev.restore then error("second refuses " .. ev.name) end
+    end)
+  end,
+}
+"#;
+
+/// Helpers in the host's Lua: `W(lua_table_source)` writes and returns `"ok"` or the error;
+/// `STATE(key)` is everything a cell checks about `plugins.own.<key>`.
+const HELPERS: &str = r#"
+TX = mare.__tx_test
+CHANGED = {}
+C:on("option/changed", function(e)
+  if e.name:find("^plugins%.") then CHANGED[#CHANGED + 1] = { name = e.name, value = e.value } end
+end)
+TX.arrive, TX.arrive_rx = nil, nil
+do local s, r = mare.task.channel() TX.arrive, TX.arrive_rx = s, r end
+do local s, r = mare.task.channel() TX.release_tx, TX.release = s, r end
+function W(f) local ok, e = pcall(f) return ok and "ok" or tostring(e) end
+function STATE(key)
+  local own = (mare.config.plugins or {}).own or {}
+  local src = mare.config_sources()["plugins.own." .. key]
+  local committed = own[key]
+  local restart = mare._plugin_effective("own", key, committed ~= nil, committed)
+  return mare.json.encode({
+    committed = committed == nil and "<absent>" or committed,
+    source = src and src.layer or "<none>",
+    running = TX.CFG_OWN[key] == nil and "<absent>" or TX.CFG_OWN[key],
+    restart_equal = mare.json.encode(restart) == mare.json.encode(TX.CFG_OWN[key]),
+    changed = CHANGED,
+    applied = TX.APPLIED,
+  })
+end
+function RESET() CHANGED = {} TX.APPLIED = {} end
+function TAIL(n) return W(function() mare.plugin("own", { str = "tail" .. n }) end) end
+"#;
+
+async fn host(init: &str) -> (TestEnv, std::sync::Arc<mare_host::Host>) {
+    let env = TestEnv::new().await;
+    std::fs::create_dir_all(env.config_dir().join("plugins")).unwrap();
+    std::fs::write(env.config_dir().join("plugins/own.lua"), OWN).unwrap();
+    std::fs::write(env.config_dir().join("plugins/second.lua"), SECOND).unwrap();
+    std::fs::write(env.config_dir().join("init.lua"), format!("mare.setup {{ model = 'faux/echo' }}\n{init}")).unwrap();
+    let h = env.host().user_config(false).no_session().build().await;
+    expose(&h);
+    exec(&h, HELPERS).await;
+    (env, h)
+}
+
+async fn state(h: &mare_host::Host, key: &str) -> Value {
+    let s: String = eval(h, &format!("return STATE('{key}')")).await;
+    let mut v: Value = serde_json::from_str(&s).unwrap();
+    // an empty Lua table encodes as `{}`: the lists are lists
+    for k in ["changed", "applied"] {
+        if v[k] == json!({}) {
+            v[k] = json!([]);
+        }
+    }
+    v
+}
+
+async fn write(h: &mare_host::Host, lua: &str) -> String {
+    eval(h, &format!("return W(function() {lua} end)")).await
+}
+
+async fn tail_ok(h: &mare_host::Host, n: u32) {
+    assert_eq!(eval::<String>(h, &format!("return TAIL({n})")).await, "ok", "the queue still answers");
+}
+
+fn names(changed: &Value) -> Vec<String> {
+    changed.as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// The value domain of §3.1 as Lua literals: false, 0, "", and absent (nil).
+const DOMAIN: [&str; 4] = ["false", "0", "''", "nil"];
+
+// ---------- A: success and merging ----------
+
+/// A1 (value domain over `str`/`num`/`flag`): a write commits, runs and is announced once.
+#[tokio::test]
+async fn a1_a_write_commits_runs_and_is_announced() {
+    local(async {
+        let (_env, h) = host("").await;
+        assert_eq!(write(&h, "mare.plugin('own', { num = 5 })").await, "ok");
+        let s = state(&h, "num").await;
+        assert_eq!(
+            (s["committed"].clone(), s["running"].clone(), s["source"].clone()),
+            (json!(5), json!(5), json!("runtime"))
+        );
+        assert_eq!(s["restart_equal"], true);
+        assert_eq!(names(&s["changed"]), vec!["plugins.own.num"]);
+        assert_eq!(eval::<i64>(&h, "return TX.LIVE['plugins.own.num']").await, 5);
+        tail_ok(&h, 1).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A2/A3: an object written whole or by a dotted path merges into the committed value (absent:
+/// only what was written); the running value is default + committed, the announcement only `a`.
+#[tokio::test]
+async fn a2_a3_an_object_merges_and_runs_with_its_defaults() {
+    local(async {
+        for dotted in [false, true] {
+            let (_env, h) = host("").await;
+            let w = if dotted {
+                "mare._config_write({ own = { obj = { a = 3 } } }, { own = { obj = true } })"
+            } else {
+                "mare.plugin('own', { obj = { a = 3 } })"
+            };
+            assert_eq!(write(&h, w).await, "ok");
+            let s = state(&h, "obj").await;
+            assert_eq!(s["committed"], json!({ "a": 3 }), "dotted={dotted}");
+            assert_eq!(s["running"], json!({ "a": 3, "b": 2 }), "dotted={dotted}");
+            assert_eq!(s["restart_equal"], true);
+            assert_eq!(names(&s["changed"]), vec!["plugins.own.obj.a"]);
+            tail_ok(&h, 2).await;
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// A4/A5: a union and a list are replaced whole and announced as one leaf.
+#[tokio::test]
+async fn a4_a5_a_union_and_a_list_are_replaced_whole() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { u = { mode = 'm' }, list = { 'p', 'q' } })").await;
+        assert_eq!(write(&h, "mare.plugin('own', { u = 'y' })").await, "ok");
+        assert_eq!(write(&h, "mare.plugin('own', { list = { 'r' } })").await, "ok");
+        let (u, l) = (state(&h, "u").await, state(&h, "list").await);
+        assert_eq!((u["running"].clone(), l["running"].clone()), (json!("y"), json!(["r"])));
+        assert_eq!(names(&l["changed"]), vec!["plugins.own.u", "plugins.own.list"]);
+        tail_ok(&h, 3).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A6: a new map entry keeps the existing one (with its credential) and announces only its leaf.
+#[tokio::test]
+async fn a6_a_map_entry_keeps_its_siblings() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { srv = { gh = { tier = 'a', env = { TOKEN = 's3cret' } } } })").await;
+        assert_eq!(
+            write(&h, "mare._config_write({ own = { srv = { hub = { tier = 'x' } } } }, { own = { srv = true } })")
+                .await,
+            "ok"
+        );
+        let s = state(&h, "srv").await;
+        assert_eq!(
+            s["running"],
+            json!({ "gh": { "tier": "a", "env": { "TOKEN": "s3cret" } }, "hub": { "tier": "x" } })
+        );
+        assert_eq!(names(&s["changed"]), vec!["plugins.own.srv.hub.tier"]);
+        tail_ok(&h, 4).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A7: `false` stays false (not nil) in config, running cfg, owner and announcement.
+#[tokio::test]
+async fn a7_false_stays_false() {
+    local(async {
+        let (_env, h) = host("").await;
+        assert_eq!(write(&h, "mare.plugin('own', { flag = false })").await, "ok");
+        let s = state(&h, "flag").await;
+        assert_eq!((s["committed"].clone(), s["running"].clone()), (json!(false), json!(false)));
+        assert_eq!(s["changed"], json!([{ "name": "plugins.own.flag", "value": false }]));
+        assert_eq!(eval::<String>(&h, "return tostring(TX.LIVE['plugins.own.flag'])").await, "false");
+        tail_ok(&h, 5).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A8: writing the value already in effect applies and announces nothing.
+#[tokio::test]
+async fn a8_the_same_value_applies_and_announces_nothing() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { num = 4 })").await;
+        assert_eq!(write(&h, "mare.plugin('own', { num = 4 })").await, "ok");
+        let s = state(&h, "num").await;
+        assert_eq!((s["changed"].clone(), s["applied"].clone()), (json!([]), json!([])));
+        tail_ok(&h, 6).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// A9: the owner's live value differs from the config; writing the config's own value still
+/// reaches the owner (the leaves come from the owner's view, not the config's).
+#[tokio::test]
+async fn a9_the_owner_view_decides_what_changed() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { u = 'x' })").await;
+        exec(&h, "TX.STATEFUL = true TX.LIVE['plugins.own.u'] = 'z'").await;
+        assert_eq!(write(&h, "mare.plugin('own', { u = 'x' })").await, "ok");
+        let s = state(&h, "u").await;
+        assert_eq!(names(&s["changed"]), vec!["plugins.own.u"]);
+        assert_eq!(eval::<String>(&h, "return TX.LIVE['plugins.own.u']").await, "x");
+        tail_ok(&h, 7).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+// ---------- B: refusal and rollback ----------
+
+/// B1: a refused write leaves everything old and announces nothing.
+#[tokio::test]
+async fn b1_a_refused_write_changes_nothing() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
+        exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail'").await;
+        let e = write(&h, "mare.plugin('own', { num = 5 })").await;
+        assert!(e.contains("own refuses plugins.own.num") && !e.contains("unconfirmed"), "{e}");
+        let s = state(&h, "num").await;
+        assert_eq!(
+            (s["committed"].clone(), s["running"].clone(), s["source"].clone()),
+            (json!(1), json!(1), json!("user"))
+        );
+        assert_eq!(s["changed"], json!([]));
+        exec(&h, "TX.SCRIPT['plugins.own.num'] = nil").await;
+        tail_ok(&h, 8).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// B2/B3/B4 (value domain): one plugin's option applies, the other plugin's is refused; the first
+/// owner is brought back (to `nil` when the old value was absent) and everything is old — `false`
+/// stays `false`.
+#[tokio::test]
+async fn b2_b3_b4_a_refused_batch_brings_the_first_owner_back() {
+    local(async {
+        for old in DOMAIN {
+            // each value on an option of its type: false → flag, 0 → num, "" / absent → str
+            let (key, new) = match old {
+                "false" => ("flag", "true"),
+                "0" => ("num", "5"),
+                _ => ("str", "'new'"),
+            };
+            let init = if old == "nil" { String::new() } else { format!("mare.plugin('own', {{ {key} = {old} }})") };
+            let (_env, h) = host(&init).await;
+            exec(&h, "RESET() TX.SCRIPT2['plugins.second.opt'] = 'fail'").await;
+            let e = write(&h, &format!("mare._config_write({{ own = {{ {key} = {new} }}, second = {{ opt = 'z' }} }})")).await;
+            assert!(e.contains("second refuses plugins.second.opt"), "{old}: {e}");
+            let s = state(&h, key).await;
+            let expect = match old {
+                "false" => json!(false),
+                "0" => json!(0),
+                "''" => json!(""),
+                _ => json!("<absent>"),
+            };
+            assert_eq!(s["committed"], expect, "{old}");
+            assert_eq!(s["running"], expect, "{old}: the running cfg is strictly the old value");
+            assert_eq!(s["changed"], json!([]), "{old}");
+            let restored: String = eval(&h, "local a = TX.APPLIED[#TX.APPLIED] local v = a.value if v == nil then v = '<nil>' end return mare.json.encode({ a.restore, v })").await;
+            let expect_owner = match old {
+                "false" => "[true,false]".to_string(),
+                "nil" => "[true,\"<nil>\"]".to_string(),
+                "0" => "[true,0]".to_string(),
+                _ => "[true,\"\"]".to_string(),
+            };
+            assert_eq!(restored, expect_owner, "{old}: the owner is told the old value");
+            exec(&h, "TX.SCRIPT2['plugins.second.opt'] = nil").await;
+            tail_ok(&h, 9).await;
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// B5: a refused nested update leaves no new leaf in the running cfg.
+#[tokio::test]
+async fn b5_a_refused_nested_update_leaves_no_new_leaf() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { obj = { a = 1, b = 2 } })").await;
+        exec(&h, "RESET() TX.SCRIPT2['plugins.second.opt'] = 'fail'").await;
+        let e = write(&h, "mare._config_write({ own = { obj = { c = 9 } }, second = { opt = 'z' } })").await;
+        assert!(e.contains("second refuses"), "{e}");
+        let s = state(&h, "obj").await;
+        assert_eq!(s["running"], json!({ "a": 1, "b": 2 }));
+        assert_eq!(s["committed"], json!({ "a": 1, "b": 2 }));
+        exec(&h, "TX.SCRIPT2['plugins.second.opt'] = nil").await;
+        tail_ok(&h, 10).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// B6: `own` takes the leaf, `second` refuses the same leaf: `own` is brought back (the leaf was
+/// attempted before it was offered).
+#[tokio::test]
+async fn b6_a_later_listener_refusing_brings_the_earlier_back() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
+        exec(&h, "RESET() TX.SCRIPT2['plugins.own.num'] = 'fail'").await;
+        let e = write(&h, "mare.plugin('own', { num = 5 })").await;
+        assert!(e.contains("second refuses plugins.own.num"), "{e}");
+        assert_eq!(eval::<i64>(&h, "return TX.LIVE['plugins.own.num']").await, 1);
+        exec(&h, "TX.SCRIPT2['plugins.own.num'] = nil").await;
+        tail_ok(&h, 11).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// B8: the owner's live value X differs from the config's C0; a refused batch brings it back to X.
+#[tokio::test]
+async fn b8_the_owner_returns_to_its_own_live_value() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { u = 'x' })").await;
+        exec(&h, "TX.STATEFUL = true TX.LIVE['plugins.own.u'] = 'z' RESET() TX.SCRIPT2['plugins.second.opt'] = 'fail'")
+            .await;
+        let e = write(&h, "mare._config_write({ own = { u = 'y' }, second = { opt = 'q' } })").await;
+        assert!(e.contains("second refuses"), "{e}");
+        assert_eq!(eval::<String>(&h, "return TX.LIVE['plugins.own.u']").await, "z", "not the config's x");
+        exec(&h, "TX.SCRIPT2['plugins.second.opt'] = nil").await;
+        tail_ok(&h, 12).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// B9: an owner that refuses before changing anything, and reports its live value, is not sent a
+/// restore.
+#[tokio::test]
+async fn b9_an_unchanged_owner_is_not_sent_a_restore() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
+        exec(&h, "TX.STATEFUL = true TX.LIVE['plugins.own.num'] = 1 RESET() TX.SCRIPT['plugins.own.num'] = 'fail'")
+            .await;
+        let e = write(&h, "mare.plugin('own', { num = 5 })").await;
+        assert!(e.contains("own refuses") && !e.contains("unconfirmed"), "{e}");
+        let restores: i64 =
+            eval(&h, "local n = 0 for _, a in ipairs(TX.APPLIED) do if a.restore then n = n + 1 end end return n")
+                .await;
+        assert_eq!(restores, 0);
+        exec(&h, "TX.SCRIPT['plugins.own.num'] = nil").await;
+        tail_ok(&h, 13).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// B7: an owner that times out counts as a refusal and is brought back; releasing it afterwards
+/// changes nothing.
+#[tokio::test]
+async fn b7_an_owner_timeout_is_a_refusal() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
+        exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'slow'").await;
+        let e = write(&h, "mare.plugin('own', { num = 5 })").await;
+        assert!(e.contains("timed out"), "{e}");
+        exec(&h, "TX.arrive_rx:recv() TX.release_tx:send('ok') TX.SCRIPT['plugins.own.num'] = nil").await;
+        let s = state(&h, "num").await;
+        assert_eq!(
+            (s["committed"].clone(), s["running"].clone(), s["changed"].clone()),
+            (json!(1), json!(1), json!([]))
+        );
+        assert_eq!(eval::<i64>(&h, "return TX.LIVE['plugins.own.num']").await, 1, "brought back");
+        tail_ok(&h, 20).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+// ---------- C: compensation failures ----------
+
+/// C1: the restore of `num` fails: the error lists exactly that leaf; config and running cfg are
+/// old, nothing is announced, the owner keeps the new value it could not give back.
+#[tokio::test]
+async fn c1_a_failed_restore_is_listed_and_nothing_is_published() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
+        exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail_on_restore' TX.SCRIPT2['plugins.second.opt'] = 'fail'")
+            .await;
+        let e = write(&h, "mare._config_write({ own = { num = 5 }, second = { opt = 'z' } })").await;
+        assert!(e.contains("second refuses") && e.contains("owner state unconfirmed: plugins.own.num"), "{e}");
+        let s = state(&h, "num").await;
+        assert_eq!(
+            (s["committed"].clone(), s["running"].clone(), s["changed"].clone()),
+            (json!(1), json!(1), json!([]))
+        );
+        assert_eq!(eval::<i64>(&h, "return TX.LIVE['plugins.own.num']").await, 5);
+        exec(&h, "TX.SCRIPT['plugins.own.num'] = nil TX.SCRIPT2['plugins.second.opt'] = nil").await;
+        tail_ok(&h, 14).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// C2: within one object, `b`'s restore fails and `a`'s succeeds: only `obj.b` is unconfirmed.
+#[tokio::test]
+async fn c2_unconfirmed_is_per_leaf() {
+    local(async {
+        let (_env, h) = host("").await;
+        exec(
+            &h,
+            "RESET() TX.SCRIPT['plugins.own.obj.b'] = 'fail_on_restore' TX.SCRIPT2['plugins.second.opt'] = 'fail'",
+        )
+        .await;
+        let e = write(&h, "mare._config_write({ own = { obj = { a = 7, b = 8 } }, second = { opt = 'z' } })").await;
+        assert!(e.ends_with("owner state unconfirmed: plugins.own.obj.b"), "{e}");
+        let live: String =
+            eval(&h, "return mare.json.encode({ TX.LIVE['plugins.own.obj.a'], TX.LIVE['plugins.own.obj.b'] })").await;
+        assert_eq!(live, "[1,8]", "a restored to its default, b kept the new value");
+        let s = state(&h, "obj").await;
+        assert_eq!(
+            (s["committed"].clone(), s["running"].clone(), s["changed"].clone()),
+            (json!("<absent>"), json!({ "a": 1, "b": 2 }), json!([]))
+        );
+        exec(&h, "TX.SCRIPT['plugins.own.obj.b'] = nil TX.SCRIPT2['plugins.second.opt'] = nil").await;
+        tail_ok(&h, 15).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// C3: two plugins applied, a third option refused, one restore fails: the other plugin is fully
+/// restored and only the failing leaf is listed.
+#[tokio::test]
+async fn c3_one_failed_restore_does_not_stop_the_others() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { num = 1, str = 's' })").await;
+        exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail_on_restore' TX.SCRIPT2['plugins.second.opt'] = 'fail'")
+            .await;
+        let e = write(&h, "mare._config_write({ own = { num = 5, str = 't' }, second = { opt = 'z' } })").await;
+        assert!(e.ends_with("owner state unconfirmed: plugins.own.num"), "{e}");
+        assert_eq!(eval::<String>(&h, "return TX.LIVE['plugins.own.str']").await, "s");
+        exec(&h, "TX.SCRIPT['plugins.own.num'] = nil TX.SCRIPT2['plugins.second.opt'] = nil").await;
+        tail_ok(&h, 16).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+// ---------- H: config_clear ----------
+
+/// H1 (value domain; `flag` defaults to true and starts false): a runtime write then a clear
+/// brings back the startup value and source; only changed leaves are announced.
+#[tokio::test]
+async fn h1_clear_brings_back_the_startup_value() {
+    local(async {
+        for (start, runtime) in [("false", "true"), ("0", "7"), ("''", "'x'"), ("nil", "'x'")] {
+            let key = if start == "false" {
+                "flag"
+            } else if start == "0" {
+                "num"
+            } else {
+                "str"
+            };
+            let init =
+                if start == "nil" { String::new() } else { format!("mare.plugin('own', {{ {key} = {start} }})") };
+            let (_env, h) = host(&init).await;
+            let before = state(&h, key).await;
+            assert_eq!(write(&h, &format!("mare.plugin('own', {{ {key} = {runtime} }})")).await, "ok");
+            exec(&h, "RESET()").await;
+            assert_eq!(write(&h, &format!("mare.config_clear('plugins.own.{key}')")).await, "ok");
+            let s = state(&h, key).await;
+            assert_eq!(
+                (s["committed"].clone(), s["source"].clone()),
+                (before["committed"].clone(), before["source"].clone()),
+                "{start}"
+            );
+            assert_eq!(s["running"], before["running"], "{start}");
+            assert_eq!(names(&s["changed"]), vec![format!("plugins.own.{key}")], "{start}");
+            tail_ok(&h, 17).await;
+            h.shutdown().await;
+        }
+    })
+    .await
+}
+
+/// H2: the owner refuses the clear: the runtime value stays everywhere; a second clear succeeds.
+#[tokio::test]
+async fn h2_a_refused_clear_keeps_the_runtime_value() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
+        assert_eq!(write(&h, "mare.plugin('own', { num = 5 })").await, "ok");
+        exec(&h, "RESET() TX.SCRIPT['plugins.own.num'] = 'fail'").await;
+        assert!(write(&h, "mare.config_clear('plugins.own.num')").await.contains("own refuses"));
+        let s = state(&h, "num").await;
+        assert_eq!(
+            (s["committed"].clone(), s["running"].clone(), s["source"].clone()),
+            (json!(5), json!(5), json!("runtime"))
+        );
+        exec(&h, "TX.SCRIPT['plugins.own.num'] = nil").await;
+        assert_eq!(write(&h, "mare.config_clear('plugins.own.num')").await, "ok");
+        assert_eq!(state(&h, "num").await["running"], json!(1));
+        tail_ok(&h, 18).await;
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// H3: a clear after a refused write, and a clear of what was never written, do nothing.
+#[tokio::test]
+async fn h3_a_clear_with_nothing_to_clear_does_nothing() {
+    local(async {
+        let (_env, h) = host("mare.plugin('own', { num = 1 })").await;
+        exec(&h, "TX.SCRIPT['plugins.own.num'] = 'fail'").await;
+        assert!(write(&h, "mare.plugin('own', { num = 5 })").await.contains("own refuses"));
+        exec(&h, "TX.SCRIPT['plugins.own.num'] = nil RESET()").await;
+        assert_eq!(write(&h, "mare.config_clear('plugins.own.num')").await, "ok");
+        assert_eq!(write(&h, "mare.config_clear('plugins.own.str')").await, "ok");
+        let s = state(&h, "num").await;
+        assert_eq!(
+            (s["applied"].clone(), s["changed"].clone(), s["running"].clone()),
+            (json!([]), json!([]), json!(1))
+        );
+        tail_ok(&h, 19).await;
+        h.shutdown().await;
+    })
+    .await
+}

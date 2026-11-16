@@ -42,12 +42,13 @@ pub fn permits(service: &str, method: &str, access: &str) -> bool {
 
 /// `tokio::task::spawn_local` for runtime work: the new task acts for whoever spawned it. Every
 /// task the host starts on behalf of Lua (spawns, select branches, timers, server handlers,
-/// output callbacks) goes through here, so a peer's scope cannot be shed by starting a task.
+/// output callbacks) goes through here, so a peer's scope cannot be shed by starting a task. The
+/// config transaction scope ([`crate::txn_scope`]) is carried the same way.
 #[track_caller]
 pub fn spawn_local<F>(future: F) -> tokio::task::JoinHandle<F::Output>
 where
     F: Future + 'static,
     F::Output: 'static,
 {
-    tokio::task::spawn_local(inherit(current(), future))
+    tokio::task::spawn_local(crate::txn_scope::inherit(crate::txn_scope::current(), inherit(current(), future)))
 }

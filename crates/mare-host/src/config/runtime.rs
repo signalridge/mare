@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use mlua::{Function, MultiValue, ObjectLike, Table, Value};
+use mlua::{Function, ObjectLike, Table, Value};
 
 use crate::Host;
 
@@ -33,6 +33,10 @@ impl Host {
             mare.set("_pending_on", lua.create_table()?)?;
         }
         mare.set("_on_unsub", unsubs)?;
+        // the runtime config writer: one queue, a worker and a notifier (`txn.rs`, SPEC 5.8.2 第
+        // 6 条); `option/changed` is emitted only by the notifier
+        let notifier = super::txn::install(self, &lua, &mare)?;
+        lua.load(mare_config::CONFIG_TXN).set_name("@core/config_txn").call::<()>(mare.clone())?;
         let k = self.kernel.clone();
         mare.set(
             "_option_changed",
@@ -47,16 +51,10 @@ impl Host {
                 let payload = lua.create_table()?;
                 payload.set("name", name)?;
                 payload.set("value", value)?;
-                let k = k.clone();
-                tokio::task::spawn_local(async move {
-                    k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(payload)])).await;
-                });
+                notifier.announce(payload);
                 Ok(())
             })?,
         )?;
-        // the runtime write transaction's primitives (`config_txn.lua`, SPEC 5.8.2 第 6 条)
-        super::txn::install(&lua, &mare, &self.kernel)?;
-        lua.load(mare_config::CONFIG_TXN).set_name("@core/config_txn").call::<()>(mare.clone())?;
         let weak = Arc::downgrade(self);
         // public config introspection used by /config and /reload config (SPEC §3.5.1: builtins
         // only use public API, so a replacement commands plugin can do the same)

@@ -47,8 +47,13 @@ impl Kernel {
             Value::Table(_) => mare_shared::lua::config_to_json(lua, defaults.clone())?,
             _ => serde_json::Value::Object(Default::default()),
         };
-        if let Some(u) = user {
-            merge_json(&mut merged, u);
+        // option by option, the same rule a runtime write uses ([`effective_option`])
+        if let (Some(serde_json::Value::Object(user)), Some(out)) = (user, merged.as_object_mut()) {
+            for (k, committed) in user {
+                if let Some(v) = effective_option(out.remove(&k), Some(committed)) {
+                    out.insert(k, v);
+                }
+            }
         }
         match mare_shared::lua::config_to_lua(lua, &merged)? {
             Value::Table(t) => Ok(t),
@@ -234,6 +239,46 @@ impl Kernel {
 
     pub fn is_active(&self, name: &str) -> bool {
         self.st().active.contains_key(name)
+    }
+
+    /// The value plugin `name` runs with for option `key` when its committed value is `committed`
+    /// (`None`: absent): its declared default with the committed value merged in, exactly as at
+    /// startup (SPEC 5.8.2 第 6 条: after a runtime write the running `cfg[key]` equals what a
+    /// restart would compute). `None` when neither exists.
+    pub fn plugin_option_effective(
+        &self,
+        name: &str,
+        key: &str,
+        committed: Option<serde_json::Value>,
+    ) -> mlua::Result<Option<serde_json::Value>> {
+        let lua = self.lua();
+        let default = match self.def(name).map(|d| d.table.get::<Value>("config_schema")).transpose()? {
+            Some(Value::Table(schema)) => {
+                let defaults = mare_shared::config_schema::defaults(lua, &schema)?;
+                match defaults.get::<Value>(key)? {
+                    Value::Nil => None,
+                    v => Some(mare_shared::lua::config_to_json(lua, v)?),
+                }
+            }
+            _ => None,
+        };
+        Ok(effective_option(default, committed))
+    }
+}
+
+/// One option's effective value: the committed value merged into the declared default (objects by
+/// key, recursively; anything else, lists included, replaces); either alone when the other is
+/// absent.
+pub fn effective_option(
+    default: Option<serde_json::Value>,
+    committed: Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    match (default, committed) {
+        (Some(mut d), Some(c)) => {
+            merge_json(&mut d, c);
+            Some(d)
+        }
+        (d, c) => c.or(d),
     }
 }
 

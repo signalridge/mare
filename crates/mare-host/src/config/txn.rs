@@ -1,17 +1,37 @@
-//! Primitives of the runtime config write transaction (`mare-config/preset/config_txn.lua`, SPEC
-//! 5.8.2 第 6 条; the states and their owners are listed there). The Lua side holds the order:
-//! lock → base → validate → snapshot → commit → apply per leaf → compensate or notify → unlock.
-//! The core never branches on a plugin's name.
+//! The runtime config writer (SPEC 5.8.2 第 6 条; design: review/decisions/batch-7/fable.md §1).
+//!
+//! Every runtime write (`mare.plugin`, `mare.config_clear`, RPC `options.set`) is a job submitted
+//! to one host-owned queue and answered on a one-shot channel. A worker task runs the jobs one at a
+//! time (`mare._config_run`, Lua: stage → owner apply → publish → settle | abort); a notifier task
+//! announces `option/changed` — the only place it is emitted — and then answers. Nothing is held
+//! by the caller, so a caller that is cancelled only drops its reply channel. The core never
+//! branches on a plugin's name.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
-use mlua::{MultiValue, Table, Value};
-use tokio::sync::{Mutex, OwnedMutexGuard};
+use mlua::{Function, MultiValue, Table, Value};
+use tokio::sync::{mpsc, oneshot};
 
-use mare_kernel::Kernel;
+use crate::Host;
+use mare_shared::{authority, txn_scope};
+
+/// What a job's caller gets back: `true`, or `nil, message, info`.
+type Reply = oneshot::Sender<Vec<Value>>;
+
+struct Job {
+    job: Value,
+    reply: Reply,
+    grant: Option<authority::Grant>,
+}
+
+/// Announcements of one finished write (or of a direct core option write), then its answer.
+struct Notice {
+    notices: Vec<Table>,
+    reload: Vec<String>,
+    reply: Option<(Reply, Vec<Value>)>,
+}
 
 fn payload(lua: &mlua::Lua, path: &str, value: Value) -> mlua::Result<MultiValue> {
     let t = lua.create_table()?;
@@ -20,38 +40,144 @@ fn payload(lua: &mlua::Lua, path: &str, value: Value) -> mlua::Result<MultiValue
     Ok(MultiValue::from_vec(vec![Value::Table(t)]))
 }
 
-pub(super) fn install(lua: &mlua::Lua, mare: &Table, kernel: &Kernel) -> mlua::Result<()> {
-    // One writer at a time, first come first served (tokio's Mutex is fair): a transaction that
-    // fails never restores over a later one that succeeded.
-    let lock = Arc::new(Mutex::new(()));
-    let held: Rc<RefCell<HashMap<i64, OwnedMutexGuard<()>>>> = Rc::default();
-    let next = Rc::new(RefCell::new(0i64));
+/// The notifier queue, shared with `mare.o.x = v`'s announcement (`runtime.rs`).
+#[derive(Clone)]
+pub(super) struct Notifier(mpsc::UnboundedSender<Notice>);
+
+impl Notifier {
+    /// Announce `{ name, value }` (already redacted by the caller) without an answer.
+    pub(super) fn announce(&self, notice: Table) {
+        let _ = self.0.send(Notice { notices: vec![notice], reload: vec![], reply: None });
+    }
+}
+
+fn start_notifier(host: Weak<Host>) -> Notifier {
+    let (tx, mut rx) = mpsc::unbounded_channel::<Notice>();
+    tokio::task::spawn_local(async move {
+        while let Some(n) = rx.recv().await {
+            let Some(h) = host.upgrade() else { break };
+            let k = h.kernel.clone();
+            drop(h);
+            for t in n.notices {
+                k.emit("option/changed", MultiValue::from_vec(vec![Value::Table(t)])).await;
+            }
+            if let Some((reply, values)) = n.reply {
+                let _ = reply.send(values);
+            }
+            for name in n.reload {
+                if k.is_active(&name) {
+                    let k = k.clone();
+                    tokio::task::spawn_local(async move {
+                        if let Err(e) = k.reload(Some(&name)).await {
+                            k.add_problem(format!("plugin {name} reload after a runtime option write failed: {e}"));
+                        }
+                    });
+                }
+            }
+        }
+    });
+    Notifier(tx)
+}
+
+pub(super) fn install(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::Result<Notifier> {
+    let notifier = start_notifier(Arc::downgrade(host));
+    let (jobs_tx, jobs_rx) = mpsc::unbounded_channel::<Job>();
+    // the number of the transaction the worker is running (0: idle)
+    let running = Rc::new(Cell::new(0u64));
+    let worker_rx = Rc::new(std::cell::RefCell::new(Some(jobs_rx)));
     {
-        let (lock, held, next) = (lock.clone(), held.clone(), next.clone());
+        let (running, worker_rx, notifier, host) = (running.clone(), worker_rx, notifier.clone(), Arc::downgrade(host));
         mare.set(
-            "_config_lock",
-            lua.create_async_function(move |_, ()| {
-                let (lock, held, next) = (lock.clone(), held.clone(), next.clone());
+            "_config_submit",
+            lua.create_async_function(move |lua, job: Value| {
+                let (running, worker_rx, notifier, host, jobs_tx) =
+                    (running.clone(), worker_rx.clone(), notifier.clone(), host.clone(), jobs_tx.clone());
                 async move {
-                    let guard = lock.lock_owned().await;
-                    let id = {
-                        let mut n = next.borrow_mut();
-                        *n += 1;
-                        *n
-                    };
-                    held.borrow_mut().insert(id, guard);
-                    Ok(id)
+                    // a write from inside an owner's `option/apply` of the running write would wait
+                    // on itself: refused at once (an expired number — that write already ended —
+                    // queues normally)
+                    if txn_scope::current().is_some_and(|id| id == running.get()) {
+                        return Ok(MultiValue::from_vec(vec![
+                            Value::Nil,
+                            Value::String(lua.create_string(
+                                "config write inside option/apply of the same write; do it from option/changed or after the write returns",
+                            )?),
+                        ]));
+                    }
+                    // the worker starts with the first job (inside the local task set by then)
+                    if let Some(rx) = worker_rx.borrow_mut().take() {
+                        start_worker(host, rx, running.clone(), notifier);
+                    }
+                    let (tx, rx) = oneshot::channel();
+                    let _ = jobs_tx.send(Job { job, reply: tx, grant: authority::current() });
+                    match rx.await {
+                        Ok(values) => Ok(MultiValue::from_vec(values)),
+                        Err(_) => Err(mlua::Error::runtime("the config writer stopped")),
+                    }
                 }
             })?,
         )?;
     }
-    mare.set(
-        "_config_unlock",
-        lua.create_function(move |_, id: i64| {
-            held.borrow_mut().remove(&id);
-            Ok(())
-        })?,
-    )?;
+    install_primitives(host, lua, mare)?;
+    Ok(notifier)
+}
+
+fn start_worker(host: Weak<Host>, mut rx: mpsc::UnboundedReceiver<Job>, running: Rc<Cell<u64>>, notifier: Notifier) {
+    tokio::task::spawn_local(async move {
+        let mut next = 0u64;
+        while let Some(Job { job, reply, grant }) = rx.recv().await {
+            if reply.is_closed() {
+                continue; // the caller was cancelled before its write started
+            }
+            let Some(h) = host.upgrade() else { break };
+            let lua = h.lua().clone();
+            drop(h);
+            next += 1;
+            running.set(next);
+            // fetched every time: a config reload reinstalls the config layer
+            let run = lua.globals().get::<Table>("mare").and_then(|m| m.get::<Function>("_config_run"));
+            let result: mlua::Result<Table> = match run {
+                Ok(run) => txn_scope::scope(next, authority::inherit(grant, run.call_async::<Table>(job))).await,
+                Err(e) => Err(e),
+            };
+            running.set(0);
+            let (values, notices, reload) = match result {
+                Ok(r) => match answer(&lua, &r) {
+                    Ok(x) => x,
+                    Err(e) => (failure(&lua, &e.to_string()), vec![], vec![]),
+                },
+                Err(e) => (failure(&lua, &e.to_string()), vec![], vec![]),
+            };
+            if notices.is_empty() && reload.is_empty() {
+                let _ = reply.send(values);
+            } else {
+                let _ = notifier.0.send(Notice { notices, reload, reply: Some((reply, values)) });
+            }
+        }
+    });
+}
+
+fn failure(lua: &mlua::Lua, msg: &str) -> Vec<Value> {
+    vec![Value::Nil, lua.create_string(msg).map(Value::String).unwrap_or(Value::Nil)]
+}
+
+/// `_config_run`'s result `{ ok, msg?, info?, notices?, reload? }` → the caller's answer, the
+/// announcements and the plugins to reload.
+fn answer(lua: &mlua::Lua, r: &Table) -> mlua::Result<(Vec<Value>, Vec<Table>, Vec<String>)> {
+    let notices: Vec<Table> = r.get::<Option<Vec<Table>>>("notices")?.unwrap_or_default();
+    let reload: Vec<String> = r.get::<Option<Vec<String>>>("reload")?.unwrap_or_default();
+    if r.get::<bool>("ok")? {
+        return Ok((vec![Value::Boolean(true)], notices, reload));
+    }
+    let msg: Value = r.get("msg")?;
+    let info: Value = r.get("info")?;
+    let msg = if msg.is_nil() { Value::String(lua.create_string("config write failed")?) } else { msg };
+    Ok((vec![Value::Nil, msg, info], notices, reload))
+}
+
+/// Primitives `config_txn.lua` uses inside a transaction.
+fn install_primitives(host: &Arc<Host>, lua: &mlua::Lua, mare: &Table) -> mlua::Result<()> {
+    let kernel = host.kernel.clone();
     // the owner's live value of an option (`option/current`, bail): a service's state can differ
     // from the configured value (a policy set with `/approval`); nil when the owner keeps none
     let k = kernel.clone();
@@ -66,32 +192,51 @@ pub(super) fn install(lua: &mlua::Lua, mare: &Table, kernel: &Kernel) -> mlua::R
     let k = kernel.clone();
     mare.set(
         "_option_apply",
-        lua.create_async_function(move |lua, (path, value): (String, Value)| {
-            let k = k.clone();
-            async move { k.emit_checked("option/apply", payload(&lua, &path, value)?).await }
-        })?,
-    )?;
-    // a leaf that took effect, announced
-    let k = kernel.clone();
-    mare.set(
-        "_option_notify",
-        lua.create_async_function(move |lua, (path, value): (String, Value)| {
+        lua.create_async_function(move |lua, (path, value, restore): (String, Value, Option<bool>)| {
             let k = k.clone();
             async move {
-                k.emit("option/changed", payload(&lua, &path, value)?).await;
-                Ok(())
+                let p = payload(&lua, &path, value)?;
+                if let (Some(true), Some(Value::Table(t))) = (restore, p.iter().next()) {
+                    t.set("restore", true)?;
+                }
+                k.emit_checked("option/apply", p).await
             }
         })?,
     )?;
-    // the running plugin's own `cfg` table (the transaction writes it in place), nil if not running
+    // can `value` go into the kernel's config copy? (checked while staging, so publishing cannot fail)
+    mare.set(
+        "_config_convertible",
+        lua.create_function(|lua, value: Value| match mare_shared::lua::config_to_json(lua, value) {
+            Ok(_) => Ok((true, Value::Nil)),
+            Err(e) => Ok((false, Value::String(lua.create_string(e.to_string())?))),
+        })?,
+    )?;
+    // the running plugin's own `cfg` table, nil if not running
     let k = kernel.clone();
     mare.set("_plugin_running", lua.create_function(move |_, name: String| Ok(k.plugin_cfg(&name)))?)?;
-    // the kernel's config copy of `plugins.<name>.<key>` for `keys` (absent ones removed): what a
-    // plugin (re)started later receives
+    // the value `name` runs with for option `key` when its committed value is `value` (`present`
+    // false: absent): the declared default with it merged in, as at startup
+    let k = kernel.clone();
+    mare.set(
+        "_plugin_effective",
+        lua.create_function(move |lua, (name, key, present, value): (String, String, bool, Value)| {
+            let committed = if present { Some(mare_shared::lua::config_to_json(lua, value)?) } else { None };
+            match k.plugin_option_effective(&name, &key, committed)? {
+                Some(v) => mare_shared::lua::config_to_lua(lua, &v),
+                None => Ok(Value::Nil),
+            }
+        })?,
+    )?;
+    // the kernel's config copy of `plugins.<name>.<key>` (absent: removed); `json` is converted in
+    // the staging step, so this never fails at the publish point
     let k = kernel.clone();
     mare.set(
         "_plugin_kernel_sync",
-        lua.create_function(move |lua, (name, keys, values): (String, Vec<String>, Table)| {
+        lua.create_function(move |lua, (name, key, value): (String, String, Value)| {
+            let json = match value {
+                Value::Nil => None,
+                v => Some(mare_shared::lua::config_to_json(lua, v)?),
+            };
             let mut cfg = k.config();
             if let Some(root) = cfg.as_object_mut() {
                 let plugins = root.entry("plugins").or_insert_with(|| serde_json::json!({}));
@@ -100,30 +245,12 @@ pub(super) fn install(lua: &mlua::Lua, mare: &Table, kernel: &Kernel) -> mlua::R
                     .map(|p| p.entry(name.clone()).or_insert_with(|| serde_json::json!({})))
                     .and_then(|own| own.as_object_mut());
                 if let Some(own) = own {
-                    for key in &keys {
-                        match values.raw_get::<Value>(key.as_str())? {
-                            Value::Nil => own.remove(key),
-                            v => own.insert(key.clone(), mare_shared::lua::config_to_json(lua, v)?),
-                        };
-                    }
+                    match json {
+                        None => own.remove(&key),
+                        Some(v) => own.insert(key, v),
+                    };
                 }
                 k.set_config(cfg);
-            }
-            Ok(())
-        })?,
-    )?;
-    // a plugin whose changed options are not all `live`/`next_op` restarts with the committed values
-    let k = kernel.clone();
-    mare.set(
-        "_plugin_reload_later",
-        lua.create_function(move |_, name: String| {
-            if k.is_active(&name) {
-                let k = k.clone();
-                tokio::task::spawn_local(async move {
-                    if let Err(e) = k.reload(Some(&name)).await {
-                        k.add_problem(format!("plugin {name} reload after a runtime option write failed: {e}"));
-                    }
-                });
             }
             Ok(())
         })?,

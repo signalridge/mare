@@ -22,6 +22,7 @@ pub mod schema_redaction;
 pub mod session_barrier;
 pub mod style;
 pub mod trusted_callers;
+pub mod txn_scope;
 pub mod ui;
 
 pub mod image_resource;

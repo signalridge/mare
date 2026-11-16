@@ -13,6 +13,7 @@ mod layers;
 mod modules;
 mod reload;
 mod schema;
+mod txn;
 
 const PROBE: &str = r#"return { name = "NAME",
   config_schema = {
