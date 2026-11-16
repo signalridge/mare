@@ -17,7 +17,7 @@ return function(D)
 	local function stream(endpoint, req, sink)
 		local model = req.model
 		local max_tokens = req.max_tokens or model.max_output or cfg.default_max_output
-		local schema_sanitize = require("llm.schema_sanitize")
+		local schema_sanitize = require("mare_lib.schema_sanitize")
 		local ep_name = endpoint.name or endpoint.id or "anthropic"
 		local dialect = schema_sanitize.detect_dialect(ep_name, endpoint.base_url, model.id, { route = "anthropic" })
 		local tools = M.convert_tools(req.tools, dialect)

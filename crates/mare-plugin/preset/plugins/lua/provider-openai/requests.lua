@@ -261,7 +261,7 @@ return function(D)
 		if sh and session_value(req) then
 			headers[sh] = session_value(req)
 		end
-		local schema_sanitize = require("llm.schema_sanitize")
+		local schema_sanitize = require("mare_lib.schema_sanitize")
 		local oai_dialect = schema_sanitize.detect_dialect(prov.name or "openai", prov.base_url, model.id)
 		local tools = M.convert_tools(req.tools, function(name)
 			return ctx.tools and ctx.tools:get(name)
@@ -540,7 +540,7 @@ return function(D)
 			input = input,
 			parallel_tool_calls = true,
 		}
-		local schema_sanitize = require("llm.schema_sanitize")
+		local schema_sanitize = require("mare_lib.schema_sanitize")
 		local oai_dialect =
 			schema_sanitize.detect_dialect(model and model.provider or "openai", url, model and model.id)
 		local tools = M.convert_tools(req.tools or {}, function(name)

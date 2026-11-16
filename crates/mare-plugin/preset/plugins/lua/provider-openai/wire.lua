@@ -305,7 +305,7 @@ end
 function M.convert_tools(tools, lookup, opts)
 	local custom_ok = not (opts and opts.custom == false)
 	local dialect = opts and opts.dialect or nil
-	local sanitize = dialect and require("llm.schema_sanitize").sanitize or nil
+	local sanitize = dialect and require("mare_lib.schema_sanitize").sanitize or nil
 	local out = {}
 	for _, t in ipairs(tools or {}) do
 		if t.type == "web_search" then

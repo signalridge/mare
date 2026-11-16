@@ -285,7 +285,7 @@ end
 
 function M.convert_tools(tools, dialect)
 	local out = {}
-	local sanitize = dialect and require("llm.schema_sanitize").sanitize or nil
+	local sanitize = dialect and require("mare_lib.schema_sanitize").sanitize or nil
 	for _, t in ipairs(tools or {}) do
 		local params = sanitize and sanitize(t.parameters, dialect) or t.parameters
 		local entry = { name = t.name, description = t.description, input_schema = params }

@@ -31,7 +31,7 @@ async fn schema_sanitize_unit_dialects_and_immutability() {
         let out = lua_call(
             &h,
             r#"
-local S = require("llm.schema_sanitize")
+local S = require("mare_lib.schema_sanitize")
 
 -- 1. DeepSeek \0 pattern escaping (magpie deepseek_schema_test.go:15-58)
 assert(S.unicode_null_escape("^[^\\0]*$") == "^[^\\u0000]*$")
@@ -135,6 +135,20 @@ local ok_both = pcall(
     "anthropic/claude-sonnet"
 )
 assert(not ok_both, "combined oneOf+anyOf must be rejected")
+
+local ok_untyped_disc = pcall(
+    S.sanitize,
+    {
+        oneOf = {
+            { required = { "kind" }, properties = { kind = { const = "a" } } },
+            { required = { "kind" }, properties = { kind = { const = "b" } } },
+        },
+    },
+    "openrouter",
+    "https://openrouter.ai/api/v1",
+    "anthropic/claude-sonnet"
+)
+assert(not ok_untyped_disc, "untyped oneOf branches match non-objects (e.g. strings) in both branches")
 
 -- Hostname boundary check (#7)
 local not_or = S.detect_dialect("custom", "https://notopenrouter.ai.example.net/v1", "custom-model")

@@ -151,7 +151,7 @@ function M.convert_tools(tools, dialect)
 	if not tools or #tools == 0 then
 		return nil
 	end
-	local sanitize = dialect and require("llm.schema_sanitize").sanitize or nil
+	local sanitize = dialect and require("mare_lib.schema_sanitize").sanitize or nil
 	local decls = {}
 	for _, t in ipairs(tools) do
 		local params = sanitize and sanitize(t.parameters, dialect) or t.parameters
@@ -521,7 +521,7 @@ return {
 			end
 			local model = req.model
 			local base_url = llm:base_url("google", cfg.base_url)
-			local schema_sanitize = require("llm.schema_sanitize")
+			local schema_sanitize = require("mare_lib.schema_sanitize")
 			local dialect = schema_sanitize.detect_dialect("google", base_url, model.id)
 			local body = {
 				contents = M.convert_messages(req.messages, model.id),

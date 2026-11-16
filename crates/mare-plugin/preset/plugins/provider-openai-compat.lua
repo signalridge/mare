@@ -173,7 +173,7 @@ end
 
 function M.convert_tools(tools, dialect)
 	local out = {}
-	local sanitize = dialect and require("llm.schema_sanitize").sanitize or nil
+	local sanitize = dialect and require("mare_lib.schema_sanitize").sanitize or nil
 	for _, t in ipairs(tools or {}) do
 		local params = sanitize and sanitize(t.parameters, dialect) or t.parameters
 		out[#out + 1] = {
@@ -575,7 +575,7 @@ return {
 					})
 				end
 				local model = req.model
-				local schema_sanitize = require("llm.schema_sanitize")
+				local schema_sanitize = require("mare_lib.schema_sanitize")
 				local compat_base = llm:base_url(name, ep.base_url)
 				local dialect = schema_sanitize.detect_dialect(name, compat_base, model.id)
 				local body = {

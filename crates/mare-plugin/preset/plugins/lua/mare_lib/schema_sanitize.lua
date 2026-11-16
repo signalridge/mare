@@ -1,6 +1,8 @@
 -- Provider-dialect JSON Schema sanitizer for tool declarations and structured output_schema.
 -- Behaviorally aligned with official provider validators, magpie gateway schema normalizers,
 -- and Vercel AI SDK schema sanitizers; returns a fresh copy when modified without mutating inputs.
+local schema_meta = require("llm._schema_meta")
+
 local M = {}
 
 local function is_null(v)
@@ -486,7 +488,9 @@ local function pair_provably_disjoint(a, b)
 	if va and vb and values_disjoint(va, vb) then
 		return true
 	end
-	if type(a.properties) == "table" and type(b.properties) == "table" then
+	local a_is_obj = ta and ta["object"] and next(ta, next(ta)) == nil
+	local b_is_obj = tb and tb["object"] and next(tb, next(tb)) == nil
+	if a_is_obj and b_is_obj and type(a.properties) == "table" and type(b.properties) == "table" then
 		for k, pa in pairs(a.properties) do
 			local pb = b.properties[k]
 			if pb ~= nil and has_required_key(a, k) and has_required_key(b, k) then
@@ -705,9 +709,7 @@ function M.sanitize(schema, dialect_or_provider, base_url, model_id, opts)
 	local d = type(dialect_or_provider) == "table" and dialect_or_provider
 		or M.detect_dialect(dialect_or_provider, base_url, model_id, opts)
 	local out = sanitize_node(schema, d)
-	if mare and mare.json and mare.json.copy_metadata then
-		mare.json.copy_metadata(schema, out)
-	end
+	schema_meta.copy_metadata(schema, out)
 	return out
 end
 

@@ -237,14 +237,20 @@ pub fn install(lua: &Lua, mare: &Table) -> mlua::Result<()> {
         "is_array",
         lua.create_function(|lua, t: Table| Ok(t.metatable().is_some_and(|mt| mt == lua.array_metatable())))?,
     )?;
-    json.set(
-        "copy_metadata",
-        lua.create_function(|lua, (source, target): (Value, Value)| {
-            mare_shared::lua::copy_json_metadata(lua, &source, &target)
-        })?,
-    )?;
     json.set("null", lua.null())?;
     mare.set("json", json)?;
+    if let Ok(pkg) = lua.globals().get::<Table>("package")
+        && let Ok(loaded) = pkg.get::<Table>("loaded")
+    {
+        let meta = lua.create_table()?;
+        meta.set(
+            "copy_metadata",
+            lua.create_function(|lua, (source, target): (Value, Value)| {
+                mare_shared::lua::copy_json_metadata(lua, &source, &target)
+            })?,
+        )?;
+        loaded.set("llm._schema_meta", meta)?;
+    }
 
     let schemas = lua.create_table()?;
     schemas.set(
