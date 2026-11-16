@@ -508,6 +508,39 @@ pub(crate) async fn call_service_scoped(
     }
 }
 
+/// A session operation that commits (switch, fork, archive, delete, transition). The request
+/// may cancel it only before it starts: once started it runs in the session's own writer and
+/// finishes regardless, so the reply reports what actually happened instead of `cancelled`
+/// (M8-CG #1). A request cancelled before the start is refused as before.
+pub(crate) async fn call_service_committing(
+    host: &Host,
+    service: &str,
+    method: &str,
+    args: Vec<J>,
+) -> Result<J, proto::RpcError> {
+    if request_cancel().is_cancelled() {
+        return Err(proto::RpcError {
+            code: codes::CANCELLED,
+            message: format!("`{service}.{method}` cancelled"),
+            data: Some(json!({ "code": "cancelled" })),
+        });
+    }
+    call_service(host, service, method, args).await.map_err(|e| proto::RpcError {
+        code: codes::INTERNAL_ERROR,
+        message: e.to_string(),
+        data: None,
+    })
+}
+
+/// After a committed switch: the session that is now active, read without a cancellation race.
+pub(crate) async fn committed_session_info(host: &Host) -> Result<J, proto::RpcError> {
+    call_service(host, "session", "info", vec![]).await.map_err(|e| proto::RpcError {
+        code: codes::INTERNAL_ERROR,
+        message: e.to_string(),
+        data: None,
+    })
+}
+
 fn ok() -> J {
     json!({ "ok": true })
 }

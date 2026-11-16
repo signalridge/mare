@@ -1610,14 +1610,16 @@ pub(super) mod tests {
                 // Wait until `session.new` has committed and entered post-commit completion on `st.ctx`.
                 hold_completion_entered.notified().await;
 
-                // Cancel the RPC caller's request while post-commit completion is running.
+                // Cancel the RPC caller's request while post-commit completion is running: the
+                // operation has started, so it runs to its end and the reply reports it (M8-CG #1:
+                // a `cancelled` reply here told the client nothing happened while the session had
+                // switched, and the connection kept tracking the old session).
                 rpc_send(&mut cw, json!({"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":2}})).await;
-                let reply = rpc_read_reply(&mut cr, 2).await;
-                assert_eq!(reply["error"]["code"], codes::CANCELLED, "{reply}");
-
-                // Release post-commit completion and verify it finishes without rolling back.
+                // the cancellation is delivered before the operation may continue
+                tokio::task::yield_now().await;
                 release_completion.notify_one();
-                tokio::time::timeout(Duration::from_secs(5), switch_complete_notify.notified()).await.unwrap();
+                let reply = rpc_read_reply(&mut cr, 2).await;
+                tokio::time::timeout(Duration::from_secs(5), switch_complete_notify.notified()).await.ok();
                 assert!(switch_complete.load(Ordering::SeqCst), "post-commit completion must finish");
 
                 let after_id = super::super::call_service(&host, "session", "info", vec![]).await.unwrap()["id"]
@@ -1625,6 +1627,8 @@ pub(super) mod tests {
                     .unwrap()
                     .to_string();
                 assert_ne!(after_id, before_id, "committed session switch must not roll back");
+                assert!(reply.get("error").is_none(), "a started switch answers with its result: {reply}");
+                assert_eq!(reply["result"]["id"], after_id, "the reply names the session now active: {reply}");
 
                 drop(cw);
                 drop(cr);

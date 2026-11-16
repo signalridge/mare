@@ -783,8 +783,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             Ok(serde_json::to_value(r).unwrap_or(J::Null))
         }
         methods::SESSION_NEW => {
-            super::call_service_scoped(host, "session", "new", vec![], false).await?;
-            let info = super::call_service_scoped(host, "session", "info", vec![], false).await?;
+            super::call_service_committing(host, "session", "new", vec![]).await?;
+            let info = super::committed_session_info(host).await?;
             track_active_session(conn, &info);
             Ok(info)
         }
@@ -801,8 +801,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                     None => internal(e),
                 }
             })?;
-            super::call_service_scoped(host, "session", "load", vec![J::String(path)], false).await?;
-            let info = super::call_service_scoped(host, "session", "info", vec![], false).await?;
+            super::call_service_committing(host, "session", "load", vec![J::String(path)]).await?;
+            let info = super::committed_session_info(host).await?;
             track_active_session(conn, &info);
             Ok(info)
         }
@@ -812,8 +812,8 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
                 Some(id) => vec![J::String(id)],
                 None => vec![J::Null, J::Bool(true)],
             };
-            super::call_service_scoped(host, "session", "fork", args, false).await?;
-            let info = super::call_service_scoped(host, "session", "info", vec![], false).await?;
+            super::call_service_committing(host, "session", "fork", args).await?;
+            let info = super::committed_session_info(host).await?;
             track_active_session(conn, &info);
             Ok(info)
         }
@@ -904,7 +904,7 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
             if input.defer {
                 opts["defer"] = J::Bool(true);
             }
-            super::call_service_scoped(host, "session", "transition", vec![input.spec, opts], false).await
+            super::call_service_committing(host, "session", "transition", vec![input.spec, opts]).await
         }
         methods::SESSION_RENAME => {
             let rp: proto::SessionRenameParams = params_req(p).map_err(invalid)?;
@@ -919,16 +919,16 @@ pub(super) async fn handle(conn: &Rc<Conn>, method: &str, p: &Option<J>) -> Resu
         methods::SESSION_ARCHIVE => {
             let ap: proto::SessionArchiveParams = params(p).map_err(invalid)?;
             let opts = ap.session.map(|s| json!({ "session": s })).unwrap_or(J::Null);
-            super::call_service_scoped(host, "session", "archive", vec![opts], false).await
+            super::call_service_committing(host, "session", "archive", vec![opts]).await
         }
         methods::SESSION_UNARCHIVE => {
             let up: proto::SessionUnarchiveParams = params_req(p).map_err(invalid)?;
-            super::call_service_scoped(host, "session", "unarchive", vec![J::String(up.session)], false).await
+            super::call_service_committing(host, "session", "unarchive", vec![J::String(up.session)]).await
         }
         methods::SESSION_DELETE => {
             let dp: proto::SessionDeleteParams = params(p).map_err(invalid)?;
             let arg = dp.session.map(J::String).unwrap_or(J::Null);
-            let res = super::call_service_scoped(host, "session", "delete", vec![arg], false).await?;
+            let res = super::call_service_committing(host, "session", "delete", vec![arg]).await?;
             clear_deleted_session_prompt_requests(&conn.session_id, &res);
             Ok(res)
         }
