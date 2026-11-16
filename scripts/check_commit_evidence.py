@@ -753,6 +753,24 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             "Net diff: +12/-4 lines (1 file)\n"
         )
 
+    def _write_sample_justfile(self, tmp: str) -> Path:
+        repo = Path(tmp)
+        (repo / "justfile").write_text(
+            "lint:\n"
+            "    cargo clippy --workspace --all-targets -- -D warnings\n\n"
+            "test *args:\n"
+            "    if command -v cargo-nextest >/dev/null; then cargo nextest run --workspace {{args}}; else cargo test --workspace {{args}}; fi\n"
+            "    cargo test --workspace --doc\n\n"
+            "check: lint test\n\n"
+            "accept:\n"
+            "    #!/usr/bin/env sh\n"
+            "    exec sh scripts/accept.sh\n\n"
+            "live:\n"
+            "    cargo test --workspace -- --ignored\n",
+            encoding="utf-8",
+        )
+        return repo
+
     def test_behavior_valid(self) -> None:
         commit = CommitData(
             message=self._base_msg(),
@@ -907,17 +925,19 @@ class CommitEvidenceSelfTests(unittest.TestCase):
             "- just test (100 passed)",
             "- just accept (exit 0)",
         )
-        for cmd in real_full_suite_cmds:
-            with self.subTest(cmd=cmd):
-                good = CommitData(
-                    message=self._base_msg(
-                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
-                    ),
-                    files=files,
-                    added=12,
-                    deleted=4,
-                )
-                self.assertEqual(validate_commit_evidence(good), [])
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._write_sample_justfile(tmp)
+            for cmd in real_full_suite_cmds:
+                with self.subTest(cmd=cmd):
+                    good = CommitData(
+                        message=self._base_msg(
+                            f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                        ),
+                        files=files,
+                        added=12,
+                        deleted=4,
+                    )
+                    self.assertEqual(validate_commit_evidence(good, repo_root=repo), [])
 
     def test_global_flag_rejects_non_full_suite_cargo_forms(self) -> None:
         files = ("Cargo.toml",)
@@ -973,58 +993,60 @@ class CommitEvidenceSelfTests(unittest.TestCase):
 
     def test_global_flag_rejects_run_ignored_only_and_filtered_just(self) -> None:
         files = ("Cargo.toml",)
-        rejected_cmds = (
-            "- cargo nextest run --workspace --run-ignored only: PASS",
-            "- cargo nextest run --workspace --run-ignored=only (5 passed)",
-            "- cargo nextest run --workspace --run-ignored: PASS",
-            "- cargo test --workspace -- --ignored (5 passed)",
-            "- just test selected_test: PASS",
-            "- just test -p mare-cli (10 passed)",
-            "- just test -E 'test(foo)' (5 passed)",
-            "- just test --run-ignored only (5 passed)",
-            "- just test --no-run: PASS",
-            "- just lint (exit 0)",
-            "- just live (1 passed)",
-            "- just check selected_test (100 passed)",
-            "- just accept --extra (exit 0)",
-            "- just unknown_recipe (100 passed)",
-        )
-        for cmd in rejected_cmds:
-            with self.subTest(cmd=cmd):
-                bad = CommitData(
-                    message=self._base_msg(
-                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
-                    ),
-                    files=files,
-                    added=12,
-                    deleted=4,
-                )
-                errs = validate_commit_evidence(bad)
-                self.assertTrue(
-                    any("full test suite" in e for e in errs),
-                    f"expected full test suite rejection for {cmd!r}, got {errs}",
-                )
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._write_sample_justfile(tmp)
+            rejected_cmds = (
+                "- cargo nextest run --workspace --run-ignored only: PASS",
+                "- cargo nextest run --workspace --run-ignored=only (5 passed)",
+                "- cargo nextest run --workspace --run-ignored: PASS",
+                "- cargo test --workspace -- --ignored (5 passed)",
+                "- just test selected_test: PASS",
+                "- just test -p mare-cli (10 passed)",
+                "- just test -E 'test(foo)' (5 passed)",
+                "- just test --run-ignored only (5 passed)",
+                "- just test --no-run: PASS",
+                "- just lint (exit 0)",
+                "- just live (1 passed)",
+                "- just check selected_test (100 passed)",
+                "- just accept --extra (exit 0)",
+                "- just unknown_recipe (100 passed)",
+            )
+            for cmd in rejected_cmds:
+                with self.subTest(cmd=cmd):
+                    bad = CommitData(
+                        message=self._base_msg(
+                            f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                        ),
+                        files=files,
+                        added=12,
+                        deleted=4,
+                    )
+                    errs = validate_commit_evidence(bad, repo_root=repo)
+                    self.assertTrue(
+                        any("full test suite" in e for e in errs),
+                        f"expected full test suite rejection for {cmd!r}, got {errs}",
+                    )
 
-        accepted_cmds = (
-            "- cargo nextest run --workspace --run-ignored all (500 passed)",
-            "- cargo nextest run --workspace --run-ignored=default (500 passed)",
-            "- just test (100 passed)",
-            "- just test: PASS",
-            "- just test --no-fail-fast (100 passed)",
-            "- just check (100 passed)",
-            "- just accept (exit 0)",
-        )
-        for cmd in accepted_cmds:
-            with self.subTest(cmd=cmd):
-                good = CommitData(
-                    message=self._base_msg(
-                        f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
-                    ),
-                    files=files,
-                    added=12,
-                    deleted=4,
-                )
-                self.assertEqual(validate_commit_evidence(good), [])
+            accepted_cmds = (
+                "- cargo nextest run --workspace --run-ignored all (500 passed)",
+                "- cargo nextest run --workspace --run-ignored=default (500 passed)",
+                "- just test (100 passed)",
+                "- just test: PASS",
+                "- just test --no-fail-fast (100 passed)",
+                "- just check (100 passed)",
+                "- just accept (exit 0)",
+            )
+            for cmd in accepted_cmds:
+                with self.subTest(cmd=cmd):
+                    good = CommitData(
+                        message=self._base_msg(
+                            f"{cmd}\n- cargo-slot test -p mare-cli replay (10 passed)"
+                        ),
+                        files=files,
+                        added=12,
+                        deleted=4,
+                    )
+                    self.assertEqual(validate_commit_evidence(good, repo_root=repo), [])
 
     def test_global_flag_rejects_partial_accept_sh(self) -> None:
         files = ("Cargo.toml",)
