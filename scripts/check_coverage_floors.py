@@ -39,6 +39,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from collections.abc import Collection
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -46,6 +47,26 @@ DEFAULT_FLOORS_PATH = REPO_ROOT / ".config" / "coverage-floors.toml"
 
 LUAC_LINE_RE = re.compile(r"^\s*\d+\s+\[(\d+)\]\s+")
 EXPECTED_LUAC_VERSION = "Lua 5.4"
+
+# Core preset Lua files unconditionally executed during workspace/acceptance runs.
+# Missing `.luacov` records for these files indicate a collection failure rather than 0% coverage.
+CORE_LUA_COV_FILES: frozenset[str] = frozenset(
+    {
+        "crates/mare-plugin/preset/plugins/agent.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/loop.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/service.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/inputs.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/persist.lua",
+        "crates/mare-plugin/preset/plugins/lua/agent/tool_exec.lua",
+        "crates/mare-plugin/preset/plugins/llm.lua",
+        "crates/mare-plugin/preset/plugins/session.lua",
+        "crates/mare-plugin/preset/plugins/commands.lua",
+        "crates/mare-plugin/preset/plugins/tools.lua",
+        "crates/mare-plugin/preset/plugins/ui.lua",
+        "crates/mare-plugin/preset/ui_shell.lua",
+        "crates/mare-plugin/preset/ui_prelude.lua",
+    }
+)
 
 # Per-file noise margins are stored in `.config/coverage-floors.toml` under `[noise_margins]`
 # based on empirically measured run-to-run spread (default 0.00% for stable files).
@@ -181,7 +202,9 @@ def parse_lua_cov_dir(
     repo_root: Path,
     lua_files: list[str],
     luac_bin: str | None = None,
+    required_files: Collection[str] | None = None,
 ) -> dict[str, float]:
+    """Parse `.luacov` line-hit files and fail if required Lua coverage records are missing."""
     luac = require_luac(luac_bin)
     covered_by_file: dict[str, set[int]] = {}
     cov_files = sorted(lua_cov_dir.glob("*.luacov")) if lua_cov_dir.is_dir() else []
@@ -204,6 +227,10 @@ def parse_lua_cov_dir(
             f"no Lua coverage records found in {lua_cov_dir}; refusing to silently establish 0% floors"
         )
 
+    effective_required = (set(required_files) if required_files is not None else set()) | (
+        set(lua_files) & CORE_LUA_COV_FILES
+    )
+    missing_required: list[str] = []
     result: dict[str, float] = {}
     for rel in lua_files:
         abs_path = repo_root / rel
@@ -211,8 +238,16 @@ def parse_lua_cov_dir(
         if not exec_lines:
             result[rel] = 100.0
             continue
+        if rel in effective_required and rel not in covered_by_file:
+            missing_required.append(rel)
+            continue
         cov_lines = covered_by_file.get(rel, set()) & exec_lines
         result[rel] = 100.0 * len(cov_lines) / len(exec_lines)
+    if missing_required:
+        raise RuntimeError(
+            f"missing Lua coverage records for required files in {lua_cov_dir}: "
+            f"{', '.join(missing_required)}; refusing to silently establish 0% floors"
+        )
     return result
 
 
@@ -1253,8 +1288,37 @@ class CoverageFloorsSelfTests(unittest.TestCase):
             lua_file.write_text("local x = 1\nreturn x\n", encoding="utf-8")
             empty_cov_dir = root / "luacov"
             empty_cov_dir.mkdir()
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(RuntimeError) as ctx:
                 parse_lua_cov_dir(empty_cov_dir, root, ["crates/mare-plugin/preset/demo.lua"])
+            self.assertIn("no Lua coverage records found", str(ctx.exception))
+
+    def test_parse_lua_cov_dir_rejects_partial_missing_core_records(self) -> None:
+        # 参考测试：dsh/Codex/Kimi Code 三家均无同类测试
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            service_rel = "crates/mare-plugin/preset/plugins/lua/agent/service.lua"
+            loop_rel = "crates/mare-plugin/preset/plugins/lua/agent/loop.lua"
+            debug_rel = "crates/mare-plugin/preset/plugins/lua/commands/debug.lua"
+            for rel in (service_rel, loop_rel, debug_rel):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("local x = 1\nreturn x\n", encoding="utf-8")
+
+            cov_dir = root / "luacov"
+            cov_dir.mkdir()
+            # Partial records: agent/service.lua is recorded, but core agent/loop.lua is omitted.
+            (cov_dir / "1-0.luacov").write_text(f"{service_rel}\t1,2\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError) as ctx:
+                parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel, debug_rel])
+            self.assertIn("missing Lua coverage records", str(ctx.exception))
+            self.assertIn(loop_rel, str(ctx.exception))
+
+            # When all core records exist, a lazy non-core file without records is allowed at 0.0%.
+            (cov_dir / "1-1.luacov").write_text(f"{loop_rel}\t1\n", encoding="utf-8")
+            parsed = parse_lua_cov_dir(cov_dir, root, [service_rel, loop_rel, debug_rel])
+            self.assertAlmostEqual(parsed[service_rel], 100.0)
+            self.assertAlmostEqual(parsed[loop_rel], 50.0)
+            self.assertAlmostEqual(parsed[debug_rel], 0.0)
 
     def test_platform_exception_exempts_new_non_host_file_from_median(self) -> None:
         prev = {
