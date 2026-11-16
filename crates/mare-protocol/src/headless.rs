@@ -61,6 +61,26 @@ pub const PUBLIC_EVENTS: &[&str] = &[
     "web/providers-changed",
 ];
 
+/// Events a remote participant may attach to, each with the dispatch mode its emitter uses (SPEC
+/// 5.8.3 parts four and seven; fidelity A3: remote participants attach to asynchronous dispatch
+/// only). `emit` here is a one-way notification (`hook.notify`, nothing awaited); `parallel` and
+/// `serial` a request (`hook.call`); `waterfall` an asynchronous waterfall the emitter awaits
+/// (`hook.call` with a `next_id`, `hooks.next`). Security decisions are not events: they are the
+/// `policy` service's voters. One source for the RPC and Lua faces.
+pub const REMOTE_HOOKS: &[(&str, &str)] = &[
+    ("agent/queue", "emit"),
+    ("status/changed", "emit"),
+    ("request/prepare", "serial"),
+    ("request/build", "waterfall"),
+    ("tool/rewrite", "waterfall"),
+    ("tool/result", "waterfall"),
+];
+
+/// The mode a remote participant attaches to `event` with, if it may at all.
+pub fn remote_hook_mode(event: &str) -> Option<&'static str> {
+    REMOTE_HOOKS.iter().find(|(name, _)| *name == event).map(|(_, mode)| *mode)
+}
+
 /// Whether a kernel event belongs to the public headless stream.
 pub fn is_public(name: &str) -> bool {
     PUBLIC_EVENTS.contains(&name)

@@ -1,0 +1,153 @@
+-- Host plugin `rpc` (batch-10 CK-E, SPEC 5.8.3 parts four and seven; review/ck/cke-rust-plan.md):
+-- every RPC connection is a fiber, and a remote hook is an ordinary cordis listener on it whose body
+-- is one reverse request. Closing the connection disposes the fiber, and with it every hook.
+--
+--   rpc:connect(id)                           the connection's fiber (`id` = the frontend's connection id)
+--   rpc:disconnect(id)                        dispose it
+--   rpc:hook(id, hook, event, mode, prepend)  -> dispose; a remote listener (`hook` = its id on the wire)
+--   rpc:next(id, next_id)                     -> the inner value of a remote waterfall step (`hooks.next`)
+--
+-- Remote participants attach to asynchronous dispatch only (fidelity A3): `emit` is a one-way
+-- notification (`hook.notify`, nothing awaited), `parallel` / `serial` a request (`hook.call`, its
+-- answer is the listener's result), an asynchronous `waterfall` a request with a one-time `next_id`:
+-- the remote answers `{ next = true }` (pass on), `{ value = v }` (short-circuit), or first sends
+-- `hooks.next { next_id }` for the inner value and then answers `{ value = v }` (rewrite). Which
+-- events allow which mode is the protocol's table (`prims.rpc.remote_mode(event)`), one source for
+-- both faces.
+local cordis = require("cordis")
+
+local RpcService = cordis.class("RpcService", cordis.Service)
+
+function RpcService:constructor(ctx, config)
+	cordis.Service.constructor(self, ctx, "rpc")
+	self.prims = config.prims
+	self.fibers = {}
+	self.contexts = {}
+	self.nexts = {} -- [connection id] = { [next_id] = next }
+	self.serial = 0
+end
+
+local function fail(code, message)
+	error({ code = code, message = message }, 0)
+end
+
+function RpcService:connect(id)
+	if self.fibers[id] then
+		return self.fibers[id]
+	end
+	local this = self
+	local fiber = self.ctx:plugin({
+		name = "rpc:" .. tostring(id),
+		apply = function(ctx)
+			this.contexts[id] = ctx
+			this.nexts[id] = {}
+			ctx:effect(function()
+				return function()
+					this.contexts[id] = nil
+					this.nexts[id] = nil
+				end
+			end, "rpc connection")
+		end,
+	})
+	self.fibers[id] = fiber
+	return fiber
+end
+
+function RpcService:disconnect(id)
+	local fiber = self.fibers[id]
+	self.fibers[id] = nil
+	if fiber then
+		return fiber:dispose()
+	end
+end
+
+-- the event's arguments as the request's `args`: strictly encodable (SPEC 5.8.1 "转换严格": a
+-- value that cannot be encoded fails the dispatch, never becomes null)
+local function args(...)
+	return table.pack(...)
+end
+
+function RpcService:hook(id, hook, event, mode, prepend)
+	local ctx = self.contexts[id]
+	if not ctx then
+		fail("inactive_ctx", "the connection is closed")
+	end
+	local allowed = self.prims.rpc.remote_mode(event)
+	if allowed == nil then
+		fail("invalid_arguments", ("`%s` does not allow remote participants"):format(event))
+	end
+	if allowed ~= mode then
+		fail(
+			"invalid_arguments",
+			("`%s` is dispatched as `%s`; a remote hook cannot attach as `%s`"):format(event, allowed, tostring(mode))
+		)
+	end
+	local rpc = self.prims.rpc
+	local this = self
+	local listener
+	if mode == "emit" then
+		listener = function(...)
+			rpc.notify(id, "hook.notify", { hook = hook, event = event, args = args(...) })
+		end
+	elseif mode == "parallel" or mode == "serial" then
+		listener = function(...)
+			local reply = rpc.request(id, "hook.call", { hook = hook, event = event, mode = mode, args = args(...) })
+			return reply and reply.value
+		end
+	elseif mode == "waterfall" then
+		listener = function(...)
+			local n = select("#", ...)
+			local packed = table.pack(...)
+			local next = packed[n]
+			packed[n], packed.n = nil, n - 1
+			this.serial = this.serial + 1
+			local next_id = ("%s:%d"):format(tostring(hook), this.serial)
+			local slots = this.nexts[id]
+			slots[next_id] = { next = next }
+			local ok, reply = pcall(rpc.request, id, "hook.call", {
+				hook = hook,
+				event = event,
+				mode = mode,
+				args = packed,
+				next_id = next_id,
+			})
+			local slot = slots[next_id]
+			slots[next_id] = nil
+			if not ok then
+				error(reply, 0)
+			end
+			if type(reply) == "table" and reply.next == true then
+				-- pass on (or, after hooks.next, the inner value unchanged)
+				if slot.used then
+					return slot.value
+				end
+				return next()
+			end
+			if type(reply) == "table" and reply.value ~= nil then
+				return reply.value
+			end
+			fail("invalid_result", ("remote hook on `%s` answered neither next nor value"):format(event))
+		end
+	else
+		fail("invalid_arguments", ("unknown hook mode `%s`"):format(tostring(mode)))
+	end
+	return ctx:on(event, listener, prepend == true)
+end
+
+---`hooks.next { next_id }`: run the inner part of a remote waterfall step once, return its value.
+function RpcService:next(id, next_id)
+	local slots = self.nexts[id]
+	local slot = slots and slots[next_id]
+	if not slot or slot.used then
+		fail("invalid_arguments", "unknown, used or foreign next_id")
+	end
+	slot.used = true
+	local value = slot.next()
+	if cordis.future.isThenable(value) then
+		value = cordis.await(value)
+	end
+	slot.value = value
+	return value
+end
+
+return RpcService

@@ -101,6 +101,8 @@ return function(prims)
 	-- mare-api (ck2-interface.md §10): contract admission and the guarded provision; `legacy` routes
 	-- `ctx:provide` here
 	root:use(require("mare_kernel.plugins.contracts"), { prims = prims })
+	-- mare-api (CK-E): every RPC connection is a fiber; remote hooks are listeners on it
+	root:use(require("mare_kernel.plugins.rpc"), { prims = prims })
 	-- the `kernel` service (introspection and reload, the old Ctx methods); a mare.Service, so it
 	-- comes after `mare.Service` and the contracts host plugin
 	booted.kernelFiber = root:use(require("mare_kernel.plugins.kernel")(prims, booted.Service))
