@@ -244,6 +244,21 @@ mod tests {
         assert_eq!(r, "let s = \"yo\";\nnext\n");
     }
 
+    /// No exact match, and two locations become the same text only after normalization
+    /// (curly quotes either way round): the fuzzy fallback must refuse with both line numbers,
+    /// never edit the first one it finds (agent-loop corpus P0 #7; pi-mono
+    /// packages/coding-agent/test/tools.test.ts:1676).
+    #[test]
+    fn fuzzy_match_in_two_places_is_ambiguous() {
+        let c = "a = \u{201C}v\u{201D};\nb = 1;\na = \u{201D}v\u{201C};\n";
+        match replace(c, "a = \"v\";", "a = \"w\";", false) {
+            Err(ReplaceError::Ambiguous { count, lines }) => assert_eq!((count, lines.as_str()), (2, "1, 3")),
+            other => panic!("{other:?}"),
+        }
+        // replace_all takes both, the rest of the file unchanged
+        assert_eq!(replace(c, "a = \"v\";", "a = \"w\";", true).unwrap(), "a = \"w\";\nb = 1;\na = \"w\";\n");
+    }
+
     #[test]
     fn bom_preserved_and_ignored() {
         assert_eq!(replace("\u{feff}a\nb\n", "a", "A", false).unwrap(), "\u{feff}A\nb\n");
