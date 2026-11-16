@@ -86,6 +86,13 @@ return function(prims)
 	-- CK-2: host plugins, outside the plugin tree
 	root:use(require("mare_kernel.plugins.task"))
 	local hooks = {}
+	-- mare.Service (mare-fix, ck2-interface.md §11): built once over prims and reachable to
+	-- plugins as `mare.Service` (`cordis.class("X", mare.Service)`)
+	booted.Service = require("mare_kernel.service")(prims)
+	if type(mare) == "table" then
+		mare.Service = booted.Service
+	end
+
 	local legacy = require("mare_kernel.legacy")(prims, hooks)
 	booted.legacy = legacy
 
