@@ -95,9 +95,9 @@ async fn slow_direct_mcp_does_not_delay_first_request_and_joins_later() {
             .expect("the first request waited for the connecting server")
             .unwrap();
         assert_eq!(first["text"], "one", "{first}");
-        assert_eq!(eval::<String>(&h, "return C:service('mcp'):status().servers[1].state").await, "connecting");
+        assert_eq!(eval::<String>(&h, "return C:inject('mcp'):status().servers[1].state").await, "connecting");
         exec(&h, "RELEASE = true").await;
-        wait_until(30, "slow MCP to connect", || { let h = h.clone(); async move { eval::<bool>(&h, "return C:service('mcp'):status().servers[1].state == 'connected'").await } }).await;
+        wait_until(30, "slow MCP to connect", || { let h = h.clone(); async move { eval::<bool>(&h, "return C:inject('mcp'):status().servers[1].state == 'connected'").await } }).await;
         let second = h.prompt("again", json!({})).await.unwrap();
         assert_eq!(second["text"], "two", "{second}");
         let seen: Vec<bool> = eval(&h, "return SEEN").await;

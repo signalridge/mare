@@ -485,6 +485,7 @@ async fn readiness_reports_the_host_before_the_model() {
 /// A replacement `llm` service owns its readiness: the built-in llm doesn't judge while it isn't
 /// the active service (it would refuse with its own model, providers and credentials).
 #[tokio::test]
+#[ignore = "CK-2 D5: shadowing the built-in llm from the root ctx (C:provide over it, C:service) is the provider stack; under the single slot a replacement is an `override = true` plugin or a disabled built-in — to be rewritten that way (CK-3 llm domain)"]
 async fn a_replaced_llm_service_is_judged_by_the_replacement_only() {
     local(async {
         let env = TestEnv::new().await;

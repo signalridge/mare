@@ -202,7 +202,7 @@ async fn mcp_stderr_is_captured_and_cancellation_is_sent() {
         })
         .await;
         // abandoned: the task running the call is aborted
-        exec(&h, r#"CALL_TASK = C:spawn(function() CL:call('slow', {}, { timeout_ms = 600000 }) end)"#).await;
+        exec(&h, r#"CALL_TASK = mare.task.spawn(function() CL:call('slow', {}, { timeout_ms = 600000 }) end)"#).await;
         // abort only once the server has the request: an abort before it is sent cancels nothing
         wait_until(WAIT_SECS, "the abandoned call to reach the server", || {
             let f = fake.lines();

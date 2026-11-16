@@ -347,7 +347,7 @@ async fn silent_or_ctrl_b_commands_move_to_the_background() {
             );
             let v: mlua::Value = eval(
                 &h,
-                r#"C:spawn(function() mare.task.sleep(300); C:emit("key/background", {}) end)
+                r#"mare.task.spawn(function() mare.task.sleep(300); C:emit("key/background", {}) end)
                    return T:execute(nil, CALL, {})"#,
             )
             .await;

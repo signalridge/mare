@@ -324,7 +324,7 @@ async fn custom_message_delivery_modes_and_tool_pairing_safety() {
             let res = eval_json(
                 &h,
                 r#"
-                local driver = C:spawn(function()
+                local driver = mare.task.spawn(function()
                     GATE_START_RX:recv()
                     -- While busy inside tool execution:
                     -- a) trigger_turn=false defers until after tool_result & run finish

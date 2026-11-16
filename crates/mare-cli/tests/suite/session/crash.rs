@@ -492,7 +492,7 @@ async fn a_clean_close_mid_request_counts_no_crash() {
         };
         let h = env.host().faux(json!([{ "text": "x".repeat(40_000), "delay_ms": 10 }])).build().await;
         expose(&h);
-        exec(&h, r#"C:spawn(function() A:prompt(nil, "go") end)"#).await;
+        exec(&h, r#"mare.task.spawn(function() A:prompt(nil, "go") end)"#).await;
         wait_until(10, "the request in flight", || {
             let g = guard.clone();
             async move { inflight(&g).iter().any(|e| e.1) }

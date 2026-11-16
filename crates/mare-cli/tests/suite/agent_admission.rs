@@ -412,7 +412,7 @@ async fn compaction_and_agent_turn_are_mutually_exclusive() {
             COMPACT_ENDS = {}
             C:on("compact/start", function() COMPACT_STARTED = true end)
             C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
-            C:spawn(function() K:run(nil) end)
+            mare.task.spawn(function() K:run(nil) end)
         "#,
         )
         .await;
@@ -490,7 +490,7 @@ async fn agent_abort_cancels_in_progress_compaction() {
             COMPACT_ENDS = {}
             C:on("compact/start", function() COMPACT_STARTED = true end)
             C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
-            C:spawn(function()
+            mare.task.spawn(function()
                 COMPACT_OK, COMPACT_ERR, COMPACT_KIND = K:run(nil)
             end)
         "#,
@@ -856,7 +856,7 @@ async fn overlapping_compaction_in_end_listener_is_not_clobbered_by_old_cleanup(
                 seen = seen + 1
                 if seen == 1 then
                     seed_msgs()
-                    C:spawn(function()
+                    mare.task.spawn(function()
                         SECOND_OK, SECOND_ERR, SECOND_KIND = K:run(nil)
                         SECOND_DONE = true
                     end)
@@ -1007,7 +1007,7 @@ async fn ui_input_submit_during_compaction_notifies_and_restores_draft() {
             COMPACT_ENDS = {}
             C:on("compact/start", function() COMPACT_STARTED = true end)
             C:on("compact/end", function(e) COMPACT_ENDS[#COMPACT_ENDS + 1] = e end)
-            C:spawn(function() K:run(nil) end)
+            mare.task.spawn(function() K:run(nil) end)
         "#,
         )
         .await;

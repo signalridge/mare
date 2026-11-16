@@ -392,7 +392,7 @@ async fn context_file_refs_obey_tool_before_when_permissions_disabled() {
         write(&env.cwd.join("allowed.txt"), "ALLOWED-CONTENT");
         let h = env.host().faux(json!([{ "text": "ok" }])).no_session().build().await;
         expose(&h);
-        let has_perms: bool = eval(&h, r#"return C:service("permissions") ~= nil"#).await;
+        let has_perms: bool = eval(&h, r#"return C:inject("permissions") ~= nil"#).await;
         assert!(!has_perms, "TestEnv::host() should disable permissions");
         exec(
             &h,

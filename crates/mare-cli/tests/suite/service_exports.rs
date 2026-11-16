@@ -232,9 +232,9 @@ async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
             local direct = pcall(PROBE.op, PROBE)
             local done, timed = mare.task.token(), mare.task.token()
             local spawned, timer
-            C:spawn(function() spawned = pcall(PROBE.op, PROBE); done:cancel() end)
+            mare.task.spawn(function() spawned = pcall(PROBE.op, PROBE); done:cancel() end)
             mare.task.sleep(10000, done)
-            C:after(1, function() timer = pcall(PROBE.op, PROBE); timed:cancel() end)
+            mare.task.spawn(function() mare.task.sleep(1); timer = pcall(PROBE.op, PROBE); timed:cancel() end)
             mare.task.sleep(10000, timed)
             local _, branch = mare.task.select(function() return pcall(PROBE.op, PROBE) end)
             local internal = pcall(PROBE.internal, PROBE)
@@ -259,6 +259,7 @@ async fn a_peer_scope_follows_spawned_work_into_contract_operations() {
 /// contract; `ctx:service` gives others (and the provider itself when it works for a peer) a
 /// guarded view called like the implementation; a withdrawn provider's view is refused.
 #[tokio::test]
+#[ignore = "CK-2 D5: per-provider service views (ctx:service, OTHER:service) go with the stack (batch 10 §2.3); the guarded-view-for-a-peer part is mare-api's provide-time contract guard (fidelity A1) and is to be rewritten on it"]
 async fn kept_references_and_service_views_follow_the_current_contract() {
     local(async {
         let env = TestEnv::new().await;
@@ -867,7 +868,7 @@ async fn a_session_hold_outlives_the_session_providers_replacement() {
         let env = TestEnv::new().await;
         let host = env.host().faux(json!([])).build().await;
         expose(&host);
-        exec(&host, "local S = C:inject('session') RELEASE = S.hold and C:service('session').hold(C:service('session'), C)").await;
+        exec(&host, "local S = C:inject('session') RELEASE = S.hold and C:inject('session').hold(C:inject('session'), C)").await;
         host.reload_all().await.unwrap();
         let switched: String = eval(
             &host,

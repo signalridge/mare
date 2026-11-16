@@ -281,7 +281,7 @@ async fn new_cancels_and_drains_a_running_side_request_before_switching() {
                         usage = { input = 50, output = 5, cache_read = 0, cache_write = 0 } }
                 end,
             })
-            C:spawn(function()
+            mare.task.spawn(function()
                 L:complete(nil, { model = L:resolve(nil, "sideprobe/m"), purpose = "btw",
                     messages = { { role = "user", content = { { type = "text", text = "side question" } } } }, tools = {} })
                 SIDE_DONE = true
@@ -337,7 +337,7 @@ async fn direct_session_switches_drain_side_requests_before_closing_the_old_log(
                             usage = { input = 51, output = 5, cache_read = 0, cache_write = 0 } }
                     end,
                 })
-                C:spawn(function()
+                mare.task.spawn(function()
                     L:complete(nil, { model = L:resolve(nil, "sideprobe/m"), purpose = "btw",
                         messages = { { role = "user", content = { { type = "text", text = "side question" } } } }, tools = {} })
                     SIDE_DONE = true
@@ -462,7 +462,7 @@ async fn new_refuses_to_switch_when_a_side_request_ignores_cancellation() {
                         usage = { input = 51, output = 5, cache_read = 0, cache_write = 0 } }
                 end,
             })
-            C:spawn(function()
+            mare.task.spawn(function()
                 L:complete(nil, { model = L:resolve(nil, "slow-side/m"), purpose = "btw",
                     messages = { { role = "user", content = { { type = "text", text = "side question" } } } }, tools = {} })
                 SIDE_DONE = true

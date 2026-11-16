@@ -61,7 +61,7 @@ async fn arguments_are_trimmed_and_idle_only_commands_wait_for_the_turn() {
                 .await;
         assert!(err.contains("availability"), "{err}");
         // while a turn runs: refused with a notice; afterwards it runs
-        exec(&h, r#"C:spawn(function() A:prompt(nil, "hi") end)"#).await;
+        exec(&h, r#"mare.task.spawn(function() A:prompt(nil, "hi") end)"#).await;
         wait_until(WAIT_SECS, "the turn to start", || {
             let h = h.clone();
             async move { eval::<bool>(&h, "return A:busy(nil)").await }
@@ -399,7 +399,7 @@ async fn status_works_before_and_after_a_provider_reports_quota() {
         expose(&h);
         fake_ui(&h).await;
         global(&h, "CM", h.service_table("commands").unwrap());
-        let empty: String = eval(&h, r#"return mare.json.encode(C:service("usage"):quota_lines(C))"#).await;
+        let empty: String = eval(&h, r#"return mare.json.encode(C:inject("usage"):quota_lines())"#).await;
         assert_eq!(empty, "[]");
         exec(&h, r#"CM:run(nil, "/status")"#).await;
         let ov = last_overlay(&h).await;

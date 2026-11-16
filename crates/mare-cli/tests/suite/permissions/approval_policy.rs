@@ -1117,7 +1117,7 @@ async fn newly_registered_deny_during_reviewer_wait_blocks_execution() {
                 release_rx:recv()
                 return { decision = "allow" }
             end)
-            C:spawn(function()
+            mare.task.spawn(function()
                 entered_rx:recv()
                 C:on("tool/approval", function()
                     return { decision = "deny", reason = "late registered deny" }
@@ -1179,7 +1179,7 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
             local public_tx, public_rx = mare.task.channel()
             local answered, paused = false, false
             RESULTS = {}
-            local perms = C:service("permissions")
+            local perms = C:inject("permissions")
             local orig_verdict = perms.rule_verdict
             perms.rule_verdict = function(self, caller, call, info)
                 -- the first rule check after the answer is the post-answer re-check

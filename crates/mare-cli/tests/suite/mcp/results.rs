@@ -44,13 +44,13 @@ async fn mcp_resources_prompts_instructions_and_result_shaping() {
         assert!(texts[1].contains("mem://a") && texts[1].contains("read_mcp_resource"), "{}", texts[1]);
         assert!(texts[2].contains("audio") && !texts[2].contains("AAAA"), "{}", texts[2]);
         assert!(texts[3].contains("{\"n\":1}"), "{}", texts[3]);
-        let system: String = eval(&h, "return C:service('context'):system_prompt(nil)").await;
+        let system: String = eval(&h, "return C:inject('context'):system_prompt()").await;
         assert!(system.contains("- fake: Docs search. (tools listed below)"), "{system}");
         let submitted: String = eval(
             &h,
             r#"local got
                C:on("input/submit", function(ev) got = ev.text end)
-               C:service("commands"):run(nil, "/mcp__fake__greet world")
+               C:inject("commands"):run("/mcp__fake__greet world")
                return got"#,
         )
         .await;

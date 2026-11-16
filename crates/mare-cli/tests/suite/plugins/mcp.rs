@@ -151,7 +151,7 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 &h,
                 r#"mare._builds = {}
                    C:on("request/build", function(req)
-                     table.insert(mare._builds, { C:service("mcp"):status().servers[1].state, T:get(nil, 'mcp__fake__echo') ~= nil })
+                     table.insert(mare._builds, { C:inject("mcp"):status().servers[1].state, T:get(nil, 'mcp__fake__echo') ~= nil })
                      return req
                    end)"#,
             )
@@ -182,7 +182,7 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 let during: bool = eval(
                     &h,
                     r#"local deadline = mare.task.clock() + 60000
-                       while C:service("mcp"):status().servers[1].state ~= "connected" do
+                       while C:inject("mcp"):status().servers[1].state ~= "connected" do
                          assert(mare.task.clock() < deadline, "the server never connected")
                          mare.task.sleep(20)
                        end
@@ -193,7 +193,7 @@ async fn mcp_direct_server_never_delays_the_prompt_and_joins_next_turn() {
                 let after: bool = eval(
                     &h,
                     r#"C:emit("agent/turn-end", {})
-                       return T:get(nil, 'mcp__fake__echo') ~= nil and C:service("mcp"):status().servers[1].state == "connected""#,
+                       return T:get(nil, 'mcp__fake__echo') ~= nil and C:inject("mcp"):status().servers[1].state == "connected""#,
                 )
                 .await;
                 assert!(after, "tools declared from the next turn");

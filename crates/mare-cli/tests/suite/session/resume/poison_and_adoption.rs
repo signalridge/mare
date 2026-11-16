@@ -244,8 +244,8 @@ async fn cached_raw_replacement_agent_does_not_bypass_poison() {
                 replacement[method] = function(self) assert(self == replacement); calls = calls + 1 end
             end
             C:provide('agent', replacement)
-            local raw = C:service('agent')
-            assert(rawequal(raw, C:service('agent')))
+            local raw = C:inject('agent')
+            assert(rawequal(raw, C:inject('agent')))
             local prompt, continue, steer = raw.prompt, raw.continue, raw.steer
             prompt(raw, nil, 'BEFORE')
             calls = 0

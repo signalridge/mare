@@ -393,7 +393,7 @@ async fn a_full_contract_refuses_methods_it_does_not_declare() {
         assert!(problems.iter().any(|p| p.contains("`reset` is not in its contract")), "{problems:?}");
         let read: String = eval(
             &host,
-            r#"local ok, e = pcall(function() return C:service("usage").cost_of end)
+            r#"local ok, e = pcall(function() return C:inject("usage").cost_of end)
                return ok and "read" or tostring(e)"#,
         )
         .await;

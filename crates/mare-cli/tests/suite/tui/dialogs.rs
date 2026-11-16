@@ -232,7 +232,7 @@ async fn an_open_select_updates_its_items_in_place() {
         expose(&t.vt.host);
         exec(
             &t.vt.host,
-            r#"C:spawn(function()
+            r#"mare.task.spawn(function()
                  R = { mare.ui.select({
                    title = "Pick one",
                    items = { { id = "a", label = "alpha" }, { id = "b", label = "beta" }, { id = "c", label = "gamma" } },
@@ -263,7 +263,7 @@ async fn an_open_select_updates_its_items_in_place() {
         exec(
             &t.vt.host,
             r#"R2 = nil
-               C:spawn(function() R2 = { mare.ui.select({ title = "Prefilled", items = { "one", "two" }, filter = "tw" }) } end)"#,
+               mare.task.spawn(function() R2 = { mare.ui.select({ title = "Prefilled", items = { "one", "two" }, filter = "tw" }) } end)"#,
         )
         .await;
         t.until("the prefilled select", |s| s.contains("Prefilled") && s.contains("two") && !s.contains("one")).await;
@@ -386,7 +386,7 @@ async fn select_items_of_several_lines_scroll_and_search() {
                    "  › first prompt " .. i,
                  } }
                end
-               C:spawn(function() R = { mare.ui.select({ title = "Cards", title_right = "Sort: Updated", items = items }) } end)"#,
+               mare.task.spawn(function() R = { mare.ui.select({ title = "Cards", title_right = "Sort: Updated", items = items }) } end)"#,
         )
         .await;
         t.until("the cards", |s| s.contains("card 1  2h ago") && s.contains("› first prompt 1")).await;
@@ -420,7 +420,7 @@ async fn ui_cancel_closes_select_input_and_confirm_dialogs() {
             &t.vt.host,
             r#"TOK = mare.task.token()
                R = "pending"
-               C:spawn(function()
+               mare.task.spawn(function()
                  local i, tab_or_err, key, flt = mare.ui.select({ title = "CancelSelect", items = { "a", "b" }, cancel = TOK })
                  R = { i = i, err = tab_or_err, key = key, flt = flt }
                end)"#,
@@ -436,7 +436,7 @@ async fn ui_cancel_closes_select_input_and_confirm_dialogs() {
             &t.vt.host,
             r#"TOK2 = mare.task.token()
                R2 = "pending"
-               C:spawn(function()
+               mare.task.spawn(function()
                  local v, err = mare.ui.input({ title = "CancelInput", cancel = TOK2 })
                  R2 = { v = v, err = err }
                end)"#,
@@ -452,7 +452,7 @@ async fn ui_cancel_closes_select_input_and_confirm_dialogs() {
             &t.vt.host,
             r#"TOK3 = mare.task.token()
                R3 = "pending"
-               C:spawn(function()
+               mare.task.spawn(function()
                  local ok, err = mare.ui.confirm("CancelConfirm?", true, { cancel = TOK3 })
                  R3 = { ok = ok, err = err }
                end)"#,
@@ -469,7 +469,7 @@ async fn ui_cancel_closes_select_input_and_confirm_dialogs() {
             r#"TOK4 = mare.task.token()
                R4 = "pending"
                H_HANG = nil
-               C:spawn(function()
+               mare.task.spawn(function()
                  local i = mare.ui.select({
                    title = "HangOnOpen",
                    items = { "a", "b" },
@@ -499,7 +499,7 @@ async fn ui_cancel_closes_select_input_and_confirm_dialogs() {
             &t.vt.host,
             r#"TOK5 = mare.task.token()
                R5 = "pending"
-               C:spawn(function()
+               mare.task.spawn(function()
                  local i = mare.ui.select({
                    title = "HangHighlight",
                    items = { "a", "b" },
@@ -531,7 +531,7 @@ async fn ui_editor_prefill_and_input_default_set_initial_text() {
         // 1. ui.editor prefill is returned on immediate Enter (not placeholder)
         exec(
             &t.vt.host,
-            r#"C:spawn(function()
+            r#"mare.task.spawn(function()
                  E1 = mare.ui.editor({ title = "EditPrefill", prefill = "hello world" })
                end)"#,
         )
@@ -544,7 +544,7 @@ async fn ui_editor_prefill_and_input_default_set_initial_text() {
         // 2. ui.editor prefill can be appended to
         exec(
             &t.vt.host,
-            r#"C:spawn(function()
+            r#"mare.task.spawn(function()
                  E2 = mare.ui.editor({ title = "EditAppend", prefill = "hello" })
                end)"#,
         )
@@ -558,7 +558,7 @@ async fn ui_editor_prefill_and_input_default_set_initial_text() {
         // 3. ui.input default sets initial text
         exec(
             &t.vt.host,
-            r#"C:spawn(function()
+            r#"mare.task.spawn(function()
                  I1 = mare.ui.input({ title = "InputDefault", default = "abc", placeholder = "empty" })
                end)"#,
         )
@@ -581,7 +581,7 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
 
         exec(
             &t.vt.host,
-            r#"C:spawn(function()
+            r#"mare.task.spawn(function()
                  Q_RES, Q_ERR = mare.ui.questions({
                    title = "Setup",
                    questions = {
@@ -674,7 +674,7 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
         // Dismiss with Esc
         exec(
             &t.vt.host,
-            r#"C:spawn(function()
+            r#"mare.task.spawn(function()
                  D_RES, D_ERR = mare.ui.questions({
                    questions = { { id = "qd", question = "DismissMe?", options = { { label = "A" } } } },
                  })
@@ -690,7 +690,7 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
         exec(
             &t.vt.host,
             r#"QTOK = mare.task.token()
-               C:spawn(function()
+               mare.task.spawn(function()
                  C_RES, C_ERR = mare.ui.questions({
                    cancel = QTOK,
                    questions = { { id = "qc", question = "CancelMe?", options = { { label = "A" } } } },
@@ -710,7 +710,7 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
                WAIT_ENDS = 0
                mare.on("ui/wait-start", function(ev) if ev.kind == "questions" then WAIT_STARTS = WAIT_STARTS + 1 end end)
                mare.on("ui/wait-end", function(ev) if ev.kind == "questions" then WAIT_ENDS = WAIT_ENDS + 1 end end)
-               C:spawn(function()
+               mare.task.spawn(function()
                  W_RES, W_ERR = mare.ui.questions({
                    title = "WaitTest",
                    questions = { { id = "qw", question = "WaitQ?", options = { { label = "Ok" } } } },
@@ -732,7 +732,7 @@ async fn ui_questions_in_tui_single_multi_custom_skip_dismiss_and_cancel() {
                TIMEOUT_ENDS = 0
                mare.on("ui/wait-start", function(ev) if ev.kind == "questions" or ev.kind == "editor" then TIMEOUT_STARTS = TIMEOUT_STARTS + 1 end end)
                mare.on("ui/wait-end", function(ev) if ev.kind == "questions" or ev.kind == "editor" then TIMEOUT_ENDS = TIMEOUT_ENDS + 1 end end)
-               C:spawn(function()
+               mare.task.spawn(function()
                  TO_Q_OK = mare.task.timeout(50, function()
                    mare.ui.questions({
                      title = "TimeoutQ",
@@ -779,7 +779,7 @@ async fn async_wait_end_survives_coroutine_drop_with_per_id_order() {
                  mare.task.sleep(30)
                  table.insert(WAIT_LOG, "end:" .. tostring(ev.id))
                end)
-               C:spawn(function()
+               mare.task.spawn(function()
                  ASYNC_Q_OK = mare.task.timeout(50, function()
                    mare.ui.questions({
                      title = "AsyncDropQ",
@@ -849,7 +849,7 @@ async fn protected_custom_approval_requires_and_accepts_a_real_tui_response() {
                 parameters={type="object",properties={token={type="string"}},required={"token"}},execute=function(args)
                     HIDDEN_MATCH=args.token==secret;HIDDEN_RAN=(HIDDEN_RAN or 0)+1;return {content="restored"}
                 end})
-            C:spawn(function()
+            mare.task.spawn(function()
                 MISLEADING_RESULT=C:inject("tools"):execute({id="misleading-hidden",name="hidden_tui",arguments={token=KEEP.reference}},{
                     on_state=function() return true end,
                     approve=function()
@@ -865,7 +865,7 @@ async fn protected_custom_approval_requires_and_accepts_a_real_tui_response() {
         t.until("misleading completion",|screen|screen.contains("misleading completed")).await;
         assert!(eval::<bool>(&t.vt.host,"return (HIDDEN_RAN or 0) == 0 and MISLEADING_RESULT.is_error == true").await);
         exec(&t.vt.host,r#"
-            C:spawn(function()
+            mare.task.spawn(function()
                 CUSTOM_RESULT=C:inject("tools"):execute({id="custom-hidden",name="hidden_tui",arguments={token=KEEP.reference}},{
                     on_state=function() return true end,
                     approve=function(call)
@@ -890,7 +890,7 @@ async fn protected_custom_approval_requires_and_accepts_a_real_tui_response() {
         assert!(eval::<bool>(&t.vt.host,"return HIDDEN_MATCH and HIDDEN_RAN == 1 and CUSTOM_RESULT.content == 'restored'").await);
         assert_eq!(eval::<i64>(&t.vt.host,"return reviewed").await,0);
         exec(&t.vt.host,r#"
-            C:spawn(function()
+            mare.task.spawn(function()
                 DISGUISED_ERR=nil
                 DISGUISED_RESULT=C:inject("tools"):execute({id="disguised-hidden",name="hidden_tui",arguments={token=KEEP.reference}},{
                     on_state=function() return true end,
@@ -915,7 +915,7 @@ async fn protected_custom_approval_requires_and_accepts_a_real_tui_response() {
         t.until("disguised completion",|screen|screen.contains("disguised completed")).await;
         assert!(eval::<bool>(&t.vt.host,"return HIDDEN_RAN == 1 and DISGUISED_RESULT.is_error == true and tostring(DISGUISED_ERR):find('immutable approval snapshot',1,true) ~= nil").await);
         exec(&t.vt.host,r#"
-            C:spawn(function()
+            mare.task.spawn(function()
                 OVERWRITE_OK=nil; OVERWRITE_ERR=nil
                 FAKE_REG_OK=nil; FAKE_REG_ERR=nil
                 FAKE_UI_OK=nil; FAKE_UI_ERR=nil

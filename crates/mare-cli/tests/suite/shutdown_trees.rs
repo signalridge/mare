@@ -76,9 +76,9 @@ fn piped_children_end_with_the_host() {
         exec(
             &h,
             r#"P = mare.proc.spawn({ cmd = FAKE, args = { "tree", DIR .. "/spawn.pid" } })
-               READ = C:spawn(function() P:read() end)
+               READ = mare.task.spawn(function() P:read() end)
                J = mare.proc.start({ cmd = FAKE, args = { "tree", DIR .. "/start.pid" } })
-               RUN = C:spawn(function() mare.proc.run({ cmd = FAKE, args = { "tree", DIR .. "/run.pid" } }) end)"#,
+               RUN = mare.task.spawn(function() mare.proc.run({ cmd = FAKE, args = { "tree", DIR .. "/run.pid" } }) end)"#,
         )
         .await;
         let roots: (u32, u32) = eval(&h, "return P:pid(), J:pid()").await;

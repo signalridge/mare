@@ -300,7 +300,7 @@ async fn job_write_enforces_ownership_and_supports_cancellation() {
         let cancelled: mlua::Value = eval(
             &h,
             r#"local tok = mare.task.token()
-               C:spawn(function() mare.task.sleep(50); tok:cancel() end)
+               mare.task.spawn(function() mare.task.sleep(50); tok:cancel() end)
                return T:execute(nil, CANCEL_CALL, { cancel = tok })"#,
         )
         .await;
