@@ -905,6 +905,19 @@ async fn openai_responses_sse_respects_existing_boundary_newlines() {
                 ],
                 false,
             ),
+            // 11. Boundary without `content_part.done` ending on a newline-only part -> `"alpha\n\n"`.
+            make_stream("m11", &[(&["alpha"], "alpha", None), (&["\n"], "\n", None)], false),
+            // 12. Boundary without `content_part.done` across consecutive newline-only parts -> `"alpha\n\n\nbeta"`.
+            make_stream(
+                "m12",
+                &[
+                    (&["alpha"], "alpha", None),
+                    (&["\n"], "\n", None),
+                    (&["\n"], "\n", None),
+                    (&["beta"], "beta", Some((0, 4))),
+                ],
+                false,
+            ),
         ];
 
         let n_cases = cases.len();
@@ -950,6 +963,8 @@ async fn openai_responses_sse_respects_existing_boundary_newlines() {
             ("alpha\n\nbeta", Some((7, 11))),
             ("alpha\n\nbeta", Some((7, 11))),
             ("alpha\n\nbeta", Some((7, 11))),
+            ("alpha\n\n", None),
+            ("alpha\n\n\nbeta", Some((8, 12))),
         ];
 
         for (i, (exp_text, exp_ann)) in expected.iter().enumerate() {

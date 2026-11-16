@@ -509,6 +509,14 @@ function M.new_parser(sink)
 	local has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
 		false, false, false, nil, 0
 
+	local function flush_boundary_sep()
+		if in_newline_only_boundary and trailing_nl < #TEXT_PART_SEP then
+			sink({ type = "text_delta", delta = string.rep("\n", #TEXT_PART_SEP - trailing_nl) })
+			trailing_nl = #TEXT_PART_SEP
+		end
+		in_newline_only_boundary = false
+	end
+
 	local function emit_text_delta(d)
 		local delta = d.delta
 		if type(delta) ~= "string" or delta == "" then
@@ -518,6 +526,9 @@ function M.new_parser(sink)
 			return
 		end
 		local key = tostring(d.item_id or "") .. ":" .. tostring(d.content_index or 0)
+		if last_text_key ~= nil and last_text_key ~= key then
+			flush_boundary_sep()
+		end
 		local at_boundary = has_text_part and (need_part_sep or (last_text_key ~= nil and last_text_key ~= key))
 		if at_boundary then
 			local leading_nl = count_leading_newlines(delta)
@@ -562,6 +573,7 @@ function M.new_parser(sink)
 		if t == "response.output_item.added" then
 			local item = d.item or {}
 			if item.type == "message" then
+				flush_boundary_sep()
 				has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
 					false, false, false, nil, 0
 			elseif item.type == "function_call" or item.type == "custom_tool_call" then
@@ -598,11 +610,7 @@ function M.new_parser(sink)
 		elseif t == "response.content_part.done" then
 			local part_type = type(d.part) == "table" and d.part.type or nil
 			if has_text_part and (part_type == nil or part_type == "output_text" or part_type == "refusal") then
-				if in_newline_only_boundary and trailing_nl < #TEXT_PART_SEP then
-					sink({ type = "text_delta", delta = string.rep("\n", #TEXT_PART_SEP - trailing_nl) })
-					trailing_nl = #TEXT_PART_SEP
-				end
-				in_newline_only_boundary = false
+				flush_boundary_sep()
 				need_part_sep = true
 			end
 		elseif t == "response.reasoning_summary_text.delta" or t == "response.reasoning_text.delta" then
@@ -629,6 +637,7 @@ function M.new_parser(sink)
 					{ type = "thinking", text = table.concat(parts, "\n\n"), signature = mare.json.encode(item) }
 				)
 			elseif item.type == "message" then
+				flush_boundary_sep()
 				has_text_part, need_part_sep, in_newline_only_boundary, last_text_key, trailing_nl =
 					false, false, false, nil, 0
 				local parts, citations, annotations, offset, part_trailing_nl = {}, {}, {}, 0, 0
