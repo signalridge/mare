@@ -1183,8 +1183,115 @@ async fn google_gemini3_sse_roundtrip_preserves_signed_empty_part_boundary() {
     .await
 }
 
+fn google_sse(chunks: &[Value]) -> String {
+    chunks.iter().map(|c| format!("data: {c}\n\n")).collect()
+}
+
+/// Ref: pi `packages/ai/test/google-thinking-signature.test.ts:23` (later deltas omit the
+/// signature) and `src/api/google-shared.ts:135` (never merge signatures across parts); Google
+/// thought-signature docs (keep each signature on its own part). Multi-chunk SSE -> next request.
+#[tokio::test]
+async fn google_gemini3_sse_roundtrip_keeps_streamed_thinking_and_same_signature_parts_apart() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        let (s1, s2) = ("AAAAAAAAAAAAAAAAAAAAAA==", "BBBBBBBBBBBBBBBBBBBBBB==");
+        let part = |p: Value| json!({ "candidates": [{ "content": { "role": "model", "parts": [p] } }] });
+        let sse = google_sse(&[
+            // signed first thinking delta, unsigned continuation (pi: signature only on the first)
+            part(json!({ "text": "one ", "thought": true, "thoughtSignature": s1 })),
+            part(json!({ "text": "two", "thought": true })),
+            // a signature-only empty part, then an independent part carrying the same signature
+            part(json!({ "text": "", "thoughtSignature": s2 })),
+            part(json!({ "text": "Answer", "thoughtSignature": s2 })),
+            part(json!({ "text": " more" })),
+            // a further independent signed part, again with the same opaque value
+            json!({
+                "candidates": [{ "content": { "role": "model", "parts": [{ "text": "Again", "thoughtSignature": s2 }] }, "finishReason": "STOP" }],
+                "usageMetadata": { "promptTokenCount": 5, "candidatesTokenCount": 5 }
+            }),
+        ]);
+        server.route("/google", vec![Resp::sse(sse), Resp::sse(fixture("google.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+
+        let first = ask(&h, "google/gemini-3-pro-preview").await;
+        let history = json!([
+            { "role": "user", "content": [{ "type": "text", "text": "go" }] },
+            first,
+            { "role": "user", "content": [{ "type": "text", "text": "next" }] }
+        ]);
+        stream_with_history(&h, "google/gemini-3-pro-preview", history, None).await;
+        let req = server.requests().pop().unwrap().json();
+        assert_eq!(
+            req["contents"][1]["parts"],
+            json!([
+                { "text": "one two", "thought": true, "thoughtSignature": s1 },
+                { "text": "", "thoughtSignature": s2 },
+                { "text": "Answer more", "thoughtSignature": s2 },
+                { "text": "Again", "thoughtSignature": s2 }
+            ]),
+            "streamed thinking must survive replay and same-signature parts must stay separate"
+        );
+
+        h.shutdown().await;
+    })
+    .await
+}
+
+/// Google: the first function call of each step must carry a signature; a signature on a text
+/// or thinking part does not stand in for it (thought-signatures docs, function calling
+/// "parallel" example: first call signed, later ones as returned).
+#[tokio::test]
+async fn google_gemini3_first_function_call_gets_fallback_even_when_other_parts_are_signed() {
+    local(async {
+        let mut env = TestEnv::new().await;
+        let server = MockServer::start().await;
+        server.route("/google", vec![Resp::sse(fixture("google.sse")), Resp::sse(fixture("google.sse"))]);
+        let h = provider_host(&mut env, &server, json!({})).await;
+        let sig = "AAAAAAAAAAAAAAAAAAAAAA==";
+        let later = "CCCCCCCCCCCCCCCCCCCCCC==";
+        let call = |id: &str, s: Option<&str>| {
+            let mut c = json!({ "type": "tool_call", "id": id, "name": "read", "arguments": { "path": id } });
+            if let Some(s) = s {
+                c["signature"] = json!(s);
+            }
+            c
+        };
+        let result = |id: &str| json!({ "role": "tool_result", "tool_call_id": id, "tool_name": "read", "content": [{ "type": "text", "text": "ok" }] });
+        let cases = [
+            // signed text, unsigned first call
+            (json!([{ "type": "text", "text": "Reading.", "signature": sig }, call("c1", None)]), vec!["skip_thought_signature_validator"]),
+            // unsigned first call, signed later parallel call
+            (json!([call("c1", None), call("c2", Some(later))]), vec!["skip_thought_signature_validator", later]),
+        ];
+        for (content, want) in cases {
+            let mut history = vec![
+                json!({ "role": "user", "content": [{ "type": "text", "text": "go" }] }),
+                json!({ "role": "assistant", "provider": "google", "model": "gemini-3-pro-preview", "content": content }),
+            ];
+            for id in ["c1", "c2"].iter().take(want.len()) {
+                history.push(result(id));
+            }
+            stream_with_history(&h, "google/gemini-3-pro-preview", json!(history), Some(read_tool_decl())).await;
+            let req = server.requests().pop().unwrap().json();
+            let sigs: Vec<&str> = req["contents"][1]["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|p| p.get("functionCall").is_some())
+                .map(|p| p["thoughtSignature"].as_str().unwrap_or("<none>"))
+                .collect();
+            assert_eq!(sigs, want, "{req}");
+        }
+
+        h.shutdown().await;
+    })
+    .await
+}
+
 /// Ref: Kimi Code `packages/core/test/llm/google-genai/fixtures/decode/{function-call,text-and-thought-signatures}.ts`
-/// & `encode/{gemini-3-signatures-and-media,gemini-2-tool-history}.ts` (parsed from disk at test runtime).
+/// (decode fixtures parsed from disk at test runtime) & `encode/{gemini-3-signatures-and-media,gemini-2-tool-history}.ts`
+/// (encode scenarios ported by hand, see below).
 #[tokio::test]
 async fn kimi_google_genai_fixtures_decode_and_encode() {
     local(async {
@@ -1199,11 +1306,6 @@ async fn kimi_google_genai_fixtures_decode_and_encode() {
         let ts_resp_raw = extract_ts_const_block(&ts_ts, "response")
             .replace("usageMetadata,", &format!("usageMetadata: {ts_usage},"));
         let ts_resp = js_literal_to_json(&ts_resp_raw);
-
-        let enc_g3_ts = third_party_fixture("kimi-code/gemini-3-signatures-and-media.ts");
-        assert!(enc_g3_ts.contains("gemini-3-pro-preview") && enc_g3_ts.contains("native-call"));
-        let enc_g2_ts = third_party_fixture("kimi-code/gemini-2-tool-history.ts");
-        assert!(enc_g2_ts.contains("gemini-2.5-flash") && enc_g2_ts.contains("local_call"));
 
         server.route(
             "/google",
@@ -1230,6 +1332,11 @@ async fn kimi_google_genai_fixtures_decode_and_encode() {
         assert_eq!(ts_msg["content"][1]["type"], "thinking");
         assert_eq!(ts_msg["content"][1]["signature"], "sig-think");
 
+        // Encode cases are ported scenarios, not fixture-driven: Kimi's message model
+        // (toolCalls/extras/rawId, tool-result media) has no 1:1 mare shape and its image parts
+        // belong to PROV-I1, so the call/signature/id expectations of
+        // encode/gemini-3-signatures-and-media.ts:11 and encode/gemini-2-tool-history.ts are
+        // restated here by hand.
         // Encode Gemini 3: native-call with base64 signature preserves id & signature
         let g3_hist = json!([
             { "role": "user", "content": [{ "type": "text", "text": "weather" }] },

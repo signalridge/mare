@@ -115,15 +115,10 @@ function M.convert_messages(messages, model_id)
 			flush_tool_images()
 			local same = (m.provider == nil or m.provider == "google")
 				and (model_id == nil or m.model == nil or m.model == model_id)
-			local turn_has_sig = false
-			if same then
-				for _, b in ipairs(m.content) do
-					if is_valid_thought_signature(b.signature) then
-						turn_has_sig = true
-						break
-					end
-				end
-			end
+			-- Google requires the first function call of each step to carry a signature; a
+			-- signature on another part does not stand in for it. Later parallel calls are
+			-- replayed as received (normally unsigned).
+			local first_call = true
 			local parts = {}
 			for _, b in ipairs(m.content) do
 				local sig = (same and is_valid_thought_signature(b.signature)) and b.signature or nil
@@ -147,9 +142,10 @@ function M.convert_messages(messages, model_id)
 						fc.id = b.id
 					end
 					local call_sig = sig
-					if call_sig == nil and need_sig and not turn_has_sig then
+					if call_sig == nil and need_sig and first_call then
 						call_sig = "skip_thought_signature_validator"
 					end
+					first_call = false
 					parts[#parts + 1] = {
 						functionCall = fc,
 						thoughtSignature = call_sig,
@@ -356,13 +352,29 @@ function M.new_parser(sink, on_error)
 		return id
 	end
 
-	local function last_of(kind, sig)
+	-- Part boundaries. A delta continues the last block of its kind (backends may sign only
+	-- the first delta of a part, or only the last — pi google-shared.ts retainThoughtSignature),
+	-- except that two signed deltas are two parts whatever their opaque values, and a
+	-- signature-only empty part is complete on its own. Identity never comes from signature
+	-- values.
+	local open_has_text = false
+	local function block_for(kind, sig, text)
 		local b = P.content[#P.content]
-		if b and b.type == kind and (b.signature == sig) then
-			return b
+		local continues = b ~= nil
+			and b.type == kind
+			and not (sig and b.signature)
+			and not (b.signature and not open_has_text)
+		if not continues then
+			b = stream.stream_record({ type = kind, text = "" }, { "text" })
+			P.content[#P.content + 1] = b
+			open_has_text = false
 		end
-		b = stream.stream_record({ type = kind, text = "" }, { "text" })
-		P.content[#P.content + 1] = b
+		if sig then
+			b.signature = sig
+		end
+		if text ~= "" then
+			open_has_text = true
+		end
 		return b
 	end
 
@@ -454,11 +466,12 @@ function M.new_parser(sink, on_error)
 					end
 				elseif part.text ~= nil then
 					local kind = part.thought and "thinking" or "text"
-					local b = last_of(kind, part.thoughtSignature)
-					stream.stream_append(b, "text", part.text)
-					if part.thoughtSignature then
-						b.signature = part.thoughtSignature
+					local sig = part.thoughtSignature
+					if type(sig) ~= "string" or sig == "" then
+						sig = nil
 					end
+					local b = block_for(kind, sig, part.text)
+					stream.stream_append(b, "text", part.text)
 					if part.text ~= "" then
 						sink({ type = kind == "thinking" and "thinking_delta" or "text_delta", delta = part.text })
 					end
