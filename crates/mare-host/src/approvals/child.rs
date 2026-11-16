@@ -417,6 +417,26 @@ impl Host {
             let answer_policy = answer_policy.borrow().clone();
             async move {
                 c["approval_binding"] = mare_shared::lua::lua_to_json(&lua, Value::Table(binding))?;
+                // Shared rules answer before the policy's allow can (SPEC 5.9.0): a shared deny or a
+                // failed rule check is the answer, so the approval audit never records an allow
+                // that the post-answer re-check then has to overturn. The re-check stays.
+                let rule_vote = if c["protected_arguments"] == true {
+                    Ok(None)
+                } else {
+                    shared_rule::resolve_request(&host, shares_rules, &c, &i).await
+                };
+                let maybe_rule_allow = match rule_vote {
+                    Ok(Some(mut vote)) if vote["decision"] != "allow" => {
+                        vote["source"] = "rule".into();
+                        return mare_shared::lua::json_to_lua(&lua, &vote);
+                    }
+                    Ok(maybe_rule_allow) => maybe_rule_allow,
+                    Err(e) => {
+                        let mut vote = child_unavailable(&format!("parent permission rule check failed: {e}"));
+                        vote["source"] = "error".into();
+                        return mare_shared::lua::json_to_lua(&lua, &vote);
+                    }
+                };
                 let has_host = host.kernel.listener_count("tool/approval-host") > 0;
                 if !has_host
                     && !effective_review_required
@@ -430,18 +450,8 @@ impl Host {
                     }
                     return mare_shared::lua::json_to_lua(&lua, &vote);
                 }
-                let rule_vote = if c["protected_arguments"] == true {
-                    Ok(None)
-                } else {
-                    shared_rule::resolve_request(&host, shares_rules, &c, &i).await
-                };
-                let (mut vote, source) = match rule_vote {
-                    Ok(Some(vote)) if vote["decision"] != "allow" => (vote, "rule"),
-                    Ok(maybe_rule_allow) => {
-                        host.decide_child_approval(&c, &i, &v, maybe_rule_allow, effective_review_required).await?
-                    }
-                    Err(e) => (child_unavailable(&format!("parent permission rule check failed: {e}")), "error"),
-                };
+                let (mut vote, source) =
+                    host.decide_child_approval(&c, &i, &v, maybe_rule_allow, effective_review_required).await?;
                 // The shared gate preserves the answerer's provenance unless it replaces
                 // that answer with a policy, cancellation or reviewer decision.
                 vote["source"] = source.into();

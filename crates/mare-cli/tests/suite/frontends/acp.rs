@@ -1155,7 +1155,10 @@ fn acp_allow_always_only_widens_a_request_that_offered_it() {
         write(turn_dir.join("a.txt")),
         request(&session_dir, "session"),
         write(session_dir.join("b.txt")),
-        { "text": "done" }
+        { "text": "done" },
+        // a later prompt in the same ACP session: the session grant still covers the directory
+        write(session_dir.join("c.txt")),
+        { "text": "done again" }
     ]);
     let script_path = home.path().join("faux.json");
     std::fs::write(&script_path, script.to_string()).unwrap();
@@ -1195,6 +1198,16 @@ fn acp_allow_always_only_widens_a_request_that_offered_it() {
         std::fs::read_to_string(session_dir.join("b.txt")).unwrap(),
         "x",
         "the offered allow-always grants the session request"
+    );
+
+    // Codex core/tests/suite/request_permissions.rs:1969: a session grant outlives its turn.
+    let (res, offered) = prompt_answering(&mut rpc, &sid, |_, _| "reject-once");
+    assert_eq!(res["result"]["stopReason"], "end_turn", "{res}");
+    assert!(offered.is_empty(), "the next turn's covered write asks nothing: {offered:?}");
+    assert_eq!(
+        std::fs::read_to_string(session_dir.join("c.txt")).unwrap(),
+        "x",
+        "the session grant from the earlier turn still applies"
     );
 
     drop(rpc);

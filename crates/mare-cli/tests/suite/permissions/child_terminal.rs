@@ -32,7 +32,11 @@ const OBSERVE: &str = r#"
     C:on_local("tool/approval-result", function(ev)
         if ev.origin then seen("recorder", ev) end
     end, { priority = -100 })
-    C:on("tool/approval-result", function() PUBLIC_TX:send(true) end)
+    PUBLIC = {}
+    C:on("tool/approval-result", function(ev)
+        PUBLIC[#PUBLIC + 1] = { id = ev.child_approval_id, decision = ev.decision, source = ev.source }
+        PUBLIC_TX:send(true)
+    end)
     function SPAWN(file)
         local script = {
             { tool_calls = {{ name = "bash", arguments = { command = "touch " .. file, sandbox_permissions = "write:" .. mare.cwd, justification = "write file" } }} },
@@ -64,15 +68,27 @@ fn persisted_rules(env: &TestEnv) -> Vec<serde_json::Value> {
     json.get("rules").and_then(|r| r.as_array()).cloned().unwrap_or_default()
 }
 
-/// Every observation, grouped: (who, id, decision, source).
-async fn seen(h: &mare_host::Host) -> Vec<serde_json::Value> {
-    let raw: String = eval(h, "return mare.json.encode(SEEN)").await;
-    serde_json::from_str(&raw).unwrap()
+/// Every local observation (who, id, decision, source) and every public result (id, decision,
+/// source).
+async fn seen(h: &mare_host::Host) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+    let raw: String = eval(h, "return mare.json.encode({ SEEN, PUBLIC })").await;
+    let both: Vec<Vec<serde_json::Value>> = serde_json::from_str(&raw).unwrap();
+    let mut it = both.into_iter();
+    (it.next().unwrap(), it.next().unwrap_or_default())
 }
 
-fn one_terminal(seen: &[serde_json::Value]) -> (String, String) {
+fn one_terminal((seen, public): &(Vec<serde_json::Value>, Vec<serde_json::Value>)) -> (String, String) {
+    assert!(seen.iter().all(|s| s["id"].is_u64()), "every local result names its approval: {seen:?}");
     let ids: std::collections::BTreeSet<_> = seen.iter().map(|s| s["id"].to_string()).collect();
     assert_eq!(ids.len(), 1, "one approval expected: {seen:?}");
+    // the public event names the same approval and carries the same terminal state
+    assert_eq!(public.len(), 1, "one public result: {public:?}");
+    assert_eq!(public[0]["id"], seen[0]["id"], "public and local results name one approval: {public:?} {seen:?}");
+    assert_eq!(
+        (&public[0]["decision"], &public[0]["source"]),
+        (&seen[0]["decision"], &seen[0]["source"]),
+        "public and local terminal states agree: {public:?} {seen:?}"
+    );
     let states: std::collections::BTreeSet<_> = seen
         .iter()
         .map(|s| (s["decision"].as_str().unwrap().to_owned(), s["source"].as_str().unwrap().to_owned()))
@@ -132,7 +148,7 @@ async fn cancellation_before_publication_wins_with_one_cancelled_result_and_no_r
 async fn result_published_first_is_the_only_terminal(
     grant: &str,
     file: &str,
-) -> (String, String, Vec<serde_json::Value>) {
+) -> (String, String, Vec<serde_json::Value>, serde_json::Value) {
     let env = TestEnv::new().await;
     let h = env
         .host()
@@ -144,9 +160,13 @@ async fn result_published_first_is_the_only_terminal(
     exec(&h, OBSERVE).await;
     exec(&h, &format!(r#"
         PAUSE_RESULT = true
+        SHOWN = mare.json.null
         C:on("tool/approval-host", function(call, info, verdict)
             local answer = {{ decision = "allow", grant = "{grant}", source = "user", human_approval = mare.crypto.random_hex(32) }}
-            if answer.grant == "allow_amend" then answer.amendment = verdict and verdict.amendment or nil end
+            if answer.grant == "allow_amend" then
+                answer.amendment = verdict and verdict.amendment or nil
+                SHOWN = answer.amendment
+            end
             return answer
         end)
         local child = SPAWN("{file}")
@@ -157,20 +177,38 @@ async fn result_published_first_is_the_only_terminal(
     "#)).await;
     let seen = seen(&h).await;
     let (decision, source) = one_terminal(&seen);
+    let shown: serde_json::Value =
+        serde_json::from_str(&eval::<String>(&h, "return mare.json.encode(SHOWN)").await).unwrap();
     let rules = persisted_rules(&env);
     h.shutdown().await;
-    (decision, source, rules)
+    (decision, source, rules, shown)
+}
+
+/// The rule as the dialog showed it, minus the child's display text (what "remember" stores).
+fn normalized(rule: &serde_json::Value) -> serde_json::Value {
+    let mut rule = rule.clone();
+    if let Some(o) = rule.as_object_mut() {
+        o.remove("description");
+    }
+    rule
 }
 
 #[tokio::test]
 async fn result_published_before_cancellation_stays_the_only_terminal_and_saves_the_rule() {
     local(async {
-        let (decision, _source, rules) =
+        let (decision, _source, rules, shown) =
             result_published_first_is_the_only_terminal("allow_amend", "amend-first.txt").await;
         assert_eq!(decision, "allow_amend");
-        assert_eq!(rules.len(), 1, "the approved rule is saved even though the child was cancelled later: {rules:?}");
+        assert!(shown.is_object(), "the dialog showed a rule: {shown}");
+        // the saved rule is exactly the approved one (argv prefix, cwd, scope...), not a wider one
+        assert_eq!(
+            rules.iter().map(normalized).collect::<Vec<_>>(),
+            vec![normalized(&shown)],
+            "the approved rule is saved as shown even though the child was cancelled later"
+        );
 
-        let (decision, _source, rules) = result_published_first_is_the_only_terminal("allow", "allow-first.txt").await;
+        let (decision, _source, rules, _) =
+            result_published_first_is_the_only_terminal("allow", "allow-first.txt").await;
         assert_eq!(decision, "allow");
         assert!(rules.is_empty(), "a plain allow remembers nothing: {rules:?}");
     })

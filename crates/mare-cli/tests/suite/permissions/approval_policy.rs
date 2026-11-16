@@ -1176,18 +1176,29 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
         exec(&h, r#"
             local recheck_entered_tx, recheck_entered_rx = mare.task.channel()
             local recheck_release_tx, recheck_release_rx = mare.task.channel()
-            local calls = 0
+            local public_tx, public_rx = mare.task.channel()
+            local answered, paused = false, false
+            RESULTS = {}
             local perms = C:service("permissions")
             local orig_verdict = perms.rule_verdict
             perms.rule_verdict = function(self, caller, call, info)
-                calls = calls + 1
-                if calls == 2 then
+                -- the first rule check after the answer is the post-answer re-check
+                if answered and not paused then
+                    paused = true
                     recheck_entered_tx:send(true)
                     recheck_release_rx:recv()
                 end
                 return orig_verdict(self, caller, call, info)
             end
+            C:on_local("tool/approval-result", function(ev)
+                if ev.origin then
+                    RESULTS[#RESULTS + 1] = { id = ev.child_approval_id, decision = ev.decision, source = ev.source }
+                end
+            end, { priority = -100 })
+            -- the public result is the last thing the parent publishes for the approval
+            C:on("tool/approval-result", function() public_tx:send(true) end)
             C:on("tool/approval-host", function(call, info, verdict)
+                answered = true
                 return {
                     decision = "allow",
                     grant = "allow_amend",
@@ -1211,7 +1222,14 @@ async fn child_cancellation_during_rule_recheck_never_persists_amendment() {
             local ok, err = pcall(function() return child:wait() end)
             recheck_release_tx:send(true)
             assert(not ok and tostring(err):find("cancelled", 1, true), "expected cancelled child, got: " .. tostring(err))
+            -- hang guard only: wait until the parent has published its final result
+            assert(mare.task.timeout(15000, function() public_rx:recv() end), "no public tool/approval-result")
         "#).await;
+        let results: String = eval(&h, "return mare.json.encode(RESULTS)").await;
+        let results: Vec<serde_json::Value> = serde_json::from_str(&results).unwrap();
+        assert_eq!(results.len(), 1, "exactly one terminal result for the approval: {results:?}");
+        assert!(results[0]["id"].is_number() || results[0]["id"].is_string(), "{results:?}");
+        assert_eq!((results[0]["decision"].as_str(), results[0]["source"].as_str()), (Some("deny"), Some("cancelled")), "{results:?}");
         assert!(!env.cwd.join("recheck-cancel-child.txt").exists());
         let perms_path = env.home.path().join("state/permissions.json");
         if perms_path.exists() {
@@ -2501,14 +2519,14 @@ async fn parent_tool_approval_allow_does_not_bypass_shared_deny_rule_for_child()
                     },
                     "approvals": { "policy": "untrusted", "review_all": false }
                 }
-            }))
-            .no_session();
+            }));
         b.opts.project_trusted = true;
         let h = b.build().await;
         expose(&h);
         // The child's write reaches the parent's policy gate, which allows it with no host to
-        // ask; the shared forbidden rule must still decide (SPEC 5.9.0: only the answer can
-        // allow, and after it only deny/narrow). Observe the path, not just the missing file.
+        // ask; the shared forbidden rule must decide before that allow answers (SPEC 5.9.0), so
+        // the parent's approval audit never records an allow for the call. Observe the path and
+        // the audit (session on), not just the missing file.
         let observed: String = eval(
             &h,
             r#"
@@ -2537,7 +2555,15 @@ async fn parent_tool_approval_allow_does_not_bypass_shared_deny_rule_for_child()
             for _, m in ipairs(res.messages or {}) do
                 if m.role == "tool_result" then tool_result = { is_error = m.is_error == true } end
             end
-            return mare.json.encode({ gate_calls = gate_calls, results = results, tool_result = tool_result })
+            -- the parent's approval audit for the child's tool call: asked (call id) -> decided
+            local asked, decided = {}, {}
+            for _, r in ipairs(S:records(nil, "approval/asked")) do
+                if r.category == "tool" then asked[r.id] = r.call_id end
+            end
+            for _, r in ipairs(S:records(nil, "approval/decided")) do
+                if asked[r.id] then decided[#decided + 1] = r.result.decision end
+            end
+            return mare.json.encode({ gate_calls = gate_calls, results = results, tool_result = tool_result, decided = decided })
             "#,
         )
         .await;
@@ -2549,6 +2575,11 @@ async fn parent_tool_approval_allow_does_not_bypass_shared_deny_rule_for_child()
             "the shared rule, not the gate's allow, decides the child's call: {observed}"
         );
         assert_eq!(observed["tool_result"], json!({ "is_error": true }), "{observed}");
+        assert_eq!(
+            observed["decided"],
+            json!(["deny"]),
+            "the approval audit records the shared rule's deny, never the gate's allow: {observed}"
+        );
         assert!(!env.cwd.join("child-shared-deny.txt").exists());
         h.shutdown().await;
     })
