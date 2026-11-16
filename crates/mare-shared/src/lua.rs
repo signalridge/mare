@@ -1202,17 +1202,18 @@ pub fn copy_json_metadata(lua: &Lua, source: &Value, target: &Value) -> mlua::Re
 
 /// Give the Lua value the empty-container shapes of `shaped` (its JSON after
 /// schema::shape_empty): an empty table where `shaped` has `[]` gets the array mark, one where it
-/// has `{}` loses it. The tables themselves are kept (identity, callbacks), only marked. One
-/// empty table in two positions that need different shapes is replaced, in the position that
-/// differs, by a new empty table of that shape; `shapes` carries what each table was given
-/// across the calls of one delivery. A top-level value has no parent to replace it in: an error.
+/// has `{}` loses it. The tables themselves are kept (identity, callbacks), only marked. A table
+/// reached again in a place that needs different shapes below it (one table shared by two
+/// places) is replaced there, inside its parent, by a copy marked for that place; `ShapeMarks`
+/// carries what each table was given across the calls of one delivery. A top-level value has no
+/// parent to replace it in: an error.
 pub fn apply_shape(lua: &Lua, value: &Value, shaped: &serde_json::Value) -> mlua::Result<()> {
     apply_shape_with(lua, value, shaped, &mut ShapeMarks::default())
 }
 
-/// The shapes given to empty tables during one delivery (see [`apply_shape`]).
+/// What each table was shaped as during one delivery (see [`apply_shape`]).
 #[derive(Default)]
-pub struct ShapeMarks(std::collections::HashMap<usize, bool>);
+pub struct ShapeMarks(std::collections::HashMap<usize, serde_json::Value>);
 
 pub fn apply_shape_with(
     lua: &Lua,
@@ -1220,38 +1221,50 @@ pub fn apply_shape_with(
     shaped: &serde_json::Value,
     marks: &mut ShapeMarks,
 ) -> mlua::Result<()> {
-    if let Some(conflict) = mark(lua, value, shaped, marks)? {
-        return Err(rt_err(format!(
-            "one empty table is passed where both an array and an object are expected ({conflict})"
-        )));
+    if !mark(lua, value, shaped, marks)? {
+        return Err(rt_err("one table is passed in two places that need different shapes"));
     }
     Ok(())
 }
 
-/// The wanted shape of an empty table position, if `shaped` says one.
-fn wanted(shaped: &serde_json::Value) -> Option<bool> {
-    match shaped {
-        serde_json::Value::Array(items) if items.is_empty() => Some(true),
-        serde_json::Value::Object(map) if map.is_empty() => Some(false),
-        _ => None,
+/// A copy of `table` (nested tables copied, other values shared) to mark for another place.
+fn copy_table(lua: &Lua, table: &Table) -> mlua::Result<Table> {
+    let copy = lua.create_table()?;
+    for pair in table.pairs::<Value, Value>() {
+        let (key, value) = pair?;
+        let value = match value {
+            Value::Table(inner) => Value::Table(copy_table(lua, &inner)?),
+            other => other,
+        };
+        copy.raw_set(key, value)?;
     }
+    copy.set_metatable(table.metatable())?;
+    Ok(copy)
 }
 
-/// Marks `value`; Some(description) when this very table was already given the other shape.
-fn mark(lua: &Lua, value: &Value, shaped: &serde_json::Value, marks: &mut ShapeMarks) -> mlua::Result<Option<String>> {
-    let Value::Table(table) = value else { return Ok(None) };
-    if let Some(array) = wanted(shaped) {
-        if !table.is_empty() {
-            return Ok(None);
+/// Marks `value` for `shaped`; false when this very table was already marked for different
+/// shapes (the caller replaces it with a copy).
+fn mark(lua: &Lua, value: &Value, shaped: &serde_json::Value, marks: &mut ShapeMarks) -> mlua::Result<bool> {
+    let Value::Table(table) = value else { return Ok(true) };
+    let pointer = table.to_pointer() as usize;
+    if let Some(given) = marks.0.get(&pointer) {
+        return Ok(crate::schema::json_equal(given, shaped));
+    }
+    marks.0.insert(pointer, shaped.clone());
+    match shaped {
+        serde_json::Value::Array(items) if items.is_empty() => {
+            if table.is_empty() {
+                table.set_metatable(Some(lua.array_metatable()))?;
+            }
+            return Ok(true);
         }
-        let pointer = table.to_pointer() as usize;
-        match marks.0.get(&pointer) {
-            Some(given) if *given != array => return Ok(Some(if array { "array" } else { "object" }.to_owned())),
-            _ => {}
+        serde_json::Value::Object(map) if map.is_empty() => {
+            if table.is_empty() && table.metatable().is_some_and(|meta| meta == lua.array_metatable()) {
+                table.set_metatable(None)?;
+            }
+            return Ok(true);
         }
-        marks.0.insert(pointer, array);
-        table.set_metatable(if array { Some(lua.array_metatable()) } else { None })?;
-        return Ok(None);
+        _ => {}
     }
     let children: Vec<(Value, &serde_json::Value)> = match shaped {
         serde_json::Value::Object(map) => map
@@ -1261,20 +1274,19 @@ fn mark(lua: &Lua, value: &Value, shaped: &serde_json::Value, marks: &mut ShapeM
         serde_json::Value::Array(items) => {
             items.iter().enumerate().map(|(i, child)| (Value::Integer(i as i64 + 1), child)).collect()
         }
-        _ => return Ok(None),
+        _ => return Ok(true),
     };
     for (key, child) in children {
         let field = table.raw_get::<Value>(key.clone())?;
-        if mark(lua, &field, child, marks)?.is_some() {
-            // the shared table keeps its first shape; this position gets its own empty table
-            let fresh = lua.create_table()?;
-            if wanted(child) == Some(true) {
-                fresh.set_metatable(Some(lua.array_metatable()))?;
-            }
-            table.raw_set(key, fresh)?;
+        if !mark(lua, &field, child, marks)? {
+            // shared with a place that needs other shapes: this place gets its own copy
+            let Value::Table(shared) = field else { continue };
+            let copy = Value::Table(copy_table(lua, &shared)?);
+            mark(lua, &copy, child, marks)?;
+            table.raw_set(key, copy)?;
         }
     }
-    Ok(None)
+    Ok(true)
 }
 
 #[cfg(test)]

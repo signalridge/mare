@@ -617,10 +617,20 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
             local list = { type = 'object', properties = { data = { type = 'array', items = { type = 'string' } },
                 meta = { type = 'object', additionalProperties = { type = 'string' } }, any = {} },
                 required = { 'data', 'meta' }, additionalProperties = false }
+            local pair = { type = 'object', properties = {
+                a = { type = 'object', properties = { item = { type = 'array' } }, required = { 'item' } },
+                b = { type = 'object', properties = { item = { type = 'object' } }, required = { 'item' } } },
+                required = { 'a', 'b' }, additionalProperties = false }
             REMOVE = C:provide('shape', {
                 list = function() return { data = {}, meta = mare.json.array(), any = {} } end,
                 -- one empty table in two positions that need different shapes
                 shared = function() local x = {} return { data = x, meta = x } end,
+                -- a shared non-empty parent whose empty field needs a different shape in each place
+                nested = function() local p = { item = {} } return { a = p, b = p } end,
+                nested_in = function(_, _, a, opts)
+                    RECEIVED = mare.json.encode({ a = a, b = opts.b })
+                    return 'ok'
+                end,
                 -- the provider records what it received, before any result shaping
                 tags = function(_, _, tags, opts)
                     RECEIVED = mare.json.encode({ tags = tags, labels = opts.labels })
@@ -629,6 +639,10 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
             }, { contract = { methods = {
                 list = { doc = 'l', expose = 'both', result = list },
                 shared = { doc = 's', expose = 'both', result = list },
+                nested = { doc = 'n', expose = 'both', result = pair },
+                nested_in = { doc = 'n', expose = 'both', order = { 'a', '...' }, result = { type = 'string' },
+                    params = { type = 'object', properties = { a = pair.properties.a, b = pair.properties.b },
+                        required = { 'a', 'b' }, additionalProperties = false } },
                 tags = { doc = 't', expose = 'both', order = { 'tags', '...' }, result = list,
                     params = { type = 'object', properties = { tags = { type = 'array', items = { type = 'string' } },
                         labels = { type = 'object', additionalProperties = { type = 'string' } } },
@@ -652,6 +666,17 @@ async fn empty_tables_take_the_shape_the_contract_declares() {
         assert_eq!(serde_json::from_str::<serde_json::Value>(&shared).unwrap(), json!({ "data": [], "meta": {} }));
         let aliased: String = eval(&host, "local x = {} P:tags(x, { labels = x }); return RECEIVED").await;
         assert_eq!(serde_json::from_str::<serde_json::Value>(&aliased).unwrap(), json!({ "tags": [], "labels": {} }));
+        // a shared non-empty parent: each place gets its own shape (terra b19a)
+        let nested: String = eval(&host, "return mare.json.encode(P:nested())").await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&nested).unwrap(),
+            json!({ "a": { "item": [] }, "b": { "item": {} } })
+        );
+        let nested_in: String = eval(&host, "local p = { item = {} } P:nested_in(p, { b = p }); return RECEIVED").await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&nested_in).unwrap(),
+            json!({ "a": { "item": [] }, "b": { "item": {} } })
+        );
         // a JSON caller: arrays where the schema says array, objects where it says object; the
         // untyped field keeps the old encoding (an empty table is an object)
         let listed: String = eval(&host, "return mare.json.encode(C:call_service('shape', 'list', {}))").await;

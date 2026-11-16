@@ -612,13 +612,18 @@ pub(crate) fn mark_arguments(lua: &Lua, spec: &MethodSpec, args: &mlua::MultiVal
                         if let (Value::String(key), Some(object)) = (&key, object.as_object())
                             && let Some(shaped) = object.get(key.to_str()?.as_ref() as &str)
                         {
-                            // a field of opts: on a conflict it gets its own table
+                            // a field of opts: shared with another place, it gets its own copy
                             if mare_shared::lua::apply_shape_with(lua, &field, shaped, &mut marks).is_err() {
-                                let fresh = lua.create_table()?;
-                                if shaped.as_array().is_some_and(Vec::is_empty) {
-                                    fresh.set_metatable(Some(mlua::LuaSerdeExt::array_metatable(lua)))?;
-                                }
-                                options.raw_set(key.clone(), fresh)?;
+                                let wrapper = lua.create_table()?;
+                                wrapper.raw_set("v", field.clone())?;
+                                let shaped = serde_json::json!({ "v": shaped });
+                                mare_shared::lua::apply_shape_with(
+                                    lua,
+                                    &Value::Table(wrapper.clone()),
+                                    &shaped,
+                                    &mut marks,
+                                )?;
+                                options.raw_set(key.clone(), wrapper.raw_get::<Value>("v")?)?;
                             }
                         }
                     }
