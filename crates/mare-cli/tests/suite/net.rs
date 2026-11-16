@@ -1378,3 +1378,134 @@ async fn allow_local_true_rejects_fake_ip_via_remote_proxy_and_https_proxy_when_
     })
     .await
 }
+
+// 参考测试：dsh/Codex/Kimi Code 三家均无同类测试
+#[tokio::test]
+async fn concurrent_close_unblocks_stalled_read_and_sse() {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+
+    local(async {
+        fn spawn_stalled_proxy(
+            response_head: &'static [u8],
+        ) -> (u16, Arc<Mutex<Option<String>>>, tokio::sync::oneshot::Receiver<()>) {
+            let res = Arc::new(Mutex::new(None::<String>));
+            let res_srv = res.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = srv.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                let Ok((mut c, _)) = srv.accept() else { return };
+                let mut head = Vec::new();
+                let mut b = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if c.read(&mut b).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(b[0]);
+                }
+                c.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
+                let mut inner = Vec::new();
+                while !inner.ends_with(b"\r\n\r\n") {
+                    if c.read(&mut b).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    inner.push(b[0]);
+                }
+                c.write_all(response_head).unwrap();
+                c.flush().unwrap();
+                c.set_read_timeout(Some(std::time::Duration::from_millis(800))).unwrap();
+                let r = format!("{:?}", c.read(&mut b));
+                *res_srv.lock().unwrap() = Some(r);
+                let _ = tx.send(());
+            });
+            (port, res, rx)
+        }
+
+        let (read_port, read_eof, rx_read) =
+            spawn_stalled_proxy(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n");
+        let (sse_port, sse_eof, rx_sse) =
+            spawn_stalled_proxy(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n");
+
+        mare_binding::netauth::set_resolver_override(Some(std::collections::HashMap::from([(
+            "rebind.test".to_string(),
+            vec!["93.184.216.34".parse().unwrap()],
+        )])));
+        let env = TestEnv::new().await;
+        let h = env.host().no_session().build().await;
+        global(&h, "READ_PROXY", format!("http://127.0.0.1:{read_port}"));
+        global(&h, "SSE_PROXY", format!("http://127.0.0.1:{sse_port}"));
+
+        let (read_close_idx, read_ok, read_err, sse_close_idx, sse_ok, sse_err): (
+            i64,
+            bool,
+            String,
+            i64,
+            bool,
+            String,
+        ) = eval(
+            &h,
+            r#"
+            local ctx = { sandbox = { level = "workspace-write", network = { allow = { "rebind.test" } } } }
+            return mare.exec.run(ctx, function()
+                local function check_close(proxy_url, method_name)
+                    local resp = mare.http.request({
+                        url = "http://rebind.test:8080/stall",
+                        proxy = proxy_url,
+                    })
+                    local ready_tx, ready_rx = mare.task.channel()
+                    local done_tx, done_rx = mare.task.channel()
+                    mare.task.spawn(function()
+                        ready_tx:send(true)
+                        local ok, err = pcall(function() return resp[method_name](resp) end)
+                        done_tx:send({ ok = ok, err = tostring(err) })
+                    end)
+                    assert(ready_rx:recv())
+                    mare.task.sleep(30)
+                    local close_idx = mare.task.select(
+                        function() resp:close(); return "closed" end,
+                        function() mare.task.sleep(500); return "timeout" end
+                    )
+                    local res = done_rx:recv()
+                    return close_idx, res.ok, res.err
+                end
+
+                local c1, ok1, err1 = check_close(READ_PROXY, "read")
+                local c2, ok2, err2 = check_close(SSE_PROXY, "next_event")
+                return c1, ok1, err1, c2, ok2, err2
+            end)
+        "#,
+        )
+        .await;
+        mare_binding::netauth::set_resolver_override(None);
+
+        assert_eq!(read_close_idx, 1, "resp:close() must unblock stalled read() without timing out (err={read_err})");
+        assert!(
+            !read_ok && read_err.contains("aborted"),
+            "stalled read() must abort on close: ok={read_ok}, err={read_err}"
+        );
+        assert_eq!(
+            sse_close_idx, 1,
+            "resp:close() must unblock stalled next_event() without timing out (err={sse_err})"
+        );
+        assert!(
+            !sse_ok && sse_err.contains("aborted"),
+            "stalled next_event() must abort on close: ok={sse_ok}, err={sse_err}"
+        );
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx_read).await.unwrap().unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), rx_sse).await.unwrap().unwrap();
+        assert_eq!(
+            *read_eof.lock().unwrap(),
+            Some("Ok(0)".to_string()),
+            "upstream read proxy socket must see EOF after close()"
+        );
+        assert_eq!(
+            *sse_eof.lock().unwrap(),
+            Some("Ok(0)".to_string()),
+            "upstream SSE proxy socket must see EOF after close()"
+        );
+        h.shutdown().await;
+    })
+    .await
+}

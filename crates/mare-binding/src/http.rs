@@ -41,7 +41,7 @@ pub struct Response {
     headers: Vec<(String, String)>,
     body: AsyncMutex<Option<ByteStream>>,
     sse: AsyncMutex<Option<SseStream>>,
-    cancel: Option<CancellationToken>,
+    close_token: CancellationToken,
     /// set by the UTF-8 guard when the SSE body can't be valid UTF-8
     bad_utf8: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// caps on one SSE line and on one event's accumulated bytes (SPEC §8.1 part one)
@@ -114,10 +114,19 @@ fn stamped(s: ByteStream, last: std::sync::Arc<std::sync::Mutex<std::time::Insta
     }))
 }
 
-/// `next()` on a stream under the cancel token and the idle watchdog: wakes when the idle period
-/// since the last *byte* (not the last parsed event) has passed.
+/// `next()` on a stream under the cancel/close token and the idle watchdog: wakes when the idle
+/// period since the last *byte* (not the last parsed event) has passed, or on cancel/`close()`.
 async fn next_watched<S: Stream + Unpin>(this: &Response, s: &mut S) -> mlua::Result<Option<S::Item>> {
-    let Some(idle) = this.idle else { return cancellable(&this.cancel, s.next()).await };
+    if this.close_token.is_cancelled() {
+        return Err(rt_err("aborted"));
+    }
+    let Some(idle) = this.idle else {
+        return tokio::select! {
+            biased;
+            _ = this.close_token.cancelled() => Err(rt_err("aborted")),
+            v = s.next() => Ok(v),
+        };
+    };
     let mut next = s.next();
     loop {
         let since = this.last_activity.lock().map(|l| l.elapsed()).unwrap_or_default();
@@ -125,16 +134,11 @@ async fn next_watched<S: Stream + Unpin>(this: &Response, s: &mut S) -> mlua::Re
             return Err(rt_err(format!("{TRANSPORT}stream idle for {}s", idle.as_secs())));
         }
         let wait = tokio::time::sleep(idle - since);
-        match &this.cancel {
-            Some(t) => tokio::select! {
-                v = &mut next => return Ok(v),
-                _ = t.cancelled() => return Err(rt_err("aborted")),
-                _ = wait => {}
-            },
-            None => tokio::select! {
-                v = &mut next => return Ok(v),
-                _ = wait => {}
-            },
+        tokio::select! {
+            biased;
+            _ = this.close_token.cancelled() => return Err(rt_err("aborted")),
+            v = &mut next => return Ok(v),
+            _ = wait => {}
         }
     }
 }
@@ -261,6 +265,7 @@ impl UserData for Response {
             }
         });
         m.add_async_method("close", |_, this, ()| async move {
+            this.close_token.cancel();
             this.body.lock().await.take();
             this.sse.lock().await.take();
             Ok(())
@@ -1330,7 +1335,7 @@ async fn request(lua: Lua, opts: Table, authz: Option<crate::exec_ctx::Active>) 
         headers,
         body: AsyncMutex::new(Some(stamped(raw_stream, last_activity.clone()))),
         sse: AsyncMutex::new(None),
-        cancel: tok,
+        close_token: tok.as_ref().map_or_else(CancellationToken::new, CancellationToken::child_token),
         bad_utf8: Default::default(),
         caps,
         idle,
