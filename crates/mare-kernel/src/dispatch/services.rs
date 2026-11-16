@@ -15,6 +15,34 @@ pub(crate) struct Admitted {
     implemented: BTreeSet<String>,
 }
 
+impl Admitted {
+    /// A full contract: its value is reached through the guards. A name-only contract has none.
+    pub(crate) fn full(&self) -> bool {
+        self.contract.full
+    }
+
+    /// The methods the contract declares for Lua callers (lua, spi, both; not remote-only).
+    pub(crate) fn lua_methods(&self) -> Vec<String> {
+        self.contract
+            .methods
+            .iter()
+            .filter(|(_, spec)| spec.expose != super::contracts::Expose::Remote)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    /// The per-method guard the proxy prelude uses (`service_rpc.rs` `guard()`): `typed`,
+    /// `registration`, `enter(...)`, `leave(packed)`, `fail(err)`. None for a name-only contract.
+    pub(crate) fn method_guard(&self, method: &str) -> Option<Table> {
+        self.exports.as_ref().and_then(|exports| exports.guards.get(method).cloned())
+    }
+
+    /// The contract's `registration = true` methods.
+    pub(crate) fn registrations(&self) -> Vec<String> {
+        self.contract.methods.iter().filter(|(_, spec)| spec.registration).map(|(name, _)| name.clone()).collect()
+    }
+}
+
 pub(crate) const PRELUDE: &str = r#"
 -- Service references resolve on every access and every call (SPEC §3.2): a proxy is bound to
 -- (service name, caller ctx), not to one implementation, so when the provider is disposed or

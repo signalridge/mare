@@ -23,7 +23,7 @@ pub(crate) struct ServiceMethod {
 /// every typed method, and the Lua proxy's guard of every method.
 pub(crate) struct ServiceExports {
     methods: BTreeMap<String, ServiceMethod>,
-    guards: BTreeMap<String, Table>,
+    pub(crate) guards: BTreeMap<String, Table>,
 }
 
 pub(crate) struct ProvideOptions {

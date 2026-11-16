@@ -85,6 +85,9 @@ return function(prims)
 
 	-- CK-2: host plugins, outside the plugin tree
 	root:use(require("mare_kernel.plugins.task"))
+	-- mare-api (ck2-interface.md §10): contract admission and the guarded provision; `legacy` routes
+	-- `ctx:provide` here
+	root:use(require("mare_kernel.plugins.contracts"), { prims = prims })
 	local hooks = {}
 	-- mare.Service (mare-fix, ck2-interface.md §11): built once over prims and reachable to
 	-- plugins as `mare.Service` (`cordis.class("X", mare.Service)`)

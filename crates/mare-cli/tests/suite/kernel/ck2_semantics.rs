@@ -165,7 +165,7 @@ end }"#;
 /// tied it to the caller; an explicit release is not released again; a proxy kept past its
 /// owner's end is refused (`inactive_ctx`) before the provider runs.
 #[tokio::test]
-#[ignore = "CK-2: registration ownership on the caller's fiber (effect)"]
+#[ignore = "CK-2: runs on the cordis tree (MARE_CORDIS_TREE=1) until it is the default; passes there (contracts host plugin)"]
 async fn a_callers_registrations_are_its_own_and_end_with_it() {
     local(async {
         let env = TestEnv::new().await;
@@ -203,7 +203,7 @@ end }"#;
 /// M7-1 B7 (Cordis TS tests/service.spec.ts:190/202/216): the provider goes away first; the
 /// release its former caller holds does nothing and never calls into the unloaded provider.
 #[tokio::test]
-#[ignore = "CK-2: registration ownership on the caller's fiber (effect)"]
+#[ignore = "CK-2: runs on the cordis tree (MARE_CORDIS_TREE=1) until it is the default; passes there (contracts host plugin)"]
 async fn a_release_after_its_provider_is_gone_does_nothing() {
     local(async {
         let env = TestEnv::new().await;
