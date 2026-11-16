@@ -48,7 +48,8 @@ return {
 		end
 		ctx:provide("pkg", pkg)
 
-		if ctx.commands then
+		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("pkg", {
 				description = "Packages and extras (lazy.nvim-style panel)",
 				auto_execute = true,
@@ -74,7 +75,7 @@ return {
 					mare.ui.overlay("News", ui.Lines(lines))
 				end,
 			})
-		end
+		end)
 
 		ctx:on("app/ready", function()
 			if mare.mode ~= "tui" or mare.o.news == false then

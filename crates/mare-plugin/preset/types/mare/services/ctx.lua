@@ -241,6 +241,10 @@ function Ctx:call_service(service, method, arguments, opts) end
 ---@overload fun(self: mare.Ctx, name: "ui"): mare.UiService|nil
 ---@overload fun(self: mare.Ctx, name: "update-check"): UpdateCheckService|nil
 ---@overload fun(self: mare.Ctx, name: "usage"): mare.UsageService|nil
+---@overload fun(self: mare.Ctx, names: string[], fn: fun(ctx: mare.Ctx)): fun() stop
+--- `inject({ names }, fn)` (Cordis): run `fn(ctx)` while the named optional services are up — a
+--- child fiber on the cordis tree, undone when one goes away or is replaced; the plugin itself does
+--- not restart. Use it for registrations into an optional service made at apply time.
 ---@param name string
 ---@return mare.InjectedService|nil proxy
 function Ctx:inject(name) end

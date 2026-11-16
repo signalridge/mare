@@ -92,7 +92,8 @@ return {
 			end
 		end
 
-		if ctx.commands then
+		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("agents", {
 				description = "Sub-agents, workflow members, jobs and other sessions",
 				run = function()
@@ -101,6 +102,6 @@ return {
 					end)
 				end,
 			})
-		end
+		end)
 	end,
 }

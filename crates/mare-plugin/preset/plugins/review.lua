@@ -74,7 +74,8 @@ return {
 				ctx:spawn(viewer)
 			end, "review changes: mare's edits per turn, or git unstaged / staged / last commit")
 		end
-		if ctx.commands then
+		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("review", {
 				description = "Review code in a read-only session (/review [sha|base <branch>|<instructions>])",
 				args = "[sha|commit|base|changes|instructions]",
@@ -97,6 +98,6 @@ return {
 					end)
 				end,
 			})
-		end
+		end)
 	end,
 }

@@ -334,7 +334,8 @@ return {
 		-- provided once every method of its contract is defined
 		ctx:provide("usage", usage)
 
-		if ctx.commands then
+		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "commands" }, function(ctx)
 			if ctx.commands.alias then
 				ctx:on("app/ready", function()
 					ctx.commands:alias("cost", "usage") -- Claude Code /cost
@@ -390,6 +391,6 @@ return {
 					return U
 				end,
 			})
-		end
+		end)
 	end,
 }

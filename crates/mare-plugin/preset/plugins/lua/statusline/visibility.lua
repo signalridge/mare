@@ -43,7 +43,8 @@ function M.setup(ctx, cfg)
 		return not hidden[n]
 	end
 
-	if ctx.commands then
+	-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+	ctx:inject({ "commands" }, function(ctx)
 		ctx.commands:register("statusline", {
 			description = "Choose the status bar's segments (saved)",
 			run = function()
@@ -77,7 +78,7 @@ function M.setup(ctx, cfg)
 				end)
 			end,
 		})
-	end
+	end)
 
 	return shown
 end

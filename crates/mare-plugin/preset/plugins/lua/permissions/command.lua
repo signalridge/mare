@@ -69,7 +69,8 @@ return function(D)
 		mare.ui.overlay("Permission log", ui.Lines(lines))
 	end
 
-	if ctx.commands then
+	-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+	ctx:inject({ "commands" }, function(ctx)
 		ctx.commands:register("permission", {
 			description = "Permission preset (read-only / auto / full-access) · /permission log · /permission caps",
 			args = "[read-only|auto|full-access|log|caps]",
@@ -135,7 +136,7 @@ return function(D)
 				end
 			end,
 		})
-	end
+	end)
 
 	---------------------------------------------------------------------------
 	-- service

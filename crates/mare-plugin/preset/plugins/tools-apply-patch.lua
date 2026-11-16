@@ -55,7 +55,8 @@ return {
 		local tools = ctx.tools
 
 		-- usage guide as a system-prompt section, only for models that use apply_patch (GPT family)
-		if ctx.context then
+		-- registered while the optional `context` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "context" }, function(ctx)
 			ctx.context:section({
 				name = "apply_patch",
 				order = 150,
@@ -91,7 +92,7 @@ return {
 					return (model and model.provider == "openai") or id:find("gpt", 1, true) ~= nil
 				end,
 			})
-		end
+		end)
 		tools:register("apply_patch", {
 			side_effect = "write",
 			idempotent = false,

@@ -341,7 +341,8 @@ return {
 			end
 		end
 
-		if ctx.commands then
+		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("diff", {
 				description = "File changes by turn",
 				auto_execute = true,
@@ -359,6 +360,6 @@ return {
 					end)
 				end,
 			})
-		end
+		end)
 	end,
 }

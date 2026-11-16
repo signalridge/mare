@@ -92,7 +92,8 @@ return {
 					{ name = "web " .. kind .. " backends", ok = true, detail = mare.json.encode(rows) }
 			end
 		end)
-		if ctx.commands then
+		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "commands" }, function(ctx)
 			local function valid_mode(mode)
 				return mode == "disabled" or mode == "cached" or mode == "indexed" or mode == "live"
 			end
@@ -147,6 +148,6 @@ return {
 					return table.concat(lines, "\n")
 				end,
 			})
-		end
+		end)
 	end,
 }

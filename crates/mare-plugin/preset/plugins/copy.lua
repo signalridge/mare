@@ -324,7 +324,8 @@ return {
 
 		ctx:provide("copy", M)
 
-		if ctx.commands then
+		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("copy", {
 				description = "Copy the last response (/copy N: the Nth-last) — a code block or the whole Markdown",
 				run = function(args)
@@ -334,7 +335,7 @@ return {
 					end)
 				end,
 			})
-		end
+		end)
 		-- a keymap action users can bind, no default key: mare.keymap.set("editor", "<M-c>", "copy.last")
 		local action = mare.keymap.action("copy.last", function()
 			ctx:spawn(function()

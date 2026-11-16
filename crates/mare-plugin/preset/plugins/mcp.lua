@@ -305,7 +305,8 @@ return {
 			end
 			return nil
 		end
-		if ctx.context then
+		-- registered while the optional `context` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "context" }, function(ctx)
 			ctx.context:section({
 				name = "mcp",
 				order = 9500,
@@ -329,7 +330,7 @@ return {
 					return "MCP servers:\n" .. table.concat(lines, "\n")
 				end,
 			})
-		end
+		end)
 
 		local A = require("mcp.actions")(D)
 		local actions, find, state_of, transport_of = A.actions, A.find, A.state_of, A.transport_of
@@ -338,7 +339,8 @@ return {
 
 		-- ---- /mcp ---------------------------------------------------------------------
 
-		if ctx.commands then
+		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "commands" }, function(ctx)
 			ctx.commands:register("mcp", {
 				description = "MCP servers (/mcp [filter], /mcp reconnect|enable|disable|approve|login|logout|tools <server>)",
 				-- the panel and the subcommands load on first use (SPEC §3.2.1: entry layer + lua/)
@@ -357,7 +359,7 @@ return {
 					}, args)
 				end,
 			})
-		end
+		end)
 
 		-- ---- `mare mcp list | list-tools | enable | disable | login` ---------------------
 

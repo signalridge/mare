@@ -52,7 +52,8 @@ return {
 		end
 		describe_tools()
 		ctx:on("kernel/reloaded", describe_tools)
-		if ctx.context then
+		-- registered while the optional `context` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "context" }, function(ctx)
 			for _, sec in pairs(C.prompt_sections or {}) do
 				-- the user layer shadows a plugin's section of the same name; user text is verbatim
 				ctx.context:section({
@@ -68,7 +69,7 @@ return {
 			for name in pairs(C.prompt_removed or {}) do
 				ctx.context:remove(name)
 			end
-		end
+		end)
 		if ctx.commands and C.command_aliases then
 			for short, target in pairs(C.command_aliases) do
 				if ctx.commands.alias then

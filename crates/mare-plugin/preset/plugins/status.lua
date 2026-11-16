@@ -460,14 +460,15 @@ return {
 			end
 		end)
 
-		if ctx.llm then
+		-- registered while the optional `llm` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "llm" }, function(ctx)
 			local ok, m = pcall(function()
 				return ctx.llm:current()
 			end)
 			if ok and type(m) == "table" then
 				model = m.ref
 			end
-		end
+		end)
 
 		ctx:provide("status", {
 			--- get() -> the current state

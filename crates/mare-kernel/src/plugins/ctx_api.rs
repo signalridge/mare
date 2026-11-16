@@ -242,11 +242,38 @@ fn add_service_methods<M: UserDataMethods<Ctx>>(m: &mut M) {
         Ok(remove)
     });
     // ctx:inject(name) -> proxy | nil  (also available as ctx.<name>)
-    m.add_function("inject", |_, (ud, name): (AnyUserData, String)| {
-        let this = ud.borrow::<Ctx>()?;
-        let k = this.k()?;
-        drop(this);
-        k.service_proxy(&name, Value::UserData(ud))
+    // ctx:inject({ name }, fn(ctx)): the Cordis form for work that needs an optional service
+    // (batch-10 CK-2; on the cordis tree it is cordis' child fiber): run fn now, in apply where it
+    // may yield, when every named service is up (this path starts optional dependencies first);
+    // otherwise follow the one named service and run fn when it comes up. Returns a stop function.
+    m.add_async_function("inject", |lua, (ud, arg, func): (AnyUserData, Value, Option<Function>)| async move {
+        let k = ud.borrow::<Ctx>()?.k()?;
+        let names = match (&arg, &func) {
+            (Value::String(name), None) => {
+                let name = name.to_str()?.to_string();
+                return k.service_proxy(&name, Value::UserData(ud));
+            }
+            (Value::Table(names), Some(_)) => names.sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?,
+            _ => return Err(mlua::Error::runtime("ctx:inject takes a service name, or a list of names and a function")),
+        };
+        let func = func.expect("matched above");
+        let noop = lua.create_function(|_, ()| Ok(()))?;
+        if names.iter().all(|n| k.service_available(n)) {
+            mare_shared::lua::call_async::<()>(&lua, &func, ud).await?;
+            return Ok(Value::Function(noop));
+        }
+        let [name] = names.as_slice() else {
+            return Err(mlua::Error::runtime("ctx:inject: only one service can be followed until it is available"));
+        };
+        let follower = lua.create_function(move |_, (_svc, scope): (Value, Value)| func.call::<()>(scope))?;
+        let id = k.with_service(ud.borrow::<Ctx>()?.id, name, follower)?;
+        let w = k.weak();
+        Ok(Value::Function(lua.create_function(move |_, ()| {
+            if let Some(k) = Kernel::from_weak(&w) {
+                k.watcher_stop(id);
+            }
+            Ok(())
+        })?))
     });
     // ctx:with_service(name, fn(svc, scope)) -> stop(): run fn now if the service is available
     // and again for each new provider; what fn registers through svc / scope is withdrawn

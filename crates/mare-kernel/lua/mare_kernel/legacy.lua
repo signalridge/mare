@@ -170,9 +170,17 @@ return function(prims, hooks)
 			end
 			return proxy
 		end
-		function c:inject(name)
+		-- `inject(name)` (old: a proxy) or the Cordis form `inject({ names }, fn)`: a child fiber
+		-- that runs fn with an old-style ctx while the services are up (undone when one goes away
+		-- or is replaced)
+		function c:inject(arg, fn)
+			if type(arg) == "table" and fn ~= nil then
+				return ctx:inject(arg, function(sub)
+					fn(compat(sub, def, owner, config))
+				end)
+			end
 			hit("inject(name)")
-			return read(name)
+			return read(arg)
 		end
 		-- the old `ctx:service(name)`: an unbound view, the caller passes itself
 		-- (`view:method(caller, ...)`)

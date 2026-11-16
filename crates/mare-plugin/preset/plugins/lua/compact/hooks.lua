@@ -210,7 +210,8 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 		end
 	end, { priority = 10 })
 
-	if ctx.commands then
+	-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+	ctx:inject({ "commands" }, function(ctx)
 		-- /context is the context plugin's (its own report view); compaction only provides
 		-- measure({ by_source = true }) for it
 		ctx.commands:register("compact", {
@@ -234,7 +235,7 @@ local function setup_ui_and_command(ctx, S, metrics, compact)
 				end)
 			end,
 		})
-	end
+	end)
 
 	-- the configured model at startup: a budget that doesn't work is reported right away
 	ctx:spawn(function()

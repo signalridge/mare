@@ -173,9 +173,10 @@ return {
 			end)
 		end
 
-		if ctx.commands then
+		-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+		ctx:inject({ "commands" }, function(ctx)
 			require("session.commands")(D)
-		end
+		end)
 		ctx:provide("session", session)
 		D.lifecycle.reset()
 	end,

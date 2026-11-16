@@ -90,7 +90,8 @@ return function(D)
 		end)
 	end
 
-	if ctx.commands then
+	-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+	ctx:inject({ "commands" }, function(ctx)
 		ctx.commands:register("jobs", {
 			description = "Background jobs: view output or stop one",
 			run = function()
@@ -128,5 +129,5 @@ return function(D)
 				end
 			end,
 		})
-	end
+	end)
 end

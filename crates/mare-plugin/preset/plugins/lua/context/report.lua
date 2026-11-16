@@ -272,7 +272,8 @@ return function(D)
 			return context_report(args)
 		end,
 	}
-	if ctx.commands then
+	-- registered while the optional `commands` service is up (a child fiber on the cordis tree)
+	ctx:inject({ "commands" }, function(ctx)
 		ctx.commands:register("context", context_def)
 		-- registered again once every plugin applied, so this one stays on top of a /context
 		-- another plugin registered after it
@@ -281,7 +282,7 @@ return function(D)
 				ctx.commands:register("context", context_def)
 			end
 		end)
-	end
+	end)
 	context.report = function(_, _, args)
 		return context_report(args or "")
 	end
