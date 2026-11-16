@@ -499,7 +499,7 @@ pub(crate) async fn call_service_scoped(
     )
     .await
     {
-        Ok(res) => res.map_err(|e| proto::RpcError { code: codes::INTERNAL_ERROR, message: e.to_string(), data: None }),
+        Ok(res) => res.map_err(failure),
         Err(_) => Err(proto::RpcError {
             code: codes::CANCELLED,
             message: format!("`{service}.{method}` cancelled"),
@@ -525,20 +525,12 @@ pub(crate) async fn call_service_committing(
             data: Some(json!({ "code": "cancelled" })),
         });
     }
-    call_service(host, service, method, args).await.map_err(|e| proto::RpcError {
-        code: codes::INTERNAL_ERROR,
-        message: e.to_string(),
-        data: None,
-    })
+    call_service(host, service, method, args).await.map_err(failure)
 }
 
 /// After a committed switch: the session that is now active, read without a cancellation race.
 pub(crate) async fn committed_session_info(host: &Host) -> Result<J, proto::RpcError> {
-    call_service(host, "session", "info", vec![]).await.map_err(|e| proto::RpcError {
-        code: codes::INTERNAL_ERROR,
-        message: e.to_string(),
-        data: None,
-    })
+    call_service(host, "session", "info", vec![]).await.map_err(failure)
 }
 
 fn ok() -> J {
