@@ -361,7 +361,20 @@ fn post_open_policy_recheck_blocks_directory_renamed_to_git() {
     let err =
         write_file(&sub.join("config"), b"pwned", WriteOptions { policy: Some(&policy), ..Default::default() }, &None)
             .unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "expected PermissionDenied, got: {err:?}");
+    #[cfg(target_os = "linux")]
+    if std::path::Path::new("/proc/self/fd").is_dir() {
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied, "expected PermissionDenied, got: {err:?}");
+    } else {
+        assert!(
+            matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied),
+            "expected NotFound or PermissionDenied without /proc/self/fd, got: {err:?}"
+        );
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert!(
+        matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied),
+        "expected NotFound or PermissionDenied on non-Linux, got: {err:?}"
+    );
     assert_eq!(std::fs::read(ws_git.join("config")).unwrap(), b"original");
 }
 
