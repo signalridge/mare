@@ -32,49 +32,115 @@ return {
 	},
 	provide = { "tools" },
 	optional = { "llm" },
-	config_types = { shell = "string", prelude = { "string", "table" }, powershell = { "string", "boolean" } },
-	config = {
-		edit_mode = "auto", -- "auto" (apply_patch for GPT models, replace otherwise) | "apply_patch" | "replace"
+	config_schema = {
+		edit_mode = {
+			type = "enum",
+			choices = { "auto", "apply_patch", "replace" },
+			default = "auto",
+			desc = 'Edit tool: "auto" (apply_patch for GPT models, replace otherwise), "apply_patch" or "replace".',
+		},
 		-- read before edit (SPEC §5.4, after dsh fs-observation-policy): edit / apply_patch /
 		-- overwriting write need a read of the file in this session, and refuse if it changed since
-		read_before_edit = true,
-		timeout_ms = 600000, -- generic per-tool timeout
-		bash_timeout_ms = 120000,
-		bash_max_timeout_ms = 600000,
-		bash_read_bytes = 4 * 1024 * 1024, -- most output a finished command returns from its job buffer
-		max_lines = MAX_LINES, -- tool output truncation (pi defaults)
-		max_bytes = MAX_BYTES,
-		max_line_chars = 500, -- search output: per-line cap (pi GREP_MAX_LINE_LENGTH)
-		-- read: lines longer than this are cut on a UTF-8 boundary (dsh tool-fs readMaxLineLength 2000)
-		read_max_line_bytes = 2000,
-		image_max_dim = 2000, -- images read by `read` are downscaled to fit
+		read_before_edit = {
+			type = "boolean",
+			default = true,
+			desc = "Require a read of a file in this session before editing or overwriting it.",
+		},
+		timeout_ms = { type = "integer", default = 600000, desc = "Generic per-tool timeout." },
+		bash_timeout_ms = { type = "integer", default = 120000, desc = "Default bash timeout." },
+		bash_max_timeout_ms = { type = "integer", default = 600000, desc = "Largest bash timeout a call may ask for." },
+		bash_read_bytes = {
+			type = "integer",
+			default = 4 * 1024 * 1024,
+			desc = "Most output a finished command returns from its job buffer.",
+		},
+		max_lines = { type = "integer", default = MAX_LINES, desc = "Tool output truncation: lines (pi defaults)." },
+		max_bytes = { type = "integer", default = MAX_BYTES, desc = "Tool output truncation: bytes." },
+		max_line_chars = {
+			type = "integer",
+			default = 500,
+			desc = "Search output: per-line cap (pi GREP_MAX_LINE_LENGTH).",
+		},
+		read_max_line_bytes = {
+			type = "integer",
+			default = 2000,
+			desc = "Read: lines longer than this are cut on a UTF-8 boundary (dsh tool-fs readMaxLineLength).",
+		},
+		image_max_dim = { type = "integer", default = 2000, desc = "Images read by `read` are downscaled to fit." },
 		-- files at or above this size are read by streaming the requested window (dsh tool-fs
 		-- readStreamMinSize); edit / apply_patch refuse larger files (dsh FS_TOO_LARGE)
-		read_stream_min_bytes = 10 * 1024 * 1024,
-		edit_max_bytes = 10 * 1024 * 1024,
+		read_stream_min_bytes = {
+			type = "integer",
+			default = 10 * 1024 * 1024,
+			desc = "Files at or above this size are read by streaming the requested window.",
+		},
+		edit_max_bytes = {
+			type = "integer",
+			default = 10 * 1024 * 1024,
+			desc = "Largest file edit / apply_patch accept.",
+		},
 		-- the persistent shell keeps at most this much of one command's output in memory; the
 		-- rest goes to a spill file (dsh tool-bash-persistent caps its buffer)
-		shell_buffer_bytes = 1024 * 1024,
-		ls_limit = 500, -- default `ls` entry limit
-		live_tail_bytes = 4096, -- running-command output shown in the UI
-		update_interval_ms = 150, -- UI update throttle for running commands
-		cancel_grace_ms = 2000, -- after cancellation, how long a tool may take to stop by itself
-		shell = nil, -- path of the shell; default: $SHELL (bash/zsh) or bash; Windows: Git Bash (SPEC §2.2)
+		shell_buffer_bytes = {
+			type = "integer",
+			default = 1024 * 1024,
+			desc = "Output of one command the persistent shell keeps in memory.",
+		},
+		ls_limit = { type = "integer", default = 500, desc = "Default `ls` entry limit." },
+		live_tail_bytes = { type = "integer", default = 4096, desc = "Running-command output shown in the UI." },
+		update_interval_ms = { type = "integer", default = 150, desc = "UI update throttle for running commands." },
+		cancel_grace_ms = {
+			type = "integer",
+			default = 2000,
+			desc = "After cancellation, how long a tool may take to stop by itself.",
+		},
+		shell = {
+			type = "string",
+			desc = "Path of the shell; default $SHELL (bash/zsh) or bash; Windows: Git Bash (SPEC §2.2).",
+		},
 		-- Windows: also offer a `powershell` tool (pwsh, else Windows PowerShell). "replace" swaps it
 		-- in for the model-facing bash tool (`!cmd` keeps using bash)
-		powershell = "auto", -- "auto" (on Windows) | true | false | "replace"
-		prelude = nil, -- string or list run before every shell command (bash tool, `!cmd`), e.g. 'eval "$(mise env -s bash)"'
+		powershell = {
+			type = { "string", "boolean" },
+			default = "auto",
+			desc = 'PowerShell tool: "auto" (on Windows), true, false or "replace".',
+		},
+		prelude = {
+			type = { "string", "table" },
+			desc = "String or list run before every shell command (bash tool, `!cmd`), e.g. 'eval \"$(mise env -s bash)\"'.",
+		},
 		-- environment for spawned commands (SPEC §3.6 part two.6, dsh scrubbedParentEnv): the parent
 		-- environment minus /KEY|PASSWORD|SECRET|TOKEN/i and MARE_* names. include: names to keep
 		-- anyway (e.g. "GH_TOKEN"); exclude: more names to drop; set: name -> value added after
-		env = { include = {}, exclude = {}, set = {} },
+		env = {
+			type = "object",
+			desc = "Environment of spawned commands.",
+			fields = {
+				include = {
+					type = "list",
+					items = { type = "string" },
+					default = {},
+					desc = "Names to keep despite the scrubbing.",
+				},
+				exclude = { type = "list", items = { type = "string" }, default = {}, desc = "More names to drop." },
+				set = { type = "map", default = {}, desc = "Name to value, added after scrubbing." },
+			},
+		},
 		-- bash runs in one persistent shell per agent (SPEC §8.1 part three, dsh
 		-- shell/tool-bash-persistent): cwd, exported variables and functions carry over; "fresh":
 		-- a new shell for every call, starting in the session directory
-		shell_session = "persistent",
+		shell_session = {
+			type = "string",
+			default = "persistent",
+			desc = '"persistent" (one shell per agent) or "fresh" (a new shell per call).',
+		},
 		-- a command silent this long is returned as "still running" (moved to a background job,
 		-- Codex unified_exec yield; jcode stall hint, once per silence); 0 = only the timeout
-		stall_ms = 30000,
+		stall_ms = {
+			type = "integer",
+			default = 30000,
+			desc = 'A command silent this long is returned as "still running"; 0 = only the timeout.',
+		},
 	},
 	apply = function(ctx, cfg)
 		MAX_LINES, MAX_BYTES = cfg.max_lines, cfg.max_bytes

@@ -8,18 +8,36 @@ return {
 	tags = { "minimal" },
 	provide = { "commands" },
 	optional = { "llm", "theme" },
-	config = {
-		-- open the model picker without touching the input draft (Claude Code: Alt+P)
-		model_picker_key = "<M-p>",
+	config_schema = {
+		model_picker_key = {
+			type = "string",
+			default = "<M-p>",
+			desc = "Open the model picker without touching the input draft (Claude Code: Alt+P).",
+		},
 		-- switch to the next favorite model (`mare.o.favorite_models`), else the next recently
 		-- used one, without opening the picker (SPEC §6.8)
-		model_cycle_key = "<M-m>",
-		-- one supported reasoning-effort level down / up (Codex Alt+, / Alt+.)
-		effort_down_key = "<M-,>",
-		effort_up_key = "<M-.>",
+		model_cycle_key = {
+			type = "string",
+			default = "<M-m>",
+			desc = "Switch to the next favorite (else recently used) model without opening the picker.",
+		},
+		effort_down_key = {
+			type = "string",
+			default = "<M-,>",
+			desc = "One supported reasoning-effort level down (Codex Alt+,).",
+		},
+		effort_up_key = {
+			type = "string",
+			default = "<M-.>",
+			desc = "One supported reasoning-effort level up (Codex Alt+.).",
+		},
 		-- more model parameters on keys: { ["<M-v>"] = "verbosity" } cycles a `cycleable`
 		-- parameter of the current model through its options (llm:cycle_param)
-		param_cycle_keys = {},
+		param_cycle_keys = {
+			type = "map",
+			default = {},
+			desc = "Key to model parameter name that cycles through its options.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local reg = require("commands.registry").create(ctx)

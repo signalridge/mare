@@ -8,11 +8,15 @@ return {
 	name = "update-check",
 	optional = { "ui" },
 	provide = { "update-check" },
-	config = {
-		enabled = true,
-		url = "https://api.github.com/repos/signalridge/mare/releases/latest",
-		interval_hours = 24,
-		timeout_ms = 5000,
+	config_schema = {
+		enabled = { type = "boolean", default = true, desc = "Check for a newer release." },
+		url = {
+			type = "string",
+			default = "https://api.github.com/repos/signalridge/mare/releases/latest",
+			desc = "Release API endpoint to query.",
+		},
+		interval_hours = { type = "number", default = 24, desc = "Hours between checks." },
+		timeout_ms = { type = "integer", default = 5000, desc = "Request timeout in milliseconds." },
 	},
 	apply = function(ctx, cfg)
 		local function enabled()

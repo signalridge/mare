@@ -36,41 +36,88 @@ return {
 	inject = { "agent", "llm" },
 	optional = { "session", "usage", "commands", "context", "tools", "todo" },
 	provide = { "compact" },
-	config_types = {
-		threshold_percent = "number",
-		threshold_tokens = "number",
-		summary_model = "string",
-		summary_max_tokens = "number",
-	},
-	config = {
-		auto = true,
+	config_schema = {
+		auto = { type = "boolean", default = true, desc = "Compact automatically when the threshold is reached." },
 		-- trigger (dsh compaction-basic): min(threshold_ratio × window, window − output reserve −
 		-- headroom_tokens); or an explicit percent / token count, also per model:
 		-- model_thresholds = { ["openai/gpt-6.1-terra"] = { percent = 80, headroom_tokens = 32768 } }
-		threshold_ratio = 0.8,
-		headroom_tokens = 65536,
-		threshold_percent = nil,
-		threshold_tokens = nil,
-		model_thresholds = {},
-		keep_recent_tokens = 20000, -- recent context kept verbatim after a summary (dsh retain)
-		recent_user_tokens = 20000, -- older user messages kept verbatim (Codex / Kimi)
-		stages = { "prune", "offload", "remote", "local" },
+		threshold_ratio = {
+			type = "number",
+			default = 0.8,
+			desc = "Share of the context window that triggers compaction.",
+		},
+		headroom_tokens = {
+			type = "integer",
+			default = 65536,
+			desc = "Tokens kept free of the window besides the output reserve.",
+		},
+		threshold_percent = { type = "number", desc = "Explicit trigger as a percent of the window." },
+		threshold_tokens = { type = "number", desc = "Explicit trigger as a token count." },
+		model_thresholds = { type = "map", default = {}, desc = "Per-model trigger overrides by model ref." },
+		keep_recent_tokens = {
+			type = "integer",
+			default = 20000,
+			desc = "Recent context kept verbatim after a summary (dsh retain).",
+		},
+		recent_user_tokens = {
+			type = "integer",
+			default = 20000,
+			desc = "Older user messages kept verbatim (Codex / Kimi).",
+		},
+		stages = {
+			type = "list",
+			items = { type = "string" },
+			default = { "prune", "offload", "remote", "local" },
+			desc = "Compaction stages, in order.",
+		},
 		-- prune: protect the most recent tokens; only worth it when it saves at least this much
-		prune_protect_tokens = 40000,
-		prune_min_saving_tokens = 20000,
+		prune_protect_tokens = {
+			type = "integer",
+			default = 40000,
+			desc = "Prune stage: most recent tokens left untouched.",
+		},
+		prune_min_saving_tokens = {
+			type = "integer",
+			default = 20000,
+			desc = "Prune stage: least saving that makes it worth running.",
+		},
 		-- dsh compaction-tool-result-pruner defaults (code points): outputs over 8192 keep the
 		-- first 4096 and the last 1024
-		prune_tool_result_chars = 8192,
-		prune_head_chars = 4096,
-		prune_tail_chars = 1024,
-		offload_keep_images = 2, -- the most recent images stay inline
-		remote = true, -- the provider-side compaction stage (can also be removed from `stages`)
-		summary_model = nil, -- e.g. a cheaper model ref for local summaries
-		summary_max_tokens = nil, -- output cap of a summary request; default headroom (dsh)
-		failure_backoff_ms = 30000,
-		failure_backoff_max_ms = 600000,
+		prune_tool_result_chars = {
+			type = "integer",
+			default = 8192,
+			desc = "Tool results longer than this are pruned.",
+		},
+		prune_head_chars = {
+			type = "integer",
+			default = 4096,
+			desc = "Characters kept from the head of a pruned result.",
+		},
+		prune_tail_chars = {
+			type = "integer",
+			default = 1024,
+			desc = "Characters kept from the tail of a pruned result.",
+		},
+		offload_keep_images = { type = "integer", default = 2, desc = "The most recent images stay inline." },
+		remote = {
+			type = "boolean",
+			default = true,
+			desc = "Run the provider-side compaction stage (can also be removed from `stages`).",
+		},
+		summary_model = { type = "string", desc = "Model ref for local summaries, e.g. a cheaper one." },
+		summary_max_tokens = { type = "number", desc = "Output cap of a summary request; default headroom (dsh)." },
+		failure_backoff_ms = { type = "integer", default = 30000, desc = "Initial backoff after a failed compaction." },
+		failure_backoff_max_ms = {
+			type = "integer",
+			default = 600000,
+			desc = "Largest backoff after repeated failures.",
+		},
 		-- dsh scales the retained tail with the model's message budget
-		retain_ratio = 0.16,
+		retain_ratio = {
+			type = "number",
+			default = 0.16,
+			desc = "Share of the message budget retained after a summary.",
+		},
 	},
 	apply = function(ctx, cfg)
 		-- mutable state shared with the implementation modules (lua/compact/*)

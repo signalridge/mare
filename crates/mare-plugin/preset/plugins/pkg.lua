@@ -28,7 +28,9 @@ return {
 	provide = { "pkg" },
 	inject = { "ui" },
 	optional = { "commands" },
-	config = { watch_ms = 2000 },
+	config_schema = {
+		watch_ms = { type = "integer", default = 2000, desc = "Poll interval of the package watcher." },
+	},
 	apply = function(ctx, cfg)
 		local panel = require("pkg.panel").create(ctx)
 		local news = require("pkg.news")

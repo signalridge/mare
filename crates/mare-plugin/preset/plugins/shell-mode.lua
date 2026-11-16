@@ -6,13 +6,25 @@ return {
 	name = "shell-mode",
 	inject = { "tools" },
 	optional = { "agent" },
-	config = {
-		timeout_ms = 600000,
+	config_schema = {
+		timeout_ms = { type = "integer", default = 600000, desc = "Timeout of a `!cmd` command." },
 		-- what the model sees of the output (middle-truncated beyond this)
-		context_max_lines = 2000,
-		context_max_bytes = 50 * 1024,
+		context_max_lines = {
+			type = "integer",
+			default = 2000,
+			desc = "Lines of output the model sees (middle-truncated beyond this).",
+		},
+		context_max_bytes = {
+			type = "integer",
+			default = 50 * 1024,
+			desc = "Bytes of output the model sees (middle-truncated beyond this).",
+		},
 		-- collapsed transcript preview; the expanded view (Ctrl+O) always shows everything
-		preview_lines = 5,
+		preview_lines = {
+			type = "integer",
+			default = 5,
+			desc = "Lines of the collapsed transcript preview; Ctrl+O always shows everything.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local U = mare.ui

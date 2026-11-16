@@ -23,14 +23,26 @@ return {
 	inject = { "agent" },
 	optional = { "commands", "llm" },
 	provide = { "session" },
-	config_types = { picker_looks = "table", picker_segments = "table", picker_split = "table" },
-	config = {
-		branch_summary = true,
-		transcript_poll_ms = 500, -- live refresh of an open sub-session transcript
+	config_schema = {
+		branch_summary = {
+			type = "boolean",
+			default = true,
+			desc = "Summarize the branch left behind when switching branches.",
+		},
+		transcript_poll_ms = {
+			type = "integer",
+			default = 500,
+			desc = "Live refresh of an open sub-session transcript.",
+		},
 		-- resuming a session recorded in another directory (Codex resume_cwd / cwd_prompt.rs):
 		-- "ask" (TUI; headless uses the current one), "current", "session". "session" moves the
 		-- shell there (bash commands run in it); file tools keep the launch directory
-		resume_cwd = "ask",
+		resume_cwd = {
+			type = "enum",
+			choices = { "ask", "current", "session" },
+			default = "ask",
+			desc = "Directory used when resuming a session recorded in another one.",
+		},
 		-- /resume rows (the look is data, session/picker_rows.lua): "comfortable" (Codex and Claude
 		-- Code: the title, then a dim row of time · short id · directory · branch), "dense" (one
 		-- row, Codex's dense view) or "cards" (Kimi's three rows with the last input); Ctrl+L in
@@ -40,10 +52,14 @@ return {
 		-- function(row, info) return text, highlight end }` (row: the session index row; info:
 		-- {current, open = peer name?, crashed, short = short id}). `picker_split`: the list's
 		-- share of a wide picker next to its preview, `{ ratio = 0.5, min = 76 }` by default.
-		picker_style = "comfortable",
-		picker_looks = nil,
-		picker_segments = nil,
-		picker_split = nil,
+		picker_style = {
+			type = "string",
+			default = "comfortable",
+			desc = "Default /resume look: a built-in one or a name from `picker_looks`.",
+		},
+		picker_looks = { type = "map", desc = "Looks to add or replace, by name." },
+		picker_segments = { type = "map", desc = "Custom picker segments by name." },
+		picker_split = { type = "map", desc = "The list's share of a wide picker next to its preview." },
 	},
 	apply = function(ctx, cfg)
 		local S = {

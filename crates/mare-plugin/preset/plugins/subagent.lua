@@ -6,8 +6,12 @@ return {
 	name = "subagent",
 	inject = { "tools" },
 	optional = { "agent" },
-	config = {
-		notify_inline_bytes = 4096,
+	config_schema = {
+		notify_inline_bytes = {
+			type = "integer",
+			default = 4096,
+			desc = "Completion notices include a sub-agent's output up to this size.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local TAG, TAG_PAT = "subagent-output", "subagent%-output"

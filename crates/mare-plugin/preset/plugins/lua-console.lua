@@ -10,8 +10,8 @@ return {
 	name = "lua-console",
 	inject = { "ui" },
 	optional = { "commands" },
-	config = {
-		history_max = 500,
+	config_schema = {
+		history_max = { type = "integer", default = 500, desc = "Most history entries kept." },
 	},
 	apply = function(ctx, cfg)
 		if mare.mode ~= "tui" then

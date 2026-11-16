@@ -72,26 +72,60 @@ return {
 	tags = { "minimal" },
 	provide = { "context" },
 	optional = { "tools", "commands" },
-	config_types = { prompt_dirs = "table" },
-	config = {
+	config_schema = {
 		-- per directory, the first existing name wins: AGENTS.override.md (local override, Codex),
 		-- then AGENTS.md, then CLAUDE.md
-		files = { "AGENTS.override.md", "AGENTS.md", "CLAUDE.md" },
-		project_root_markers = { ".git" }, -- Codex default; {} = only the cwd
-		project_doc_max_bytes = 32 * 1024, -- Codex DEFAULT_PROJECT_DOC_MAX_BYTES
-		skill_dirs = { "~/.config/mare/skills", "~/.agents/skills", ".mare/skills", ".agents/skills" },
+		files = {
+			type = "list",
+			items = { type = "string" },
+			default = { "AGENTS.override.md", "AGENTS.md", "CLAUDE.md" },
+			desc = "Project instruction file names; per directory the first existing one wins.",
+		},
+		project_root_markers = {
+			type = "list",
+			items = { type = "string" },
+			default = { ".git" },
+			desc = "Markers of a project root (Codex default); {} = only the cwd.",
+		},
+		project_doc_max_bytes = {
+			type = "integer",
+			default = 32 * 1024,
+			desc = "Byte cap of the project documents (Codex DEFAULT_PROJECT_DOC_MAX_BYTES).",
+		},
+		skill_dirs = {
+			type = "list",
+			items = { type = "string" },
+			default = { "~/.config/mare/skills", "~/.agents/skills", ".mare/skills", ".agents/skills" },
+			desc = "Directories skills are loaded from.",
+		},
 		-- "" = unset (a string default, so `mare.plugin("context", { … })` knows these keys)
-		append = "", -- extra text appended to the system prompt (with APPEND_SYSTEM.md)
+		append = {
+			type = "string",
+			default = "",
+			desc = "Extra text appended to the system prompt (with APPEND_SYSTEM.md).",
+		},
 		-- the whole system prompt, verbatim, like SYSTEM.md: no default section is sent, the
 		-- sandbox and untrusted-content ones included (dsh complete section; SPEC §3.3)
-		system = "",
-		persona = "", -- replaces only the identity line; `{{model}}` etc. are interpolated
+		system = {
+			type = "string",
+			default = "",
+			desc = "The whole system prompt, verbatim, like SYSTEM.md; no default section is sent.",
+		},
+		persona = {
+			type = "string",
+			default = "",
+			desc = "Replaces only the identity line; `{{model}}` etc. are interpolated.",
+		},
 
 		-- prompt templates (pi prompt-templates.md): `<dir>/<name>.md` → `/name`; project ones
 		-- (relative paths) load only in trusted projects (SPEC §3.3)
 		-- (nil = `<config dir>/prompts` plus `.mare/prompts`)
-		prompt_dirs = nil,
-		rules = {}, -- extra rule bullets
+		prompt_dirs = {
+			type = "list",
+			items = { type = "string" },
+			desc = "Prompt template directories (`<dir>/<name>.md` becomes `/name`); nil = `<config dir>/prompts` plus `.mare/prompts`.",
+		},
+		rules = { type = "list", items = { type = "string" }, default = {}, desc = "Extra rule bullets." },
 	},
 	apply = function(ctx, cfg)
 		local cache = nil

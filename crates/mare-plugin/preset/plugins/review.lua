@@ -22,19 +22,36 @@ return {
 	provide = { "review" },
 	inject = { "ui" },
 	optional = { "session", "commands", "changes", "llm" },
-	config = {
-		key = "<C-r>",
-		-- diffs longer than this many lines start collapsed
-		collapse_lines = 400,
-		scopes = { "turns", "unstaged", "staged", "committed" },
+	config_schema = {
+		key = { type = "string", default = "<C-r>", desc = "Key that opens the review." },
+		collapse_lines = {
+			type = "integer",
+			default = 400,
+			desc = "Diffs longer than this many lines start collapsed.",
+		},
+		scopes = {
+			type = "list",
+			items = { type = "string" },
+			default = { "turns", "unstaged", "staged", "committed" },
+			desc = "Diff scopes offered, in order.",
+		},
 		-- /review: the diff included in the reviewer's prompt is cut at this many bytes (the
 		-- reviewer can still run git itself)
-		prompt_diff_bytes = 120 * 1024,
+		prompt_diff_bytes = {
+			type = "integer",
+			default = 120 * 1024,
+			desc = "/review: the diff in the reviewer's prompt is cut at this many bytes.",
+		},
 		-- untracked files: at most this many, each at most `untracked_file_bytes`
-		untracked_files = 50,
-		untracked_file_bytes = 256 * 1024,
+		untracked_files = { type = "integer", default = 50, desc = "Most untracked files included." },
+		untracked_file_bytes = { type = "integer", default = 256 * 1024, desc = "Most bytes of one untracked file." },
 		-- the reviewer's tools (read-only; bash runs under the read-only preset's sandbox)
-		tools = { "read", "ls", "bash" },
+		tools = {
+			type = "list",
+			items = { type = "string" },
+			default = { "read", "ls", "bash" },
+			desc = "The reviewer's tools (read-only).",
+		},
 	},
 	apply = function(ctx, cfg)
 		local viewer = require("review.viewer").create(ctx, cfg)

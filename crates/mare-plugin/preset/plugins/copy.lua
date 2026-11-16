@@ -16,9 +16,9 @@ return {
 	inject = { "llm" },
 	optional = { "agent", "commands" },
 	desc = "/copy: the last response (or a code block) to the clipboard (SPEC §6.5.2)",
-	config = {
+	config_schema = {
 		-- also settable as mare.o.copy = { always_full = true }; `a` in the picker saves it
-		always_full = false,
+		always_full = { type = "boolean", default = false, desc = "Always copy the full text." },
 	},
 	apply = function(ctx, cfg)
 		local ui = mare.ui

@@ -3,20 +3,33 @@ return {
 	name = "sandbox",
 	inject = { "tools", "llm" },
 	provide = { "sandbox" },
-	config = {
-		timeout_ms = 60000,
-		memory_bytes = 33554432,
-		max_bytes = 1048576,
-		max_message_bytes = 0, -- inherit max_bytes
-		max_output_bytes = 0, -- inherit max_bytes
-		max_pending_calls = 128,
-		stop_grace_ms = 3000,
-		grace_ms = 3000,
-		max_instructions = 10000000,
-		max_sub_calls_per_minute = 1024,
-		max_parallel_sub_calls = 10,
-		execution_mode = "per-call",
-		script_persistence = false,
+	config_schema = {
+		timeout_ms = { type = "integer", default = 60000, desc = "Script timeout in milliseconds." },
+		memory_bytes = { type = "integer", default = 33554432, desc = "Memory limit of a script VM." },
+		max_bytes = {
+			type = "integer",
+			default = 1048576,
+			desc = "Byte cap of sandbox data; also the default of the message and output caps.",
+		},
+		max_message_bytes = { type = "integer", default = 0, desc = "Largest message; 0 inherits max_bytes." },
+		max_output_bytes = { type = "integer", default = 0, desc = "Largest output; 0 inherits max_bytes." },
+		max_pending_calls = { type = "integer", default = 128, desc = "Pending host calls allowed at once." },
+		stop_grace_ms = { type = "integer", default = 3000, desc = "Grace period when stopping a script." },
+		grace_ms = { type = "integer", default = 3000, desc = "Grace period of a script run in milliseconds." },
+		max_instructions = { type = "integer", default = 10000000, desc = "Instruction budget of a script." },
+		max_sub_calls_per_minute = {
+			type = "integer",
+			default = 1024,
+			desc = "Rate cap of tool sub-calls from a script.",
+		},
+		max_parallel_sub_calls = { type = "integer", default = 10, desc = "Parallel tool sub-calls from a script." },
+		execution_mode = {
+			type = "enum",
+			choices = { "per-call", "persistent-in-memory", "vm-script" },
+			default = "per-call",
+			desc = "How script VMs are reused between calls.",
+		},
+		script_persistence = { type = "boolean", default = false, desc = "Persist scripts across sessions." },
 	},
 	apply = function(ctx, cfg)
 		local mcp, session, active = nil, nil, {}

@@ -11,14 +11,12 @@ return {
 	name = "images",
 	provide = { "images" },
 	desc = "show pasted images and images from read / tool results inline (SPEC §6.5.1)",
-	config = {
-		-- which images to show
-		user = true, -- pasted / attached to a prompt
-		read = true, -- returned by the read tool
-		tools = true, -- in other tools' results
-		-- the largest an image may be drawn, in cells
-		max_rows = 12,
-		max_cols = 60,
+	config_schema = {
+		user = { type = "boolean", default = true, desc = "Show images pasted / attached to a prompt." },
+		read = { type = "boolean", default = true, desc = "Show images returned by the read tool." },
+		tools = { type = "boolean", default = true, desc = "Show images in other tools' results." },
+		max_rows = { type = "integer", default = 12, desc = "Tallest an image may be drawn, in cells." },
+		max_cols = { type = "integer", default = 60, desc = "Widest an image may be drawn, in cells." },
 	},
 	apply = function(ctx, cfg)
 		-- only a TUI with an image protocol draws anything: headless output never loads the

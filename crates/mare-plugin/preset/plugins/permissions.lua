@@ -32,27 +32,53 @@ return {
 	tags = { "minimal" },
 	provide = { "permissions" },
 	optional = { "session", "commands", "tools" },
-	config_types = { accept_partial = "table", rules_file = "string", network = { "boolean", "table" } },
-	config = {
-		preset = "auto",
+	config_schema = {
+		preset = {
+			type = "string",
+			default = "auto",
+			desc = "Sandbox and approval preset (a built-in one or a name from `presets`).",
+		},
 		-- extra writable roots for `auto` (existing absolute directories; missing ones are skipped)
-		writable = {},
-		readable = {},
+		writable = {
+			type = "list",
+			items = { type = "string" },
+			default = {},
+			desc = "Extra writable roots for the `auto` preset.",
+		},
+		readable = {
+			type = "list",
+			items = { type = "string" },
+			default = {},
+			desc = "Extra readable roots for the `auto` preset.",
+		},
 		-- Literal deny-read paths, empty by default. Unresolved paths require explicit partial
 		-- acceptance and are not masked, even if created later during that policy's lifetime.
-		deny_read = {},
+		deny_read = { type = "list", items = { type = "string" }, default = {}, desc = "Literal deny-read paths." },
 		-- `auto` network: true (open) | false | { default = "deny", allow = {...}, allow_local = false }
-		network = true,
+		network = {
+			type = { "boolean", "table" },
+			default = true,
+			desc = "Network access of the `auto` preset: true (open), false, or a deny/allow table.",
+		},
 		-- sandbox dimensions you accept as unenforced when this platform's backend can't provide
 		-- them (SPEC §5.9: otherwise such calls are refused with SANDBOX_INSUFFICIENT), e.g.
 		-- { "network" }; names: fs_read, fs_deny_read, fs_write, fs_protect, net_block, net_proxy, unix_socket, network.
 		-- nil (default): implicitly accepts a missing fs_protect and reports PARTIAL; on Windows'
 		-- default tier (no `mare sandbox setup`) also accepts its uncontrolled network as PARTIAL.
 		-- An explicit {} always means strict refusal.
-		accept_partial = nil,
+		accept_partial = {
+			type = "list",
+			items = { type = "string" },
+			desc = "Sandbox dimensions accepted as unenforced when the platform backend cannot provide them.",
+		},
 		-- Unix sockets reachable while the network is restricted (local daemons stay blocked
 		-- otherwise; the sudo askpass socket is always allowed)
-		unix_sockets = {},
+		unix_sockets = {
+			type = "list",
+			items = { type = "string" },
+			default = {},
+			desc = "Unix sockets reachable while the network is restricted.",
+		},
 		-- dangerous commands (SPEC §5.9 part 5.5; Codex command_safety, ported into core): a hit
 		-- asks even in full-access, and headless (nobody to answer) denies it. Built-in rules:
 		-- "forced_rm" (rm -f / --force or find -delete anywhere in the script, through wrappers;
@@ -61,21 +87,59 @@ return {
 		-- built-ins off by name; `rules` adds argv prefixes, e.g. { "git", "push", "--force" }.
 		-- Only an `allow` rule matching the exact command passes one without asking — never the
 		-- session's approval cache.
-		dangerous = { enabled = true, disable = {}, rules = {} },
-		rules = {},
-		-- untrusted projects (SPEC §3.3) start with this preset, whatever `preset` says
-		untrusted_preset = "read-only",
-		-- consecutive approvals of the same kind before suggesting a wider preset (Cursor CLI)
-		suggest_after = 3,
-		-- persisted rules ("always allow"); default <state>/permissions.json
-		rules_file = nil,
+		dangerous = {
+			type = "object",
+			desc = "Dangerous-command detection: a hit asks even in full-access and is denied headless.",
+			fields = {
+				enabled = { type = "boolean", default = true, desc = "Whether dangerous-command detection is on." },
+				disable = {
+					type = "list",
+					items = { type = "string" },
+					default = {},
+					desc = "Built-in rules to turn off by name.",
+				},
+				rules = { type = "list", default = {}, desc = "Extra argv prefixes treated as dangerous." },
+			},
+		},
+		rules = { type = "list", default = {}, desc = "Permission rules." },
+		untrusted_preset = {
+			type = "string",
+			default = "read-only",
+			desc = "Preset untrusted projects start with, whatever `preset` says.",
+		},
+		suggest_after = {
+			type = "integer",
+			default = 3,
+			desc = "Consecutive approvals of the same kind before suggesting a wider preset.",
+		},
+		rules_file = {
+			type = "string",
+			desc = 'File of persisted rules ("always allow"); default <state>/permissions.json.',
+		},
 		-- extra presets (SPEC §1 "能增补"): name → { like = "read-only"|"auto"|"full-access"
 		--   (approval behaviour), level?, label?, desc?, writable?, readable?, deny_read?, network? }
 		-- an entry named like a built-in overrides its label / description / sandbox fields
-		presets = {},
+		presets = { type = "map", default = {}, desc = "Extra presets by name." },
 		-- command parsing (SPEC §5.9 part five): extra fixed redirect targets that keep a command
 		-- analyzable, and command words that make it not analyzable
-		parse = { safe_sinks = {}, deny_commands = {} },
+		parse = {
+			type = "object",
+			desc = "Command parsing tweaks.",
+			fields = {
+				safe_sinks = {
+					type = "list",
+					items = { type = "string" },
+					default = {},
+					desc = "Extra fixed redirect targets that keep a command analyzable.",
+				},
+				deny_commands = {
+					type = "list",
+					items = { type = "string" },
+					default = {},
+					desc = "Command words that make a command not analyzable.",
+				},
+			},
+		},
 	},
 	apply = function(ctx, cfg)
 		local rules_file = cfg.rules_file or (mare.paths.state .. "/permissions.json")

@@ -4,11 +4,19 @@
 -- a one-line note says why and points at the read tool (pi file-processor, dsh file-reference).
 return {
 	name = "file-ref",
-	config = {
-		max_bytes = 100 * 1024, -- per file
-		max_total_bytes = 256 * 1024, -- all files of one message together
-		limit = 30, -- completion items
-		refresh_ms = 1000, -- the file index checks for changes at most this often
+	config_schema = {
+		max_bytes = { type = "integer", default = 100 * 1024, desc = "Byte cap per referenced file." },
+		max_total_bytes = {
+			type = "integer",
+			default = 256 * 1024,
+			desc = "Byte cap of all files of one message together.",
+		},
+		limit = { type = "integer", default = 30, desc = "Completion items." },
+		refresh_ms = {
+			type = "integer",
+			default = 1000,
+			desc = "The file index checks for changes at most this often.",
+		},
 	},
 	apply = function(ctx, cfg)
 		-- built on the first `@`, then kept current incrementally (mare.fs.index: one stat per

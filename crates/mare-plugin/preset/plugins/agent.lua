@@ -28,18 +28,29 @@ return {
 	inject = { "llm", "tools" },
 	optional = { "context" },
 	provide = { "agent" },
-	config = {
-		max_turns = 200,
+	config_schema = {
+		max_turns = { type = "integer", default = 200, desc = "Most model turns in one run." },
 		-- concurrency-safe tool calls of one turn run in parallel, at most this many at once
 		-- (dsh tool-executor-native maxParallel); results are committed in the model's order
-		max_parallel = 10,
-		-- consecutive context overflow → compact → retry rounds (Kimi)
-		max_overflow_compactions = 3,
+		max_parallel = {
+			type = "integer",
+			default = 10,
+			desc = "Concurrency-safe tool calls of one turn run in parallel, at most this many at once.",
+		},
+		max_overflow_compactions = {
+			type = "integer",
+			default = 3,
+			desc = "Consecutive context overflow, compact, retry rounds (Kimi).",
+		},
 		-- a request interrupted by a crash is retried on resume (SPEC §3.6 part four, pi durable):
 		-- attempts shared with network retries, backoff from 2 s doubling to 60 s
-		request_retries = 3,
-		request_retry_base_ms = 2000,
-		request_retry_max_ms = 60000,
+		request_retries = {
+			type = "integer",
+			default = 3,
+			desc = "Attempts for a request interrupted by a crash, shared with network retries.",
+		},
+		request_retry_base_ms = { type = "integer", default = 2000, desc = "First backoff of a request retry." },
+		request_retry_max_ms = { type = "integer", default = 60000, desc = "Largest backoff of a request retry." },
 	},
 	apply = function(ctx, cfg)
 		local A = {

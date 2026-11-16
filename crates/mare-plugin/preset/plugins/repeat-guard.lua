@@ -29,11 +29,30 @@ end
 return {
 	name = "repeat-guard",
 	inject = { "agent" },
-	config = {
-		thresholds = { 3, 5, 8 },
-		include = {}, -- tool-name patterns (`*` wildcard); empty = every tool
-		exclude = {},
-		arguments_preview_chars = 500, -- bounds the quoted arguments, never the detection
+	config_schema = {
+		thresholds = {
+			type = "list",
+			items = { type = "integer" },
+			default = { 3, 5, 8 },
+			desc = "Repeat counts at which the guard steps in.",
+		},
+		include = {
+			type = "list",
+			items = { type = "string" },
+			default = {},
+			desc = "Tool-name patterns (`*` wildcard) to guard; empty = every tool.",
+		},
+		exclude = {
+			type = "list",
+			items = { type = "string" },
+			default = {},
+			desc = "Tool-name patterns (`*` wildcard) never guarded.",
+		},
+		arguments_preview_chars = {
+			type = "integer",
+			default = 500,
+			desc = "Bounds the quoted arguments, never the detection.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local thresholds = {}

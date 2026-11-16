@@ -4,7 +4,11 @@ local PREFIX = "output:v1:"
 return {
 	name = "output",
 	provide = { "output" },
-	config = { backend = "local", cleanup_period_days = 30 },
+	config_schema = {
+		root = { type = "string", desc = "Directory of the local output store." },
+		backend = { type = "string", default = "local", desc = "Name of the output store backend." },
+		cleanup_period_days = { type = "integer", default = 30, desc = "Days stored outputs are kept." },
+	},
 	apply = function(ctx, cfg)
 		local backends, service = {}, {}
 		local local_store = mare.spill.new_local({ root = cfg.root, cleanup_period_days = cfg.cleanup_period_days })

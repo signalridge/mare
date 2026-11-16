@@ -8,7 +8,13 @@
 return {
 	name = "onboarding",
 	inject = { "llm" },
-	config = { enabled = true },
+	config_schema = {
+		enabled = {
+			type = "boolean",
+			default = true,
+			desc = "Offer the guided first-run login when no credentials exist.",
+		},
+	},
 	apply = function(ctx, cfg)
 		local function needed()
 			if not cfg.enabled or mare.mode ~= "tui" or not mare.ui.connected() then

@@ -16,9 +16,12 @@ return {
 	provide = { "changes" },
 	inject = { "ui" },
 	optional = { "session", "commands", "tools", "agent" },
-	config = {
-		-- cap for stored backups; the oldest turns' backups are trimmed first
-		cap_bytes = 64 * 1024 * 1024,
+	config_schema = {
+		cap_bytes = {
+			type = "integer",
+			default = 64 * 1024 * 1024,
+			desc = "Cap for stored backups; the oldest turns' backups are trimmed first.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local turns_meta = {} -- turn id -> {text, shell = bool, n}

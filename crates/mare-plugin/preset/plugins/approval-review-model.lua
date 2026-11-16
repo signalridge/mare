@@ -5,8 +5,10 @@ return {
 	-- in the minimal plugin set (`plugins.preset = "minimal"`, SPEC §5.8.2)
 	tags = { "minimal" },
 	optional = { "approvals", "llm" },
-	config_types = { model = "string" },
-	config = { name = "model", model = nil },
+	config_schema = {
+		name = { type = "string", default = "model", desc = "Name the reviewer registers under." },
+		model = { type = "string", desc = "Model ref used to review approvals." },
+	},
 	apply = function(ctx, cfg)
 		ctx:with_service("approvals", function(approvals)
 			local function resolve(cancel)

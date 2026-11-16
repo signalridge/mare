@@ -5,8 +5,25 @@ return {
 	tags = { "minimal" },
 	provide = { "approvals" },
 	optional = { "session", "commands", "context" },
-	config_types = { policy = { "string", "table" } },
-	config = { policy = "ask", reviewer = "user", review_timeout_ms = 30000, fallback = false, review_all = false },
+	config_schema = {
+		policy = {
+			type = { "string", "table" },
+			default = "ask",
+			desc = "Approval policy: ask, never, untrusted, or a granular table.",
+		},
+		reviewer = {
+			type = "string",
+			default = "user",
+			desc = 'Name of the approval reviewer; "user" asks the user.',
+		},
+		review_timeout_ms = { type = "integer", default = 30000, desc = "Time an automatic reviewer has to decide." },
+		fallback = {
+			type = "boolean",
+			default = false,
+			desc = "Fall back to asking the user when the automatic reviewer fails.",
+		},
+		review_all = { type = "boolean", default = false, desc = "Require review of every request." },
+	},
 	apply = function(ctx, cfg)
 		local copy = require("mare_lib").copy_deep
 		local policy, revision, reviewers = nil, 0, {}

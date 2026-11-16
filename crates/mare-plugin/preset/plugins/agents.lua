@@ -14,13 +14,41 @@ return {
 	inject = { "ui" },
 	optional = { "session", "jobs", "commands" },
 	desc = "/agents: sub-agents, workflow members, jobs and other sessions (← on an empty input)",
-	config = {
+	config_schema = {
 		-- open: the editor, on an empty input only; back / prev / next: the agent views (the
 		-- transcript layer); false = unbound
-		keys = { open = "<Left>", back = "<Esc>", prev = "<M-Left>", next = "<M-Right>" },
-		refresh_ms = 1000, -- the open list refreshes in place this often (only when it changed)
-		preview_min_width = 84, -- the preview pane from this terminal width (side by side)
-		split = { ratio = 0.5, min = 80 }, -- the list's share of the wide screen (mare.ui.select)
+		keys = {
+			type = "object",
+			desc = "Key bindings of the agent views; false leaves one unbound.",
+			fields = {
+				open = {
+					type = { "string", "boolean" },
+					default = "<Left>",
+					desc = "Open the agent list (the editor, on an empty input only).",
+				},
+				back = { type = { "string", "boolean" }, default = "<Esc>", desc = "Leave an agent view." },
+				prev = { type = { "string", "boolean" }, default = "<M-Left>", desc = "The previous agent view." },
+				next = { type = { "string", "boolean" }, default = "<M-Right>", desc = "The next agent view." },
+			},
+		},
+		refresh_ms = {
+			type = "integer",
+			default = 1000,
+			desc = "The open list refreshes in place this often (only when it changed).",
+		},
+		preview_min_width = {
+			type = "integer",
+			default = 84,
+			desc = "The preview pane shows from this terminal width (side by side).",
+		},
+		split = {
+			type = "object",
+			desc = "The list's share of the wide screen (mare.ui.select).",
+			fields = {
+				ratio = { type = "number", default = 0.5, desc = "Share of the width the list takes." },
+				min = { type = "integer", default = 80, desc = "Narrowest the list may get, in cells." },
+			},
+		},
 	},
 	apply = function(ctx, cfg)
 		local store = require("agents.store")(ctx)

@@ -15,21 +15,43 @@ return {
 	inject = { "tools" },
 	optional = { "agent", "session", "commands" },
 	provide = { "jobs" },
-	config_types = { max_wakeups = "number" },
-	config = {
-		buffer_bytes = 1024 * 1024, -- ring buffer per job
-		max_running = 8, -- concurrent jobs per agent
-		max_jobs = 64, -- jobs kept in total; finished ones beyond this are pruned, least recently used first (Codex)
-		wait_timeout_ms = 30000, -- job_output wait default
-		max_wait_ms = 600000, -- job_output wait cap
-		read_max_bytes = 50 * 1024, -- job_output returns at most this much per call
-		notify_inline_bytes = 2048, -- completion notices include output up to this size
-		max_wakeups = nil, -- consecutive wake-ups of an idle agent without user input (nil = no limit)
-		batch_ms = 50, -- jobs finishing within this window share one notification
-		kill_grace_ms = 3000, -- SIGTERM, then SIGKILL after this long (dsh stopGraceMs; SPEC §3.6 part five)
-		widget = true, -- running-jobs line above the input box
-		view_tail_bytes = 64 * 1024, -- /jobs output view: the last this many bytes
-		view_refresh_ms = 500, -- /jobs output view refresh while open
+	config_schema = {
+		buffer_bytes = { type = "integer", default = 1024 * 1024, desc = "Ring buffer per job." },
+		max_running = { type = "integer", default = 8, desc = "Concurrent jobs per agent." },
+		max_jobs = {
+			type = "integer",
+			default = 64,
+			desc = "Jobs kept in total; finished ones beyond this are pruned, least recently used first (Codex).",
+		},
+		wait_timeout_ms = { type = "integer", default = 30000, desc = "Default wait of job_output." },
+		max_wait_ms = { type = "integer", default = 600000, desc = "Cap of the job_output wait." },
+		read_max_bytes = { type = "integer", default = 50 * 1024, desc = "Most job_output returns per call." },
+		notify_inline_bytes = {
+			type = "integer",
+			default = 2048,
+			desc = "Completion notices include output up to this size.",
+		},
+		max_wakeups = {
+			type = "number",
+			desc = "Consecutive wake-ups of an idle agent without user input (nil = no limit).",
+		},
+		batch_ms = {
+			type = "integer",
+			default = 50,
+			desc = "Jobs finishing within this window share one notification.",
+		},
+		kill_grace_ms = {
+			type = "integer",
+			default = 3000,
+			desc = "SIGTERM, then SIGKILL after this long (dsh stopGraceMs; SPEC §3.6 part five).",
+		},
+		widget = { type = "boolean", default = true, desc = "Running-jobs line above the input box." },
+		view_tail_bytes = {
+			type = "integer",
+			default = 64 * 1024,
+			desc = "/jobs output view: the last this many bytes.",
+		},
+		view_refresh_ms = { type = "integer", default = 500, desc = "/jobs output view refresh while open." },
 	},
 	apply = function(ctx, cfg)
 		-- structural submodules (plugins/lua/jobs/), loaded here in dependency order

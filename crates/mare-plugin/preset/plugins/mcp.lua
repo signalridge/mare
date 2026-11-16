@@ -72,16 +72,32 @@ return {
 	inject = { "tools" },
 	optional = { "commands", "context", "sandbox", "agent", "llm" },
 	provide = { "mcp" },
-	config = {
+	config_schema = {
 		-- name → { command, args?, env?, cwd? } | { url, headers?, bearer_token?, oauth? } plus
 		-- the keys listed at the top of this file
-		servers = {},
-		tier = "deferred", -- default exposure tier for servers without their own
-		startup_timeout_ms = 60000, -- initialize + the first listings (at most 300000)
-		call_timeout_ms = 120000, -- one tools/call (progress notifications reset it)
-		search_results = 5, -- tool_search default result count
-		text_limit = 20 * 1024, -- longer text results are cut in the middle (pi mcp.md:234)
-		files = true, -- read mcp.json / .mcp.json / .mare/mcp.json / $MARE_MCP_CONFIG
+		servers = { type = "map", default = {}, desc = "MCP servers by name." },
+		tier = { type = "string", default = "deferred", desc = "Default exposure tier for servers without their own." },
+		startup_timeout_ms = {
+			type = "integer",
+			default = 60000,
+			desc = "Initialize plus the first listings (at most 300000).",
+		},
+		call_timeout_ms = {
+			type = "integer",
+			default = 120000,
+			desc = "One tools/call (progress notifications reset it).",
+		},
+		search_results = { type = "integer", default = 5, desc = "Default result count of tool_search." },
+		text_limit = {
+			type = "integer",
+			default = 20 * 1024,
+			desc = "Longer text results are cut in the middle (pi mcp.md:234).",
+		},
+		files = {
+			type = "boolean",
+			default = true,
+			desc = "Read mcp.json / .mcp.json / .mare/mcp.json / $MARE_MCP_CONFIG.",
+		},
 	},
 	apply = function(ctx, cfg)
 		local servers = {} -- name → entry (see new_entry)
