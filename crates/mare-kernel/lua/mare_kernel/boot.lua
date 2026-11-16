@@ -137,7 +137,14 @@ return function(prims)
 	})
 	local function loader()
 		cordis.await(loaderFiber)
-		return root.reflect:get("loader")
+		local service = root.reflect:get("loader", false)
+		if not service then
+			error(("the loader host plugin is not running (%s): %s"):format(
+				tostring(loaderFiber.state),
+				tostring(loaderFiber._error)
+			), 0)
+		end
+		return service
 	end
 	booted.loader = loader
 	local function stateOf(id)
